@@ -130,8 +130,8 @@ validate_ports_fail_closed() {
         echo "FAIL-CLOSED: refusing to bind ${svc} on macOS AirPlay/ControlCenter port ${port}" >&2
         exit 78
         ;;
-      4001|4002|7496|7497|8796|8798)
-        echo "FAIL-CLOSED: refusing to bind ${svc} on forbidden broker port ${port} (MAC_BROKER_PORTS=0)" >&2
+      4001|4002|7496|7497|8796|8798|9223)
+        echo "FAIL-CLOSED: refusing to bind ${svc} on forbidden broker/CDP port ${port} (MAC_BROKER_PORTS=0)" >&2
         exit 78
         ;;
     esac
@@ -154,7 +154,7 @@ check_host_broker_ports_closed() {
   fi
 
   local bport
-  for bport in 4001 4002 7496 7497 8796 8798; do
+  for bport in 4001 4002 7496 7497 8796 8798 9223; do
     if command -v lsof >/dev/null 2>&1; then
       if lsof -nP -iTCP:"${bport}" -sTCP:LISTEN >/dev/null 2>&1; then
         echo "FAIL-CLOSED: MAC_BROKER_PORTS=0 violated — active TCP listener on broker port ${bport}" >&2
@@ -238,7 +238,39 @@ PY
       ;;
   esac
 
-  printf '  %-10s started (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "$(cat "${pid_file}")" "${port}"
+  local pid
+  pid="$(cat "${pid_file}" 2>/dev/null || true)"
+  local tries=0
+  local ready="0"
+  while [ "${tries}" -lt 25 ]; do
+    if ! is_pid_alive "${pid}"; then
+      printf 'FAIL: %-10s exited prematurely (pid=%s); recent log (%s):\n' "${svc}" "${pid}" "${log_file}" >&2
+      tail -n 20 "${log_file}" >&2 || true
+      rm -f "${pid_file}"
+      return 1
+    fi
+    if command -v curl >/dev/null 2>&1; then
+      if curl -sS --max-time 1 -o /dev/null "http://127.0.0.1:${port}/" >/dev/null 2>&1; then
+        ready="1"
+        break
+      fi
+    fi
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+
+  if ! is_pid_alive "${pid}"; then
+    printf 'FAIL: %-10s exited prematurely (pid=%s); recent log (%s):\n' "${svc}" "${pid}" "${log_file}" >&2
+    tail -n 20 "${log_file}" >&2 || true
+    rm -f "${pid_file}"
+    return 1
+  fi
+
+  if [ "${ready}" = "1" ]; then
+    printf '  %-10s started (pid=%s url=http://127.0.0.1:%s ready=true)\n' "${svc}" "${pid}" "${port}"
+  else
+    printf '  %-10s started (pid=%s url=http://127.0.0.1:%s ready=warming)\n' "${svc}" "${pid}" "${port}"
+  fi
 }
 
 stop_service() {

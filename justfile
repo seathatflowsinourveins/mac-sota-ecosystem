@@ -16,23 +16,25 @@ bootstrap-full:
 doctor:
     bash scripts/doctor-mac-foundation.sh
 
-# Full local verification suite (fmt, lint, typecheck, ast-grep, manifest, docs, shellcheck, pytest, gitleaks)
+# Full local verification suite (fmt, lint, typecheck, ast-grep, manifest, layers, docs, shellcheck, pytest, gitleaks)
 check:
     uv run --no-sync ruff format --check tests scripts evals
     uv run --no-sync ruff check tests scripts evals
     uv run --no-sync ty check tests scripts evals
     ast-grep scan --config sgconfig.yml
-    python3 scripts/sync_mac_manifest.py --check
+    uv run --no-sync python scripts/sync_mac_manifest.py --check
+    bash scripts/verify_clean_install_layers.sh
     uv run --no-sync zensical build --clean --strict
-    bash -c 'shopt -s globstar nullglob; scripts=(scripts/*.sh plugins/**/bin/*.sh); for s in "${scripts[@]}"; do bash -n "$s"; done; shellcheck "${scripts[@]}"'
+    bash -c 'scripts=(); while IFS= read -r -d "" s; do scripts+=("$s"); done < <(find scripts plugins -type f -name "*.sh" -print0 | sort -z); [ "${#scripts[@]}" -gt 0 ]; for s in "${scripts[@]}"; do bash -n "$s"; done; shellcheck "${scripts[@]}"'
     uv run --no-sync pytest -q
     gitleaks detect --no-git --redact --source . --config .gitleaks.toml --no-banner
 
-# Security & supply-chain suite (gitleaks, zizmor, trivy)
+# Security & supply-chain suite (gitleaks, zizmor pedantic, trivy vuln/secret/misconfig + SPDX license firewall)
 security:
     gitleaks detect --no-git --redact --source . --config .gitleaks.toml --no-banner
-    zizmor --offline .github/workflows/
-    trivy fs --scanners vuln,secret,misconfig,license --severity HIGH,CRITICAL --exit-code 1 --skip-dirs .venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis .
+    zizmor --offline --persona=pedantic .
+    trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs .venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis .
+    trivy fs --scanners license --severity HIGH,CRITICAL --exit-code 1 --skip-dirs .venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis --config .github/trivy-license-fs.yaml .
 
 # Start / stop / inspect Mac-native AirPlay-safe research portals (offset +200)
 research-up:
@@ -52,12 +54,12 @@ converge target=".":
 eval *args="":
     uv run --group research inspect eval evals/mac_harness_eval.py {{args}}
 
-# Install & verify all 4 loopback-only macOS LaunchAgents
+# Install & verify all 5 loopback-only macOS LaunchAgents
 launchd-install:
     bash scripts/install-mac-foundation.sh --with-launchd --skip-runtimes --skip-doctor
 
 launchd-status:
-    bash -c 'if command -v launchctl >/dev/null 2>&1; then for lbl in org.xerj.local com.mac-sota.qmd-daemon com.mac-sota.omniroute-local com.mac-sota.sync-and-doctor; do launchctl print "gui/$(id -u)/${lbl}" >/dev/null 2>&1 && echo "[LOADED] ${lbl}" || echo "[NOT LOADED] ${lbl}"; done; else echo "launchctl unavailable (non-macOS host)"; fi'
+    bash -c 'if command -v launchctl >/dev/null 2>&1; then for lbl in org.xerj.local com.mac-sota.qmd-daemon com.mac-sota.omniroute-local com.mac-sota.sync-and-doctor com.mac-sota.convergence-loop; do launchctl print "gui/$(id -u)/${lbl}" >/dev/null 2>&1 && echo "[LOADED] ${lbl}" || echo "[NOT LOADED] ${lbl}"; done; else echo "launchctl unavailable (non-macOS host)"; fi'
 
 # Validate all 4 off-repo AGY plugins in strict JSON mode
 plugins-validate:

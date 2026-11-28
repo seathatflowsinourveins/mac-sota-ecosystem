@@ -53,6 +53,7 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "dspy",
         "mlflow",
         "optuna",
+        "optuna-dashboard",
         "marimo",
         "zensical",
         "skillevaluator",
@@ -118,6 +119,7 @@ def _create_valid_synthetic_repo(root: Path) -> None:
         "com.mac-sota.qmd-daemon",
         "com.mac-sota.omniroute-local",
         "com.mac-sota.sync-and-doctor",
+        "com.mac-sota.convergence-loop",
     )
     for label in labels:
         plist_xml = (
@@ -168,7 +170,7 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     first_data = json.loads(first_bytes.decode("utf-8"))
 
     assert first_data["adr_count"] == 8
-    assert first_data["launchd_count"] == 4
+    assert first_data["launchd_count"] == 5
     assert first_data["plugins"] == list(sync_mac_manifest.EXPECTED_PLUGINS)
     assert first_data["intra_layer_duplicate_winners"] == []
     assert first_data["cross_layer_duplicate_winners"] == []
@@ -334,6 +336,7 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     ci_text = ci_path.read_text(encoding="utf-8")
     for required_cmd in (
         "sync_mac_manifest.py --check",
+        "verify_clean_install_layers.sh",
         "zensical build --clean --strict",
         "plutil -lint",
         "install-mac-foundation.sh --dry-run --skip-doctor",

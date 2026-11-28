@@ -15,7 +15,7 @@ flowchart LR
         M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · OMP/Pi · OmniRoute :20128 · Ollama/mlx-lm)"]
         M3["M3: Research Convergence & Evals (Inspect AI :7775 · DSPy/GEPA · MLflow 3 :5250 · Optuna :8280 · marimo :2918 · SkillEvaluator)"]
         M4["M4: Creative Studio Plugins (touchdesigner-sota-mcp :9981 + docs · creative-av-sota-mcp SuperCollider/Three.js/FFmpeg)"]
-        M6["M6: Automation & Self-Healing (launchd 4 Loopback Agents · just bootstrap-full · macos-15 & ubuntu-latest CI)"]
+        M6["M6: Automation & Self-Healing (launchd 5 Loopback Agents · just bootstrap-full · macos-15 & ubuntu-latest CI)"]
         M7["M7: Living MADR 4.0 Governance (ADR-0001..ADR-0008 · Zensical :8210 · Automated Drift Watch)"]
         M0 --> M1
         M1 --> M2

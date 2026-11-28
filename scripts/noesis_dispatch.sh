@@ -113,7 +113,7 @@ https_probe_code() {
 
 assert_zero_mac_broker_ports() {
   local port
-  for port in 4001 4002 7496 7497 8796 8798; do
+  for port in 4001 4002 7496 7497 8796 8798 9223; do
     if command -v lsof >/dev/null 2>&1; then
       if lsof -nP -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1; then
         die "MAC_BROKER_PORTS=0 invariant violated: local TCP listener detected on forbidden broker port ${port}"
@@ -217,7 +217,7 @@ cmd_run_job() {
     "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${unit}" "${wt_dir}" \
     "${mem_high}" "${mem_max}" "${cpu_quota}" "${log_file}" "${inner_script}" "${unit}")"
 
-  ssh -o BatchMode=yes "${NOESIS_SSH_HOST}" "${remote_cmd}"
+  ssh -n -o BatchMode=yes "${NOESIS_SSH_HOST}" "${remote_cmd}"
 }
 
 cmd_tmux_job() {
@@ -250,7 +250,7 @@ cmd_tmux_job() {
   remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; if tmux has-session -t %q 2>/dev/null; then echo "tmux session %s already exists" >&2; exit 1; fi; tmux new-session -d -s %q -c %q "bash -lc %q"; echo "started tmux session=%s worktree=%s"' \
     "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${sess}" "${sess}" "${sess}" "${wt_dir}" "${inner_script}" "${sess}" "${wt_dir}")"
 
-  ssh -o BatchMode=yes "${NOESIS_SSH_HOST}" "${remote_cmd}"
+  ssh -n -o BatchMode=yes "${NOESIS_SSH_HOST}" "${remote_cmd}"
 }
 
 cmd_portal_tunnel() {
@@ -381,13 +381,13 @@ cmd_queue_flush() {
   tmp_remaining="$(mktemp "${QUEUE_DIR}/pending.XXXXXX")"
 
   local line jid kind base_ref ro cmd
-  while IFS= read -r line; do
+  while IFS= read -r line <&3 || [ -n "${line}" ]; do
     [ -n "${line}" ] || continue
-    jid="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "${line}")"
-    kind="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["kind"])' "${line}")"
-    base_ref="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["base_ref"])' "${line}")"
-    ro="$("${PYTHON_BIN}" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("readonly") else "0")' "${line}")"
-    cmd="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["cmd"])' "${line}")"
+    jid="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "${line}" </dev/null)"
+    kind="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["kind"])' "${line}" </dev/null)"
+    base_ref="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["base_ref"])' "${line}" </dev/null)"
+    ro="$("${PYTHON_BIN}" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("readonly") else "0")' "${line}" </dev/null)"
+    cmd="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["cmd"])' "${line}" </dev/null)"
 
     local args=(--id "${jid}" --cmd "${cmd}" --base-ref "${base_ref}")
     if [ "${ro}" = "1" ]; then
@@ -395,19 +395,19 @@ cmd_queue_flush() {
     fi
 
     if [ "${kind}" = "tmux" ]; then
-      if cmd_tmux_job "${args[@]}"; then
+      if cmd_tmux_job "${args[@]}" </dev/null; then
         printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
       else
         printf '%s\n' "${line}" >> "${tmp_remaining}"
       fi
     else
-      if cmd_run_job "${args[@]}"; then
+      if cmd_run_job "${args[@]}" </dev/null; then
         printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
       else
         printf '%s\n' "${line}" >> "${tmp_remaining}"
       fi
     fi
-  done < "${PENDING_QUEUE}"
+  done 3< "${PENDING_QUEUE}"
 
   mv "${tmp_remaining}" "${PENDING_QUEUE}"
   printf 'queue-flush complete; remaining pending jobs:\n'

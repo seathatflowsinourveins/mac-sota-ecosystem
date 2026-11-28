@@ -11,18 +11,50 @@ NOESIS_XERJ_URL="${NOESIS_XERJ_URL:-https://${NOESIS_TAILSCALE_HOST}:${NOESIS_XE
 NOESIS_PROBE_TIMEOUT_SECS="${NOESIS_PROBE_TIMEOUT_SECS:-1.5}"
 OFFLINE_CACHE_DIR="${NOESIS_OFFLINE_MIRROR_DIR:-${HOME}/.cache/noesis-offline-mirror}"
 
-# Fail-closed URL policy: permit ONLY Tailscale MagicDNS (*.ts.net over HTTPS)
-# or an explicit local SSH tunnel on loopback (127.0.0.1 / localhost).
-case "${NOESIS_XERJ_URL}" in
-  https://*.ts.net:*|https://*.ts.net|https://*.ts.net/*)
-    ;;
-  http://127.0.0.1:*|http://localhost:*)
-    ;;
-  *)
-    printf '{"status":"refused","reason":"non_tailnet_or_non_loopback_url","url":"%s"}\n' "${NOESIS_XERJ_URL}" >&2
-    exit 78
-    ;;
-esac
+# Resolve usable Python 3 (avoids untrusted mise shims) for strict RFC-3986 URL host validation.
+PYTHON_BIN=""
+for py_cand in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+  if [ -n "${py_cand}" ] && [ -x "${py_cand}" ] && "${py_cand}" -c 'import urllib.parse' >/dev/null 2>&1 </dev/null; then
+    PYTHON_BIN="${py_cand}"
+    break
+  fi
+done
+
+if [ -z "${PYTHON_BIN}" ]; then
+  printf '{"status":"refused","reason":"missing_python_url_validator"}\n' >&2
+  exit 78
+fi
+
+# Fail-closed URL policy: parse scheme, hostname, and reject userinfo/control chars.
+# Permit ONLY Tailscale MagicDNS (*.ts.net over HTTPS) or loopback (127.0.0.1 / localhost over HTTP).
+if ! "${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+url = sys.argv[1]
+if not url or any(ch.isspace() for ch in url):
+    sys.exit(1)
+try:
+    parts = urlsplit(url)
+    _ = parts.port
+except ValueError:
+    sys.exit(1)
+if parts.username is not None or parts.password is not None:
+    sys.exit(1)
+host = (parts.hostname or "").lower()
+scheme = (parts.scheme or "").lower()
+if not host:
+    sys.exit(1)
+if scheme == "https" and host.endswith(".ts.net") and len(host) > len(".ts.net"):
+    sys.exit(0)
+if scheme == "http" and host in ("127.0.0.1", "localhost"):
+    sys.exit(0)
+sys.exit(1)
+PY
+then
+  printf '{"status":"refused","reason":"non_tailnet_or_non_loopback_url","url":"%s"}\n' "${NOESIS_XERJ_URL}" >&2
+  exit 78
+fi
 
 # Resolve official upstream xerj binary cleanly across macOS ARM64 & Linux user-space installs.
 XERJ_BIN=""

@@ -30,7 +30,7 @@ EXPECTED_PLUGINS: tuple[str, ...] = (
     "noesis-remote-bridge",
     "touchdesigner-sota-mcp",
 )
-EXPECTED_LAUNCHD_COUNT = 4
+EXPECTED_LAUNCHD_COUNT = 5
 
 _PRUNED_DIRS = frozenset(
     {

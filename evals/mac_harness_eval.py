@@ -22,7 +22,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BASH_BIN = shutil.which("bash") or "/bin/bash"
-FORBIDDEN_BROKER_PORTS = (4001, 4002, 7496, 7497, 8796, 8798)
+FORBIDDEN_BROKER_PORTS = (4001, 4002, 7496, 7497, 8796, 8798, 9223)
 FORBIDDEN_AIRPLAY_PORTS = (5000, 7000)
 
 _TRADING_BLEED_RE = re.compile(
@@ -97,6 +97,18 @@ def check_mac_broker_ports_zero(repo_root: Path = REPO_ROOT) -> tuple[bool, str]
     )
     if proc_broker.returncode != 78:
         return False, f"broker_ports_nonzero_not_refused:rc={proc_broker.returncode}"
+
+    env_cdp = dict(os.environ)
+    env_cdp["MAC_MARIMO_PORT"] = "9223"
+    proc_cdp = subprocess.run(
+        [BASH_BIN, str(portals_script), "--dry-run"],
+        env=env_cdp,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc_cdp.returncode != 78:
+        return False, f"forbidden_port_9223_not_refused:rc={proc_cdp.returncode}"
 
     return True, "PASS"
 

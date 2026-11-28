@@ -29,11 +29,11 @@ just bootstrap
   3. `creative-av-sota-mcp` *(disabled by default)*: MIT `SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite` (+ opt-in telemetry-disabled Blender & Ableton launchers).
   4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + Orca `v1.4.281` / `systemd-run` / `tmux` sleep-proof dispatch.
 - **Independent Research Convergence & Evals (`M3`, `pyproject.toml`, `scripts/research_portals.sh`, `evals/`):**
-  - Pure-OSI `uv.lock` (`dev` + `research` groups: `inspect-ai`, `dspy`, `mlflow`, `optuna`, `marimo`, `polars`, `duckdb`, `pydantic`, `skillevaluator`).
+  - Pure-OSI `uv.lock` (`dev` + `research` groups: `inspect-ai`, `dspy`, `mlflow`, `optuna`, `optuna-dashboard`, `marimo`, `polars`, `duckdb`, `pydantic`; `skillevaluator` isolated via `uv tool install` so `uv.lock` has zero banned packages).
   - AirPlay-safe Mac loopback portals (`CONVERGENCE_PORT_OFFSET=200`: `Zensical :8210`, `MLflow :5250`, `Optuna :8280`, `Inspect :7775`, `marimo :2918`; hard fail-closed refusal of macOS AirPlay ports `5000`/`7000`).
   - Standalone multi-runtime convergence loop (`just converge`) and `Inspect AI` harness evals (`just eval`).
 - **Full Automation & Living ADRs (`M7`, `launchd/`, `docs/adr/ADR-0001..0008.md`, `.github/workflows/`):**
-  - 4 loopback-only macOS `launchd` agents (`XERJ`, `QMD Metal HTTP`, local `OmniRoute`, daily `sync-and-doctor`).
+  - 5 loopback-only macOS `launchd` agents (`XERJ`, `QMD Metal HTTP`, local `OmniRoute`, daily `sync-and-doctor`, 2-hour `convergence-loop`).
   - Dual-OS CI (`ubuntu-latest` + native Apple Silicon `macos-15`), weekly upstream drift detection, and `Dependabot`.
 
 ## Essential Commands

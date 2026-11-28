@@ -41,18 +41,32 @@ def test_charter_within_strict_budget_and_domain_neutral() -> None:
     assert "MAC_BROKER_PORTS=0" in text
 
 
-def test_all_four_launchd_plists_valid_xml_and_loopback_only() -> None:
+def test_all_five_launchd_plists_valid_xml_and_loopback_only() -> None:
     expected = {
-        "org.xerj.local.plist.template": ("org.xerj.local", True),
-        "com.mac-sota.qmd-daemon.plist.template": ("com.mac-sota.qmd-daemon", True),
-        "com.mac-sota.omniroute-local.plist.template": ("com.mac-sota.omniroute-local", True),
-        "com.mac-sota.sync-and-doctor.plist.template": ("com.mac-sota.sync-and-doctor", False),
+        "org.xerj.local.plist.template": ("org.xerj.local", True, True),
+        "com.mac-sota.qmd-daemon.plist.template": ("com.mac-sota.qmd-daemon", True, True),
+        "com.mac-sota.omniroute-local.plist.template": (
+            "com.mac-sota.omniroute-local",
+            True,
+            True,
+        ),
+        "com.mac-sota.sync-and-doctor.plist.template": (
+            "com.mac-sota.sync-and-doctor",
+            False,
+            False,
+        ),
+        "com.mac-sota.convergence-loop.plist.template": (
+            "com.mac-sota.convergence-loop",
+            True,
+            False,
+        ),
     }
     launchd_dir = REPO_ROOT / "launchd"
     found = sorted(p.name for p in launchd_dir.glob("*.plist.template"))
     assert found == sorted(expected.keys())
+    assert not (REPO_ROOT / "core" / "org.xerj.local.plist.template").exists()
 
-    for fname, (expected_label, requires_loopback) in expected.items():
+    for fname, (expected_label, requires_loopback, is_keepalive) in expected.items():
         raw = (launchd_dir / fname).read_bytes()
         parsed = plistlib.loads(raw)
         assert parsed["Label"] == expected_label
@@ -61,9 +75,15 @@ def test_all_four_launchd_plists_valid_xml_and_loopback_only() -> None:
         assert WILDCARD_BIND not in text
         if requires_loopback:
             assert "127.0.0.1" in text, f"{fname} must explicitly bind 127.0.0.1"
-        else:
+        if is_keepalive:
+            assert parsed.get("KeepAlive") is True
+            assert parsed.get("ThrottleInterval") == 30
+        elif expected_label == "com.mac-sota.sync-and-doctor":
             assert "StartCalendarInterval" in parsed
             assert "__REPO_DIR__/scripts/sync_and_doctor_launchd.sh" in parsed["ProgramArguments"]
+        elif expected_label == "com.mac-sota.convergence-loop":
+            assert parsed.get("StartInterval") == 7200
+            assert "__REPO_DIR__/scripts/run_mac_convergence_loop.sh" in parsed["ProgramArguments"]
 
 
 def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
@@ -205,6 +225,7 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         REPO_ROOT / "scripts" / "doctor-mac-foundation.sh",
         REPO_ROOT / "scripts" / "model_router_probe.sh",
         REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh",
+        REPO_ROOT / "scripts" / "verify_clean_install_layers.sh",
     ]
     for script in owned_scripts:
         text = script.read_text(encoding="utf-8")
@@ -226,6 +247,8 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
     assert "com.mac-sota.qmd-daemon.plist" in res_install.stdout
     assert "com.mac-sota.omniroute-local.plist" in res_install.stdout
     assert "com.mac-sota.sync-and-doctor.plist" in res_install.stdout
+    assert "com.mac-sota.convergence-loop.plist" in res_install.stdout
+    assert "mise reshim" in res_install.stdout
     assert "uv sync --locked --group research" in res_install.stdout
 
     res_probe = subprocess.run(
@@ -239,6 +262,31 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
     assert probe_data["active_route"] == "native_oauth"
     assert probe_data["interactive_native_oauth_preserved"] is True
 
+    # Non-default base URLs (/v1 or bare origins) must be honored consistently in probe URLs.
+    res_probe_custom = subprocess.run(
+        [BASH_BIN, str(REPO_ROOT / "scripts" / "model_router_probe.sh"), "--dry-run"],
+        env={
+            **os.environ,
+            "NOESIS_OMNIROUTE_URL": "https://noesis.example.ts.net:20128/v1",
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1",
+            "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    custom_data = json.loads(res_probe_custom.stdout)
+    assert (
+        custom_data["probes"]["noesis_omniroute"]["health_url"]
+        == "https://noesis.example.ts.net:20128/api/health"
+    )
+    assert (
+        custom_data["probes"]["local_omniroute"]["health_url"]
+        == "http://127.0.0.1:21128/api/health"
+    )
+    assert custom_data["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
+    assert custom_data["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
+
     res_sync = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh"), "--dry-run"],
         capture_output=True,
@@ -248,3 +296,11 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
     sync_data = json.loads(res_sync.stdout)
     assert sync_data["schema_version"] == "mac-sota.sync-doctor-receipt.v1"
     assert sync_data["dry_run"] is True
+
+    res_layers = subprocess.run(
+        [BASH_BIN, str(REPO_ROOT / "scripts" / "verify_clean_install_layers.sh")],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "VERIFY_CLEAN_INSTALL_LAYERS_OK=1" in res_layers.stdout
