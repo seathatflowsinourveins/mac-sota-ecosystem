@@ -153,14 +153,16 @@ open_hits = []
 if sys.platform != "darwin" and pathlib.Path("/mnt/z/noesis").is_dir():
     probe_mode = "skipped_on_noesis_broker_host"
 else:
-    if shutil.which("lsof"):
-        r = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
+    lsof_bin = shutil.which("lsof") or ("/usr/sbin/lsof" if pathlib.Path("/usr/sbin/lsof").is_file() else None)
+    ss_bin = shutil.which("ss") or ("/usr/sbin/ss" if pathlib.Path("/usr/sbin/ss").is_file() else None)
+    if lsof_bin:
+        r = subprocess.run([lsof_bin, "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
         for line in r.stdout.splitlines():
             m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
             if m and int(m.group(1)) in forbidden_ports:
                 open_hits.append(int(m.group(1)))
-    elif shutil.which("ss"):
-        r = subprocess.run(["ss", "-lntH"], capture_output=True, text=True, check=False)
+    elif ss_bin:
+        r = subprocess.run([ss_bin, "-lntH"], capture_output=True, text=True, check=False)
         for line in r.stdout.splitlines():
             parts = line.split()
             if len(parts) >= 4:
@@ -353,14 +355,16 @@ open_broker_ports = []
 if sys.platform != "darwin" and pathlib.Path("/mnt/z/noesis").is_dir():
     broker_probe_mode = "skipped_on_noesis_broker_host"
 else:
-    if shutil.which("lsof"):
-        r = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
+    lsof_bin = shutil.which("lsof") or ("/usr/sbin/lsof" if pathlib.Path("/usr/sbin/lsof").is_file() else None)
+    ss_bin = shutil.which("ss") or ("/usr/sbin/ss" if pathlib.Path("/usr/sbin/ss").is_file() else None)
+    if lsof_bin:
+        r = subprocess.run([lsof_bin, "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
         for line in r.stdout.splitlines():
             m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
             if m and int(m.group(1)) in forbidden_ports:
                 open_broker_ports.append(int(m.group(1)))
-    elif shutil.which("ss"):
-        r = subprocess.run(["ss", "-lntH"], capture_output=True, text=True, check=False)
+    elif ss_bin:
+        r = subprocess.run([ss_bin, "-lntH"], capture_output=True, text=True, check=False)
         for line in r.stdout.splitlines():
             parts = line.split()
             if len(parts) >= 4:

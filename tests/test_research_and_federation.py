@@ -289,7 +289,7 @@ def test_run_mac_convergence_loop_preserves_non_git_dir_and_warns_without_worker
 
         env = {
             "HOME": tmpdir,
-            "PATH": "/usr/bin:/bin",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "MAC_SOTA_STATE_DIR": str(state_dir),
             "PYTHON_BIN": sys.executable,
         }
@@ -300,7 +300,7 @@ def test_run_mac_convergence_loop_preserves_non_git_dir_and_warns_without_worker
             text=True,
             check=False,
         )
-        assert proc.returncode == 0, proc.stderr
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
         assert plain_dir.is_dir(), "Non-Git target directory must NEVER be deleted by cleanup()"
         assert marker.read_text(encoding="utf-8") == "precious\n"
         payload = json.loads(proc.stdout)
@@ -452,7 +452,7 @@ def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
         state_dir = tmp_path / "state"
         env = {
             "HOME": str(tmp_path),
-            "PATH": f"{mock_bin}:/usr/bin:/bin",
+            "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "MAC_SOTA_STATE_DIR": str(state_dir),
             "PYTHON_BIN": sys.executable,
         }
@@ -465,7 +465,7 @@ def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
             text=True,
             check=False,
         )
-        assert r_adv.returncode == 0, r_adv.stderr
+        assert r_adv.returncode == 0, f"stdout={r_adv.stdout}\nstderr={r_adv.stderr}"
         doc_adv = json.loads(r_adv.stdout)
         assert doc_adv["verdict"] == "ADVISORY_GAPS"
         assert doc_adv["agent_reported_gaps"] == ["codex:advisory doc note"]

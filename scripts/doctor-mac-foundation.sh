@@ -48,7 +48,7 @@ fail() {
   fi
 }
 
-export PATH="${PATH}:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin"
+export PATH="${PATH}:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 
 PYTHON_BIN=""
 for _py in "$(command -v python3 2>/dev/null || true)" "/usr/bin/python3"; do

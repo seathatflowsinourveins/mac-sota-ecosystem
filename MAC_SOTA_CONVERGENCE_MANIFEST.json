@@ -239,8 +239,8 @@
       "label": "com.mac-sota.convergence-loop",
       "path": "launchd/com.mac-sota.convergence-loop.plist.template",
       "wildcard_bind": false,
-      "bytes": 1257,
-      "sha256": "997c821925d9b8aed9fdb62ed55229f3ad7c09990f1d818cc2c225528eef68da"
+      "bytes": 1273,
+      "sha256": "d03453e0ce23ac014a1b741e220b1a5d7864147b80da5e732cb7bb93f9408639"
     },
     {
       "label": "com.mac-sota.omniroute-local",
@@ -260,8 +260,8 @@
       "label": "com.mac-sota.sync-and-doctor",
       "path": "launchd/com.mac-sota.sync-and-doctor.plist.template",
       "wildcard_bind": false,
-      "bytes": 1202,
-      "sha256": "b151bb9f28915d539204cc88a1693ebb0c29da051335de1c90042cac483d022a"
+      "bytes": 1218,
+      "sha256": "53f1bf29a701d72ebdd4e41b60a985386e5557e7a91f344fd6c624f478a34e9e"
     },
     {
       "label": "org.xerj.local",
@@ -274,7 +274,7 @@
   "shell_scripts": [
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "a8668a3a640fbbc0d0a7ddd0514aa898d9a055e62bbab4e2e6b41f1a57f333e2"
+      "sha256": "ba81379d83b49076068533096c28f8e7d243a44dcaed55c280d4e7455a66ee91"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -298,7 +298,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "08fd81fdf789fd059bfb6d90e346c626cb75c6c58d024117db14128e1955100f"
+      "sha256": "b629892c8aeebc49eecdb9ab1607932736c6efdc4eb0214e22360d708ae5a16a"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -404,8 +404,8 @@
     },
     {
       "path": "launchd/com.mac-sota.convergence-loop.plist.template",
-      "bytes": 1257,
-      "sha256": "997c821925d9b8aed9fdb62ed55229f3ad7c09990f1d818cc2c225528eef68da"
+      "bytes": 1273,
+      "sha256": "d03453e0ce23ac014a1b741e220b1a5d7864147b80da5e732cb7bb93f9408639"
     },
     {
       "path": "launchd/com.mac-sota.omniroute-local.plist.template",
@@ -419,8 +419,8 @@
     },
     {
       "path": "launchd/com.mac-sota.sync-and-doctor.plist.template",
-      "bytes": 1202,
-      "sha256": "b151bb9f28915d539204cc88a1693ebb0c29da051335de1c90042cac483d022a"
+      "bytes": 1218,
+      "sha256": "53f1bf29a701d72ebdd4e41b60a985386e5557e7a91f344fd6c624f478a34e9e"
     },
     {
       "path": "launchd/org.xerj.local.plist.template",
@@ -464,8 +464,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 12876,
-      "sha256": "a8668a3a640fbbc0d0a7ddd0514aa898d9a055e62bbab4e2e6b41f1a57f333e2"
+      "bytes": 12892,
+      "sha256": "ba81379d83b49076068533096c28f8e7d243a44dcaed55c280d4e7455a66ee91"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -494,8 +494,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 18662,
-      "sha256": "08fd81fdf789fd059bfb6d90e346c626cb75c6c58d024117db14128e1955100f"
+      "bytes": 19054,
+      "sha256": "b629892c8aeebc49eecdb9ab1607932736c6efdc4eb0214e22360d708ae5a16a"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -513,5 +513,5 @@
       "sha256": "cc69be5a3602c4b9ef25b08c9671c8dabb5ed5e42f1930d043793122aa213be1"
     }
   ],
-  "corpus_sha256": "094fb676796754154ee6bcaadbe0dc256d3ab7764d56be8fd7af93d3623b1f3f"
+  "corpus_sha256": "b5321acd798c6b01a7de417ee24d62a6071f1f352976b0f1ea7a582bec499f3d"
 }
