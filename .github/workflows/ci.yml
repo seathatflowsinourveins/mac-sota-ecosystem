@@ -183,7 +183,9 @@ jobs:
           echo "Validated ${count} LaunchAgent plists via plutil -lint"
           test "$count" -eq 5
 
-      - name: Run unit & contract tests natively on darwin/arm64
+      - name: Run unit & contract tests natively on darwin/arm64 under stock /bin/bash 3.2
+        env:
+          MAC_SOTA_BASH_BIN: /bin/bash
         run: uv run --no-sync pytest -q
 
       - name: Dry-run Mac foundation installer, research portals, and convergence loop

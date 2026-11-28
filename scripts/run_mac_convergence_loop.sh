@@ -113,7 +113,20 @@ has_bin() {
 
 resolve_python() {
   local cand
-  for cand in "${PYTHON_BIN:-}" /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+  # Prefer Python 3.11+ with stdlib tomllib (needed by sync_mac_manifest.py on stock macOS where /usr/bin/python3 is 3.9).
+  for cand in \
+    "${PYTHON_BIN:-}" \
+    "${REPO_ROOT}/.venv/bin/python3" \
+    "${REPO_ROOT}/.venv/bin/python" \
+    /opt/homebrew/bin/python3 \
+    "$(command -v python3 2>/dev/null || true)" \
+    /usr/bin/python3; do
+    if [ -n "${cand}" ] && [ -x "${cand}" ] && "${cand}" -c 'import json, tomllib' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  for cand in "${PYTHON_BIN:-}" /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)" /usr/bin/python3; do
     if [ -n "${cand}" ] && [ -x "${cand}" ] && "${cand}" -c 'import json' >/dev/null 2>&1 </dev/null; then
       printf '%s' "${cand}"
       return 0
@@ -133,7 +146,17 @@ run_with_timeout() {
   elif command -v gtimeout >/dev/null 2>&1; then
     gtimeout "${secs}" "$@"
   else
-    "$@"
+    # Portable stdlib Python timeout fallback (stock macOS has neither GNU timeout nor gtimeout).
+    "${PYTHON_BIN}" - "${secs}" "$@" <<'PY'
+import subprocess, sys
+timeout_s = float(sys.argv[1])
+cmd = sys.argv[2:]
+try:
+    proc = subprocess.run(cmd, timeout=timeout_s, check=False)
+    sys.exit(proc.returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+PY
   fi
 }
 
@@ -157,21 +180,28 @@ else:
     ss_bin = shutil.which("ss") or ("/usr/sbin/ss" if pathlib.Path("/usr/sbin/ss").is_file() else None)
     if lsof_bin:
         r = subprocess.run([lsof_bin, "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
-        for line in r.stdout.splitlines():
-            m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
-            if m and int(m.group(1)) in forbidden_ports:
-                open_hits.append(int(m.group(1)))
+        if r.returncode > 1 or (r.returncode == 1 and (r.stdout.strip() or r.stderr.strip())):
+            probe_mode = f"probe_failed:lsof_rc_{r.returncode}"
+        else:
+            for line in r.stdout.splitlines():
+                m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
+                if m and int(m.group(1)) in forbidden_ports:
+                    open_hits.append(int(m.group(1)))
     elif ss_bin:
         r = subprocess.run([ss_bin, "-lntH"], capture_output=True, text=True, check=False)
-        for line in r.stdout.splitlines():
-            parts = line.split()
-            if len(parts) >= 4:
-                _, _, port_s = parts[3].rpartition(":")
-                if port_s.isdigit() and int(port_s) in forbidden_ports:
-                    open_hits.append(int(port_s))
+        if r.returncode != 0:
+            probe_mode = f"probe_failed:ss_rc_{r.returncode}"
+        else:
+            for line in r.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 4:
+                    _, _, port_s = parts[3].rpartition(":")
+                    if port_s.isdigit() and int(port_s) in forbidden_ports:
+                        open_hits.append(int(port_s))
     else:
         probe_mode = "unavailable_no_lsof_or_ss"
 open_hits = sorted(set(open_hits))
+probe_failed = probe_mode.startswith(("probe_failed", "unavailable"))
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "dry_run",
@@ -179,7 +209,7 @@ doc = {
     "target_repo": target,
     "is_git_repo": is_git == "1",
     "status_file": status_file,
-    "mac_broker_ports": len(open_hits),
+    "mac_broker_ports": None if probe_failed else len(open_hits),
     "mac_broker_port_hits": open_hits,
     "mac_broker_ports_probe": probe_mode,
     "timeout_secs": int(timeout_s),
@@ -189,10 +219,10 @@ doc = {
         "omp": omp_ok == "true",
     },
     "heavy_noesis_dispatch_requested": bool(heavy_cmd),
-    "verdict": "DRY_RUN_OK" if not open_hits else "FAIL",
+    "verdict": "DRY_RUN_OK" if (not open_hits and not probe_failed) else "FAIL",
 }
 print(json.dumps(doc, indent=2, allow_nan=False))
-if open_hits:
+if open_hits or probe_failed:
     sys.exit(78)
 PY
   exit $?
@@ -359,18 +389,26 @@ else:
     ss_bin = shutil.which("ss") or ("/usr/sbin/ss" if pathlib.Path("/usr/sbin/ss").is_file() else None)
     if lsof_bin:
         r = subprocess.run([lsof_bin, "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
-        for line in r.stdout.splitlines():
-            m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
-            if m and int(m.group(1)) in forbidden_ports:
-                open_broker_ports.append(int(m.group(1)))
+        if r.returncode > 1 or (r.returncode == 1 and (r.stdout.strip() or r.stderr.strip())):
+            broker_probe_mode = f"probe_failed:lsof_rc_{r.returncode}"
+            gaps.append(broker_probe_mode)
+        else:
+            for line in r.stdout.splitlines():
+                m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
+                if m and int(m.group(1)) in forbidden_ports:
+                    open_broker_ports.append(int(m.group(1)))
     elif ss_bin:
         r = subprocess.run([ss_bin, "-lntH"], capture_output=True, text=True, check=False)
-        for line in r.stdout.splitlines():
-            parts = line.split()
-            if len(parts) >= 4:
-                _, _, port_s = parts[3].rpartition(":")
-                if port_s.isdigit() and int(port_s) in forbidden_ports:
-                    open_broker_ports.append(int(port_s))
+        if r.returncode != 0:
+            broker_probe_mode = f"probe_failed:ss_rc_{r.returncode}"
+            gaps.append(broker_probe_mode)
+        else:
+            for line in r.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 4:
+                    _, _, port_s = parts[3].rpartition(":")
+                    if port_s.isdigit() and int(port_s) in forbidden_ports:
+                        open_broker_ports.append(int(port_s))
     else:
         broker_probe_mode = "unavailable_no_lsof_or_ss"
         gaps.append("broker_port_probe_unavailable")
@@ -493,7 +531,7 @@ doc = {
     "mode": "once" if once_flag else "loop",
     "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "target_repo": str(target_repo),
-    "mac_broker_ports": len(open_broker_ports),
+    "mac_broker_ports": None if broker_probe_mode.startswith(("probe_failed", "unavailable")) else len(open_broker_ports),
     "mac_broker_port_hits": open_broker_ports,
     "mac_broker_ports_probe": broker_probe_mode,
     "manifest_check_ok": manifest_ok,

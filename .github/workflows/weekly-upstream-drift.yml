@@ -58,25 +58,45 @@ jobs:
               status = "error"
 
               if repo:
-                  proc = subprocess.run(
-                      ["gh", "api", f"repos/{repo}/releases/latest", "--jq", "[.tag_name, .published_at] | @tsv"],
-                      capture_output=True,
-                      text=True,
-                      check=False,
-                  )
-                  if proc.returncode == 0 and proc.stdout.strip():
-                      parts = proc.stdout.strip().split("\t")
-                      latest = parts[0]
-                      published_at = parts[1] if len(parts) > 1 else ""
-                  else:
-                      tag_proc = subprocess.run(
-                          ["gh", "api", f"repos/{repo}/tags?per_page=1", "--jq", ".[0].name"],
+                  is_prerelease = any(tok in pinned.lower() for tok in ("-rc", "-alpha", "-beta", "a", "b"))
+                  if is_prerelease:
+                      proc = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/releases?per_page=1", "--jq", ".[0] | [.tag_name, .published_at] | @tsv"],
                           capture_output=True,
                           text=True,
                           check=False,
                       )
-                      if tag_proc.returncode == 0 and tag_proc.stdout.strip():
-                          latest = tag_proc.stdout.strip()
+                  else:
+                      proc = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/releases/latest", "--jq", "[.tag_name, .published_at] | @tsv"],
+                          capture_output=True,
+                          text=True,
+                          check=False,
+                      )
+                  if proc.returncode == 0 and proc.stdout.strip() and not proc.stdout.strip().startswith("null"):
+                      parts = proc.stdout.strip().split("\t")
+                      latest = parts[0]
+                      published_at = parts[1] if len(parts) > 1 else ""
+                  else:
+                      pre_proc = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/releases?per_page=1", "--jq", ".[0] | [.tag_name, .published_at] | @tsv"],
+                          capture_output=True,
+                          text=True,
+                          check=False,
+                      )
+                      if pre_proc.returncode == 0 and pre_proc.stdout.strip() and not pre_proc.stdout.strip().startswith("null"):
+                          parts = pre_proc.stdout.strip().split("\t")
+                          latest = parts[0]
+                          published_at = parts[1] if len(parts) > 1 else ""
+                      else:
+                          tag_proc = subprocess.run(
+                              ["gh", "api", f"repos/{repo}/tags?per_page=1", "--jq", ".[0].name"],
+                              capture_output=True,
+                              text=True,
+                              check=False,
+                          )
+                          if tag_proc.returncode == 0 and tag_proc.stdout.strip():
+                              latest = tag_proc.stdout.strip()
 
                   norm_pinned = pinned.lstrip("v")
                   norm_latest = latest.lstrip("v")

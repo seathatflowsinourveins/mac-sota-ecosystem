@@ -28,7 +28,7 @@ from evals.mac_harness_eval import (  # noqa: E402
     score_harness_response,
 )
 
-BASH_BIN = shutil.which("bash") or "/bin/bash"
+BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 PLUGIN_DIR = REPO_ROOT / "plugins" / "noesis-remote-bridge"
 TEMPLATES_DIR = REPO_ROOT / "templates"
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -96,7 +96,7 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
     for bad_url in (
         "https://public.example.org:9200",
         "https://evil.com/.ts.net/x",
-        "https://user@noesis.example.ts.net:9200",
+        "https://user:supersecret@noesis.example.ts.net:9200",
         "https://noesis.example.ts.net:9200",
     ):
         env_bad = dict(os.environ)
@@ -105,7 +105,11 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
             [BASH_BIN, str(launcher)], env=env_bad, capture_output=True, text=True, check=False
         )
         assert r_bad.returncode == 78, f"expected exit 78 for {bad_url}, got {r_bad.returncode}"
-        assert "non_tailnet_or_non_loopback_url" in r_bad.stderr
+        err_doc = json.loads(r_bad.stderr)
+        assert err_doc["reason"] == "non_tailnet_or_non_loopback_url"
+        assert "supersecret" not in r_bad.stderr
+        if "supersecret" in bad_url:
+            assert "***@" in err_doc["url"]
 
     # Optional tailnet suffix pin must reject hosts from other tailnets.
     env_suffix = dict(os.environ)
@@ -425,6 +429,35 @@ def test_noesis_dispatch_probe_parallel_within_budget() -> None:
     payload = json.loads(proc.stdout)
     assert payload["online"] is False
 
+    # Placeholder host must fast-fail without sending external DNS/HTTPS traffic.
+    env_ph = dict(os.environ)
+    env_ph["NOESIS_TAILSCALE_HOST"] = "noesis.example.ts.net"
+    r_ph = subprocess.run(
+        [BASH_BIN, str(script), "probe"],
+        env=env_ph,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ph.returncode == 1
+    ph_doc = json.loads(r_ph.stdout)
+    assert ph_doc["online"] is False
+    assert ph_doc["reason"] == "unconfigured_placeholder_host"
+
+    # Workspaces root overlapping production repo root MUST fail closed.
+    env_overlap = dict(os.environ)
+    env_overlap["NOESIS_REPO_ROOT"] = "/mnt/z/noesis"
+    env_overlap["NOESIS_WORKSPACES_ROOT"] = "/mnt/z/noesis/sub"
+    r_ov = subprocess.run(
+        [BASH_BIN, str(script), "run-job", "--id", "bad-ws", "--cmd", "echo nope"],
+        env=env_overlap,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ov.returncode != 0
+    assert "must not equal or reside inside" in r_ov.stderr
+
 
 def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
     script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
@@ -488,6 +521,87 @@ def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
         assert r_strict.returncode == 1
         doc_strict = json.loads(r_strict.stdout)
         assert doc_strict["verdict"] == "FAIL"
+
+        # Portable Python timeout fallback enforces --timeout-secs without GNU timeout/gtimeout.
+        no_timeout_bin = tmp_path / "bin_no_timeout"
+        no_timeout_bin.mkdir()
+        slow_codex = no_timeout_bin / "codex"
+        slow_codex.write_text(
+            '#!/usr/bin/env bash\nif [ "${1:-}" = "login" ]; then exit 0; fi\nsleep 5\n',
+            encoding="utf-8",
+        )
+        slow_codex.chmod(0o755)
+        # Symlink core utilities excluding `timeout` and `gtimeout` so Python fallback triggers.
+        for tool in (
+            "bash",
+            "git",
+            "date",
+            "mktemp",
+            "rm",
+            "mkdir",
+            "cat",
+            "dirname",
+            "pwd",
+            "sleep",
+            "lsof",
+            "ss",
+        ):
+            found_tool = shutil.which(tool) or (
+                f"/usr/sbin/{tool}" if Path(f"/usr/sbin/{tool}").is_file() else None
+            )
+            if found_tool:
+                (no_timeout_bin / tool).symlink_to(found_tool)
+        env_to = {
+            "HOME": str(tmp_path),
+            "PATH": str(no_timeout_bin),
+            "MAC_SOTA_STATE_DIR": str(state_dir),
+            "PYTHON_BIN": sys.executable,
+        }
+        t0 = time.monotonic()
+        r_to = subprocess.run(
+            [
+                BASH_BIN,
+                str(script),
+                "--once",
+                "--timeout-secs",
+                "1",
+                "--target-repo",
+                str(plain_dir),
+            ],
+            env=env_to,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        elapsed = time.monotonic() - t0
+        assert r_to.returncode == 1
+        assert elapsed < 4.5, f"Python timeout fallback failed to kill slow worker: {elapsed:.2f}s"
+        doc_to = json.loads(r_to.stdout)
+        assert doc_to["per_runtime"]["codex"]["exit_code"] == 124
+
+        # Failed lsof probe (exit 2) must fail closed on non-Noesis hosts.
+        if sys.platform == "darwin" or not Path("/mnt/z/noesis").is_dir():
+            bad_lsof_bin = tmp_path / "bin_bad_lsof"
+            bad_lsof_bin.mkdir()
+            (bad_lsof_bin / "lsof").write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")
+            (bad_lsof_bin / "lsof").chmod(0o755)
+            env_bad_lsof = {
+                "HOME": str(tmp_path),
+                "PATH": f"{bad_lsof_bin}:/usr/bin:/bin",
+                "MAC_SOTA_STATE_DIR": str(state_dir),
+                "PYTHON_BIN": sys.executable,
+            }
+            r_bl = subprocess.run(
+                [BASH_BIN, str(script), "--dry-run", "--target-repo", str(plain_dir)],
+                env=env_bad_lsof,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_bl.returncode == 78
+            bl_doc = json.loads(r_bl.stdout)
+            assert bl_doc["mac_broker_ports"] is None
+            assert bl_doc["verdict"] == "FAIL"
 
 
 def test_noesis_dispatch_offline_queue_requires_explicit_confirm() -> None:

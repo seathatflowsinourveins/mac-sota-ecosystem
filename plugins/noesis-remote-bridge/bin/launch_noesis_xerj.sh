@@ -29,37 +29,62 @@ fi
 # Fail-closed URL policy: parse scheme, hostname, and reject userinfo/control chars/example placeholders.
 # Permit ONLY Tailscale MagicDNS (*<NOESIS_ALLOWED_TAILNET_SUFFIX> over HTTPS, excluding *.example.ts.net)
 # or explicit loopback (127.0.0.1 / localhost over HTTP).
+# Emits properly JSON-escaped stderr with any embedded userinfo redacted (never leaks credentials to logs).
 if ! "${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" <<'PY'
-import sys
-from urllib.parse import urlsplit
+import json, sys
+from urllib.parse import urlsplit, urlunsplit
 
 url = sys.argv[1]
 suffix = sys.argv[2].strip().lower()
+
+def redact_url(raw: str) -> str:
+    try:
+        p = urlsplit(raw)
+        netloc = p.netloc
+        if "@" in netloc:
+            _, hostpart = netloc.rsplit("@", 1)
+            netloc = f"***@{hostpart}"
+        return urlunsplit((p.scheme, netloc, p.path, "", ""))
+    except Exception:
+        return "<unparseable-url>"
+
+def refuse() -> None:
+    print(
+        json.dumps(
+            {
+                "status": "refused",
+                "reason": "non_tailnet_or_non_loopback_url",
+                "url": redact_url(url),
+            }
+        ),
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
 if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
-    sys.exit(1)
-if not url or any(ch.isspace() for ch in url):
-    sys.exit(1)
+    refuse()
+if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+    refuse()
 try:
     parts = urlsplit(url)
     _ = parts.port
 except ValueError:
-    sys.exit(1)
+    refuse()
 if parts.username is not None or parts.password is not None:
-    sys.exit(1)
+    refuse()
 host = (parts.hostname or "").lower()
 scheme = (parts.scheme or "").lower()
 if not host:
-    sys.exit(1)
+    refuse()
 if scheme == "https" and host.endswith(suffix) and len(host) > len(suffix):
     if host == "noesis.example.ts.net" or host.endswith(".example.ts.net"):
-        sys.exit(1)
+        refuse()
     sys.exit(0)
 if scheme == "http" and host in ("127.0.0.1", "localhost"):
     sys.exit(0)
-sys.exit(1)
+refuse()
 PY
 then
-  printf '{"status":"refused","reason":"non_tailnet_or_non_loopback_url","url":"%s"}\n' "${NOESIS_XERJ_URL}" >&2
   exit 78
 fi
 
@@ -96,9 +121,13 @@ case "${HTTP_CODE}" in
 esac
 
 # Never auto-start or disturb local Mac XERJ; strictly proxy to verified remote Noesis XERJ.
+# If operator supplied NOESIS_XERJ_API_KEY (e.g. via fnox --profile noesis-remote), forward as XERJ_API_KEY.
 export XERJ_NO_AUTOSTART=1
 export XERJ_DISABLE_FEEDBACK=true
 export XERJ_URL="${NOESIS_XERJ_URL}"
+if [ -n "${NOESIS_XERJ_API_KEY:-}" ]; then
+  export XERJ_API_KEY="${NOESIS_XERJ_API_KEY}"
+fi
 
 exec "${XERJ_BIN}" mcp \
   --url "${NOESIS_XERJ_URL}" \

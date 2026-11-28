@@ -20,6 +20,7 @@ WITH_RESEARCH=false
 WITH_LAUNCHD=false
 WITH_CREATIVE=false
 WITH_NOESIS_BRIDGE=false
+WITH_AGY_CLI=false
 SKIP_RUNTIMES=false
 SKIP_DOCTOR=false
 FORCE_RUNTIME_CONFIGS=false
@@ -37,6 +38,7 @@ Options:
   --with-launchd           Install & bootstrap all 5 loopback-only launchd/*.plist.template agents
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
+  --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
   --skip-runtimes          Skip npm global installs (qmd, omp, pi, omniroute)
   --force-runtime-configs  Overwrite existing sibling runtime config files (with timestamped backups)
   --skip-doctor            Skip doctor-mac-foundation.sh at the end
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --with-launchd) WITH_LAUNCHD=true ;;
     --with-creative) WITH_CREATIVE=true ;;
     --with-noesis-bridge) WITH_NOESIS_BRIDGE=true ;;
+    --with-agy-cli) WITH_AGY_CLI=true ;;
     --skip-runtimes) SKIP_RUNTIMES=true ;;
     --force-runtime-configs) FORCE_RUNTIME_CONFIGS=true ;;
     --skip-doctor) SKIP_DOCTOR=true ;;
@@ -335,11 +338,15 @@ install_runtimes() {
     return 0
   fi
   if ! command -v agy >/dev/null 2>&1; then
-    log "Installing official Antigravity CLI (agy)..."
-    if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] curl -fsSL https://antigravity.google/cli/install.sh | bash\n'
+    if [[ "${WITH_AGY_CLI}" == true ]]; then
+      log "Installing first-party Antigravity CLI (agy, explicit --with-agy-cli opt-in)..."
+      if [[ "${DRY_RUN}" == true ]]; then
+        printf '[dry-run] curl -fsSL https://antigravity.google/cli/install.sh | bash\n'
+      else
+        curl -fsSL https://antigravity.google/cli/install.sh | bash
+      fi
     else
-      curl -fsSL https://antigravity.google/cli/install.sh | bash
+      log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
   log "Installing pinned npm tools (qmd@2.9.0, omp@19.2.1, pi@1.7.0, omniroute@3.8.54)..."

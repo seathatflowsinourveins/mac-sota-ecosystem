@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BASH_BIN = shutil.which("bash") or "/bin/bash"
+BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 FORBIDDEN_BROKER_PORTS = (4001, 4002, 7496, 7497, 8796, 8798, 9223)
 FORBIDDEN_AIRPLAY_PORTS = (5000, 7000)
 
