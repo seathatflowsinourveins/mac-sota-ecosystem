@@ -181,7 +181,7 @@ def test_general_research_rag_plugin_schema_and_fail_closed_launchers() -> None:
 
     # Negative fail-closed exit-78 checks
     res_qmd = subprocess.run(
-        [str(plugin_dir / "bin" / "launch_qmd.sh")],
+        [BASH_BIN, str(plugin_dir / "bin" / "launch_qmd.sh")],
         env={**os.environ, "QMD_HOST": WILDCARD_BIND},
         capture_output=True,
         text=True,
@@ -189,8 +189,16 @@ def test_general_research_rag_plugin_schema_and_fail_closed_launchers() -> None:
     )
     assert res_qmd.returncode == 78
 
+    res_qmd_http = subprocess.run(
+        [BASH_BIN, str(plugin_dir / "bin" / "launch_qmd.sh"), "--http", "--port", "4001"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_qmd_http.returncode == 78
+
     res_fetch = subprocess.run(
-        [str(plugin_dir / "bin" / "launch_fetch.sh"), "--allow-private-ips"],
+        [BASH_BIN, str(plugin_dir / "bin" / "launch_fetch.sh"), "--allow-private-ips"],
         capture_output=True,
         text=True,
         check=False,
@@ -198,25 +206,30 @@ def test_general_research_rag_plugin_schema_and_fail_closed_launchers() -> None:
     assert res_fetch.returncode == 78
 
     res_md = subprocess.run(
-        [str(plugin_dir / "bin" / "launch_markitdown.sh"), "--http"],
+        [BASH_BIN, str(plugin_dir / "bin" / "launch_markitdown.sh"), "--http"],
         capture_output=True,
         text=True,
         check=False,
     )
     assert res_md.returncode == 78
 
-    res_doc = subprocess.run(
-        [str(plugin_dir / "bin" / "launch_docling.sh")],
-        env={
-            **os.environ,
-            "DOCLING_MCP_CONVERSION_MODE": "remote",
-            "DOCLING_MCP_SERVICE_URL": "http://untrusted.example",
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_doc.returncode == 78
+    for bad_doc_url in (
+        "http://untrusted.example",
+        "http://localhost.evil.com:8000",
+        "http://127.0.0.1:4001",
+    ):
+        res_doc = subprocess.run(
+            [BASH_BIN, str(plugin_dir / "bin" / "launch_docling.sh")],
+            env={
+                **os.environ,
+                "DOCLING_MCP_CONVERSION_MODE": "remote",
+                "DOCLING_MCP_SERVICE_URL": bad_doc_url,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_doc.returncode == 78, f"Expected exit 78 for {bad_doc_url}"
 
 
 def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
@@ -373,6 +386,8 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
         check=True,
     )
     assert "antigravity.google/cli/install.sh" in res_optin.stdout
+    # Never leave a RETURN trap referencing a local variable under set -u.
+    assert "RETURN" not in installer.read_text(encoding="utf-8")
 
 
 def test_justfile_tunnel_and_plugin_validate_recipes() -> None:
@@ -393,6 +408,7 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
         "xerj 1234 mac 4u IPv4 0x1 0t0 TCP 192.168.1.50:9200 (LISTEN)\n"
         "marimo 2345 mac 5u IPv4 0x2 0t0 TCP 192.168.1.50:2918 (LISTEN)\n"
+        "blender 3456 mac 6u IPv4 0x3 0t0 TCP 192.168.1.50:9876 (LISTEN)\n"
         "EOF\n",
         encoding="utf-8",
     )
@@ -441,6 +457,7 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     assert "Non-loopback listener detected" in failures_joined
     assert "192.168.1.50:9200" in failures_joined
     assert "192.168.1.50:2918" in failures_joined
+    assert "192.168.1.50:9876" in failures_joined
     assert "Missing runtime skill root link" in failures_joined
     assert ".pi/agent/skills" in failures_joined
     assert "Required Layer-A global MCP config missing" in failures_joined

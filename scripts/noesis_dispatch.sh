@@ -11,6 +11,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 NOESIS_SSH_HOST="${NOESIS_SSH_HOST:-noesis}"
 NOESIS_PORTAL_HOST="${NOESIS_PORTAL_HOST:-noesis-portals}"
 NOESIS_TAILSCALE_HOST="${NOESIS_TAILSCALE_HOST:-noesis.example.ts.net}"
+NOESIS_ALLOWED_TAILNET_SUFFIX="${NOESIS_ALLOWED_TAILNET_SUFFIX:-.ts.net}"
 NOESIS_SSH_PORT="${NOESIS_SSH_PORT:-2222}"
 NOESIS_ORCA_PORT="${NOESIS_ORCA_PORT:-6768}"
 NOESIS_REPO_ROOT="${NOESIS_REPO_ROOT:-/mnt/z/noesis}"
@@ -80,40 +81,117 @@ resolve_python() {
   die "no usable python3 interpreter found"
 }
 
-PYTHON_BIN="$(resolve_python)"
+PYTHON_BIN="${PYTHON_BIN:-}"
+ensure_python() {
+  if [ -n "${PYTHON_BIN}" ] && [ -x "${PYTHON_BIN}" ]; then
+    return 0
+  fi
+  PYTHON_BIN="$(resolve_python)"
+}
 
 assert_zero_mac_broker_ports() {
+  if [ "$(uname -s)" != "Darwin" ] && [ -d "/mnt/z/noesis" ] && [ "${NOESIS_FORCE_BROKER_PORT_CHECK:-0}" != "1" ]; then
+    return 0
+  fi
+  local probe_path="${PATH}:/usr/sbin:/sbin"
+  local lsof_bin="" ss_bin="" raw_out="" probe_rc=0
+  lsof_bin="$(PATH="${probe_path}" command -v lsof 2>/dev/null || true)"
+  ss_bin="$(PATH="${probe_path}" command -v ss 2>/dev/null || true)"
+
+  if [ -n "${lsof_bin}" ]; then
+    set +e
+    raw_out="$("${lsof_bin}" -nP -iTCP -sTCP:LISTEN 2>&1)"
+    probe_rc=$?
+    set -e
+    if [ "${probe_rc}" -gt 1 ] || { [ "${probe_rc}" -eq 1 ] && [ -n "${raw_out}" ]; }; then
+      die "MAC_BROKER_PORTS=0 probe failed (lsof exit=${probe_rc})"
+    fi
+  elif [ -n "${ss_bin}" ]; then
+    set +e
+    raw_out="$("${ss_bin}" -lntH 2>&1)"
+    probe_rc=$?
+    set -e
+    if [ "${probe_rc}" -ne 0 ]; then
+      die "MAC_BROKER_PORTS=0 probe failed (ss exit=${probe_rc})"
+    fi
+  else
+    die "MAC_BROKER_PORTS=0 probe unavailable (neither lsof nor ss found)"
+  fi
+
   local port
   for port in 4001 4002 7496 7497 8796 8798 9223; do
-    if command -v lsof >/dev/null 2>&1; then
-      if lsof -nP -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1; then
-        die "MAC_BROKER_PORTS=0 invariant violated: local TCP listener detected on forbidden broker port ${port}"
-      fi
+    if printf '%s\n' "${raw_out}" | grep -Eq "[:.]${port}([[:space:]]|$)"; then
+      die "MAC_BROKER_PORTS=0 invariant violated: local TCP listener detected on forbidden broker/CDP port ${port}"
     fi
   done
 }
 
+assert_portal_tunnel_ssh_config_safe() {
+  ensure_python
+  local ssh_cfg_out
+  ssh_cfg_out="$(ssh -G "${NOESIS_PORTAL_HOST}" 2>/dev/null || true)"
+  [ -n "${ssh_cfg_out}" ] || return 0
+  "${PYTHON_BIN}" - "${ssh_cfg_out}" <<'PY' || die "SSH LocalForward policy violated for ${NOESIS_PORTAL_HOST}"
+import sys
+
+forbidden = {"4001", "4002", "7496", "7497", "8796", "8798", "9223"}
+loopback = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+for line in sys.argv[1].splitlines():
+    parts = line.strip().split()
+    if len(parts) < 3 or parts[0].lower() != "localforward":
+        continue
+    bind_spec, target_spec = parts[1], parts[2]
+    if ":" in bind_spec:
+        bind_host, _, bind_port = bind_spec.rpartition(":")
+        if bind_host.lower() not in loopback:
+            print(f"refused non-loopback LocalForward bind: {bind_spec}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        bind_port = bind_spec
+    _, _, target_port = target_spec.rpartition(":")
+    if bind_port in forbidden or target_port in forbidden:
+        print(f"refused forbidden broker/CDP port in LocalForward: {bind_spec} -> {target_spec}", file=sys.stderr)
+        sys.exit(1)
+PY
+}
+
 cmd_probe() {
+  ensure_python
   local probe_json
   probe_json="$("${PYTHON_BIN}" - \
-    "${NOESIS_TAILSCALE_HOST}" "${NOESIS_SSH_PORT}" "${NOESIS_ORCA_PORT}" \
+    "${NOESIS_TAILSCALE_HOST}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" "${NOESIS_SSH_PORT}" "${NOESIS_ORCA_PORT}" \
     "${PROBE_TIMEOUT_SECS}" "$(utc_now)" "${MIRROR_DIR}" <<'PY'
 import concurrent.futures
 import json
 import pathlib
+import re
 import socket
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
-host, ssh_port_s, orca_port_s, timeout_s, checked_at, mirror_dir = sys.argv[1:7]
+host, allowed_suffix, ssh_port_s, orca_port_s, timeout_s, checked_at, mirror_dir = sys.argv[1:8]
 ssh_port = int(ssh_port_s)
 orca_port = int(orca_port_s)
 timeout = max(0.2, float(timeout_s))
 
 norm_host = host.strip().lower()
-is_placeholder = norm_host == "noesis.example.ts.net" or norm_host.endswith(".example.ts.net")
-is_allowed_host = (
-    (norm_host.endswith(".ts.net") and len(norm_host) > len(".ts.net") and not is_placeholder)
+suffix = allowed_suffix.strip().lower()
+hostname_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+suffix_valid = suffix.startswith(".") and suffix.endswith(".ts.net")
+
+parsed_ok = False
+if norm_host and not any(ch.isspace() or ord(ch) < 32 for ch in norm_host) and hostname_re.match(norm_host):
+    try:
+        sp = urlsplit(f"https://{norm_host}:443/")
+        parsed_ok = (sp.hostname or "").lower() == norm_host and sp.username is None and sp.password is None
+    except ValueError:
+        parsed_ok = False
+
+is_placeholder = parsed_ok and (norm_host == "noesis.example.ts.net" or norm_host.endswith(".example.ts.net"))
+is_allowed_host = parsed_ok and (
+    (suffix_valid and norm_host.endswith(suffix) and len(norm_host) > len(suffix) and not is_placeholder)
     or norm_host in ("127.0.0.1", "localhost")
 )
 
@@ -253,6 +331,7 @@ cmd_run_job() {
   [ -n "${job_id}" ] || die "run-job requires --id"
   [ -n "${job_cmd}" ] || die "run-job requires --cmd"
   validate_job_id "${job_id}"
+  assert_zero_mac_broker_ports
 
   local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
   local log_dir="${NOESIS_MANIFESTS_ROOT}/jobs"
@@ -287,6 +366,7 @@ cmd_tmux_job() {
   [ -n "${job_id}" ] || die "tmux-job requires --id"
   [ -n "${job_cmd}" ] || die "tmux-job requires --cmd"
   validate_job_id "${job_id}"
+  assert_zero_mac_broker_ports
 
   local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
   local log_dir="${NOESIS_MANIFESTS_ROOT}/jobs"
@@ -311,6 +391,7 @@ cmd_portal_tunnel() {
   case "${action}" in
     start)
       assert_zero_mac_broker_ports
+      assert_portal_tunnel_ssh_config_safe
       mkdir -p "${HOME}/.ssh"
       if ssh -S "${TUNNEL_CTL}" -O check "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
         printf 'portal-tunnel already active (%s)\n' "${TUNNEL_CTL}"
@@ -379,6 +460,7 @@ cmd_queue_add() {
   fi
   validate_job_id "${job_id}"
 
+  ensure_python
   mkdir -p "${QUEUE_DIR}"
   local lock_file="${QUEUE_DIR}/.queue.lock"
   "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${job_id}" "${kind}" "${base_ref}" "${readonly_flag}" "${job_cmd}" "$(utc_now)" <<'PY'
@@ -410,9 +492,17 @@ cmd_queue_list() {
     printf '[]\n'
     return 0
   fi
+  ensure_python
   "${PYTHON_BIN}" - "${PENDING_QUEUE}" <<'PY'
 import json, sys
-rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+rows = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    if not line.strip():
+        continue
+    try:
+        rows.append(json.loads(line))
+    except json.JSONDecodeError:
+        rows.append({"corrupt_raw_line": line.strip()[:200]})
 print(json.dumps(rows, indent=2))
 PY
 }
@@ -434,16 +524,35 @@ cmd_queue_flush() {
     cmd_queue_list
     return 0
   fi
+  ensure_python
   cmd_probe >/dev/null || die "Noesis is offline; refusing queue-flush"
 
   mkdir -p "${QUEUE_DIR}"
   local lock_file="${QUEUE_DIR}/.queue.lock"
-  local snap_file tmp_remaining snap_count
-  snap_file="$(mktemp "${QUEUE_DIR}/inflight.XXXXXX")"
-  tmp_remaining="$(mktemp "${QUEUE_DIR}/remaining.XXXXXX")"
+  local flush_lock_dir="${QUEUE_DIR}/.flush.lock.d"
+  local corrupt_queue="${QUEUE_DIR}/corrupt_jobs.jsonl"
 
-  # Atomically snapshot the first N pending lines under LOCK_EX so concurrent queue-add never blocks or loses jobs.
-  snap_count="$("${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${snap_file}" <<'PY'
+  # Acquire an exclusive single-flusher lock for the entire flush lifecycle so two concurrent
+  # `queue-flush --confirm` calls can NEVER snapshot or dispatch duplicate jobs.
+  if ! mkdir "${flush_lock_dir}" 2>/dev/null; then
+    local holder_pid=""
+    holder_pid="$(cat "${flush_lock_dir}/pid" 2>/dev/null || true)"
+    if [ -n "${holder_pid}" ] && kill -0 "${holder_pid}" >/dev/null 2>&1; then
+      die "another queue-flush is already running (pid=${holder_pid}); refusing duplicate dispatch"
+    fi
+    rm -rf "${flush_lock_dir}"
+    mkdir "${flush_lock_dir}" 2>/dev/null || die "failed to acquire exclusive queue-flush lock"
+  fi
+  printf '%s\n' "$$" > "${flush_lock_dir}/pid"
+
+  # Execute inside a subshell so EXIT trap cleanly releases flush_lock_dir & temp files on every path.
+  (
+    snap_file="$(mktemp "${QUEUE_DIR}/inflight.XXXXXX")"
+    tmp_remaining="$(mktemp "${QUEUE_DIR}/remaining.XXXXXX")"
+    trap 'rm -rf "${flush_lock_dir}" "${snap_file}" "${tmp_remaining}"' EXIT
+
+    # Atomically snapshot the first N pending lines under LOCK_EX so concurrent queue-add never blocks or loses jobs.
+    snap_count="$("${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${snap_file}" <<'PY'
 import fcntl, pathlib, sys
 lock_path, pending_p, snap_p = sys.argv[1:4]
 with open(lock_path, "a+", encoding="utf-8") as lfh:
@@ -458,38 +567,75 @@ with open(lock_path, "a+", encoding="utf-8") as lfh:
 PY
 )"
 
-  local line jid kind base_ref ro cmd
-  while IFS= read -r line <&3 || [ -n "${line}" ]; do
-    [ -n "${line}" ] || continue
-    jid="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["id"])' "${line}" </dev/null)"
-    kind="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["kind"])' "${line}" </dev/null)"
-    base_ref="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["base_ref"])' "${line}" </dev/null)"
-    ro="$("${PYTHON_BIN}" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("readonly") else "0")' "${line}" </dev/null)"
-    cmd="$("${PYTHON_BIN}" -c 'import json,sys; print(json.loads(sys.argv[1])["cmd"])' "${line}" </dev/null)"
-
-    local args=(--id "${jid}" --cmd "${cmd}" --base-ref "${base_ref}")
-    if [ "${ro}" = "1" ]; then
-      args+=(--readonly)
-    fi
-
-    if [ "${kind}" = "tmux" ]; then
-      if cmd_tmux_job "${args[@]}" </dev/null; then
-        printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
-      else
-        printf '%s\n' "${line}" >> "${tmp_remaining}"
+    local line parsed_out jid kind base_ref ro cmd
+    while IFS= read -r line <&3 || [ -n "${line}" ]; do
+      [ -n "${line}" ] || continue
+      set +e
+      parsed_out="$("${PYTHON_BIN}" - "${line}" <<'PY'
+import json, sys
+try:
+    obj = json.loads(sys.argv[1])
+    if not isinstance(obj, dict):
+        sys.exit(1)
+    jid = str(obj["id"])
+    kind = str(obj["kind"])
+    base_ref = str(obj["base_ref"])
+    ro = "1" if obj.get("readonly") else "0"
+    cmd = str(obj["cmd"])
+    if not jid or kind not in ("systemd", "tmux") or not base_ref or not cmd:
+        sys.exit(1)
+    if any("\n" in v or "\r" in v for v in (jid, kind, base_ref, cmd)):
+        sys.exit(1)
+    print(jid)
+    print(kind)
+    print(base_ref)
+    print(ro)
+    print(cmd)
+except Exception:
+    sys.exit(1)
+PY
+)"
+      parse_rc=$?
+      set -e
+      if [ "${parse_rc}" -ne 0 ]; then
+        printf 'WARN: quarantining malformed queue line to %s\n' "${corrupt_queue}" >&2
+        printf '%s\n' "${line}" >> "${corrupt_queue}"
+        continue
       fi
-    else
-      if cmd_run_job "${args[@]}" </dev/null; then
-        printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
-      else
-        printf '%s\n' "${line}" >> "${tmp_remaining}"
-      fi
-    fi
-  done 3< "${snap_file}"
 
-  # Atomically replace only the snapped prefix [0:snap_count] with failed retries while preserving any
-  # lines concurrently appended by `queue-add` during the flush.
-  "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${tmp_remaining}" "${snap_count}" <<'PY'
+      {
+        IFS= read -r jid
+        IFS= read -r kind
+        IFS= read -r base_ref
+        IFS= read -r ro
+        IFS= read -r cmd
+      } <<EOF
+${parsed_out}
+EOF
+
+      args=(--id "${jid}" --cmd "${cmd}" --base-ref "${base_ref}")
+      if [ "${ro}" = "1" ]; then
+        args+=(--readonly)
+      fi
+
+      if [ "${kind}" = "tmux" ]; then
+        if cmd_tmux_job "${args[@]}" </dev/null; then
+          printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
+        else
+          printf '%s\n' "${line}" >> "${tmp_remaining}"
+        fi
+      else
+        if cmd_run_job "${args[@]}" </dev/null; then
+          printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
+        else
+          printf '%s\n' "${line}" >> "${tmp_remaining}"
+        fi
+      fi
+    done 3< "${snap_file}"
+
+    # Atomically replace only the snapped prefix [0:snap_count] with failed retries while preserving any
+    # lines concurrently appended by `queue-add` during the flush.
+    "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${tmp_remaining}" "${snap_count}" <<'PY'
 import fcntl, os, pathlib, sys
 lock_path, pending_p, rem_p, snap_n_s = sys.argv[1:5]
 snap_n = int(snap_n_s)
@@ -507,7 +653,7 @@ with open(lock_path, "a+", encoding="utf-8") as lfh:
     finally:
         fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
 PY
-  rm -f "${snap_file}" "${tmp_remaining}"
+  )
   printf 'queue-flush complete; remaining pending jobs:\n'
   cmd_queue_list
 }
@@ -525,6 +671,7 @@ cmd_install_plugin() {
   cp "${src}/bin/launch_noesis_xerj.sh" "${dst}/bin/launch_noesis_xerj.sh"
   chmod +x "${dst}/bin/launch_noesis_xerj.sh"
 
+  ensure_python
   # Render exact absolute $HOME launcher path required by macOS GUI apps, plus NOESIS_TAILSCALE_HOST.
   "${PYTHON_BIN}" - "${src}/mcp_config.json" "${dst}/mcp_config.json" "${dst}/bin/launch_noesis_xerj.sh" "${NOESIS_TAILSCALE_HOST}" <<'PY'
 import json, sys

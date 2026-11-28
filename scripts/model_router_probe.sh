@@ -25,7 +25,7 @@ NOESIS_ALLOWED_TAILNET_SUFFIX="${NOESIS_ALLOWED_TAILNET_SUFFIX:-.ts.net}"
 NOESIS_OMNIROUTE_RAW="${NOESIS_OMNIROUTE_URL:-https://${NOESIS_HOST}:20128/v1}"
 LOCAL_OMNIROUTE_RAW="${LOCAL_OMNIROUTE_URL:-http://127.0.0.1:20128/v1}"
 LOCAL_OLLAMA_RAW="${LOCAL_OLLAMA_URL:-http://127.0.0.1:11434}"
-PROBE_TIMEOUT="${PROBE_TIMEOUT_SECS:-1.5}"
+PROBE_TIMEOUT="${PROBE_TIMEOUT_SECS:-${NOESIS_PROBE_TIMEOUT_SECS:-1.5}}"
 
 normalize_omniroute_base() {
   local raw="${1%/}"
@@ -111,6 +111,7 @@ fi
 
 probe_http() {
   local url="$1"
+  local accept_auth_codes="${2:-false}"
   if [[ "${DRY_RUN}" == true ]]; then
     printf 'dry-run'
     return 0
@@ -118,6 +119,8 @@ probe_http() {
   local code
   code="$(curl -sS --max-time "${PROBE_TIMEOUT}" -o /dev/null -w '%{http_code}' "${url}" 2>/dev/null || echo "000")"
   if [[ "${code}" == "200" ]]; then
+    printf 'up'
+  elif [[ "${accept_auth_codes}" == "true" ]] && [[ "${code}" == "401" || "${code}" == "403" ]]; then
     printf 'up'
   else
     printf 'down'
@@ -130,10 +133,10 @@ elif [[ "${NOESIS_IS_PLACEHOLDER}" == "true" ]]; then
   # Never send external DNS/HTTPS traffic to the unconfigured example placeholder host.
   noesis_state="unconfigured_placeholder"
 else
-  noesis_state="$(probe_http "${NOESIS_HEALTH_URL}")"
+  noesis_state="$(probe_http "${NOESIS_HEALTH_URL}" true)"
 fi
-local_omni_state="$(probe_http "${LOCAL_OMNI_HEALTH_URL}")"
-local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}")"
+local_omni_state="$(probe_http "${LOCAL_OMNI_HEALTH_URL}" true)"
+local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}" false)"
 
 active_route="native_oauth"
 active_endpoint=""

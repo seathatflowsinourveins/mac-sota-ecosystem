@@ -157,18 +157,39 @@ check_host_broker_ports_closed() {
     return 0
   fi
 
+  local probe_path="${PATH}:/usr/sbin:/sbin"
+  local lsof_bin="" ss_bin="" raw_out="" probe_rc=0
+  lsof_bin="$(PATH="${probe_path}" command -v lsof 2>/dev/null || true)"
+  ss_bin="$(PATH="${probe_path}" command -v ss 2>/dev/null || true)"
+
+  if [ -n "${lsof_bin}" ]; then
+    set +e
+    raw_out="$("${lsof_bin}" -nP -iTCP -sTCP:LISTEN 2>&1)"
+    probe_rc=$?
+    set -e
+    if [ "${probe_rc}" -gt 1 ] || { [ "${probe_rc}" -eq 1 ] && [ -n "${raw_out}" ]; }; then
+      echo "FAIL-CLOSED: MAC_BROKER_PORTS=0 probe failed (lsof exit=${probe_rc})" >&2
+      exit 78
+    fi
+  elif [ -n "${ss_bin}" ]; then
+    set +e
+    raw_out="$("${ss_bin}" -lntH 2>&1)"
+    probe_rc=$?
+    set -e
+    if [ "${probe_rc}" -ne 0 ]; then
+      echo "FAIL-CLOSED: MAC_BROKER_PORTS=0 probe failed (ss exit=${probe_rc})" >&2
+      exit 78
+    fi
+  else
+    echo "FAIL-CLOSED: neither lsof nor ss available to verify MAC_BROKER_PORTS=0" >&2
+    exit 78
+  fi
+
   local bport
   for bport in 4001 4002 7496 7497 8796 8798 9223; do
-    if command -v lsof >/dev/null 2>&1; then
-      if lsof -nP -iTCP:"${bport}" -sTCP:LISTEN >/dev/null 2>&1; then
-        echo "FAIL-CLOSED: MAC_BROKER_PORTS=0 violated — active TCP listener on broker port ${bport}" >&2
-        exit 78
-      fi
-    elif command -v ss >/dev/null 2>&1; then
-      if ss -lntH 2>/dev/null | grep -Eq "[:.]${bport}[[:space:]]"; then
-        echo "FAIL-CLOSED: MAC_BROKER_PORTS=0 violated — active TCP listener on broker port ${bport}" >&2
-        exit 78
-      fi
+    if printf '%s\n' "${raw_out}" | grep -Eq "[:.]${bport}([[:space:]]|$)"; then
+      echo "FAIL-CLOSED: MAC_BROKER_PORTS=0 violated — active TCP listener on broker/CDP port ${bport}" >&2
+      exit 78
     fi
   done
 }
@@ -176,6 +197,49 @@ check_host_broker_ports_closed() {
 is_pid_alive() {
   local pid="$1"
   [ -n "${pid}" ] && kill -0 "${pid}" >/dev/null 2>&1
+}
+
+is_owned_service_pid() {
+  local svc="$1"
+  local pid="$2"
+  is_pid_alive "${pid}" || return 1
+  local cmdline
+  cmdline="$(ps -p "${pid}" -o args= 2>/dev/null || true)"
+  case "${svc}" in
+    zensical) printf '%s' "${cmdline}" | grep -qF "zensical" ;;
+    mlflow)   printf '%s' "${cmdline}" | grep -qF "mlflow" ;;
+    optuna)   printf '%s' "${cmdline}" | grep -qF "optuna" ;;
+    inspect)  printf '%s' "${cmdline}" | grep -qF "inspect" ;;
+    marimo)   printf '%s' "${cmdline}" | grep -qF "marimo" ;;
+    *) return 1 ;;
+  esac
+}
+
+is_loopback_port_open() {
+  local port="$1"
+  local py_bin=""
+  for py_cand in "${REPO_ROOT}/.venv/bin/python3" /opt/homebrew/bin/python3 /usr/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+    if [ -n "${py_cand}" ] && [ -x "${py_cand}" ] && "${py_cand}" -c 'import socket' >/dev/null 2>&1 </dev/null; then
+      py_bin="${py_cand}"
+      break
+    fi
+  done
+  if [ -n "${py_bin}" ]; then
+    "${py_bin}" - "${port}" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(0.25)
+try:
+    s.connect(("127.0.0.1", int(sys.argv[1])))
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+    return $?
+  fi
+  return 1
 }
 
 start_service() {
@@ -187,18 +251,25 @@ start_service() {
   if [ -f "${pid_file}" ]; then
     local existing_pid
     existing_pid="$(cat "${pid_file}" 2>/dev/null || true)"
-    if is_pid_alive "${existing_pid}"; then
+    if is_owned_service_pid "${svc}" "${existing_pid}"; then
       printf '  %-10s already running (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "${existing_pid}" "${port}"
       return 0
     fi
     rm -f "${pid_file}"
   fi
 
+  if is_loopback_port_open "${port}"; then
+    printf 'FAIL: %-10s refused to start — 127.0.0.1:%s is already bound by another process\n' "${svc}" "${port}" >&2
+    return 1
+  fi
+
   mkdir -p "${PORTAL_STATE_DIR}" "${RESEARCH_DATA_DIR}/mlflow" "${RESEARCH_DATA_DIR}/inspect-logs" "${RESEARCH_DATA_DIR}/marimo"
 
   local marimo_app="${RESEARCH_DATA_DIR}/marimo/workbench.py"
-  if [ "${svc}" = "marimo" ] && [ ! -f "${marimo_app}" ]; then
-    cat > "${marimo_app}" <<'PY'
+  local marimo_token_file="${RESEARCH_DATA_DIR}/marimo/.token"
+  if [ "${svc}" = "marimo" ]; then
+    if [ ! -f "${marimo_app}" ]; then
+      cat > "${marimo_app}" <<'PY'
 import marimo
 
 app = marimo.App(width="medium")
@@ -214,6 +285,22 @@ def _():
 if __name__ == "__main__":
     app.run()
 PY
+    fi
+    if [ ! -s "${marimo_token_file}" ]; then
+      local py_tok=""
+      for py_cand in "${REPO_ROOT}/.venv/bin/python3" /opt/homebrew/bin/python3 /usr/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+        if [ -n "${py_cand}" ] && [ -x "${py_cand}" ] && "${py_cand}" -c 'import secrets' >/dev/null 2>&1 </dev/null; then
+          py_tok="${py_cand}"
+          break
+        fi
+      done
+      [ -n "${py_tok}" ] || { echo "FAIL: python3 required to generate marimo auth token" >&2; return 1; }
+      (
+        umask 077
+        "${py_tok}" -c 'import secrets; print(secrets.token_urlsafe(32))' > "${marimo_token_file}"
+      )
+      chmod 600 "${marimo_token_file}"
+    fi
   fi
 
   case "${svc}" in
@@ -237,8 +324,8 @@ PY
         --log-dir "${RESEARCH_DATA_DIR}/inspect-logs" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
     marimo)
-      (cd "${REPO_ROOT}" && nohup uv run --no-sync marimo run "${marimo_app}" \
-        --host 127.0.0.1 --port "${port}" --headless --no-token >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
+      (cd "${REPO_ROOT}" && nohup uv run --no-sync marimo -q run "${marimo_app}" \
+        --host 127.0.0.1 --port "${port}" --headless --token --token-password-file "${marimo_token_file}" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
   esac
 
@@ -253,11 +340,9 @@ PY
       rm -f "${pid_file}"
       return 1
     fi
-    if command -v curl >/dev/null 2>&1; then
-      if curl -sS --max-time 1 -o /dev/null "http://127.0.0.1:${port}/" >/dev/null 2>&1; then
-        ready="1"
-        break
-      fi
+    if is_loopback_port_open "${port}"; then
+      ready="1"
+      break
     fi
     sleep 0.2
     tries=$((tries + 1))
@@ -286,9 +371,11 @@ stop_service() {
   fi
   local pid
   pid="$(cat "${pid_file}" 2>/dev/null || true)"
-  if is_pid_alive "${pid}"; then
+  if is_owned_service_pid "${svc}" "${pid}"; then
     kill "${pid}" >/dev/null 2>&1 || true
     printf '  %-10s stopped (pid=%s)\n' "${svc}" "${pid}"
+  elif is_pid_alive "${pid}"; then
+    printf '  %-10s stale pidfile cleaned (pid=%s belongs to unrelated process; not killed)\n' "${svc}" "${pid}"
   else
     printf '  %-10s stale pidfile cleaned (pid=%s)\n' "${svc}" "${pid}"
   fi
@@ -303,7 +390,7 @@ status_service() {
   local pid="none"
   if [ -f "${pid_file}" ]; then
     pid="$(cat "${pid_file}" 2>/dev/null || true)"
-    if is_pid_alive "${pid}"; then
+    if is_owned_service_pid "${svc}" "${pid}"; then
       state="running"
     else
       state="stale"

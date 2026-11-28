@@ -173,6 +173,36 @@ rejected_overlaps = ["mkdocs", "mkdocs-material"]
 # Pinned Upstream Inventory (used by weekly-upstream-drift.yml & audits)
 # ---------------------------------------------------------------------------
 
+[pins.mise]
+layer = "M0"
+repo = "jdx/mise"
+version = "2026.11.14"
+license = "MIT"
+
+[pins.uv]
+layer = "M0"
+repo = "astral-sh/uv"
+version = "0.13.10"
+license = "Apache-2.0"
+
+[pins.just]
+layer = "M0"
+repo = "casey/just"
+version = "1.59.0"
+license = "CC0-1.0"
+
+[pins.fnox]
+layer = "M0"
+repo = "jdx/fnox"
+version = "1.50.0"
+license = "MIT"
+
+[pins.age]
+layer = "M0"
+repo = "FiloSottile/age"
+version = "1.3.2"
+license = "BSD-3-Clause"
+
 [pins.codebase-memory-mcp]
 layer = "M1"
 repo = "DeusData/codebase-memory-mcp"
@@ -213,6 +243,30 @@ license = "MIT"
 layer = "M1"
 repo = "modelcontextprotocol/servers"
 version = "2026.11.27"
+license = "MIT"
+
+[pins.ollama]
+layer = "M2"
+repo = "ollama/ollama"
+version = "0.40.19"
+license = "MIT"
+
+[pins.mlx-lm]
+layer = "M2"
+repo = "ml-explore/mlx-lm"
+version = "0.32.2"
+license = "MIT"
+
+[pins.codex]
+layer = "M2"
+repo = "openai/codex"
+version = "0.172.0"
+license = "Apache-2.0"
+
+[pins.opencode]
+layer = "M2"
+repo = "anomalyco/opencode"
+version = "1.19.6"
 license = "MIT"
 
 [pins.omniroute]
@@ -261,6 +315,30 @@ license = "MIT"
 layer = "M3"
 repo = "optuna/optuna-dashboard"
 version = "0.21.0"
+license = "MIT"
+
+[pins.marimo]
+layer = "M3"
+repo = "marimo-team/marimo"
+version = "0.26.0"
+license = "Apache-2.0"
+
+[pins.polars]
+layer = "M3"
+repo = "pola-rs/polars"
+version = "2.2.0"
+license = "MIT"
+
+[pins.duckdb]
+layer = "M3"
+repo = "duckdb/duckdb"
+version = "2.0.1"
+license = "MIT"
+
+[pins.pydantic]
+layer = "M3"
+repo = "pydantic/pydantic"
+version = "2.14.4"
 license = "MIT"
 
 [pins.skillevaluator]
@@ -324,6 +402,18 @@ layer = "M5"
 repo = "stablyai/orca"
 version = "1.4.281"
 license = "MIT"
+
+[pins.osv-scanner]
+layer = "M6"
+repo = "google/osv-scanner"
+version = "2.7.1"
+license = "Apache-2.0"
+
+[pins.syft]
+layer = "M6"
+repo = "anchore/syft"
+version = "1.57.2"
+license = "Apache-2.0"
 
 [pins.zensical]
 layer = "M7"

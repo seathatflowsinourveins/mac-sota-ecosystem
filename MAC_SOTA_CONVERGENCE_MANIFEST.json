@@ -273,8 +273,56 @@
   ],
   "shell_scripts": [
     {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_ableton_mcp.sh",
+      "sha256": "beae13f4057a47ec0b19d38c93c88d2ac73841ce8a454783ad19f78789c75287"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_blender_mcp.sh",
+      "sha256": "a64404bc7afd7279293a1dc580bf6dea275904c72d58c161855d40d4a308a4c3"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_ffmpeg_mcp.sh",
+      "sha256": "c118505620a43304909b7ea742b3d61c0b0104c09d5ca67050b2c9b232b40155"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_supercollider_mcp.sh",
+      "sha256": "eb7077aebe81e2c6c6c45ad61188d187a9ba16e0cfee6ca63fba19f39c159975"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_threejs_mcp.sh",
+      "sha256": "428ddd49fa93373178c1c177cdb844a97e2eea3af20cdaceab9531c0ff8629ec"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_docling.sh",
+      "sha256": "a8da198d110656cdc661393141a12b608d8eae1bc815414d388e1e11cc4475b2"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_fetch.sh",
+      "sha256": "fbb9f9e4325ebcbc6f137dec2205faa37ef093c4ddc515c2850d93aa6150a28c"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_markitdown.sh",
+      "sha256": "4dd32e6b5136ee8126584e79859da262c69b2ea49d5e65a4496cf2cff2cc1678"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_qmd.sh",
+      "sha256": "d6ccad2d3036e6b6889c7c75a6f8d99a857125ce20ffd510d28d121fd3ad7cea"
+    },
+    {
+      "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
+      "sha256": "946db4aad37b22af8e447904a19b63ff236554c966c65b7cd626a47710eb45d0"
+    },
+    {
+      "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
+      "sha256": "b89d3c0e62f74af5ef39381419eda5e091307e438017c18da1df9ffbabf262bd"
+    },
+    {
+      "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_docs.sh",
+      "sha256": "16b999b9618a790cb0e99aa4acf017ffe3d11981649adccb369afed3326b1e9d"
+    },
+    {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "e86e7e466d582a6f205281b8f11f2ec60a91c57d51b7259877fb753af45b6574"
+      "sha256": "f0e162dc4117337efdaec54afb0cd5ebb930ffeec1f27f619e2ab76ae494fdd5"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -282,19 +330,19 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "4499c72ebfe51fdb3e98726edf8e7342b8a4b66ebd01573f12a64d96bcaf9eca"
+      "sha256": "f3938da6577b7c1c2b81604ad10ed149440f121896b5c40467dfae4900aab458"
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "sha256": "d655e03bccb122cf90ae9556323d4310d2522968940a62969b585c359dedcb79"
+      "sha256": "fbf8a84c2951248930f17710560e7800a034bacb5a9823a57157351c25c09fef"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "sha256": "97afafe3f070e4f585a5653ae4abbc48feebbce109712fbe149b246a7bb96b77"
+      "sha256": "e037be2461dfae6c7b4320c8d870ff1b67c107a48ea6e26cda39ae9bb40e5b65"
     },
     {
       "path": "scripts/research_portals.sh",
-      "sha256": "34ab3a69349b4428b29b3906e5cbe6901c8c7328bb6a9f4281293deb25008be5"
+      "sha256": "13dfbfad61ba7e8e2727184bbed2b3dbd36862916fdc4f7e8380bef060fb7829"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
@@ -355,12 +403,12 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 31,
+  "tracked_input_count": 47,
   "tracked_inputs": [
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 8342,
-      "sha256": "687d84d9022ce7989472bca14335a56249e75a917ea5b74d362d99cd2c984fbc"
+      "bytes": 9686,
+      "sha256": "b2f6356b78a987db78ee7d12d48403f006c24ae840ab9d91a02710525962e773"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -433,9 +481,64 @@
       "sha256": "0acb12dca46ac070753fd4aa8fd75ab30c5fe3a066061ce11538cec8423280d9"
     },
     {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_ableton_mcp.sh",
+      "bytes": 2462,
+      "sha256": "beae13f4057a47ec0b19d38c93c88d2ac73841ce8a454783ad19f78789c75287"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_blender_mcp.sh",
+      "bytes": 2625,
+      "sha256": "a64404bc7afd7279293a1dc580bf6dea275904c72d58c161855d40d4a308a4c3"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_ffmpeg_mcp.sh",
+      "bytes": 1451,
+      "sha256": "c118505620a43304909b7ea742b3d61c0b0104c09d5ca67050b2c9b232b40155"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_supercollider_mcp.sh",
+      "bytes": 1722,
+      "sha256": "eb7077aebe81e2c6c6c45ad61188d187a9ba16e0cfee6ca63fba19f39c159975"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/bin/launch_threejs_mcp.sh",
+      "bytes": 2030,
+      "sha256": "428ddd49fa93373178c1c177cdb844a97e2eea3af20cdaceab9531c0ff8629ec"
+    },
+    {
+      "path": "plugins/creative-av-sota-mcp/mcp_config.json",
+      "bytes": 385,
+      "sha256": "4a9c9a5cd84841ee80005c259ab283f2934036f4edee9caf2bf741efd2e737c2"
+    },
+    {
       "path": "plugins/creative-av-sota-mcp/plugin.json",
       "bytes": 935,
       "sha256": "18e4c3d3e7145d8f241a811765a3cb8ea6053e2bfaba7221e3e3008d923b1f48"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_docling.sh",
+      "bytes": 2453,
+      "sha256": "a8da198d110656cdc661393141a12b608d8eae1bc815414d388e1e11cc4475b2"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_fetch.sh",
+      "bytes": 1150,
+      "sha256": "fbb9f9e4325ebcbc6f137dec2205faa37ef093c4ddc515c2850d93aa6150a28c"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_markitdown.sh",
+      "bytes": 1069,
+      "sha256": "4dd32e6b5136ee8126584e79859da262c69b2ea49d5e65a4496cf2cff2cc1678"
+    },
+    {
+      "path": "plugins/general-research-rag/bin/launch_qmd.sh",
+      "bytes": 1262,
+      "sha256": "d6ccad2d3036e6b6889c7c75a6f8d99a857125ce20ffd510d28d121fd3ad7cea"
+    },
+    {
+      "path": "plugins/general-research-rag/mcp_config.json",
+      "bytes": 679,
+      "sha256": "1f14a934e3634496f1ef90621766ec322d9bb54cb2fa8da3bf95fa1591d1e72d"
     },
     {
       "path": "plugins/general-research-rag/plugin.json",
@@ -443,9 +546,34 @@
       "sha256": "63bd18428c235e59204ad0500aaf6b5b5427202864a29bb6c93834637fa244fd"
     },
     {
+      "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
+      "bytes": 5158,
+      "sha256": "946db4aad37b22af8e447904a19b63ff236554c966c65b7cd626a47710eb45d0"
+    },
+    {
+      "path": "plugins/noesis-remote-bridge/mcp_config.json",
+      "bytes": 352,
+      "sha256": "65baf7092ddb724bc5a4ad33e9297774cf547666d0ab82da3f649fead75d9fd0"
+    },
+    {
       "path": "plugins/noesis-remote-bridge/plugin.json",
       "bytes": 979,
       "sha256": "ae9b7471f7357f1dd0f4f8d75b0ffca80cc458a29f94e6a5d85e2a1a6f6df2d5"
+    },
+    {
+      "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
+      "bytes": 2745,
+      "sha256": "b89d3c0e62f74af5ef39381419eda5e091307e438017c18da1df9ffbabf262bd"
+    },
+    {
+      "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_docs.sh",
+      "bytes": 1587,
+      "sha256": "16b999b9618a790cb0e99aa4acf017ffe3d11981649adccb369afed3326b1e9d"
+    },
+    {
+      "path": "plugins/touchdesigner-sota-mcp/mcp_config.json",
+      "bytes": 290,
+      "sha256": "11db8072c687bfcb1bf9aff0de82b484b96fe8281b73a1fa4291cbe0dd90008d"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/plugin.json",
@@ -464,8 +592,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 13765,
-      "sha256": "e86e7e466d582a6f205281b8f11f2ec60a91c57d51b7259877fb753af45b6574"
+      "bytes": 13805,
+      "sha256": "f0e162dc4117337efdaec54afb0cd5ebb930ffeec1f27f619e2ab76ae494fdd5"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -474,23 +602,23 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 17044,
-      "sha256": "4499c72ebfe51fdb3e98726edf8e7342b8a4b66ebd01573f12a64d96bcaf9eca"
+      "bytes": 17033,
+      "sha256": "f3938da6577b7c1c2b81604ad10ed149440f121896b5c40467dfae4900aab458"
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "bytes": 6780,
-      "sha256": "d655e03bccb122cf90ae9556323d4310d2522968940a62969b585c359dedcb79"
+      "bytes": 6984,
+      "sha256": "fbf8a84c2951248930f17710560e7800a034bacb5a9823a57157351c25c09fef"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "bytes": 22951,
-      "sha256": "97afafe3f070e4f585a5653ae4abbc48feebbce109712fbe149b246a7bb96b77"
+      "bytes": 27733,
+      "sha256": "e037be2461dfae6c7b4320c8d870ff1b67c107a48ea6e26cda39ae9bb40e5b65"
     },
     {
       "path": "scripts/research_portals.sh",
-      "bytes": 10651,
-      "sha256": "34ab3a69349b4428b29b3906e5cbe6901c8c7328bb6a9f4281293deb25008be5"
+      "bytes": 13615,
+      "sha256": "13dfbfad61ba7e8e2727184bbed2b3dbd36862916fdc4f7e8380bef060fb7829"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
@@ -504,8 +632,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 20398,
-      "sha256": "a3cfe61a1372c276604d17837a5632f1d9143f2112a7b4c0cbb779b2bfc80859"
+      "bytes": 20593,
+      "sha256": "a7e986525351427d31eee4ad4487c2646af83e6cf26a665cefa60dd9b0080469"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -513,5 +641,5 @@
       "sha256": "5a4ce590a68ac0cf760b270c2887b8c110ab15042072c3c92cd09103e9ac11d6"
     }
   ],
-  "corpus_sha256": "edf1eb1203423e1024b7905c6ecb4930e1cc6c4ebb16ce1fbd91772744dd0329"
+  "corpus_sha256": "2dd6dc0f641a806190a00975bbae7d929d1198378e31927128fc8d2d7891da59"
 }

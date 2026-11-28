@@ -230,6 +230,10 @@ def test_sync_mac_manifest_repo_check() -> None:
     )
     assert proc.returncode == 0, f"sync_mac_manifest --check failed:\n{proc.stderr}\n{proc.stdout}"
     assert "SYNC_MAC_MANIFEST_CHECK_OK=1" in proc.stdout
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tracked_paths = {item["path"] for item in manifest["tracked_inputs"]}
+    assert "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh" in tracked_paths
+    assert "plugins/noesis-remote-bridge/mcp_config.json" in tracked_paths
 
 
 def test_ast_grep_ruleset_valid_and_enforces_bans(tmp_path: Path) -> None:
@@ -338,6 +342,8 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
         "sync_mac_manifest.py --check",
         "verify_clean_install_layers.sh",
         "zensical build --clean --strict",
+        "osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock",
+        "syft dir:.",
         "plutil -lint",
         "install-mac-foundation.sh --dry-run --skip-doctor",
         "research_portals.sh --dry-run",
