@@ -126,7 +126,9 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
         stub_bin.mkdir(parents=True)
         stub_xerj = stub_bin / "xerj"
         stub_xerj.write_text(
-            '#!/usr/bin/env bash\nprintf "XERJ_INVOKED:%s\\n" "$*"\nexit 0\n',
+            "#!/usr/bin/env bash\n"
+            'printf "XERJ_INVOKED:%s|KEY=%s\\n" "$*" "${XERJ_API_KEY:-}"\n'
+            "exit 0\n",
             encoding="utf-8",
         )
         stub_xerj.chmod(0o755)
@@ -161,12 +163,14 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
         try:
             env_401 = dict(env_off)
             env_401["NOESIS_XERJ_URL"] = f"http://127.0.0.1:{port}"
+            env_401["NOESIS_XERJ_AUTH"] = "ApiKey fnox-test-secret"
             r_401 = subprocess.run(
                 [BASH_BIN, str(launcher)], env=env_401, capture_output=True, text=True, check=False
             )
             assert r_401.returncode == 0, f"HTTP 401 XERJ treated as offline: {r_401.stderr}"
             assert "XERJ_INVOKED:mcp --url" in r_401.stdout
             assert "--no-autostart" in r_401.stdout
+            assert "|KEY=fnox-test-secret" in r_401.stdout
         finally:
             srv.shutdown()
             srv.server_close()
@@ -264,6 +268,33 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
         )
         assert r_bp.returncode == 78, f"expected exit 78 for {env_var}={forbidden_port}"
         assert "FAIL-CLOSED" in r_bp.stderr
+
+    # marimo MUST enforce token auth (never --no-token) to prevent local DNS-rebinding RCE.
+    portals_src = script.read_text(encoding="utf-8")
+    assert "--no-token" not in portals_src
+    assert "--token-password-file" in portals_src
+
+    # stop_service must NOT kill an unrelated live PID recycled into a stale pidfile.
+    with tempfile.TemporaryDirectory(prefix="mac_pidtest_") as ptmp:
+        pstate = Path(ptmp) / "state"
+        (pstate / "portals").mkdir(parents=True)
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            (pstate / "portals" / "marimo.pid").write_text(f"{sleeper.pid}\n", encoding="utf-8")
+            r_down = subprocess.run(
+                [BASH_BIN, str(script), "down"],
+                env={**os.environ, "MAC_SOTA_STATE_DIR": str(pstate)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_down.returncode == 0, r_down.stderr
+            assert "unrelated process; not killed" in r_down.stdout
+            assert sleeper.poll() is None, "stop_service killed an unrelated live process!"
+            assert not (pstate / "portals" / "marimo.pid").exists()
+        finally:
+            sleeper.terminate()
+            sleeper.wait(timeout=5)
 
 
 def test_run_mac_convergence_loop_dry_run() -> None:
@@ -407,6 +438,57 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             assert "fetch origin feature-alpha" in ssh_log_text
             assert "already exists; pass a unique --id" in ssh_log_text
 
+            # Malformed queue line must be quarantined without aborting valid jobs or leaving temps.
+            (queue_dir / "pending_jobs.jsonl").write_text(
+                "{not-valid-json\n"
+                + (queue_dir / "pending_jobs.jsonl").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            r_flush2 = subprocess.run(
+                [BASH_BIN, str(script), "queue-flush", "--confirm"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_flush2.returncode == 0, r_flush2.stderr
+            assert "{not-valid-json" in (queue_dir / "corrupt_jobs.jsonl").read_text(
+                encoding="utf-8"
+            )
+            assert not list(queue_dir.glob("inflight.*"))
+            assert not list(queue_dir.glob("remaining.*"))
+            assert not (queue_dir / ".flush.lock.d").exists()
+
+            # Concurrent flush while lock is held by a live PID must fail cleanly with 0 duplicates.
+            (queue_dir / "pending_jobs.jsonl").write_text(
+                json.dumps(
+                    {
+                        "id": "job-lock-01",
+                        "kind": "systemd",
+                        "base_ref": "origin/main",
+                        "readonly": False,
+                        "cmd": "echo locktest",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            lock_dir = queue_dir / ".flush.lock.d"
+            lock_dir.mkdir()
+            (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+            try:
+                r_dup = subprocess.run(
+                    [BASH_BIN, str(script), "queue-flush", "--confirm"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert r_dup.returncode != 0
+                assert "another queue-flush is already running" in r_dup.stderr
+            finally:
+                shutil.rmtree(lock_dir, ignore_errors=True)
+
 
 def test_noesis_dispatch_probe_parallel_within_budget() -> None:
     script = SCRIPTS_DIR / "noesis_dispatch.sh"
@@ -429,20 +511,70 @@ def test_noesis_dispatch_probe_parallel_within_budget() -> None:
     payload = json.loads(proc.stdout)
     assert payload["online"] is False
 
-    # Placeholder host must fast-fail without sending external DNS/HTTPS traffic.
-    env_ph = dict(os.environ)
-    env_ph["NOESIS_TAILSCALE_HOST"] = "noesis.example.ts.net"
-    r_ph = subprocess.run(
-        [BASH_BIN, str(script), "probe"],
-        env=env_ph,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r_ph.returncode == 1
-    ph_doc = json.loads(r_ph.stdout)
-    assert ph_doc["online"] is False
-    assert ph_doc["reason"] == "unconfigured_placeholder_host"
+    # Placeholder host AND path-spoofed hostnames must fast-fail with zero network calls.
+    for test_host, expected_reason in (
+        ("noesis.example.ts.net", "unconfigured_placeholder_host"),
+        ("evil.example/x.ts.net", "refused_non_tailnet_host"),
+        ("user@noesis.real.ts.net", "refused_non_tailnet_host"),
+    ):
+        env_ph = dict(os.environ)
+        env_ph["NOESIS_TAILSCALE_HOST"] = test_host
+        r_ph = subprocess.run(
+            [BASH_BIN, str(script), "probe"],
+            env=env_ph,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_ph.returncode == 1
+        ph_doc = json.loads(r_ph.stdout)
+        assert ph_doc["online"] is False
+        assert ph_doc["reason"] == expected_reason
+
+    # --help must work even when python3 is absent from PATH.
+    with tempfile.TemporaryDirectory(prefix="mac_nopy_") as nopy_dir:
+        nopy_path = Path(nopy_dir)
+        for core_cmd in ("dirname", "cat", "pwd"):
+            found_cmd = shutil.which(core_cmd)
+            if found_cmd:
+                (nopy_path / core_cmd).symlink_to(found_cmd)
+        r_help = subprocess.run(
+            [BASH_BIN, str(script), "--help"],
+            env={"HOME": nopy_dir, "PATH": nopy_dir},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_help.returncode == 0, r_help.stderr
+        assert "Usage: scripts/noesis_dispatch.sh" in r_help.stdout
+
+    # portal-tunnel start must refuse SSH LocalForward targeting forbidden broker port 4002.
+    with tempfile.TemporaryDirectory(prefix="mac_tun_") as tun_dir:
+        tun_bin = Path(tun_dir) / "bin"
+        tun_bin.mkdir()
+        fake_ssh = tun_bin / "ssh"
+        fake_ssh.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "-G" ]; then\n'
+            '  echo "localforward 127.0.0.1:4002 127.0.0.1:4002"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        fake_ssh.chmod(0o755)
+        r_tun = subprocess.run(
+            [BASH_BIN, str(script), "portal-tunnel", "start"],
+            env={
+                **os.environ,
+                "PATH": f"{tun_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_tun.returncode != 0
+        assert "LocalForward" in r_tun.stderr
 
     # Workspaces root overlapping production repo root MUST fail closed.
     env_overlap = dict(os.environ)

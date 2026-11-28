@@ -7,6 +7,11 @@ fail_closed() {
   exit 78
 }
 
+# Enforce pure stdio MCP transport: reject arbitrary CLI overrides (e.g. --http / --port / --host).
+if (( $# > 0 )); then
+  fail_closed "unexpected CLI arguments for pure-stdio QMD MCP launcher (use launchd com.mac-sota.qmd-daemon for 127.0.0.1:8181 HTTP mode)"
+fi
+
 # Enforce loopback-only if QMD_HOST is supplied
 qmd_host="${QMD_HOST:-127.0.0.1}"
 case "${qmd_host}" in
@@ -32,4 +37,4 @@ resolve_bin() {
 
 QMD_BIN="$(resolve_bin qmd)" || fail_closed "qmd binary not found (install via: npm install -g --save-exact @tobilu/qmd@2.9.0)"
 export QMD_HOST="127.0.0.1"
-exec "${QMD_BIN}" mcp "$@"
+exec "${QMD_BIN}" mcp

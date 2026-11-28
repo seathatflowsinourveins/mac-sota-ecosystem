@@ -19,5 +19,5 @@ BRAVE_API_KEY = { provider = "age", description = "Optional Brave Search API key
 TAVILY_API_KEY = { provider = "age", description = "Optional Tavily search API key", if_missing = "ignore" }
 
 [profiles.noesis-remote.secrets]
-NOESIS_XERJ_AUTH = { provider = "age", description = "Optional remote Noesis XERJ ApiKey header when tailnet auth is enforced", if_missing = "ignore" }
+NOESIS_XERJ_AUTH = { provider = "age", description = "Optional remote Noesis XERJ API key (or 'ApiKey <key>') consumed by launch_noesis_xerj.sh when tailnet auth is enforced", if_missing = "ignore" }
 NOESIS_OMNIROUTE_API_KEY = { provider = "age", description = "Optional remote Noesis OmniRoute API key over Tailscale HTTPS", if_missing = "ignore" }

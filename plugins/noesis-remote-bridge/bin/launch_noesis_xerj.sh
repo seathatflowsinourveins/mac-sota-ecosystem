@@ -121,12 +121,14 @@ case "${HTTP_CODE}" in
 esac
 
 # Never auto-start or disturb local Mac XERJ; strictly proxy to verified remote Noesis XERJ.
-# If operator supplied NOESIS_XERJ_API_KEY (e.g. via fnox --profile noesis-remote), forward as XERJ_API_KEY.
+# Support both NOESIS_XERJ_API_KEY and fnox profile's NOESIS_XERJ_AUTH (stripping optional "ApiKey " prefix).
 export XERJ_NO_AUTOSTART=1
 export XERJ_DISABLE_FEEDBACK=true
 export XERJ_URL="${NOESIS_XERJ_URL}"
-if [ -n "${NOESIS_XERJ_API_KEY:-}" ]; then
-  export XERJ_API_KEY="${NOESIS_XERJ_API_KEY}"
+raw_xerj_key="${NOESIS_XERJ_API_KEY:-${NOESIS_XERJ_AUTH:-}}"
+if [ -n "${raw_xerj_key}" ]; then
+  raw_xerj_key="${raw_xerj_key#ApiKey }"
+  export XERJ_API_KEY="${raw_xerj_key}"
 fi
 
 exec "${XERJ_BIN}" mcp \

@@ -96,7 +96,11 @@ import json, re, sys
 
 tool, raw = sys.argv[1], sys.argv[2]
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
-loopback_only_ports = {9200, 8181, 20128, 11434, 8210, 5250, 8280, 7775, 2918, 9981}
+loopback_only_ports = {
+    9200, 8181, 20128, 11434,
+    8210, 5250, 8280, 7775, 2918,
+    9981, 9870, 13316, 9876, 9877,
+}
 loopback_hosts = {"127.0.0.1", "::1", "[::1]", "localhost"}
 
 broker_hits = []

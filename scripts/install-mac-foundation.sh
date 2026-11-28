@@ -243,16 +243,16 @@ install_xerj_arm64() {
     return 0
   fi
 
-  local tmpdir
-  tmpdir="$(mktemp -d)"
-  trap 'rm -rf "${tmpdir}"' RETURN
-  curl -fsSL -o "${tmpdir}/${XERJ_TARBALL}" "${XERJ_URL}"
-  printf '%s  %s\n' "${XERJ_SHA256}" "${tmpdir}/${XERJ_TARBALL}" | shasum -a 256 -c -
-  tar -xzf "${tmpdir}/${XERJ_TARBALL}" -C "${tmpdir}"
-  local extracted
-  extracted="$(find "${tmpdir}" -maxdepth 3 -type f -name xerj | head -n 1)"
-  [[ -n "${extracted}" ]] || die "xerj binary missing from release archive ${XERJ_TARBALL}"
-  install -m 755 "${extracted}" "${xerj_bin}"
+  (
+    tmpdir="$(mktemp -d)"
+    trap 'rm -rf "${tmpdir}"' EXIT
+    curl -fsSL -o "${tmpdir}/${XERJ_TARBALL}" "${XERJ_URL}"
+    printf '%s  %s\n' "${XERJ_SHA256}" "${tmpdir}/${XERJ_TARBALL}" | shasum -a 256 -c -
+    tar -xzf "${tmpdir}/${XERJ_TARBALL}" -C "${tmpdir}"
+    extracted="$(find "${tmpdir}" -maxdepth 3 -type f -name xerj | head -n 1)"
+    [[ -n "${extracted}" ]] || die "xerj binary missing from release archive ${XERJ_TARBALL}"
+    install -m 755 "${extracted}" "${xerj_bin}"
+  )
   log "Installed verified xerj: $("${xerj_bin}" --version)"
 }
 

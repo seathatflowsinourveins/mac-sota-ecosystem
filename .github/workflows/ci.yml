@@ -59,12 +59,21 @@ jobs:
           uv run --no-sync zensical build --clean --strict
           rm -rf site
 
-      - name: Shell syntax and static analysis (bash -n, shellcheck)
+      - name: Set up pinned M6 security & lint tools via mise (shellcheck, osv-scanner, syft)
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: "2026.11.14"
+          install_args: "shellcheck osv-scanner syft"
+
+      - name: Shell syntax and static analysis (bash -n, mise-pinned shellcheck 0.11.0)
         shell: bash
         run: |
           set -euo pipefail
-          shopt -s globstar nullglob
-          scripts=(scripts/*.sh plugins/**/bin/*.sh)
+          shellcheck --version
+          scripts=()
+          while IFS= read -r -d '' s; do
+            scripts+=("$s")
+          done < <(find scripts plugins -type f -name '*.sh' -print0 | sort -z)
           if [ "${#scripts[@]}" -eq 0 ]; then
             echo "No shell scripts found" >&2
             exit 1
@@ -76,6 +85,16 @@ jobs:
 
       - name: Run unit & contract test suite (pytest)
         run: uv run --no-sync pytest -q
+
+      - name: Lockfile vulnerability scan (osv-scanner 2.7.1) & CycloneDX SBOM generation (syft 1.57.2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          osv-scanner --version
+          osv-scanner scan source --lockfile uv.lock
+          syft version
+          syft dir:. -o "cyclonedx-json=${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
+          python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert d.get("bomFormat") == "CycloneDX"; print("SYFT_SBOM_COMPONENTS=", len(d.get("components", [])))' "${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
 
       - name: Secret scan (gitleaks)
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
@@ -153,18 +172,26 @@ jobs:
           uv run --no-sync zensical build --clean --strict
           rm -rf site
 
-      - name: Verify native macOS /bin/bash 3.2 syntax across all shell scripts
+      - name: Set up pinned shellcheck via mise on macOS ARM64
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: "2026.11.14"
+          install_args: "shellcheck"
+
+      - name: Verify native macOS /bin/bash 3.2 syntax and mise-pinned shellcheck across all shell scripts
         shell: bash
         run: |
           set -euo pipefail
           /bin/bash --version | head -n 1
-          count=0
+          shellcheck --version
+          scripts=()
           while IFS= read -r -d '' script; do
             /bin/bash -n "$script"
-            count=$((count + 1))
-          done < <(find scripts plugins -type f -name '*.sh' -print0)
-          echo "Verified ${count} shell scripts under native macOS /bin/bash"
-          test "$count" -gt 0
+            scripts+=("$script")
+          done < <(find scripts plugins -type f -name '*.sh' -print0 | sort -z)
+          echo "Verified ${#scripts[@]} shell scripts under native macOS /bin/bash"
+          test "${#scripts[@]}" -gt 0
+          shellcheck "${scripts[@]}"
 
       - name: Render and plutil -lint all 5 LaunchAgent plist templates
         shell: bash
@@ -188,10 +215,13 @@ jobs:
           MAC_SOTA_BASH_BIN: /bin/bash
         run: uv run --no-sync pytest -q
 
-      - name: Dry-run Mac foundation installer, research portals, and convergence loop
+      - name: Dry-run Mac foundation installer, research portals, convergence loop, router probe, and dispatch CLI
         shell: bash
         run: |
           set -euo pipefail
           /bin/bash scripts/install-mac-foundation.sh --dry-run --skip-doctor
           /bin/bash scripts/research_portals.sh --dry-run
           /bin/bash scripts/run_mac_convergence_loop.sh --dry-run
+          /bin/bash scripts/model_router_probe.sh --dry-run
+          /bin/bash scripts/noesis_dispatch.sh --help >/dev/null
+          /bin/bash scripts/noesis_dispatch.sh probe || true

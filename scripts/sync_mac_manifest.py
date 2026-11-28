@@ -345,6 +345,8 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
     for pattern in (
         "docs/adr/ADR-*.md",
         "plugins/*/plugin.json",
+        "plugins/*/mcp_config.json",
+        "plugins/*/bin/*.sh",
         "launchd/*.plist.template",
         "scripts/*.sh",
     ):
@@ -380,7 +382,10 @@ def build_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     launchd_templates = _scan_launchd(repo_root)
     scripts_sh = [
         {"path": p.relative_to(repo_root).as_posix(), "sha256": _sha256_file(p)[1]}
-        for p in sorted((repo_root / "scripts").glob("*.sh"))
+        for p in sorted(
+            [*(repo_root / "scripts").glob("*.sh"), *repo_root.glob("plugins/*/bin/*.sh")],
+            key=lambda x: x.relative_to(repo_root).as_posix(),
+        )
         if p.is_file()
     ]
     hygiene = _scan_hygiene(repo_root)
