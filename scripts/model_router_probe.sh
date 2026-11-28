@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Read-only hybrid multi-model route probe for macOS Apple Silicon (<=1.5s per probe, zero secrets).
 # Cascade: Noesis OmniRoute (:20128) -> Local Mac OmniRoute (127.0.0.1:20128) -> Local Ollama (127.0.0.1:11434) -> native_oauth.
+# Accepts base URLs (e.g. .../v1), bare origins, or full health URLs via env overrides and derives exact endpoints cleanly.
 set -euo pipefail
 
 DRY_RUN=false
@@ -20,10 +21,34 @@ while [[ $# -gt 0 ]]; do
 done
 
 NOESIS_HOST="${NOESIS_TAILSCALE_HOST:-noesis.example.ts.net}"
-NOESIS_OMNIROUTE_URL="${NOESIS_OMNIROUTE_URL:-https://${NOESIS_HOST}:20128/api/health}"
-LOCAL_OMNIROUTE_URL="${LOCAL_OMNIROUTE_URL:-http://127.0.0.1:20128/api/health}"
-LOCAL_OLLAMA_URL="${LOCAL_OLLAMA_URL:-http://127.0.0.1:11434/api/tags}"
+NOESIS_OMNIROUTE_RAW="${NOESIS_OMNIROUTE_URL:-https://${NOESIS_HOST}:20128/v1}"
+LOCAL_OMNIROUTE_RAW="${LOCAL_OMNIROUTE_URL:-http://127.0.0.1:20128/v1}"
+LOCAL_OLLAMA_RAW="${LOCAL_OLLAMA_URL:-http://127.0.0.1:11434}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT_SECS:-1.5}"
+
+normalize_omniroute_base() {
+  local raw="${1%/}"
+  raw="${raw%/api/health}"
+  raw="${raw%/v1}"
+  printf '%s' "${raw}"
+}
+
+normalize_ollama_base() {
+  local raw="${1%/}"
+  raw="${raw%/api/tags}"
+  printf '%s' "${raw}"
+}
+
+NOESIS_BASE="$(normalize_omniroute_base "${NOESIS_OMNIROUTE_RAW}")"
+NOESIS_HEALTH_URL="${NOESIS_BASE}/api/health"
+NOESIS_V1_URL="${NOESIS_BASE}/v1"
+
+LOCAL_OMNI_BASE="$(normalize_omniroute_base "${LOCAL_OMNIROUTE_RAW}")"
+LOCAL_OMNI_HEALTH_URL="${LOCAL_OMNI_BASE}/api/health"
+LOCAL_OMNI_V1_URL="${LOCAL_OMNI_BASE}/v1"
+
+LOCAL_OLLAMA_BASE="$(normalize_ollama_base "${LOCAL_OLLAMA_RAW}")"
+LOCAL_OLLAMA_HEALTH_URL="${LOCAL_OLLAMA_BASE}/api/tags"
 
 probe_http() {
   local url="$1"
@@ -40,32 +65,44 @@ probe_http() {
   fi
 }
 
-noesis_state="$(probe_http "${NOESIS_OMNIROUTE_URL}")"
-local_omni_state="$(probe_http "${LOCAL_OMNIROUTE_URL}")"
-local_ollama_state="$(probe_http "${LOCAL_OLLAMA_URL}")"
+noesis_state="$(probe_http "${NOESIS_HEALTH_URL}")"
+local_omni_state="$(probe_http "${LOCAL_OMNI_HEALTH_URL}")"
+local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}")"
 
 active_route="native_oauth"
 active_endpoint=""
 if [[ "${noesis_state}" == "up" ]]; then
   active_route="noesis_omniroute"
-  active_endpoint="${NOESIS_OMNIROUTE_URL%/api/health}/v1"
+  active_endpoint="${NOESIS_V1_URL}"
 elif [[ "${local_omni_state}" == "up" ]]; then
   active_route="local_omniroute"
-  active_endpoint="http://127.0.0.1:20128/v1"
+  active_endpoint="${LOCAL_OMNI_V1_URL}"
 elif [[ "${local_ollama_state}" == "up" ]]; then
   active_route="local_ollama"
-  active_endpoint="http://127.0.0.1:11434"
+  active_endpoint="${LOCAL_OLLAMA_BASE}"
 fi
 
-python3 - \
+PYTHON_BIN=""
+for _py in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+  if [[ -n "${_py}" && -x "${_py}" ]] && "${_py}" -c 'import json' >/dev/null 2>&1 </dev/null; then
+    PYTHON_BIN="${_py}"
+    break
+  fi
+done
+[[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
+
+"${PYTHON_BIN}" - \
   "${active_route}" \
   "${active_endpoint}" \
   "${noesis_state}" \
   "${local_omni_state}" \
   "${local_ollama_state}" \
-  "${NOESIS_OMNIROUTE_URL}" \
-  "${LOCAL_OMNIROUTE_URL}" \
-  "${LOCAL_OLLAMA_URL}" \
+  "${NOESIS_HEALTH_URL}" \
+  "${NOESIS_V1_URL}" \
+  "${LOCAL_OMNI_HEALTH_URL}" \
+  "${LOCAL_OMNI_V1_URL}" \
+  "${LOCAL_OLLAMA_HEALTH_URL}" \
+  "${LOCAL_OLLAMA_BASE}" \
   "${PROBE_TIMEOUT}" \
   "${DRY_RUN}" <<'PY'
 import datetime, json, sys
@@ -75,12 +112,15 @@ import datetime, json, sys
     noesis_state,
     local_omni_state,
     local_ollama_state,
-    noesis_url,
-    local_omni_url,
-    local_ollama_url,
+    noesis_health,
+    noesis_base,
+    local_omni_health,
+    local_omni_base,
+    local_ollama_health,
+    local_ollama_base,
     timeout_s,
     dry_run,
-) = sys.argv[1:11]
+) = sys.argv[1:14]
 print(json.dumps({
     "schema_version": "mac-sota.model-router-probe.v1",
     "probed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -90,9 +130,9 @@ print(json.dumps({
     "active_endpoint": active_endpoint or None,
     "interactive_native_oauth_preserved": True,
     "probes": {
-        "noesis_omniroute": {"status": noesis_state, "health_url": noesis_url},
-        "local_omniroute": {"status": local_omni_state, "health_url": local_omni_url},
-        "local_ollama": {"status": local_ollama_state, "health_url": local_ollama_url},
+        "noesis_omniroute": {"status": noesis_state, "health_url": noesis_health, "base_url": noesis_base},
+        "local_omniroute": {"status": local_omni_state, "health_url": local_omni_health, "base_url": local_omni_base},
+        "local_ollama": {"status": local_ollama_state, "health_url": local_ollama_health, "base_url": local_ollama_base},
         "native_oauth": {"status": "available", "note": "AGY App/CLI, Claude Code, Codex interactive default"},
     },
 }, indent=2))

@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Mechanical M0-M7 clean-install layer verifier for mac-sota-ecosystem.
+# Bash 3.2+ compatible, zero hardcoded home paths, untrusted-mise-safe Python resolution.
+# Checks UPSTREAM_MAP.toml <-> mise.toml <-> core/mise.config.toml <-> pyproject.toml <-> uv.lock
+# <-> install-mac-foundation.sh <-> launchd/*.plist.template <-> plugins/* parity & cleanliness.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+resolve_python() {
+  local cand
+  for cand in \
+    "${PYTHON_BIN:-}" \
+    "${REPO_ROOT}/.venv/bin/python3" \
+    "${REPO_ROOT}/.venv/bin/python" \
+    /opt/homebrew/bin/python3 \
+    /usr/bin/python3 \
+    "$(command -v python3 2>/dev/null || true)"; do
+    if [ -n "${cand}" ] && [ -x "${cand}" ] && "${cand}" -c 'import json, plistlib, tomllib' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  echo "ERROR: Python 3.11+ with stdlib tomllib/plistlib required" >&2
+  exit 127
+}
+
+PYTHON_BIN="$(resolve_python)"
+
+"${PYTHON_BIN}" - "${REPO_ROOT}" <<'PY'
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+repo_root = Path(sys.argv[1]).resolve()
+errors: list[str] = []
+
+upstream_cfg = tomllib.loads((repo_root / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+mise_root = tomllib.loads((repo_root / "mise.toml").read_text(encoding="utf-8"))
+mise_core = tomllib.loads((repo_root / "core" / "mise.config.toml").read_text(encoding="utf-8"))
+pyproject_cfg = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+uv_lock_cfg = tomllib.loads((repo_root / "uv.lock").read_text(encoding="utf-8"))
+installer_text = (repo_root / "scripts" / "install-mac-foundation.sh").read_text(encoding="utf-8")
+
+# 1. M0: mise.toml <-> core/mise.config.toml 1:1 parity & UPSTREAM_MAP CLI pins
+if mise_root.get("tools") != mise_core.get("tools"):
+    errors.append("M0: mise.toml [tools] != core/mise.config.toml [tools]")
+
+expected_mise_cli_winners = (
+    "uv",
+    "just",
+    "fnox",
+    "age",
+    "prek",
+    "ruff",
+    "ty",
+    "ast-grep",
+    "gitleaks",
+    "trivy",
+    "zizmor",
+    "osv-scanner",
+    "syft",
+    "shellcheck",
+)
+for tool in expected_mise_cli_winners:
+    if tool not in mise_root.get("tools", {}):
+        errors.append(f"M0: missing CLI pin `{tool}` in mise.toml")
+
+# 2. M0/M3: uv.lock zero banned packages (incl. bandit & trading libs) & research parity
+locked_versions: dict[str, str] = {}
+for pkg in uv_lock_cfg.get("package", []):
+    name = str(pkg.get("name", "")).strip().lower().replace("_", "-")
+    ver = str(pkg.get("version", "")).strip()
+    if name:
+        locked_versions[name] = ver
+
+banned = {str(b).strip().lower().replace("_", "-") for b in upstream_cfg["rules"]["banned_packages"]}
+banned_hits = sorted(banned & set(locked_versions.keys()))
+if banned_hits:
+    errors.append(f"M0/M3: banned package(s) present in uv.lock: {banned_hits}")
+
+research_deps_raw = pyproject_cfg.get("dependency-groups", {}).get("research", [])
+research_dep_names = {
+    re.split(r"[<>=!~;\s\[]", str(spec), maxsplit=1)[0].strip().lower().replace("_", "-")
+    for spec in research_deps_raw
+}
+expected_research_pkgs = {
+    "inspect-ai",
+    "dspy",
+    "mlflow",
+    "optuna",
+    "optuna-dashboard",
+    "marimo",
+    "polars",
+    "duckdb",
+    "pydantic",
+}
+missing_research_decl = sorted(expected_research_pkgs - research_dep_names)
+if missing_research_decl:
+    errors.append(f"M3: missing research group declarations in pyproject.toml: {missing_research_decl}")
+missing_research_lock = sorted(expected_research_pkgs - set(locked_versions.keys()))
+if missing_research_lock:
+    errors.append(f"M3: missing research packages in uv.lock: {missing_research_lock}")
+
+# Verify UPSTREAM_MAP [pins.*] has valid OmniRoute repo and synced optuna/optuna-dashboard pins
+pins = upstream_cfg.get("pins", {})
+if pins.get("omniroute", {}).get("repo") != "cheaper-inference/OmniRoute":
+    errors.append(f"M2: UPSTREAM_MAP pins.omniroute.repo must be 'cheaper-inference/OmniRoute', got {pins.get('omniroute', {}).get('repo')!r}")
+
+for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "inspect-ai", "zensical"):
+    pin_ver = str(pins.get(py_pin, {}).get("version", "")).lstrip("v")
+    lock_ver = locked_versions.get(py_pin, "")
+    if not pin_ver:
+        errors.append(f"M3/M7: missing [pins.{py_pin}] in UPSTREAM_MAP.toml")
+    elif not lock_ver:
+        errors.append(f"M3/M7: pinned package `{py_pin}` missing from uv.lock")
+    elif tuple(int(p) for p in re.findall(r"\d+", lock_ver)[:3]) < tuple(int(p) for p in re.findall(r"\d+", pin_ver)[:3]):
+        errors.append(f"M3/M7: uv.lock {py_pin}=={lock_ver} older than UPSTREAM_MAP pin {pin_ver}")
+
+# 3. M1/M2: install-mac-foundation.sh pins match UPSTREAM_MAP.toml + mise reshim
+expected_installer_tokens = [
+    f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
+    f'codebase-memory-mcp=={pins["codebase-memory-mcp"]["version"]}',
+    f'zensical=={pins["zensical"]["version"]}',
+    f'skillevaluator=={pins["skillevaluator"]["version"]}',
+    f'@tobilu/qmd@{pins["qmd"]["version"]}',
+    f'@oh-my-pi/pi-coding-agent@{pins["oh-my-pi"]["version"]}',
+    f'@earendil-works/pi-coding-agent@{pins["pi"]["version"]}',
+    f'omniroute@{pins["omniroute"]["version"]}',
+    "mise reshim",
+]
+for token in expected_installer_tokens:
+    if token not in installer_text:
+        errors.append(f"M1/M2: scripts/install-mac-foundation.sh missing expected pin/step: {token}")
+
+# 4. M4/M5: All 4 off-repo AGY plugins have logos, executable launchers, and 0-finding strict agy validation
+expected_plugins = (
+    "creative-av-sota-mcp",
+    "general-research-rag",
+    "noesis-remote-bridge",
+    "touchdesigner-sota-mcp",
+)
+agy_bin = shutil.which("agy")
+agy_validated = 0
+for pname in expected_plugins:
+    pdir = repo_root / "plugins" / pname
+    manifest_p = pdir / "plugin.json"
+    if not manifest_p.is_file():
+        errors.append(f"M4/M5: missing plugin.json in {pdir}")
+        continue
+    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+    logo_rel = manifest.get("logo")
+    if not logo_rel or not (pdir / logo_rel).is_file():
+        errors.append(f"M4/M5: plugin `{pname}` missing logo asset ({logo_rel!r})")
+    else:
+        try:
+            ET.fromstring((pdir / logo_rel).read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"M4/M5: plugin `{pname}` invalid SVG logo: {exc}")
+    for launcher in sorted((pdir / "bin").glob("*.sh")):
+        if not os.access(launcher, os.X_OK):
+            errors.append(f"M4/M5: launcher not executable (+x): {launcher.relative_to(repo_root)}")
+    if agy_bin:
+        proc = subprocess.run(
+            [agy_bin, "plugin", "validate", "--strict", "--json", str(pdir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            errors.append(f"M4/M5: agy plugin validate --strict failed for {pname}: {proc.stdout} {proc.stderr}")
+        else:
+            try:
+                res = json.loads(proc.stdout)
+                findings = res.get("findings", [])
+                if findings:
+                    errors.append(f"M4/M5: agy plugin validate reported findings for {pname}: {findings}")
+                else:
+                    agy_validated += 1
+            except Exception as exc:
+                errors.append(f"M4/M5: unparseable agy validate JSON for {pname}: {exc}")
+
+# 5. M6: 5 loopback-only LaunchAgents, ThrottleInterval on KeepAlive agents, zero orphan core plist
+if (repo_root / "core" / "org.xerj.local.plist.template").exists():
+    errors.append("M6: orphan duplicate core/org.xerj.local.plist.template must not exist")
+
+plists = sorted((repo_root / "launchd").glob("*.plist.template"))
+if len(plists) != 5:
+    errors.append(f"M6: expected 5 launchd/*.plist.template files, found {len(plists)}")
+for tpl in plists:
+    rendered = (
+        tpl.read_text(encoding="utf-8")
+        .replace("__HOME__", "/opt/mac-sota-home")
+        .replace("__REPO_DIR__", "/opt/mac-sota-repo")
+    )
+    doc = plistlib.loads(rendered.encode("utf-8"))
+    if doc.get("KeepAlive") is True:
+        ti = doc.get("ThrottleInterval")
+        if not isinstance(ti, int) or ti < 10:
+            errors.append(f"M6: {tpl.name} KeepAlive agent missing ThrottleInterval >= 10 (got {ti!r})")
+    if ".".join(["0"] * 4) in rendered:
+        errors.append(f"M6: {tpl.name} contains wildcard bind")
+
+# 6. M7: 8 ADRs present & zero duplicate layer winners
+adrs = sorted((repo_root / "docs" / "adr").glob("ADR-*.md"))
+if len(adrs) != 8:
+    errors.append(f"M7: expected 8 ADRs, found {len(adrs)}")
+
+if errors:
+    for err in errors:
+        print(f"[FAIL] {err}", file=sys.stderr)
+    sys.exit(1)
+
+summary = {
+    "schema": "mac.clean-install-layers.v1",
+    "m0_mise_tools": len(mise_root.get("tools", {})),
+    "m3_locked_packages": len(locked_versions),
+    "m3_banned_hits": 0,
+    "m4_m5_plugins": len(expected_plugins),
+    "m4_m5_agy_zero_finding_validated": agy_validated if agy_bin else None,
+    "m6_launchd_templates": len(plists),
+    "m7_adrs": len(adrs),
+    "verdict": "PASS",
+}
+print(json.dumps(summary, indent=2))
+print("VERIFY_CLEAN_INSTALL_LAYERS_OK=1")
+PY

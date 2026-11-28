@@ -34,7 +34,7 @@ and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
   --with-research          Run `uv sync --locked --group research` in repo root
-  --with-launchd           Install & bootstrap all 4 loopback-only launchd/*.plist.template agents
+  --with-launchd           Install & bootstrap all 5 loopback-only launchd/*.plist.template agents
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --skip-runtimes          Skip npm global installs (qmd, omp, pi, omniroute)
@@ -268,6 +268,19 @@ install_launchagent() {
   if command -v plutil >/dev/null 2>&1; then
     plutil -lint "${plist_dst}" >/dev/null
   fi
+  local prog_bin
+  prog_bin="$(python3 - "${plist_dst}" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as fh:
+    doc = plistlib.load(fh)
+args = doc.get("ProgramArguments") or []
+print(args[0] if args else "")
+PY
+)"
+  if [[ -z "${prog_bin}" || ! -x "${prog_bin}" ]]; then
+    warn "Refusing to bootstrap ${label}: executable missing or not +x (${prog_bin:-<empty>}); run mise reshim or install runtime first"
+    return 1
+  fi
   local uid_num
   uid_num="$(id -u)"
   launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
@@ -280,10 +293,11 @@ install_launchagents() {
   install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"
 
   if [[ "${WITH_LAUNCHD}" == true ]]; then
-    log "Installing full-automation LaunchAgents (QMD Metal HTTP, local OmniRoute, daily sync-and-doctor)..."
+    log "Installing full-automation LaunchAgents (QMD Metal HTTP, local OmniRoute, daily sync-and-doctor, 2h convergence loop)..."
     install_launchagent "${LAUNCHD_DIR}/com.mac-sota.qmd-daemon.plist.template"
     install_launchagent "${LAUNCHD_DIR}/com.mac-sota.omniroute-local.plist.template"
     install_launchagent "${LAUNCHD_DIR}/com.mac-sota.sync-and-doctor.plist.template"
+    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.convergence-loop.plist.template"
   fi
 }
 
@@ -334,6 +348,7 @@ install_runtimes() {
     "@oh-my-pi/pi-coding-agent@19.2.1" \
     "@earendil-works/pi-coding-agent@1.7.0" \
     "omniroute@3.8.54"
+  run_cmd mise reshim
 }
 
 wire_charter_and_runtimes() {

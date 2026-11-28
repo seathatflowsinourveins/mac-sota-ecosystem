@@ -85,9 +85,10 @@ if git -C "${TARGET_REPO}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 fi
 
 AUDIT_DIR=""
+CREATED_AUDIT_DIR="0"
 WORKDIR=""
 cleanup() {
-  if [ -n "${AUDIT_DIR}" ] && [ -d "${AUDIT_DIR}" ]; then
+  if [ "${CREATED_AUDIT_DIR}" = "1" ] && [ -n "${AUDIT_DIR}" ] && [ -d "${AUDIT_DIR}" ]; then
     if [ "${IS_GIT_REPO}" = "1" ]; then
       git -C "${TARGET_REPO}" worktree remove --force "${AUDIT_DIR}" >/dev/null 2>&1 || rm -rf "${AUDIT_DIR}"
     else
@@ -167,13 +168,20 @@ WORKDIR="$(mktemp -d "/tmp/mac_conv_work_${UTC_STAMP}_XXXXXX")"
 
 if [ "${IS_GIT_REPO}" = "1" ]; then
   AUDIT_DIR="$(mktemp -d "/tmp/mac_conv_wt_${UTC_STAMP}_XXXXXX")"
+  CREATED_AUDIT_DIR="1"
   rm -rf "${AUDIT_DIR}"
   git -C "${TARGET_REPO}" worktree add --detach --quiet "${AUDIT_DIR}" HEAD
 else
   AUDIT_DIR="${TARGET_REPO}"
+  CREATED_AUDIT_DIR="0"
 fi
 
 PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
+
+CODEX_OMNI_MODEL="${MAC_CONVERGENCE_CODEX_MODEL:-cx/gpt-6.2-astra-medium}"
+CLAUDE_MODEL="${MAC_CONVERGENCE_CLAUDE_MODEL:-sonnet}"
+OMP_MODEL="${MAC_CONVERGENCE_OMP_MODEL:-omniroute/cx/gpt-6.2-astra-medium}"
+OMNIROUTE_HEALTH_URL="${LOCAL_OMNIROUTE_HEALTH_URL:-http://127.0.0.1:20128/api/health}"
 
 run_codex_bg() {
   if [ "${CODEX_AVAIL}" != "true" ]; then
@@ -181,15 +189,37 @@ run_codex_bg() {
     printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"codex not installed"}\n' > "${WORKDIR}/codex.out"
     return 0
   fi
-  local rc=0
+  local rc=0 mode="codex_readonly"
   set +e
-  run_with_timeout "${TIMEOUT_SECS}" codex exec \
-    --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
-    -c 'service_tier="default"' -c 'features.fast_mode=false' \
-    -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
-  rc=$?
+  if codex login status >/dev/null 2>&1; then
+    mode="codex_native_oauth_readonly"
+    run_with_timeout "${TIMEOUT_SECS}" codex exec \
+      --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
+      -c 'service_tier="default"' -c 'features.fast_mode=false' \
+      -c 'model_reasoning_effort="medium"' \
+      -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
+    rc=$?
+  elif curl -fsS --max-time 1.5 -o /dev/null "${OMNIROUTE_HEALTH_URL}" 2>/dev/null; then
+    mode="codex_omniroute_readonly"
+    OMNIROUTE_LOCAL_KEY="omniroute-local" run_with_timeout "${TIMEOUT_SECS}" codex exec \
+      --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
+      -m "${CODEX_OMNI_MODEL}" \
+      -c 'service_tier="default"' -c 'features.fast_mode=false' \
+      -c 'model_reasoning_effort="medium"' \
+      -c 'model_provider="omniroute"' \
+      -c 'model_providers.omniroute.name="OmniRoute"' \
+      -c 'model_providers.omniroute.base_url="http://127.0.0.1:20128/v1"' \
+      -c 'model_providers.omniroute.wire_api="responses"' \
+      -c 'model_providers.omniroute.env_key="OMNIROUTE_LOCAL_KEY"' \
+      -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
+    rc=$?
+  else
+    mode="skipped_no_auth"
+    rc=0
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"codex not logged in and OmniRoute offline"}\n' > "${WORKDIR}/codex.out"
+  fi
   set -e
-  printf '%s codex_readonly\n' "${rc}" > "${WORKDIR}/codex.meta"
+  printf '%s %s\n' "${rc}" "${mode}" > "${WORKDIR}/codex.meta"
 }
 
 run_claude_bg() {
@@ -204,11 +234,12 @@ run_claude_bg() {
     cd "${AUDIT_DIR}" && \
     printf '%s\n' "${PROMPT}" | run_with_timeout "${TIMEOUT_SECS}" claude -p \
       --permission-mode plan \
-      --max-turns 8 \
+      --max-turns 14 \
       --tools "Read,Grep,Glob" \
       --strict-mcp-config \
       --mcp-config '{"mcpServers":{}}' \
-      --no-session-persistence
+      --no-session-persistence \
+      --model "${CLAUDE_MODEL}"
   ) >"${WORKDIR}/claude.out" 2>"${WORKDIR}/claude.err"
   rc=$?
   set -e
@@ -225,6 +256,9 @@ run_omp_bg() {
   set +e
   run_with_timeout "${TIMEOUT_SECS}" omp -p \
     --no-session --no-tools --tools read,grep \
+    --model "${OMP_MODEL}" \
+    --thinking low \
+    --service-tier none \
     --cwd "${AUDIT_DIR}" "${PROMPT}" >"${WORKDIR}/omp.out" 2>"${WORKDIR}/omp.err"
   rc=$?
   set -e
@@ -261,18 +295,21 @@ if [ -n "${DISPATCH_HEAVY_CMD}" ]; then
   fi
 fi
 
-"${PYTHON_BIN}" - "${AUDIT_DIR}" "${TARGET_REPO}" "${WORKDIR}" "${STATUS_FILE}" "${ONCE}" "${HEAVY_STATUS}" <<'PY'
+"${PYTHON_BIN}" - "${AUDIT_DIR}" "${TARGET_REPO}" "${REPO_ROOT}" "${WORKDIR}" "${STATUS_FILE}" "${ONCE}" "${HEAVY_STATUS}" <<'PY'
 import json, os, pathlib, subprocess, sys
 from datetime import datetime, timezone
 
 audit_dir = pathlib.Path(sys.argv[1])
 target_repo = pathlib.Path(sys.argv[2])
-workdir = pathlib.Path(sys.argv[3])
-status_file = pathlib.Path(sys.argv[4])
-once_flag = sys.argv[5] == "1"
-heavy_status = sys.argv[6]
+trusted_self_repo = pathlib.Path(sys.argv[3])
+workdir = pathlib.Path(sys.argv[4])
+status_file = pathlib.Path(sys.argv[5])
+once_flag = sys.argv[6] == "1"
+heavy_status = sys.argv[7]
 
 gaps = []
+worker_failures = []
+agent_reported_gaps = []
 
 # Mechanical gate 1: check shell scripts syntax if any exist
 sh_files = sorted(audit_dir.glob("scripts/*.sh"))
@@ -281,14 +318,22 @@ for sh in sh_files:
     if r.returncode != 0:
         gaps.append(f"bash_syntax_fail:{sh.name}")
 
-# Mechanical gate 2: run sync_mac_manifest.py --check when auditing mac-sota-ecosystem
-sync_script = audit_dir / "scripts" / "sync_mac_manifest.py"
+# Mechanical gate 2: run trusted sync_mac_manifest.py --check ONLY when auditing mac-sota-ecosystem itself
+# (never execute untrusted Python code from an external target repository).
 manifest_ok = None
-if sync_script.is_file():
-    r = subprocess.run([sys.executable, str(sync_script), "--check"], cwd=str(audit_dir), capture_output=True, text=True, check=False)
-    manifest_ok = r.returncode == 0
-    if not manifest_ok:
-        gaps.append("sync_mac_manifest_check_failed")
+if target_repo.resolve() == trusted_self_repo.resolve():
+    sync_script = trusted_self_repo / "scripts" / "sync_mac_manifest.py"
+    if sync_script.is_file():
+        r = subprocess.run(
+            [sys.executable, str(sync_script), "--check", "--repo-root", str(audit_dir)],
+            cwd=str(trusted_self_repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        manifest_ok = r.returncode == 0
+        if not manifest_ok:
+            gaps.append("sync_mac_manifest_check_failed")
 
 def read_worker(name: str) -> dict:
     meta_p = workdir / f"{name}.meta"
@@ -301,16 +346,55 @@ def read_worker(name: str) -> dict:
         if len(parts) > 1:
             mode = parts[1]
     raw = out_p.read_text(encoding="utf-8", errors="replace").strip() if out_p.is_file() else ""
+    cleaned = raw
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned = "\n".join(lines).strip()
     parsed = {}
+    valid_json = False
     try:
-        obj = json.loads(raw)
+        obj = json.loads(cleaned)
         if isinstance(obj, dict):
             parsed = obj
+            valid_json = True
     except Exception:
         parsed = {"raw_excerpt": raw[:400]}
-    return {"exit_code": rc, "mode": mode, "parsed": parsed}
+    return {"exit_code": rc, "mode": mode, "valid_json": valid_json, "parsed": parsed}
 
 per_runtime = {k: read_worker(k) for k in ("codex", "claude", "omp")}
+executed_workers = 0
+for name, info in per_runtime.items():
+    mode = info["mode"]
+    rc = info["exit_code"]
+    parsed = info["parsed"]
+    if mode.startswith("skipped_"):
+        continue
+    executed_workers += 1
+    if rc != 0:
+        worker_failures.append(f"worker_exit_nonzero:{name}:{rc}")
+        continue
+    if not info["valid_json"] or "verdict" not in parsed or not isinstance(parsed.get("open_gaps"), list):
+        worker_failures.append(f"worker_invalid_json:{name}")
+        continue
+    w_verdict = str(parsed.get("verdict", "")).upper()
+    if w_verdict not in ("PASS", "SKIPPED"):
+        worker_failures.append(f"worker_verdict_{w_verdict.lower()}:{name}")
+    for gap_item in parsed.get("open_gaps", []):
+        gap_str = str(gap_item).strip()
+        if gap_str:
+            agent_reported_gaps.append(f"{name}:{gap_str}")
+
+if gaps or worker_failures or agent_reported_gaps:
+    verdict = "FAIL"
+elif executed_workers == 0:
+    verdict = "WARN_NO_MODEL_WORKERS"
+else:
+    verdict = "PASS"
+
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "once" if once_flag else "loop",
@@ -319,13 +403,18 @@ doc = {
     "mac_broker_ports": 0,
     "manifest_check_ok": manifest_ok,
     "mechanical_gaps": gaps,
+    "worker_failures": worker_failures,
+    "agent_reported_gaps": agent_reported_gaps,
+    "executed_workers": executed_workers,
     "per_runtime": per_runtime,
     "heavy_noesis_dispatch": heavy_status,
-    "verdict": "PASS" if not gaps else "FAIL",
+    "verdict": verdict,
 }
 raw_json = json.dumps(doc, indent=2, allow_nan=False) + "\n"
 tmp = status_file.parent / f".{status_file.name}.tmp"
 tmp.write_text(raw_json, encoding="utf-8")
 os.replace(tmp, status_file)
 print(raw_json, end="")
+if verdict == "FAIL":
+    sys.exit(1)
 PY

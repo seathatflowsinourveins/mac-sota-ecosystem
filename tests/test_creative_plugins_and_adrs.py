@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -150,6 +151,10 @@ def test_creative_plugins_manifest_and_mcp_configs(
     assert manifest["name"] == expected_name
     assert manifest["disabled"] is expected_disabled
     assert len(manifest.get("suggestedPrompts", [])) <= 3
+    assert manifest.get("logo") == "assets/logo.svg"
+    logo_path = plugin_dir / manifest["logo"]
+    assert logo_path.is_file(), f"{expected_name}: missing logo asset {logo_path}"
+    ET.fromstring(logo_path.read_text(encoding="utf-8"))  # noqa: S314
 
     for cfg_path in [
         plugin_dir / "mcp_config.json",

@@ -23,10 +23,10 @@ research = [
     "inspect-ai>=0.3.292",
     "marimo>=0.13.0",
     "mlflow>=3.18.0",
-    "optuna>=4.0.0",
+    "optuna>=5.1.0",
+    "optuna-dashboard>=0.21.0",
     "polars>=1.30.0",
     "pydantic>=2.10.0",
-    "skillevaluator>=1.2.1",
 ]
 
 [tool.uv]
