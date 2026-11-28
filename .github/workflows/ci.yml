@@ -91,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           osv-scanner --version
-          osv-scanner scan source --lockfile uv.lock
+          osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
           syft version
           syft dir:. -o "cyclonedx-json=${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
           python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert d.get("bomFormat") == "CycloneDX"; print("SYFT_SBOM_COMPONENTS=", len(d.get("components", [])))' "${RUNNER_TEMP}/mac-sota-sbom.cdx.json"

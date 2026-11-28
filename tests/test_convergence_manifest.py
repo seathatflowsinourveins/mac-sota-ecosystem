@@ -342,7 +342,7 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
         "sync_mac_manifest.py --check",
         "verify_clean_install_layers.sh",
         "zensical build --clean --strict",
-        "osv-scanner scan source --lockfile uv.lock",
+        "osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock",
         "syft dir:.",
         "plutil -lint",
         "install-mac-foundation.sh --dry-run --skip-doctor",
