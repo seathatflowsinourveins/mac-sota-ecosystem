@@ -27,7 +27,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-export PATH="${PATH}:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin"
+export PATH="${PATH}:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 
 PYTHON_BIN=""
 for _py in "${REPO_DIR}/.venv/bin/python3" "$(command -v python3 2>/dev/null || true)" "/usr/bin/python3"; do
@@ -39,7 +39,7 @@ done
 [[ -n "${PYTHON_BIN}" ]] || { printf 'ERROR: usable python3 not found\n' >&2; exit 1; }
 
 git_sync_status="skipped_not_git_repo"
-if [[ -d "${REPO_DIR}/.git" ]]; then
+if [[ -e "${REPO_DIR}/.git" ]] && git -C "${REPO_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [[ -n "$(git -C "${REPO_DIR}" status --porcelain 2>/dev/null || true)" ]]; then
     git_sync_status="skipped_dirty_tree"
   elif [[ "${DRY_RUN}" == true ]]; then

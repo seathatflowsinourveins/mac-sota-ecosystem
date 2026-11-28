@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Dual-machine Mac -> Noesis remote dispatch, portal tunnel, offline mirror, and plugin installer CLI.
 # Strictly zero hardcoded user home paths or private tailnet IDs; macOS Bash 3.2+ and Linux portable;
-# fail-closed on broker ports (MAC_BROKER_PORTS=0) and direct mutation of Noesis /mnt/z/noesis.
+# fail-closed on broker ports (MAC_BROKER_PORTS=0) and isolates jobs in NOESIS_WORKSPACES_ROOT (<job-id>)
+# without modifying tracked working files inside NOESIS_REPO_ROOT (/mnt/z/noesis).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,6 +110,29 @@ ssh_port = int(ssh_port_s)
 orca_port = int(orca_port_s)
 timeout = max(0.2, float(timeout_s))
 
+norm_host = host.strip().lower()
+is_placeholder = norm_host == "noesis.example.ts.net" or norm_host.endswith(".example.ts.net")
+is_allowed_host = (
+    (norm_host.endswith(".ts.net") and len(norm_host) > len(".ts.net") and not is_placeholder)
+    or norm_host in ("127.0.0.1", "localhost")
+)
+
+if not is_allowed_host:
+    doc = {
+        "online": False,
+        "reason": "unconfigured_placeholder_host" if is_placeholder else "refused_non_tailnet_host",
+        "host": host,
+        "checked_at_utc": checked_at,
+        "probe_timeout_secs": timeout,
+        "ssh": {"port": ssh_port, "reachable": False},
+        "orca_server": {"port": orca_port, "reachable": False},
+        "https_portals": {"caddy_8793": "000", "xerj_9200": "000", "omniroute_20128": "000"},
+        "offline_mirror_present": pathlib.Path(mirror_dir).is_dir(),
+        "offline_mirror_dir": mirror_dir,
+    }
+    print(json.dumps(doc, indent=2))
+    sys.exit(0)
+
 def tcp_check(port: int) -> bool:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(timeout)
@@ -186,7 +210,12 @@ remote_prepare_worktree_cmd() {
   local job_id="$1"
   local base_ref="$2"
   local readonly_flag="$3"
-  local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
+  local norm_repo="${NOESIS_REPO_ROOT%/}"
+  local norm_ws="${NOESIS_WORKSPACES_ROOT%/}"
+  if [ "${norm_ws}" = "${norm_repo}" ] || [ "${norm_ws#"${norm_repo}/"}" != "${norm_ws}" ]; then
+    die "NOESIS_WORKSPACES_ROOT (${norm_ws}) must not equal or reside inside NOESIS_REPO_ROOT (${norm_repo})"
+  fi
+  local wt_dir="${norm_ws}/${job_id}"
   local fetch_cmd
   case "${base_ref}" in
     origin/*)
@@ -510,6 +539,11 @@ with open(dst_p, "w", encoding="utf-8") as f:
 PY
 
   printf 'Installed noesis-remote-bridge to %s (disabled by default; enable via customization://noesis-remote-bridge)\n' "${dst}"
+  case "${NOESIS_TAILSCALE_HOST}" in
+    noesis.example.ts.net|*.example.ts.net)
+      printf 'WARN: NOESIS_TAILSCALE_HOST is still placeholder (%s); set NOESIS_TAILSCALE_HOST=noesis.<your-tailnet>.ts.net and re-run install-plugin before enabling.\n' "${NOESIS_TAILSCALE_HOST}" >&2
+      ;;
+  esac
   if command -v agy >/dev/null 2>&1; then
     agy plugin validate --strict --json "${dst}"
   fi

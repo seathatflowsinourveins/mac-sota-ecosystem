@@ -70,8 +70,8 @@ check_broker_ports() {
     raw_listeners="$(lsof -nP -iTCP -sTCP:LISTEN 2>&1)"
     probe_rc=$?
     set -e
-    # lsof returns 1 with empty output when zero TCP listeners exist; non-empty stderr/rc>1 indicates probe failure.
-    if [[ "${probe_rc}" -ne 0 && -n "${raw_listeners}" ]]; then
+    # lsof returns 1 with empty output when zero TCP listeners exist; rc>1 OR rc==1 with output indicates probe failure.
+    if [[ "${probe_rc}" -gt 1 ]] || [[ "${probe_rc}" -eq 1 && -n "${raw_listeners}" ]]; then
       fail "Listener probe failed (lsof exit=${probe_rc}); refusing to assume MAC_BROKER_PORTS=0"
       return 0
     fi
@@ -96,7 +96,7 @@ import json, re, sys
 
 tool, raw = sys.argv[1], sys.argv[2]
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
-loopback_only_ports = {9200, 8181, 20128, 11434}
+loopback_only_ports = {9200, 8181, 20128, 11434, 8210, 5250, 8280, 7775, 2918, 9981}
 loopback_hosts = {"127.0.0.1", "::1", "[::1]", "localhost"}
 
 broker_hits = []
@@ -154,9 +154,9 @@ PY
   fi
 
   if [[ "${non_loopback_count}" -gt 0 ]]; then
-    fail "Non-loopback listener detected on local foundation port (9200/8181/20128/11434): ${check_out}"
+    fail "Non-loopback listener detected on local foundation/research/creative port: ${check_out}"
   else
-    pass "Local service ports (9200/8181/20128/11434) strictly loopback-only (127.0.0.1/::1)"
+    pass "Local foundation, research, and TD ports (9200/8181/20128/11434/8210/5250/8280/7775/2918/9981) strictly loopback-only"
   fi
 }
 
@@ -236,6 +236,31 @@ check_charter_and_hygiene() {
 
   local bleed_regex='nautilus-engine|edgartools|alpaca-sota|tradingview-sota|quant-research-sota|TIER0_|SOTA_DATA_ROOT|ALPACA_|IBKR_|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
   local sunset_regex='gemini-3\.8-flash|Gemini 3\.8 Flash|Gemini 4 Argon|gemini-4-argon|gpt-oss-120b|GPT-OSS-120b|claude-(sonnet|opus)-4\.6|Claude (Sonnet|Opus) 4\.6'
+
+  local global_mcp="${HOME}/.gemini/config/mcp_config.json"
+  if [[ ! -f "${global_mcp}" ]]; then
+    fail "Required Layer-A global MCP config missing: ${global_mcp}"
+  else
+    local mcp_check
+    mcp_check="$("${PYTHON_BIN}" - "${global_mcp}" <<'PY'
+import json, sys
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+    keys = sorted(doc.get("mcpServers", {}).keys())
+    if keys == ["codebase-memory", "xerj"]:
+        print("OK")
+    else:
+        print(f"DRIFT:{keys}")
+except Exception as exc:
+    print(f"ERR:{exc}")
+PY
+)"
+    if [[ "${mcp_check}" == "OK" ]]; then
+      pass "Global MCP config declares strictly 2 domain-neutral servers (codebase-memory, xerj)"
+    else
+      fail "Global MCP config mismatch (${global_mcp}): ${mcp_check}"
+    fi
+  fi
 
   local bleed_hits=0
   local sunset_hits=0

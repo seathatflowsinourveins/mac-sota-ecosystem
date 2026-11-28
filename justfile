@@ -61,15 +61,15 @@ launchd-install:
 launchd-status:
     bash -c 'if command -v launchctl >/dev/null 2>&1; then for lbl in org.xerj.local com.mac-sota.qmd-daemon com.mac-sota.omniroute-local com.mac-sota.sync-and-doctor com.mac-sota.convergence-loop; do launchctl print "gui/$(id -u)/${lbl}" >/dev/null 2>&1 && echo "[LOADED] ${lbl}" || echo "[NOT LOADED] ${lbl}"; done; else echo "launchctl unavailable (non-macOS host)"; fi'
 
-# Validate all 4 off-repo AGY plugins in strict JSON mode
+# Validate all 4 off-repo AGY plugins in strict JSON mode (fails immediately on any error or finding)
 plugins-validate:
-    bash -c 'for p in plugins/*; do [[ -d "$p" ]] || continue; agy plugin validate --strict --json "$p"; done'
+    bash -euo pipefail -c 'for p in plugins/*; do [[ -d "$p" ]] || continue; out="$(agy plugin validate --strict --json "$p")"; printf "%s\n" "$out"; uv run --no-sync python -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get(\"findings\") == [] else 1)" "$out"; done'
 
 # Probe active multi-model router + Noesis Tailscale reachability
 noesis-probe:
     bash scripts/model_router_probe.sh
     bash scripts/noesis_dispatch.sh probe
 
-# Open local SSH tunnel for Noesis web portals (FINOS/OpenBB/DuckDB/marimo)
-noesis-tunnel:
-    bash scripts/noesis_dispatch.sh portal-tunnel
+# Manage local SSH tunnel for Noesis web portals (defaults to start; pass stop or status)
+noesis-tunnel action="start":
+    bash scripts/noesis_dispatch.sh portal-tunnel "{{action}}"

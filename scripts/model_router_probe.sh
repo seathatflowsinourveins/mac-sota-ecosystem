@@ -21,6 +21,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 NOESIS_HOST="${NOESIS_TAILSCALE_HOST:-noesis.example.ts.net}"
+NOESIS_ALLOWED_TAILNET_SUFFIX="${NOESIS_ALLOWED_TAILNET_SUFFIX:-.ts.net}"
 NOESIS_OMNIROUTE_RAW="${NOESIS_OMNIROUTE_URL:-https://${NOESIS_HOST}:20128/v1}"
 LOCAL_OMNIROUTE_RAW="${LOCAL_OMNIROUTE_URL:-http://127.0.0.1:20128/v1}"
 LOCAL_OLLAMA_RAW="${LOCAL_OLLAMA_URL:-http://127.0.0.1:11434}"
@@ -59,43 +60,51 @@ for _py in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/d
 done
 [[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
 
-# Fail-closed URL policy: local endpoints MUST be loopback HTTP; remote Noesis MUST be HTTPS *.ts.net or loopback HTTP.
-if ! "${PYTHON_BIN}" - "${NOESIS_BASE}" "${LOCAL_OMNI_BASE}" "${LOCAL_OLLAMA_BASE}" <<'PY'
+# Fail-closed URL policy: local endpoints MUST be loopback HTTP; remote Noesis MUST be HTTPS *<suffix> or loopback HTTP.
+NOESIS_IS_PLACEHOLDER="false"
+if ! NOESIS_IS_PLACEHOLDER="$("${PYTHON_BIN}" - "${NOESIS_BASE}" "${LOCAL_OMNI_BASE}" "${LOCAL_OLLAMA_BASE}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" <<'PY'
 import sys
 from urllib.parse import urlsplit
 
-noesis_u, local_omni_u, local_ollama_u = sys.argv[1:4]
+noesis_u, local_omni_u, local_ollama_u, suffix = sys.argv[1:5]
+suffix = suffix.strip().lower()
 loopback_hosts = {"127.0.0.1", "localhost", "::1"}
 
 def parse_checked(url: str):
-    if not url or any(ch.isspace() for ch in url):
-        raise ValueError(f"empty_or_whitespace_url:{url!r}")
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        raise ValueError("empty_or_control_char_url")
     parts = urlsplit(url)
     _ = parts.port
     if parts.username is not None or parts.password is not None:
-        raise ValueError(f"userinfo_forbidden:{url!r}")
+        raise ValueError("userinfo_forbidden")
     scheme = (parts.scheme or "").lower()
     host = (parts.hostname or "").lower()
     if not scheme or not host:
-        raise ValueError(f"missing_scheme_or_host:{url!r}")
+        raise ValueError("missing_scheme_or_host")
     return scheme, host
 
 try:
+    if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
+        raise ValueError(f"invalid NOESIS_ALLOWED_TAILNET_SUFFIX: {suffix!r}")
+
     ns_scheme, ns_host = parse_checked(noesis_u)
+    is_placeholder = ns_host == "noesis.example.ts.net" or ns_host.endswith(".example.ts.net")
     if not (
-        (ns_scheme == "https" and ns_host.endswith(".ts.net") and len(ns_host) > len(".ts.net"))
+        (ns_scheme == "https" and (is_placeholder or (ns_host.endswith(suffix) and len(ns_host) > len(suffix))))
         or (ns_scheme == "http" and ns_host in loopback_hosts)
     ):
-        raise ValueError(f"NOESIS_OMNIROUTE_URL must be https://*.ts.net or loopback http (got {noesis_u!r})")
+        raise ValueError(f"NOESIS_OMNIROUTE_URL must be https://*{suffix} or loopback http")
 
     for label, u in (("LOCAL_OMNIROUTE_URL", local_omni_u), ("LOCAL_OLLAMA_URL", local_ollama_u)):
         sc, ho = parse_checked(u)
         if not (sc == "http" and ho in loopback_hosts):
-            raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost (got {u!r})")
+            raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost")
+    print("true" if is_placeholder else "false")
 except ValueError as exc:
     print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
     sys.exit(1)
 PY
+)"
 then
   exit 78
 fi
@@ -115,7 +124,14 @@ probe_http() {
   fi
 }
 
-noesis_state="$(probe_http "${NOESIS_HEALTH_URL}")"
+if [[ "${DRY_RUN}" == true ]]; then
+  noesis_state="dry-run"
+elif [[ "${NOESIS_IS_PLACEHOLDER}" == "true" ]]; then
+  # Never send external DNS/HTTPS traffic to the unconfigured example placeholder host.
+  noesis_state="unconfigured_placeholder"
+else
+  noesis_state="$(probe_http "${NOESIS_HEALTH_URL}")"
+fi
 local_omni_state="$(probe_http "${LOCAL_OMNI_HEALTH_URL}")"
 local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}")"
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-BASH_BIN = shutil.which("bash") or "/bin/bash"
+BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 WILDCARD_BIND = ".".join(["0"] * 4)
 
 SUNSET_RE = re.compile(
@@ -313,6 +313,10 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         {"LOCAL_OLLAMA_URL": "http://192.168.1.50:11434"},
         {"NOESIS_OMNIROUTE_URL": "https://evil.example.com:20128/v1"},
         {"NOESIS_OMNIROUTE_URL": "https://user@noesis.example.ts.net:20128/v1"},
+        {
+            "NOESIS_ALLOWED_TAILNET_SUFFIX": ".owner-pin.ts.net",
+            "NOESIS_OMNIROUTE_URL": "https://noesis.foreign.ts.net:20128/v1",
+        },
     ]
     for override in bad_cases:
         proc = subprocess.run(
@@ -325,6 +329,58 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         assert proc.returncode == 78, f"Expected exit 78 for {override}, got {proc.returncode}"
         assert "FAIL-CLOSED" in proc.stderr
 
+    # Non-dry-run with placeholder host must NOT probe placeholder over network.
+    proc_placeholder = subprocess.run(
+        [BASH_BIN, str(probe_script)],
+        env={
+            **os.environ,
+            "NOESIS_OMNIROUTE_URL": "https://noesis.example.ts.net:20128/v1",
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:1/v1",
+            "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+            "PROBE_TIMEOUT_SECS": "0.5",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    pdata = json.loads(proc_placeholder.stdout)
+    assert pdata["probes"]["noesis_omniroute"]["status"] == "unconfigured_placeholder"
+
+
+def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+    env_no_agy = {
+        "HOME": str(tmp_path),
+        "PATH": f"{empty_bin}:/usr/bin:/bin",
+    }
+    res_default = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        env=env_no_agy,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "antigravity.google/cli/install.sh" not in res_default.stdout
+    assert "pass --with-agy-cli" in res_default.stdout
+
+    res_optin = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor", "--with-agy-cli"],
+        env=env_no_agy,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "antigravity.google/cli/install.sh" in res_optin.stdout
+
+
+def test_justfile_tunnel_and_plugin_validate_recipes() -> None:
+    jf = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    assert 'noesis-tunnel action="start":' in jf
+    assert 'portal-tunnel "{{action}}"' in jf
+    assert "bash -euo pipefail -c" in jf
+
 
 def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_path: Path) -> None:
     doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
@@ -336,6 +392,7 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         "cat <<'EOF'\n"
         "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
         "xerj 1234 mac 4u IPv4 0x1 0t0 TCP 192.168.1.50:9200 (LISTEN)\n"
+        "marimo 2345 mac 5u IPv4 0x2 0t0 TCP 192.168.1.50:2918 (LISTEN)\n"
         "EOF\n",
         encoding="utf-8",
     )
@@ -356,7 +413,7 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         lp = fake_home / link_rel
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.symlink_to(charter)
-    # Create only 4 of 5 skill symlinks (deliberately omit ~/.pi/agent/skills).
+    # Create only 4 of 5 skill symlinks (omit ~/.pi/agent/skills) and omit mcp_config.json.
     for srel in (
         ".claude/skills",
         ".codex/skills",
@@ -383,5 +440,19 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     failures_joined = "\n".join(data["failures"])
     assert "Non-loopback listener detected" in failures_joined
     assert "192.168.1.50:9200" in failures_joined
+    assert "192.168.1.50:2918" in failures_joined
     assert "Missing runtime skill root link" in failures_joined
     assert ".pi/agent/skills" in failures_joined
+    assert "Required Layer-A global MCP config missing" in failures_joined
+
+    # Empty-output lsof exit code 2 MUST fail closed rather than silently passing.
+    mock_lsof.write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")
+    proc_err = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    data_err = json.loads(proc_err.stdout)
+    assert any("Listener probe failed (lsof exit=2)" in f for f in data_err["failures"])

@@ -211,7 +211,7 @@ for tpl in plists:
     if ".".join(["0"] * 4) in rendered:
         errors.append(f"M6: {tpl.name} contains wildcard bind")
 
-# 6. M5/M7: Federation contract port parity + 8 ADRs present
+# 6. M5/M7: Cross-layer forbidden broker port parity across contract, scripts & evals + 8 ADRs
 contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))
 contract_ports = sorted(contract["peers"]["mac"]["invariants"]["forbidden_broker_ports"])
 map_ports = sorted(upstream_cfg["rules"]["forbidden_broker_ports"])
@@ -219,6 +219,17 @@ if contract_ports != map_ports:
     errors.append(
         f"M5: templates/noesis_federation_contract.json forbidden_broker_ports {contract_ports} != UPSTREAM_MAP {map_ports}"
     )
+for rel_guard in (
+    "scripts/research_portals.sh",
+    "scripts/doctor-mac-foundation.sh",
+    "scripts/noesis_dispatch.sh",
+    "scripts/run_mac_convergence_loop.sh",
+    "evals/mac_harness_eval.py",
+):
+    guard_text = (repo_root / rel_guard).read_text(encoding="utf-8")
+    missing_ports = [p for p in map_ports if str(p) not in guard_text]
+    if missing_ports:
+        errors.append(f"M5/M6: {rel_guard} missing forbidden broker/CDP port(s): {missing_ports}")
 
 adrs = sorted((repo_root / "docs" / "adr").glob("ADR-*.md"))
 if len(adrs) != 8:

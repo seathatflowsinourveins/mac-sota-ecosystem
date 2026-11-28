@@ -152,8 +152,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 3243,
-      "sha256": "027ffbd2fc83cf7449aa33df4336165fb4773d52b5fd575fc43b10e20dee15b0"
+      "bytes": 3506,
+      "sha256": "4c3f3e55534b56593aa69f4f48e9e8cb356d20a7709ae6588b667ce58bba479a"
     },
     {
       "id": "ADR-0006",
@@ -185,8 +185,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 4363,
-      "sha256": "d9dfd08c5785ce362f47e1008670a4280943cf1addba7d75b74c43d7a92f0f10"
+      "bytes": 4671,
+      "sha256": "ad838104433f73b4cac702e5fe7072900ff84477811a818201ee17bb2bbe78ba"
     }
   ],
   "plugins": [
@@ -274,7 +274,7 @@
   "shell_scripts": [
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "ba81379d83b49076068533096c28f8e7d243a44dcaed55c280d4e7455a66ee91"
+      "sha256": "e86e7e466d582a6f205281b8f11f2ec60a91c57d51b7259877fb753af45b6574"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -282,15 +282,15 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "404d6049fef0b4a17f562fefda571cf6f85be85aa8dd94cd93f1f24a722e1dc6"
+      "sha256": "4499c72ebfe51fdb3e98726edf8e7342b8a4b66ebd01573f12a64d96bcaf9eca"
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "sha256": "3b93726def1a84d8aad9a99e0bcc00be3c9e6b2eefa5dea9e914d7758f01146f"
+      "sha256": "d655e03bccb122cf90ae9556323d4310d2522968940a62969b585c359dedcb79"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "sha256": "7ebcce7140360c526cd56f456d4b88ad69721dd7db201fb8f19a4d413b769691"
+      "sha256": "97afafe3f070e4f585a5653ae4abbc48feebbce109712fbe149b246a7bb96b77"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -298,15 +298,15 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "b629892c8aeebc49eecdb9ab1607932736c6efdc4eb0214e22360d708ae5a16a"
+      "sha256": "cfcfa7bdad67ade8b43a6587e36b41791fe7544fa95e413ca739242a81c3e316"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
-      "sha256": "794dd424105ec357b3782644a24d31dc9c4c17911de8161231b6009f87e8d1dc"
+      "sha256": "752ac66b91a5015fe963455b774da2dc9fa678c5b70a461e550b550636701d10"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "cc69be5a3602c4b9ef25b08c9671c8dabb5ed5e42f1930d043793122aa213be1"
+      "sha256": "5a4ce590a68ac0cf760b270c2887b8c110ab15042072c3c92cd09103e9ac11d6"
     }
   ],
   "mise_tools": {
@@ -384,8 +384,8 @@
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 3243,
-      "sha256": "027ffbd2fc83cf7449aa33df4336165fb4773d52b5fd575fc43b10e20dee15b0"
+      "bytes": 3506,
+      "sha256": "4c3f3e55534b56593aa69f4f48e9e8cb356d20a7709ae6588b667ce58bba479a"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -399,8 +399,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 4363,
-      "sha256": "d9dfd08c5785ce362f47e1008670a4280943cf1addba7d75b74c43d7a92f0f10"
+      "bytes": 4671,
+      "sha256": "ad838104433f73b4cac702e5fe7072900ff84477811a818201ee17bb2bbe78ba"
     },
     {
       "path": "launchd/com.mac-sota.convergence-loop.plist.template",
@@ -464,8 +464,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 12892,
-      "sha256": "ba81379d83b49076068533096c28f8e7d243a44dcaed55c280d4e7455a66ee91"
+      "bytes": 13765,
+      "sha256": "e86e7e466d582a6f205281b8f11f2ec60a91c57d51b7259877fb753af45b6574"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -474,18 +474,18 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 16650,
-      "sha256": "404d6049fef0b4a17f562fefda571cf6f85be85aa8dd94cd93f1f24a722e1dc6"
+      "bytes": 17044,
+      "sha256": "4499c72ebfe51fdb3e98726edf8e7342b8a4b66ebd01573f12a64d96bcaf9eca"
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "bytes": 6047,
-      "sha256": "3b93726def1a84d8aad9a99e0bcc00be3c9e6b2eefa5dea9e914d7758f01146f"
+      "bytes": 6780,
+      "sha256": "d655e03bccb122cf90ae9556323d4310d2522968940a62969b585c359dedcb79"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "bytes": 21337,
-      "sha256": "7ebcce7140360c526cd56f456d4b88ad69721dd7db201fb8f19a4d413b769691"
+      "bytes": 22951,
+      "sha256": "97afafe3f070e4f585a5653ae4abbc48feebbce109712fbe149b246a7bb96b77"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -494,13 +494,13 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 19054,
-      "sha256": "b629892c8aeebc49eecdb9ab1607932736c6efdc4eb0214e22360d708ae5a16a"
+      "bytes": 20881,
+      "sha256": "cfcfa7bdad67ade8b43a6587e36b41791fe7544fa95e413ca739242a81c3e316"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
-      "bytes": 3959,
-      "sha256": "794dd424105ec357b3782644a24d31dc9c4c17911de8161231b6009f87e8d1dc"
+      "bytes": 4047,
+      "sha256": "752ac66b91a5015fe963455b774da2dc9fa678c5b70a461e550b550636701d10"
     },
     {
       "path": "scripts/sync_mac_manifest.py",
@@ -509,9 +509,9 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 9882,
-      "sha256": "cc69be5a3602c4b9ef25b08c9671c8dabb5ed5e42f1930d043793122aa213be1"
+      "bytes": 10384,
+      "sha256": "5a4ce590a68ac0cf760b270c2887b8c110ab15042072c3c92cd09103e9ac11d6"
     }
   ],
-  "corpus_sha256": "b5321acd798c6b01a7de417ee24d62a6071f1f352976b0f1ea7a582bec499f3d"
+  "corpus_sha256": "edf1eb1203423e1024b7905c6ecb4930e1cc6c4ebb16ce1fbd91772744dd0329"
 }
