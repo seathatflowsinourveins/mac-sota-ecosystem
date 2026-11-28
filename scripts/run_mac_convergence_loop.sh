@@ -16,6 +16,7 @@ CONV_DIR="${STATE_ROOT}/convergence"
 STATUS_FILE="${CONV_DIR}/loop_status.json"
 ONCE="0"
 DRY_RUN="0"
+FAIL_ON_ADVISORY_GAPS="0"
 TIMEOUT_SECS="180"
 DISPATCH_HEAVY_CMD=""
 
@@ -27,6 +28,7 @@ Options:
   --target-repo <path>              Git repository to audit read-only (default: this repo)
   --once                            Execute a single convergence round and exit
   --dry-run                         Validate target repo, runtimes, and status plan without invoking models
+  --fail-on-advisory-gaps           Exit 1 if LLM workers report advisory open_gaps (default: ADVISORY_GAPS exit 0)
   --timeout-secs <N>                Per-worker timeout in seconds (default: 180)
   --dispatch-heavy-on-noesis <cmd>  Optional heavy GPU/sim command to dispatch on Noesis (or queue if offline)
   -h, --help                        Show this help
@@ -47,6 +49,10 @@ while [ $# -gt 0 ]; do
     --dry-run)
       DRY_RUN="1"
       ONCE="1"
+      shift
+      ;;
+    --fail-on-advisory-gaps)
+      FAIL_ON_ADVISORY_GAPS="1"
       shift
       ;;
     --timeout-secs)
@@ -137,9 +143,33 @@ OMP_AVAIL="false"; has_bin omp && OMP_AVAIL="true"
 
 if [ "${DRY_RUN}" = "1" ]; then
   "${PYTHON_BIN}" - "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" "${CODEX_AVAIL}" "${CLAUDE_AVAIL}" "${OMP_AVAIL}" "${TIMEOUT_SECS}" "${DISPATCH_HEAVY_CMD}" <<'PY'
-import json, sys
+import json, pathlib, re, shutil, subprocess, sys
 from datetime import datetime, timezone
+
 target, is_git, status_file, codex_ok, claude_ok, omp_ok, timeout_s, heavy_cmd = sys.argv[1:9]
+forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
+probe_mode = "measured"
+open_hits = []
+if sys.platform != "darwin" and pathlib.Path("/mnt/z/noesis").is_dir():
+    probe_mode = "skipped_on_noesis_broker_host"
+else:
+    if shutil.which("lsof"):
+        r = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
+        for line in r.stdout.splitlines():
+            m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
+            if m and int(m.group(1)) in forbidden_ports:
+                open_hits.append(int(m.group(1)))
+    elif shutil.which("ss"):
+        r = subprocess.run(["ss", "-lntH"], capture_output=True, text=True, check=False)
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 4:
+                _, _, port_s = parts[3].rpartition(":")
+                if port_s.isdigit() and int(port_s) in forbidden_ports:
+                    open_hits.append(int(port_s))
+    else:
+        probe_mode = "unavailable_no_lsof_or_ss"
+open_hits = sorted(set(open_hits))
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "dry_run",
@@ -147,7 +177,9 @@ doc = {
     "target_repo": target,
     "is_git_repo": is_git == "1",
     "status_file": status_file,
-    "mac_broker_ports": 0,
+    "mac_broker_ports": len(open_hits),
+    "mac_broker_port_hits": open_hits,
+    "mac_broker_ports_probe": probe_mode,
     "timeout_secs": int(timeout_s),
     "runtimes_detected": {
         "codex": codex_ok == "true",
@@ -155,11 +187,13 @@ doc = {
         "omp": omp_ok == "true",
     },
     "heavy_noesis_dispatch_requested": bool(heavy_cmd),
-    "verdict": "DRY_RUN_OK",
+    "verdict": "DRY_RUN_OK" if not open_hits else "FAIL",
 }
 print(json.dumps(doc, indent=2, allow_nan=False))
+if open_hits:
+    sys.exit(78)
 PY
-  exit 0
+  exit $?
 fi
 
 mkdir -p "${CONV_DIR}"
@@ -295,8 +329,8 @@ if [ -n "${DISPATCH_HEAVY_CMD}" ]; then
   fi
 fi
 
-"${PYTHON_BIN}" - "${AUDIT_DIR}" "${TARGET_REPO}" "${REPO_ROOT}" "${WORKDIR}" "${STATUS_FILE}" "${ONCE}" "${HEAVY_STATUS}" <<'PY'
-import json, os, pathlib, subprocess, sys
+"${PYTHON_BIN}" - "${AUDIT_DIR}" "${TARGET_REPO}" "${REPO_ROOT}" "${WORKDIR}" "${STATUS_FILE}" "${ONCE}" "${HEAVY_STATUS}" "${FAIL_ON_ADVISORY_GAPS}" <<'PY'
+import json, os, pathlib, re, shutil, subprocess, sys
 from datetime import datetime, timezone
 
 audit_dir = pathlib.Path(sys.argv[1])
@@ -306,10 +340,39 @@ workdir = pathlib.Path(sys.argv[4])
 status_file = pathlib.Path(sys.argv[5])
 once_flag = sys.argv[6] == "1"
 heavy_status = sys.argv[7]
+fail_on_advisory = sys.argv[8] == "1"
 
 gaps = []
 worker_failures = []
 agent_reported_gaps = []
+
+# Mechanical gate 0: empirically measure MAC_BROKER_PORTS=0 on host listeners
+forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
+broker_probe_mode = "measured"
+open_broker_ports = []
+if sys.platform != "darwin" and pathlib.Path("/mnt/z/noesis").is_dir():
+    broker_probe_mode = "skipped_on_noesis_broker_host"
+else:
+    if shutil.which("lsof"):
+        r = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, check=False)
+        for line in r.stdout.splitlines():
+            m = re.search(r"TCP\s+\S+:(\d+)\s+\(LISTEN\)", line)
+            if m and int(m.group(1)) in forbidden_ports:
+                open_broker_ports.append(int(m.group(1)))
+    elif shutil.which("ss"):
+        r = subprocess.run(["ss", "-lntH"], capture_output=True, text=True, check=False)
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 4:
+                _, _, port_s = parts[3].rpartition(":")
+                if port_s.isdigit() and int(port_s) in forbidden_ports:
+                    open_broker_ports.append(int(port_s))
+    else:
+        broker_probe_mode = "unavailable_no_lsof_or_ss"
+        gaps.append("broker_port_probe_unavailable")
+open_broker_ports = sorted(set(open_broker_ports))
+if open_broker_ports:
+    gaps.append(f"mac_broker_ports_open:{open_broker_ports}")
 
 # Mechanical gate 1: check shell scripts syntax if any exist
 sh_files = sorted(audit_dir.glob("scripts/*.sh"))
@@ -318,9 +381,10 @@ for sh in sh_files:
     if r.returncode != 0:
         gaps.append(f"bash_syntax_fail:{sh.name}")
 
-# Mechanical gate 2: run trusted sync_mac_manifest.py --check ONLY when auditing mac-sota-ecosystem itself
+# Mechanical gates 2 & 3: run trusted self-repo checks ONLY when auditing mac-sota-ecosystem itself
 # (never execute untrusted Python code from an external target repository).
 manifest_ok = None
+harness_eval_ok = None
 if target_repo.resolve() == trusted_self_repo.resolve():
     sync_script = trusted_self_repo / "scripts" / "sync_mac_manifest.py"
     if sync_script.is_file():
@@ -334,6 +398,29 @@ if target_repo.resolve() == trusted_self_repo.resolve():
         manifest_ok = r.returncode == 0
         if not manifest_ok:
             gaps.append("sync_mac_manifest_check_failed")
+
+    eval_script = trusted_self_repo / "evals" / "mac_harness_eval.py"
+    if eval_script.is_file():
+        r_eval = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import pathlib, sys; sys.path.insert(0, sys.argv[1]); "
+                "from evals.mac_harness_eval import run_all_invariant_checks; "
+                "res = run_all_invariant_checks(pathlib.Path(sys.argv[2])); "
+                "bad = [k for k, v in res.items() if not v['ok']]; "
+                "sys.exit(0 if not bad else 1)",
+                str(trusted_self_repo),
+                str(audit_dir),
+            ],
+            cwd=str(trusted_self_repo),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        harness_eval_ok = r_eval.returncode == 0
+        if not harness_eval_ok:
+            gaps.append("mac_harness_eval_invariants_failed")
 
 def read_worker(name: str) -> dict:
     meta_p = workdir / f"{name}.meta"
@@ -381,15 +468,17 @@ for name, info in per_runtime.items():
         worker_failures.append(f"worker_invalid_json:{name}")
         continue
     w_verdict = str(parsed.get("verdict", "")).upper()
-    if w_verdict not in ("PASS", "SKIPPED"):
+    if w_verdict not in ("PASS", "WARN", "SKIPPED"):
         worker_failures.append(f"worker_verdict_{w_verdict.lower()}:{name}")
     for gap_item in parsed.get("open_gaps", []):
         gap_str = str(gap_item).strip()
         if gap_str:
             agent_reported_gaps.append(f"{name}:{gap_str}")
 
-if gaps or worker_failures or agent_reported_gaps:
+if gaps or worker_failures:
     verdict = "FAIL"
+elif agent_reported_gaps:
+    verdict = "FAIL" if fail_on_advisory else "ADVISORY_GAPS"
 elif executed_workers == 0:
     verdict = "WARN_NO_MODEL_WORKERS"
 else:
@@ -400,8 +489,11 @@ doc = {
     "mode": "once" if once_flag else "loop",
     "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "target_repo": str(target_repo),
-    "mac_broker_ports": 0,
+    "mac_broker_ports": len(open_broker_ports),
+    "mac_broker_port_hits": open_broker_ports,
+    "mac_broker_ports_probe": broker_probe_mode,
     "manifest_check_ok": manifest_ok,
+    "harness_eval_ok": harness_eval_ok,
     "mechanical_gaps": gaps,
     "worker_failures": worker_failures,
     "agent_reported_gaps": agent_reported_gaps,

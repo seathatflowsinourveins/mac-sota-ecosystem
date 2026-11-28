@@ -143,10 +143,15 @@ jobs:
       - name: Sync locked dev environment (darwin/arm64)
         run: uv sync --locked --group dev --no-progress
 
-      - name: Verify deterministic convergence manifest and clean-install layers on macOS ARM64
+      - name: Lint, format, type check, manifest, clean-install layers, and strict docs on macOS ARM64
         run: |
+          uv run --no-sync ruff format --check tests scripts evals
+          uv run --no-sync ruff check tests scripts evals
+          uv run --no-sync ty check tests scripts evals
           uv run --no-sync python scripts/sync_mac_manifest.py --check
           /bin/bash scripts/verify_clean_install_layers.sh
+          uv run --no-sync zensical build --clean --strict
+          rm -rf site
 
       - name: Verify native macOS /bin/bash 3.2 syntax across all shell scripts
         shell: bash

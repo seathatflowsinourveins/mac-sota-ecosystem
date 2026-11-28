@@ -9,7 +9,7 @@
       "platform": "macos-arm64",
       "invariants": {
         "mac_broker_ports": 0,
-        "forbidden_broker_ports": [4001, 4002, 7496, 7497, 8796, 8798],
+        "forbidden_broker_ports": [4001, 4002, 7496, 7497, 8796, 8798, 9223],
         "forbidden_airplay_ports": [5000, 7000],
         "domain_neutral_global_scope": true,
         "trading_execution_mcps_global": 0,

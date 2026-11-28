@@ -44,22 +44,9 @@ jobs:
           import tomllib
           from pathlib import Path
 
-          tracked_keys = [
-              "xerj",
-              "codebase-memory-mcp",
-              "qmd",
-              "touchdesigner-mcp",
-              "orca",
-              "inspect-ai",
-              "dspy",
-              "mlflow",
-              "optuna",
-              "zensical",
-              "skillevaluator",
-          ]
-
           cfg = tomllib.loads(Path("UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
           pins = cfg.get("pins", {})
+          tracked_keys = sorted(pins.keys())
           results = []
 
           for key in tracked_keys:

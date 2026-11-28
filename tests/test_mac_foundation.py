@@ -304,3 +304,84 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         check=True,
     )
     assert "VERIFY_CLEAN_INSTALL_LAYERS_OK=1" in res_layers.stdout
+
+
+def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
+    probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
+    bad_cases = [
+        {"LOCAL_OMNIROUTE_URL": "https://public.example.com/v1"},
+        {"LOCAL_OLLAMA_URL": "http://192.168.1.50:11434"},
+        {"NOESIS_OMNIROUTE_URL": "https://evil.example.com:20128/v1"},
+        {"NOESIS_OMNIROUTE_URL": "https://user@noesis.example.ts.net:20128/v1"},
+    ]
+    for override in bad_cases:
+        proc = subprocess.run(
+            [BASH_BIN, str(probe_script), "--dry-run"],
+            env={**os.environ, **override},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 78, f"Expected exit 78 for {override}, got {proc.returncode}"
+        assert "FAIL-CLOSED" in proc.stderr
+
+
+def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    mock_lsof = mock_bin / "lsof"
+    mock_lsof.write_text(
+        "#!/usr/bin/env bash\n"
+        "cat <<'EOF'\n"
+        "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+        "xerj 1234 mac 4u IPv4 0x1 0t0 TCP 192.168.1.50:9200 (LISTEN)\n"
+        "EOF\n",
+        encoding="utf-8",
+    )
+    mock_lsof.chmod(0o755)
+
+    fake_home = tmp_path / "home"
+    (fake_home / ".agents" / "skills").mkdir(parents=True)
+    charter = fake_home / ".agents" / "CHARTER.md"
+    charter.write_text((REPO_ROOT / "core" / "CHARTER.md").read_text(encoding="utf-8"))
+    for link_rel in (
+        ".gemini/GEMINI.md",
+        ".claude/CLAUDE.md",
+        ".codex/AGENTS.md",
+        ".config/opencode/AGENTS.md",
+        ".omp/agent/AGENTS.md",
+        ".pi/agent/AGENTS.md",
+    ):
+        lp = fake_home / link_rel
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.symlink_to(charter)
+    # Create only 4 of 5 skill symlinks (deliberately omit ~/.pi/agent/skills).
+    for srel in (
+        ".claude/skills",
+        ".codex/skills",
+        ".config/opencode/skills",
+        ".omp/skills",
+    ):
+        sp = fake_home / srel
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.symlink_to(fake_home / ".agents" / "skills")
+
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+    }
+    proc = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    data = json.loads(proc.stdout)
+    failures_joined = "\n".join(data["failures"])
+    assert "Non-loopback listener detected" in failures_joined
+    assert "192.168.1.50:9200" in failures_joined
+    assert "Missing runtime skill root link" in failures_joined
+    assert ".pi/agent/skills" in failures_joined

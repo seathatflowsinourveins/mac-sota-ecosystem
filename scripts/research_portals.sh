@@ -120,6 +120,10 @@ validate_ports_fail_closed() {
         echo "FAIL-CLOSED: invalid port '${port}' for service ${svc}" >&2
         exit 78
         ;;
+      0?*)
+        echo "FAIL-CLOSED: port '${port}' for ${svc} must not have leading zeros" >&2
+        exit 78
+        ;;
     esac
     if [ "${port}" -lt 1024 ] || [ "${port}" -gt 65535 ]; then
       echo "FAIL-CLOSED: port ${port} for ${svc} outside unprivileged range 1024..65535" >&2

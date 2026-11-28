@@ -211,7 +211,15 @@ for tpl in plists:
     if ".".join(["0"] * 4) in rendered:
         errors.append(f"M6: {tpl.name} contains wildcard bind")
 
-# 6. M7: 8 ADRs present & zero duplicate layer winners
+# 6. M5/M7: Federation contract port parity + 8 ADRs present
+contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))
+contract_ports = sorted(contract["peers"]["mac"]["invariants"]["forbidden_broker_ports"])
+map_ports = sorted(upstream_cfg["rules"]["forbidden_broker_ports"])
+if contract_ports != map_ports:
+    errors.append(
+        f"M5: templates/noesis_federation_contract.json forbidden_broker_ports {contract_ports} != UPSTREAM_MAP {map_ports}"
+    )
+
 adrs = sorted((repo_root / "docs" / "adr").glob("ADR-*.md"))
 if len(adrs) != 8:
     errors.append(f"M7: expected 8 ADRs, found {len(adrs)}")

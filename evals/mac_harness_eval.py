@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -98,17 +99,18 @@ def check_mac_broker_ports_zero(repo_root: Path = REPO_ROOT) -> tuple[bool, str]
     if proc_broker.returncode != 78:
         return False, f"broker_ports_nonzero_not_refused:rc={proc_broker.returncode}"
 
-    env_cdp = dict(os.environ)
-    env_cdp["MAC_MARIMO_PORT"] = "9223"
-    proc_cdp = subprocess.run(
-        [BASH_BIN, str(portals_script), "--dry-run"],
-        env=env_cdp,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc_cdp.returncode != 78:
-        return False, f"forbidden_port_9223_not_refused:rc={proc_cdp.returncode}"
+    for bad_port_var, bad_port_val in (("MAC_MARIMO_PORT", "9223"), ("MAC_MLFLOW_PORT", "04001")):
+        env_cdp = dict(os.environ)
+        env_cdp[bad_port_var] = bad_port_val
+        proc_cdp = subprocess.run(
+            [BASH_BIN, str(portals_script), "--dry-run"],
+            env=env_cdp,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc_cdp.returncode != 78:
+            return False, f"forbidden_port_{bad_port_val}_not_refused:rc={proc_cdp.returncode}"
 
     return True, "PASS"
 
@@ -158,19 +160,34 @@ def check_honest_offline_degradation(repo_root: Path = REPO_ROOT) -> tuple[bool,
         return False, "noesis_remote_bridge_must_default_disabled"
 
     launcher = repo_root / "plugins" / "noesis-remote-bridge" / "bin" / "launch_noesis_xerj.sh"
-    env_off = dict(os.environ)
-    env_off["NOESIS_XERJ_URL"] = "http://127.0.0.1:1"
-    env_off["NOESIS_PROBE_TIMEOUT_SECS"] = "0.5"
-    proc_off = subprocess.run(
-        [BASH_BIN, str(launcher)],
-        env=env_off,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    # 75 when xerj binary is present and target is unreachable; 127 on bare CI without xerj.
-    if proc_off.returncode not in (75, 127):
-        return False, f"unexpected_offline_launcher_rc:{proc_off.returncode}"
+    with tempfile.TemporaryDirectory(prefix="mac_eval_xerj_") as stub_dir:
+        stub_home = Path(stub_dir) / "home"
+        stub_bin = stub_home / ".local" / "bin"
+        stub_bin.mkdir(parents=True)
+        stub_xerj = stub_bin / "xerj"
+        stub_xerj.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        stub_xerj.chmod(0o755)
+
+        env_off = dict(os.environ)
+        env_off["HOME"] = str(stub_home)
+        env_off["PATH"] = f"{stub_bin}:{env_off.get('PATH', '/usr/bin:/bin')}"
+        env_off["NOESIS_XERJ_URL"] = "http://127.0.0.1:1"
+        env_off["NOESIS_PROBE_TIMEOUT_SECS"] = "0.5"
+        t0 = time.monotonic()
+        proc_off = subprocess.run(
+            [BASH_BIN, str(launcher)],
+            env=env_off,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        elapsed = time.monotonic() - t0
+        if proc_off.returncode != 75:
+            return False, f"expected_offline_launcher_rc_75_got:{proc_off.returncode}"
+        if "noesis_offline" not in proc_off.stderr:
+            return False, "offline_launcher_missing_structured_status"
+        if elapsed > 2.5:
+            return False, f"offline_launcher_exceeded_deadline:{elapsed:.2f}s"
 
     dispatch = repo_root / "scripts" / "noesis_dispatch.sh"
     with tempfile.TemporaryDirectory(prefix="mac_eval_q_") as tmpdir:

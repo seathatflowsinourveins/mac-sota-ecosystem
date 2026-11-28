@@ -349,6 +349,7 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     on_cfg = drift_data.get("on", drift_data.get(True, {}))
     assert on_cfg["schedule"] == [{"cron": "0 14 * * 1"}]
     assert "workflow_dispatch" in on_cfg
+    assert "sorted(pins.keys())" in drift_path.read_text(encoding="utf-8")
 
     dep_data: dict[str, Any] = yaml.safe_load(dependabot_path.read_text(encoding="utf-8"))
     assert dep_data["version"] == 2
