@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import re
@@ -10,6 +11,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +97,7 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
         "https://public.example.org:9200",
         "https://evil.com/.ts.net/x",
         "https://user@noesis.example.ts.net:9200",
+        "https://noesis.example.ts.net:9200",
     ):
         env_bad = dict(os.environ)
         env_bad["NOESIS_XERJ_URL"] = bad_url
@@ -102,13 +107,65 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
         assert r_bad.returncode == 78, f"expected exit 78 for {bad_url}, got {r_bad.returncode}"
         assert "non_tailnet_or_non_loopback_url" in r_bad.stderr
 
-    env_off = dict(os.environ)
-    env_off["NOESIS_XERJ_URL"] = "http://127.0.0.1:1"
-    env_off["NOESIS_PROBE_TIMEOUT_SECS"] = "0.5"
-    r_off = subprocess.run(
-        [BASH_BIN, str(launcher)], env=env_off, capture_output=True, text=True, check=False
+    # Optional tailnet suffix pin must reject hosts from other tailnets.
+    env_suffix = dict(os.environ)
+    env_suffix["NOESIS_ALLOWED_TAILNET_SUFFIX"] = ".owner-pin.ts.net"
+    env_suffix["NOESIS_XERJ_URL"] = "https://noesis.other-net.ts.net:9200"
+    r_suf = subprocess.run(
+        [BASH_BIN, str(launcher)], env=env_suffix, capture_output=True, text=True, check=False
     )
-    assert r_off.returncode in (75, 127)
+    assert r_suf.returncode == 78
+
+    with tempfile.TemporaryDirectory(prefix="mac_xerj_stub_") as tmpdir:
+        stub_home = Path(tmpdir) / "home"
+        stub_bin = stub_home / ".local" / "bin"
+        stub_bin.mkdir(parents=True)
+        stub_xerj = stub_bin / "xerj"
+        stub_xerj.write_text(
+            '#!/usr/bin/env bash\nprintf "XERJ_INVOKED:%s\\n" "$*"\nexit 0\n',
+            encoding="utf-8",
+        )
+        stub_xerj.chmod(0o755)
+
+        # Offline closed port must return exit 75 with structured JSON within <= 2.5s.
+        env_off = dict(os.environ)
+        env_off["HOME"] = str(stub_home)
+        env_off["PATH"] = f"{stub_bin}:{env_off.get('PATH', '/usr/bin:/bin')}"
+        env_off["NOESIS_XERJ_URL"] = "http://127.0.0.1:1"
+        env_off["NOESIS_PROBE_TIMEOUT_SECS"] = "0.5"
+        t0 = time.monotonic()
+        r_off = subprocess.run(
+            [BASH_BIN, str(launcher)], env=env_off, capture_output=True, text=True, check=False
+        )
+        assert r_off.returncode == 75, r_off.stderr
+        assert "noesis_offline" in r_off.stderr
+        assert (time.monotonic() - t0) < 2.5
+
+        # Reachable auth-protected XERJ returning HTTP 401 MUST NOT be treated as offline!
+        class Auth401Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(401)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                _ = (format, args)
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Auth401Handler)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env_401 = dict(env_off)
+            env_401["NOESIS_XERJ_URL"] = f"http://127.0.0.1:{port}"
+            r_401 = subprocess.run(
+                [BASH_BIN, str(launcher)], env=env_401, capture_output=True, text=True, check=False
+            )
+            assert r_401.returncode == 0, f"HTTP 401 XERJ treated as offline: {r_401.stderr}"
+            assert "XERJ_INVOKED:mcp --url" in r_401.stdout
+            assert "--no-autostart" in r_401.stdout
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 def test_federation_templates_and_acl_invariants() -> None:
@@ -118,6 +175,11 @@ def test_federation_templates_and_acl_invariants() -> None:
     assert contract["schema_version"] == "mac.noesis-federation-contract.v1"
     mac_inv = contract["peers"]["mac"]["invariants"]
     assert mac_inv["mac_broker_ports"] == 0
+    upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    assert sorted(mac_inv["forbidden_broker_ports"]) == sorted(
+        upstream_cfg["rules"]["forbidden_broker_ports"]
+    )
+    assert sorted(mac_inv["forbidden_broker_ports"]) == sorted(FORBIDDEN_BROKER_PORTS)
     assert mac_inv["domain_neutral_global_scope"] is True
     assert mac_inv["bridge_plugin_default_disabled"] is True
     assert contract["transport"]["tailscale_host_env"] == "NOESIS_TAILSCALE_HOST"
@@ -179,10 +241,16 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
         assert r_refuse.returncode == 78, f"expected exit 78 for AirPlay port {airplay_port}"
         assert "AirPlay" in r_refuse.stderr
 
-    # Negative tests: broker and CDP ports (incl. 4002 and 9223) MUST be refused with exit 78.
-    for forbidden_port in ("4002", "9223"):
+    # Negative tests: broker, CDP, and zero-padded port overrides MUST be refused with exit 78.
+    for env_var, forbidden_port in (
+        ("MAC_MARIMO_PORT", "4002"),
+        ("MAC_MARIMO_PORT", "9223"),
+        ("MAC_MLFLOW_PORT", "04001"),
+        ("MAC_MLFLOW_PORT", "05000"),
+        ("MAC_MARIMO_PORT", "09223"),
+    ):
         env_bp = dict(os.environ)
-        env_bp["MAC_MARIMO_PORT"] = forbidden_port
+        env_bp[env_var] = forbidden_port
         r_bp = subprocess.run(
             [BASH_BIN, str(script), "--dry-run"],
             env=env_bp,
@@ -190,8 +258,8 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
             text=True,
             check=False,
         )
-        assert r_bp.returncode == 78, f"expected exit 78 for port {forbidden_port}"
-        assert "MAC_BROKER_PORTS=0" in r_bp.stderr
+        assert r_bp.returncode == 78, f"expected exit 78 for {env_var}={forbidden_port}"
+        assert "FAIL-CLOSED" in r_bp.stderr
 
 
 def test_run_mac_convergence_loop_dry_run() -> None:
@@ -221,7 +289,7 @@ def test_run_mac_convergence_loop_preserves_non_git_dir_and_warns_without_worker
 
         env = {
             "HOME": tmpdir,
-            "PATH": "/usr/bin:/bin",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "MAC_SOTA_STATE_DIR": str(state_dir),
             "PYTHON_BIN": sys.executable,
         }
@@ -232,7 +300,7 @@ def test_run_mac_convergence_loop_preserves_non_git_dir_and_warns_without_worker
             text=True,
             check=False,
         )
-        assert proc.returncode == 0, proc.stderr
+        assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
         assert plain_dir.is_dir(), "Non-Git target directory must NEVER be deleted by cleanup()"
         assert marker.read_text(encoding="utf-8") == "precious\n"
         payload = json.loads(proc.stdout)
@@ -248,12 +316,18 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
         mock_bin = tmp_path / "bin"
         mock_bin.mkdir()
         ssh_log = tmp_path / "ssh_calls.log"
+        queue_dir = tmp_path / "queue"
         mock_ssh = mock_bin / "ssh"
+        # Mock ssh drains stdin AND simulates a concurrent `queue-add` mid-flush on job-01!
         mock_ssh.write_text(
             "#!/usr/bin/env bash\n"
             "set -euo pipefail\n"
             "cat >/dev/null\n"
             f'printf "%s\\n" "$*" >> "{ssh_log}"\n'
+            'if [[ "$*" == *"job-01"* ]]; then\n'
+            f'  NOESIS_QUEUE_DIR="{queue_dir}" "{BASH_BIN}" "{script}" '
+            'queue-add --id concurrent-04 --kind systemd --cmd "echo concurrent" >/dev/null\n'
+            "fi\n"
             "exit 0\n",
             encoding="utf-8",
         )
@@ -265,7 +339,6 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             srv.listen(5)
             ephemeral_port = srv.getsockname()[1]
 
-            queue_dir = tmp_path / "queue"
             env = dict(os.environ)
             env["NOESIS_QUEUE_DIR"] = str(queue_dir)
             env["NOESIS_SSH_HOST"] = "noesis-mock"
@@ -276,11 +349,11 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             env["PATH"] = f"{mock_bin}:{env.get('PATH', '/usr/bin:/bin')}"
 
             jobs = [
-                ("job-01", "systemd", "echo one"),
-                ("job-02", "tmux", "echo two"),
-                ("job-03", "systemd", "echo three"),
+                ("job-01", "systemd", "echo one", "origin/feature-alpha"),
+                ("job-02", "tmux", "echo two", "origin/main"),
+                ("job-03", "systemd", "echo three", "origin/main"),
             ]
-            for jid, kind, cmd in jobs:
+            for jid, kind, cmd, bref in jobs:
                 r_add = subprocess.run(
                     [
                         BASH_BIN,
@@ -290,6 +363,8 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
                         jid,
                         "--kind",
                         kind,
+                        "--base-ref",
+                        bref,
                         "--cmd",
                         cmd,
                     ],
@@ -309,10 +384,11 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             )
             assert r_flush.returncode == 0, r_flush.stderr
 
+            # Original 3 jobs must be flushed AND concurrent-04 added mid-flush MUST be preserved!
             remaining = json.loads(
                 subprocess.check_output([BASH_BIN, str(script), "queue-list"], env=env, text=True)
             )
-            assert remaining == [], f"Expected all 3 queued jobs flushed, remaining: {remaining}"
+            assert [row["id"] for row in remaining] == ["concurrent-04"]
 
             flushed_lines = [
                 json.loads(line)["id"]
@@ -322,7 +398,96 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
                 if line.strip()
             ]
             assert flushed_lines == ["job-01", "job-02", "job-03"]
-            assert len(ssh_log.read_text(encoding="utf-8").splitlines()) == 3
+            ssh_log_text = ssh_log.read_text(encoding="utf-8")
+            assert len(ssh_log_text.splitlines()) == 3
+            assert "fetch origin feature-alpha" in ssh_log_text
+            assert "already exists; pass a unique --id" in ssh_log_text
+
+
+def test_noesis_dispatch_probe_parallel_within_budget() -> None:
+    script = SCRIPTS_DIR / "noesis_dispatch.sh"
+    env = dict(os.environ)
+    env["NOESIS_TAILSCALE_HOST"] = "127.0.0.1"
+    env["NOESIS_SSH_PORT"] = "1"
+    env["NOESIS_ORCA_PORT"] = "1"
+    env["NOESIS_PROBE_TIMEOUT_SECS"] = "0.5"
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        [BASH_BIN, str(script), "probe"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    elapsed = time.monotonic() - t0
+    assert proc.returncode == 1
+    assert elapsed < 2.0, f"Parallel probe exceeded deadline: {elapsed:.2f}s"
+    payload = json.loads(proc.stdout)
+    assert payload["online"] is False
+
+
+def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
+    script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+    with tempfile.TemporaryDirectory(prefix="mac_adv_") as tmpdir:
+        tmp_path = Path(tmpdir)
+        plain_dir = tmp_path / "sample-proj"
+        plain_dir.mkdir()
+        mock_bin = tmp_path / "bin"
+        mock_bin.mkdir()
+        mock_codex = mock_bin / "codex"
+        mock_codex.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "login" ]; then exit 0; fi\n'
+            'out=""\n'
+            "while [ $# -gt 0 ]; do\n"
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n'
+            "  shift\n"
+            "done\n"
+            'printf \'%s\\n\' \'{"open_gaps":["advisory doc note"],'
+            '"verdict":"WARN","summary":"ok"}\' > "${out}"\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        mock_codex.chmod(0o755)
+        state_dir = tmp_path / "state"
+        env = {
+            "HOME": str(tmp_path),
+            "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "MAC_SOTA_STATE_DIR": str(state_dir),
+            "PYTHON_BIN": sys.executable,
+        }
+
+        # Default mode: advisory LLM gaps return ADVISORY_GAPS with exit 0 (LaunchAgent-safe).
+        r_adv = subprocess.run(
+            [BASH_BIN, str(script), "--once", "--target-repo", str(plain_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_adv.returncode == 0, f"stdout={r_adv.stdout}\nstderr={r_adv.stderr}"
+        doc_adv = json.loads(r_adv.stdout)
+        assert doc_adv["verdict"] == "ADVISORY_GAPS"
+        assert doc_adv["agent_reported_gaps"] == ["codex:advisory doc note"]
+
+        # Strict mode: --fail-on-advisory-gaps escalates advisory gaps to FAIL (exit 1).
+        r_strict = subprocess.run(
+            [
+                BASH_BIN,
+                str(script),
+                "--once",
+                "--fail-on-advisory-gaps",
+                "--target-repo",
+                str(plain_dir),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_strict.returncode == 1
+        doc_strict = json.loads(r_strict.stdout)
+        assert doc_strict["verdict"] == "FAIL"
 
 
 def test_noesis_dispatch_offline_queue_requires_explicit_confirm() -> None:

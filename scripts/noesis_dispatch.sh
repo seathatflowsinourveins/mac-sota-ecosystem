@@ -81,36 +81,6 @@ resolve_python() {
 
 PYTHON_BIN="$(resolve_python)"
 
-tcp_probe() {
-  local host="$1"
-  local port="$2"
-  local timeout_s="$3"
-  "${PYTHON_BIN}" - "$host" "$port" "$timeout_s" <<'PY'
-import socket, sys
-host, port, t = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.settimeout(t)
-try:
-    s.connect((host, port))
-    sys.exit(0)
-except OSError:
-    sys.exit(1)
-finally:
-    s.close()
-PY
-}
-
-https_probe_code() {
-  local url="$1"
-  local code
-  code="$(curl -fsS --connect-timeout 1 --max-time "${PROBE_TIMEOUT_SECS}" -o /dev/null -w '%{http_code}' "${url}" 2>/dev/null || true)"
-  if [ -z "${code}" ]; then
-    printf '000'
-  else
-    printf '%s' "${code}"
-  fi
-}
-
 assert_zero_mac_broker_ports() {
   local port
   for port in 4001 4002 7496 7497 8796 8798 9223; do
@@ -123,49 +93,93 @@ assert_zero_mac_broker_ports() {
 }
 
 cmd_probe() {
-  local ssh_ok="false"
-  local orca_ok="false"
-  local caddy_code xerj_code omni_code
-  if tcp_probe "${NOESIS_TAILSCALE_HOST}" "${NOESIS_SSH_PORT}" "${PROBE_TIMEOUT_SECS}"; then
-    ssh_ok="true"
-  fi
-  if tcp_probe "${NOESIS_TAILSCALE_HOST}" "${NOESIS_ORCA_PORT}" "${PROBE_TIMEOUT_SECS}"; then
-    orca_ok="true"
-  fi
-  caddy_code="$(https_probe_code "https://${NOESIS_TAILSCALE_HOST}:8793/")"
-  xerj_code="$(https_probe_code "https://${NOESIS_TAILSCALE_HOST}:9200/")"
-  omni_code="$(https_probe_code "https://${NOESIS_TAILSCALE_HOST}:20128/api/health")"
+  local probe_json
+  probe_json="$("${PYTHON_BIN}" - \
+    "${NOESIS_TAILSCALE_HOST}" "${NOESIS_SSH_PORT}" "${NOESIS_ORCA_PORT}" \
+    "${PROBE_TIMEOUT_SECS}" "$(utc_now)" "${MIRROR_DIR}" <<'PY'
+import concurrent.futures
+import json
+import pathlib
+import socket
+import subprocess
+import sys
 
-  local online="false"
-  if [ "${ssh_ok}" = "true" ] || [ "${orca_ok}" = "true" ] || [ "${caddy_code}" = "200" ]; then
-    online="true"
-  fi
+host, ssh_port_s, orca_port_s, timeout_s, checked_at, mirror_dir = sys.argv[1:7]
+ssh_port = int(ssh_port_s)
+orca_port = int(orca_port_s)
+timeout = max(0.2, float(timeout_s))
 
-  "${PYTHON_BIN}" - "$online" "$ssh_ok" "$orca_ok" "$caddy_code" "$xerj_code" "$omni_code" \
-    "$NOESIS_TAILSCALE_HOST" "$NOESIS_SSH_PORT" "$NOESIS_ORCA_PORT" "$(utc_now)" "$MIRROR_DIR" <<'PY'
-import json, pathlib, sys
-(
-    online, ssh_ok, orca_ok, caddy, xerj, omni,
-    host, ssh_port, orca_port, checked_at, mirror_dir
-) = sys.argv[1:12]
-mirror_ok = pathlib.Path(mirror_dir).is_dir()
+def tcp_check(port: int) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+def https_code(url: str) -> str:
+    try:
+        proc = subprocess.run(
+            [
+                "curl",
+                "-sS",
+                "--connect-timeout",
+                f"{min(1.0, timeout):.2f}",
+                "--max-time",
+                f"{timeout:.2f}",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                url,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout + 0.5,
+            check=False,
+        )
+        code = proc.stdout.strip()
+        return code if code.isdigit() and len(code) == 3 else "000"
+    except Exception:
+        return "000"
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+    f_ssh = pool.submit(tcp_check, ssh_port)
+    f_orca = pool.submit(tcp_check, orca_port)
+    f_caddy = pool.submit(https_code, f"https://{host}:8793/")
+    f_xerj = pool.submit(https_code, f"https://{host}:9200/")
+    f_omni = pool.submit(https_code, f"https://{host}:20128/api/health")
+
+    ssh_ok = f_ssh.result()
+    orca_ok = f_orca.result()
+    caddy = f_caddy.result()
+    xerj = f_xerj.result()
+    omni = f_omni.result()
+
+online = ssh_ok or orca_ok or (caddy == "200")
 doc = {
-    "online": online == "true",
+    "online": online,
     "host": host,
     "checked_at_utc": checked_at,
-    "ssh": {"port": int(ssh_port), "reachable": ssh_ok == "true"},
-    "orca_server": {"port": int(orca_port), "reachable": orca_ok == "true"},
+    "probe_timeout_secs": timeout,
+    "ssh": {"port": ssh_port, "reachable": ssh_ok},
+    "orca_server": {"port": orca_port, "reachable": orca_ok},
     "https_portals": {
         "caddy_8793": caddy,
         "xerj_9200": xerj,
         "omniroute_20128": omni,
     },
-    "offline_mirror_present": mirror_ok,
+    "offline_mirror_present": pathlib.Path(mirror_dir).is_dir(),
     "offline_mirror_dir": mirror_dir,
 }
 print(json.dumps(doc, indent=2))
 PY
-  [ "${online}" = "true" ]
+)"
+  printf '%s\n' "${probe_json}"
+  "${PYTHON_BIN}" -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1])["online"] else 1)' "${probe_json}"
 }
 
 remote_prepare_worktree_cmd() {
@@ -173,13 +187,23 @@ remote_prepare_worktree_cmd() {
   local base_ref="$2"
   local readonly_flag="$3"
   local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
+  local fetch_cmd
+  case "${base_ref}" in
+    origin/*)
+      local remote_branch="${base_ref#origin/}"
+      fetch_cmd="$(printf 'git -C %q fetch origin %q --quiet' "${NOESIS_REPO_ROOT}" "${remote_branch}")"
+      ;;
+    *)
+      fetch_cmd="$(printf 'git -C %q fetch origin --quiet' "${NOESIS_REPO_ROOT}")"
+      ;;
+  esac
   if [ "${readonly_flag}" = "1" ]; then
-    printf 'git -C %q fetch origin main --quiet && ( [ -d %q ] || git -C %q worktree add --detach %q %q )' \
-      "${NOESIS_REPO_ROOT}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}"
+    printf '%s && if [ -d %q ]; then git -C %q checkout --detach --force %q --quiet; else git -C %q worktree add --detach %q %q; fi' \
+      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${base_ref}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}"
   else
     local branch="mac-dispatch/${job_id}"
-    printf 'git -C %q fetch origin main --quiet && ( [ -d %q ] || git -C %q worktree add -B %q %q %q )' \
-      "${NOESIS_REPO_ROOT}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${branch}" "${wt_dir}" "${base_ref}"
+    printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add -B %q %q %q' \
+      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${branch}" "${wt_dir}" "${base_ref}"
   fi
 }
 
@@ -210,7 +234,7 @@ cmd_run_job() {
 
   local inner_script
   # shellcheck disable=SC2016 # $HOME intentionally expands on the remote Noesis WSL2 shell
-  inner_script="$(printf 'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" TIER0_DATA_ROOT="/mnt/z/sota-data" MLFLOW_TRACKING_URI="http://127.0.0.1:5000" XERJ_URL="http://127.0.0.1:9200" PYTHONDONTWRITEBYTECODE=1; %s' "${job_cmd}")"
+  inner_script="$(printf 'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" TIER0_DATA_ROOT="/mnt/z/sota-data" MLFLOW_TRACKING_URI="http://127.0.0.1:5000" XERJ_URL="http://127.0.0.1:9200" PYTHONDONTWRITEBYTECODE=1 NOESIS_JOB_READONLY=%q; %s' "${readonly_flag}" "${job_cmd}")"
 
   local remote_cmd
   remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; systemd-run --user --unit=%q --working-directory=%q -p MemoryHigh=%q -p MemoryMax=%q -p CPUQuota=%q -p Nice=10 -p StandardOutput=append:%q -p StandardError=inherit -- bash -lc %q; systemctl --user show %q --property=Id,ActiveState,SubState,MainPID' \
@@ -244,7 +268,7 @@ cmd_tmux_job() {
 
   local inner_script
   # shellcheck disable=SC2016 # $HOME and $rc intentionally expand on the remote Noesis WSL2 shell
-  inner_script="$(printf 'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" TIER0_DATA_ROOT="/mnt/z/sota-data" MLFLOW_TRACKING_URI="http://127.0.0.1:5000" XERJ_URL="http://127.0.0.1:9200" PYTHONDONTWRITEBYTECODE=1; set +e; %s; rc=$?; printf "exit_code=%%s finished_utc=%%s\n" "$rc" "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" > %q; exit "$rc"' "${job_cmd}" "${done_file}")"
+  inner_script="$(printf 'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" TIER0_DATA_ROOT="/mnt/z/sota-data" MLFLOW_TRACKING_URI="http://127.0.0.1:5000" XERJ_URL="http://127.0.0.1:9200" PYTHONDONTWRITEBYTECODE=1 NOESIS_JOB_READONLY=%q; set +e; %s; rc=$?; printf "exit_code=%%s finished_utc=%%s\n" "$rc" "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" > %q; exit "$rc"' "${readonly_flag}" "${job_cmd}" "${done_file}")"
 
   local remote_cmd
   remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; if tmux has-session -t %q 2>/dev/null; then echo "tmux session %s already exists" >&2; exit 1; fi; tmux new-session -d -s %q -c %q "bash -lc %q"; echo "started tmux session=%s worktree=%s"' \
@@ -327,9 +351,10 @@ cmd_queue_add() {
   validate_job_id "${job_id}"
 
   mkdir -p "${QUEUE_DIR}"
-  "${PYTHON_BIN}" - "${PENDING_QUEUE}" "${job_id}" "${kind}" "${base_ref}" "${readonly_flag}" "${job_cmd}" "$(utc_now)" <<'PY'
-import json, sys
-qpath, jid, kind, base_ref, ro, cmd, ts = sys.argv[1:8]
+  local lock_file="${QUEUE_DIR}/.queue.lock"
+  "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${job_id}" "${kind}" "${base_ref}" "${readonly_flag}" "${job_cmd}" "$(utc_now)" <<'PY'
+import fcntl, json, sys
+lock_path, qpath, jid, kind, base_ref, ro, cmd, ts = sys.argv[1:9]
 rec = {
     "id": jid,
     "kind": kind,
@@ -339,8 +364,14 @@ rec = {
     "queued_at_utc": ts,
     "status": "pending",
 }
-with open(qpath, "a", encoding="utf-8") as f:
-    f.write(json.dumps(rec, allow_nan=False) + "\n")
+with open(lock_path, "a+", encoding="utf-8") as lfh:
+    fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+    try:
+        with open(qpath, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, allow_nan=False) + "\n")
+            f.flush()
+    finally:
+        fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
 print(json.dumps(rec, indent=2))
 PY
 }
@@ -377,8 +408,26 @@ cmd_queue_flush() {
   cmd_probe >/dev/null || die "Noesis is offline; refusing queue-flush"
 
   mkdir -p "${QUEUE_DIR}"
-  local tmp_remaining
-  tmp_remaining="$(mktemp "${QUEUE_DIR}/pending.XXXXXX")"
+  local lock_file="${QUEUE_DIR}/.queue.lock"
+  local snap_file tmp_remaining snap_count
+  snap_file="$(mktemp "${QUEUE_DIR}/inflight.XXXXXX")"
+  tmp_remaining="$(mktemp "${QUEUE_DIR}/remaining.XXXXXX")"
+
+  # Atomically snapshot the first N pending lines under LOCK_EX so concurrent queue-add never blocks or loses jobs.
+  snap_count="$("${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${snap_file}" <<'PY'
+import fcntl, pathlib, sys
+lock_path, pending_p, snap_p = sys.argv[1:4]
+with open(lock_path, "a+", encoding="utf-8") as lfh:
+    fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+    try:
+        p = pathlib.Path(pending_p)
+        lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+        pathlib.Path(snap_p).write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        print(len(lines))
+    finally:
+        fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
+PY
+)"
 
   local line jid kind base_ref ro cmd
   while IFS= read -r line <&3 || [ -n "${line}" ]; do
@@ -407,9 +456,29 @@ cmd_queue_flush() {
         printf '%s\n' "${line}" >> "${tmp_remaining}"
       fi
     fi
-  done 3< "${PENDING_QUEUE}"
+  done 3< "${snap_file}"
 
-  mv "${tmp_remaining}" "${PENDING_QUEUE}"
+  # Atomically replace only the snapped prefix [0:snap_count] with failed retries while preserving any
+  # lines concurrently appended by `queue-add` during the flush.
+  "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${tmp_remaining}" "${snap_count}" <<'PY'
+import fcntl, os, pathlib, sys
+lock_path, pending_p, rem_p, snap_n_s = sys.argv[1:5]
+snap_n = int(snap_n_s)
+with open(lock_path, "a+", encoding="utf-8") as lfh:
+    fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+    try:
+        p = pathlib.Path(pending_p)
+        current_lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+        newly_added = current_lines[snap_n:]
+        rem_lines = pathlib.Path(rem_p).read_text(encoding="utf-8").splitlines()
+        merged = [ln for ln in (rem_lines + newly_added) if ln.strip()]
+        tmp_out = p.parent / f".{p.name}.atomic.tmp"
+        tmp_out.write_text("\n".join(merged) + ("\n" if merged else ""), encoding="utf-8")
+        os.replace(tmp_out, p)
+    finally:
+        fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
+PY
+  rm -f "${snap_file}" "${tmp_remaining}"
   printf 'queue-flush complete; remaining pending jobs:\n'
   cmd_queue_list
 }

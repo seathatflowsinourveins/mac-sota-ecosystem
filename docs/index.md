@@ -57,9 +57,9 @@ flowchart LR
 ## Quick Navigation
 
 - Read the full [ADR Catalog](adr/CATALOG.md) for all `8/8` accepted architectural contracts.
-- Bootstrap a fresh Apple Silicon Mac in one command:
+- Bootstrap a fresh stock Apple Silicon Mac (requires only `git` and `/bin/bash`; provisions `mise` and `just` automatically):
   ```bash
-  gh repo clone seathatflowsinourveins/mac-sota-ecosystem ~/mac-sota-ecosystem
-  cd ~/mac-sota-ecosystem && just bootstrap-full
+  git clone https://github.com/seathatflowsinourveins/mac-sota-ecosystem.git ~/mac-sota-ecosystem
+  cd ~/mac-sota-ecosystem && bash scripts/install-mac-foundation.sh --with-research --with-launchd --with-creative --with-noesis-bridge
   ```
-- Validate everything locally at any time with `just check` and `just doctor`.
+- Re-run or validate anytime once `just` is installed via `just bootstrap-full`, `just check`, and `just doctor`.

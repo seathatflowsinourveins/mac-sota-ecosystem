@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Offline TouchDesigner Documentation & Python API MCP launcher.
-# Wraps MIT r-spring/touchdesigner-mcp-server (npm @bottobot/td-mcp@2.8.0); pure stdio, zero network.
+# Offline-capable TouchDesigner Documentation & Python API MCP launcher (pure stdio).
+# Wraps MIT r-spring/touchdesigner-mcp-server (npm @bottobot/td-mcp@2.8.0).
+# Operates offline with zero runtime network traffic once the npm cache is warmed on first run.
 set -euo pipefail
 
 readonly TD_DOCS_PKG="@bottobot/td-mcp@2.8.0"

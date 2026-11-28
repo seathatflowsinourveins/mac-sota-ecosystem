@@ -48,7 +48,7 @@ fail() {
   fi
 }
 
-export PATH="${PATH}:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin"
+export PATH="${PATH}:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 
 PYTHON_BIN=""
 for _py in "$(command -v python3 2>/dev/null || true)" "/usr/bin/python3"; do
@@ -59,35 +59,104 @@ for _py in "$(command -v python3 2>/dev/null || true)" "/usr/bin/python3"; do
 done
 [[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
 
-# 1. Hard invariant: MAC_BROKER_PORTS=0 & zero wildcard binds on local foundation ports
+# 1. Hard invariant: MAC_BROKER_PORTS=0 & strictly loopback-only binds on local foundation ports
 check_broker_ports() {
-  local forbidden=':(4001|4002|7496|7497|8796|8798|9223)\b'
-  local hits=""
+  local probe_tool=""
+  local raw_listeners=""
+  local probe_rc=0
   if command -v lsof >/dev/null 2>&1; then
-    hits="$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -E "${forbidden}" || true)"
+    probe_tool="lsof"
+    set +e
+    raw_listeners="$(lsof -nP -iTCP -sTCP:LISTEN 2>&1)"
+    probe_rc=$?
+    set -e
+    # lsof returns 1 with empty output when zero TCP listeners exist; non-empty stderr/rc>1 indicates probe failure.
+    if [[ "${probe_rc}" -ne 0 && -n "${raw_listeners}" ]]; then
+      fail "Listener probe failed (lsof exit=${probe_rc}); refusing to assume MAC_BROKER_PORTS=0"
+      return 0
+    fi
   elif command -v ss >/dev/null 2>&1; then
-    hits="$(ss -lntH 2>/dev/null | grep -E "${forbidden}" || true)"
+    probe_tool="ss"
+    set +e
+    raw_listeners="$(ss -lntH 2>&1)"
+    probe_rc=$?
+    set -e
+    if [[ "${probe_rc}" -ne 0 ]]; then
+      fail "Listener probe failed (ss exit=${probe_rc}); refusing to assume MAC_BROKER_PORTS=0"
+      return 0
+    fi
   else
-    warn "Neither lsof nor ss available; cannot probe listening ports"
+    fail "Neither lsof nor ss available; cannot verify MAC_BROKER_PORTS=0 or loopback binds"
     return 0
   fi
 
-  if [[ -n "${hits}" ]]; then
-    fail "MAC_BROKER_PORTS=0 violated: forbidden port listening"
+  local check_out
+  check_out="$("${PYTHON_BIN}" - "${probe_tool}" "${raw_listeners}" <<'PY'
+import json, re, sys
+
+tool, raw = sys.argv[1], sys.argv[2]
+forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
+loopback_only_ports = {9200, 8181, 20128, 11434}
+loopback_hosts = {"127.0.0.1", "::1", "[::1]", "localhost"}
+
+broker_hits = []
+non_loopback_hits = []
+
+def split_host_port(addr: str):
+    addr = addr.strip()
+    if addr.startswith("["):
+        m = re.match(r"^(\[[^\]]+\]):(\d+)$", addr)
+        if m:
+            return m.group(1).lower(), int(m.group(2))
+        return None, None
+    if ":" not in addr:
+        return None, None
+    host, _, port_s = addr.rpartition(":")
+    if not port_s.isdigit():
+        return None, None
+    return host.lower(), int(port_s)
+
+for line in raw.splitlines():
+    line = line.strip()
+    if not line or line.startswith("COMMAND "):
+        continue
+    addr = ""
+    if tool == "lsof":
+        m = re.search(r"TCP\s+(\S+)\s+\(LISTEN\)", line)
+        if not m:
+            continue
+        addr = m.group(1)
+    else:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        addr = parts[3]
+    host, port = split_host_port(addr)
+    if port is None:
+        continue
+    if port in forbidden_ports:
+        broker_hits.append(f"{host}:{port}")
+    if port in loopback_only_ports and host not in loopback_hosts:
+        non_loopback_hits.append(f"{host}:{port}")
+
+print(json.dumps({"broker_hits": sorted(set(broker_hits)), "non_loopback_hits": sorted(set(non_loopback_hits))}))
+PY
+)"
+
+  local broker_count non_loopback_count
+  broker_count="$("${PYTHON_BIN}" -c 'import json,sys; print(len(json.loads(sys.argv[1])["broker_hits"]))' "${check_out}")"
+  non_loopback_count="$("${PYTHON_BIN}" -c 'import json,sys; print(len(json.loads(sys.argv[1])["non_loopback_hits"]))' "${check_out}")"
+
+  if [[ "${broker_count}" -gt 0 ]]; then
+    fail "MAC_BROKER_PORTS=0 violated: forbidden port listening (${check_out})"
   else
-    pass "MAC_BROKER_PORTS=0 (ports 4001/4002/7496/7497/8796/8798/9223 closed)"
+    pass "MAC_BROKER_PORTS=0 (ports 4001/4002/7496/7497/8796/8798/9223 closed via ${probe_tool})"
   fi
 
-  local wildcard_hits=""
-  if command -v lsof >/dev/null 2>&1; then
-    wildcard_hits="$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -E '(\*|0\.0\.0\.0|\[::\]):(9200|8181|20128|11434)\b' || true)"
-  elif command -v ss >/dev/null 2>&1; then
-    wildcard_hits="$(ss -lntH 2>/dev/null | grep -E '(0\.0\.0\.0|\*|\[::\]):(9200|8181|20128|11434)\b' || true)"
-  fi
-  if [[ -n "${wildcard_hits}" ]]; then
-    fail "Wildcard non-loopback listener detected on local port (9200/8181/20128/11434)"
+  if [[ "${non_loopback_count}" -gt 0 ]]; then
+    fail "Non-loopback listener detected on local foundation port (9200/8181/20128/11434): ${check_out}"
   else
-    pass "Local service ports (9200/8181/20128/11434) strictly loopback-only"
+    pass "Local service ports (9200/8181/20128/11434) strictly loopback-only (127.0.0.1/::1)"
   fi
 }
 
@@ -200,7 +269,35 @@ check_charter_and_hygiene() {
   if [[ -d "${HOME}/.gemini/skills" ]] && [[ -n "$(ls -A "${HOME}/.gemini/skills" 2>/dev/null || true)" ]]; then
     warn "${HOME}/.gemini/skills is non-empty and shadows ~/.agents/skills"
   else
-    pass "Single canonical skill root (~/.agents/skills) with zero ~/.gemini/skills shadowing"
+    pass "Zero ~/.gemini/skills shadowing of canonical ~/.agents/skills"
+  fi
+
+  local canonical_skills="${HOME}/.agents/skills"
+  if [[ ! -d "${canonical_skills}" ]]; then
+    fail "Canonical skill root missing: ${canonical_skills}"
+  else
+    local skills_real missing_skill_links=0 sdir s_real
+    skills_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${canonical_skills}")"
+    for sdir in \
+      "${HOME}/.claude/skills" \
+      "${HOME}/.codex/skills" \
+      "${HOME}/.config/opencode/skills" \
+      "${HOME}/.omp/skills" \
+      "${HOME}/.pi/agent/skills"; do
+      if [[ -e "${sdir}" ]]; then
+        s_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${sdir}")"
+        if [[ "${s_real}" != "${skills_real}" ]]; then
+          fail "Skill root drift: ${sdir} does not resolve to ${canonical_skills}"
+          missing_skill_links=$((missing_skill_links + 1))
+        fi
+      else
+        fail "Missing runtime skill root link: ${sdir}"
+        missing_skill_links=$((missing_skill_links + 1))
+      fi
+    done
+    if [[ "${missing_skill_links}" -eq 0 ]]; then
+      pass "5/5 runtime skill symlinks match ~/.agents/skills (ADR-0004)"
+    fi
   fi
 }
 

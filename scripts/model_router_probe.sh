@@ -50,6 +50,56 @@ LOCAL_OMNI_V1_URL="${LOCAL_OMNI_BASE}/v1"
 LOCAL_OLLAMA_BASE="$(normalize_ollama_base "${LOCAL_OLLAMA_RAW}")"
 LOCAL_OLLAMA_HEALTH_URL="${LOCAL_OLLAMA_BASE}/api/tags"
 
+PYTHON_BIN=""
+for _py in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+  if [[ -n "${_py}" && -x "${_py}" ]] && "${_py}" -c 'import json, urllib.parse' >/dev/null 2>&1 </dev/null; then
+    PYTHON_BIN="${_py}"
+    break
+  fi
+done
+[[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
+
+# Fail-closed URL policy: local endpoints MUST be loopback HTTP; remote Noesis MUST be HTTPS *.ts.net or loopback HTTP.
+if ! "${PYTHON_BIN}" - "${NOESIS_BASE}" "${LOCAL_OMNI_BASE}" "${LOCAL_OLLAMA_BASE}" <<'PY'
+import sys
+from urllib.parse import urlsplit
+
+noesis_u, local_omni_u, local_ollama_u = sys.argv[1:4]
+loopback_hosts = {"127.0.0.1", "localhost", "::1"}
+
+def parse_checked(url: str):
+    if not url or any(ch.isspace() for ch in url):
+        raise ValueError(f"empty_or_whitespace_url:{url!r}")
+    parts = urlsplit(url)
+    _ = parts.port
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(f"userinfo_forbidden:{url!r}")
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if not scheme or not host:
+        raise ValueError(f"missing_scheme_or_host:{url!r}")
+    return scheme, host
+
+try:
+    ns_scheme, ns_host = parse_checked(noesis_u)
+    if not (
+        (ns_scheme == "https" and ns_host.endswith(".ts.net") and len(ns_host) > len(".ts.net"))
+        or (ns_scheme == "http" and ns_host in loopback_hosts)
+    ):
+        raise ValueError(f"NOESIS_OMNIROUTE_URL must be https://*.ts.net or loopback http (got {noesis_u!r})")
+
+    for label, u in (("LOCAL_OMNIROUTE_URL", local_omni_u), ("LOCAL_OLLAMA_URL", local_ollama_u)):
+        sc, ho = parse_checked(u)
+        if not (sc == "http" and ho in loopback_hosts):
+            raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost (got {u!r})")
+except ValueError as exc:
+    print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
+    sys.exit(1)
+PY
+then
+  exit 78
+fi
+
 probe_http() {
   local url="$1"
   if [[ "${DRY_RUN}" == true ]]; then
@@ -81,15 +131,6 @@ elif [[ "${local_ollama_state}" == "up" ]]; then
   active_route="local_ollama"
   active_endpoint="${LOCAL_OLLAMA_BASE}"
 fi
-
-PYTHON_BIN=""
-for _py in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
-  if [[ -n "${_py}" && -x "${_py}" ]] && "${_py}" -c 'import json' >/dev/null 2>&1 </dev/null; then
-    PYTHON_BIN="${_py}"
-    break
-  fi
-done
-[[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
 
 "${PYTHON_BIN}" - \
   "${active_route}" \

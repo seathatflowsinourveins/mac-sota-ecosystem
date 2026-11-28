@@ -6,15 +6,19 @@ Built to stand completely on its own — serving as both the owner's daily porta
 
 ## One-Command Zero-Touch Mac Bootstrap
 
+On a fresh stock Apple Silicon Mac (requires only `git` and `/bin/bash`; provisions `mise`, `uv`, `just`, runtimes, plugins, and LaunchAgents automatically):
+
 ```bash
-gh repo clone seathatflowsinourveins/mac-sota-ecosystem ~/mac-sota-ecosystem && cd ~/mac-sota-ecosystem && just bootstrap-full
+git clone https://github.com/seathatflowsinourveins/mac-sota-ecosystem.git ~/mac-sota-ecosystem && cd ~/mac-sota-ecosystem && bash scripts/install-mac-foundation.sh --with-research --with-launchd --with-creative --with-noesis-bridge
 ```
 
 Or install only the minimal Layer-A general foundation + research RAG plugin (zero creative or Noesis bridge plugins):
 
 ```bash
-just bootstrap
+bash scripts/install-mac-foundation.sh
 ```
+
+Once `mise` and `just` are installed, you can re-run idempotent updates anytime via `just bootstrap-full` or `just bootstrap`.
 
 ## Sovereign Architecture (`M0`–`M7`)
 

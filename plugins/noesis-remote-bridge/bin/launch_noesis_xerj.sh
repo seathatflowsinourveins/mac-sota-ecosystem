@@ -8,6 +8,7 @@ set -euo pipefail
 NOESIS_TAILSCALE_HOST="${NOESIS_TAILSCALE_HOST:-noesis.example.ts.net}"
 NOESIS_XERJ_PORT="${NOESIS_XERJ_PORT:-9200}"
 NOESIS_XERJ_URL="${NOESIS_XERJ_URL:-https://${NOESIS_TAILSCALE_HOST}:${NOESIS_XERJ_PORT}}"
+NOESIS_ALLOWED_TAILNET_SUFFIX="${NOESIS_ALLOWED_TAILNET_SUFFIX:-.ts.net}"
 NOESIS_PROBE_TIMEOUT_SECS="${NOESIS_PROBE_TIMEOUT_SECS:-1.5}"
 OFFLINE_CACHE_DIR="${NOESIS_OFFLINE_MIRROR_DIR:-${HOME}/.cache/noesis-offline-mirror}"
 
@@ -25,13 +26,17 @@ if [ -z "${PYTHON_BIN}" ]; then
   exit 78
 fi
 
-# Fail-closed URL policy: parse scheme, hostname, and reject userinfo/control chars.
-# Permit ONLY Tailscale MagicDNS (*.ts.net over HTTPS) or loopback (127.0.0.1 / localhost over HTTP).
-if ! "${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" <<'PY'
+# Fail-closed URL policy: parse scheme, hostname, and reject userinfo/control chars/example placeholders.
+# Permit ONLY Tailscale MagicDNS (*<NOESIS_ALLOWED_TAILNET_SUFFIX> over HTTPS, excluding *.example.ts.net)
+# or explicit loopback (127.0.0.1 / localhost over HTTP).
+if ! "${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" <<'PY'
 import sys
 from urllib.parse import urlsplit
 
 url = sys.argv[1]
+suffix = sys.argv[2].strip().lower()
+if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
+    sys.exit(1)
 if not url or any(ch.isspace() for ch in url):
     sys.exit(1)
 try:
@@ -45,7 +50,9 @@ host = (parts.hostname or "").lower()
 scheme = (parts.scheme or "").lower()
 if not host:
     sys.exit(1)
-if scheme == "https" and host.endswith(".ts.net") and len(host) > len(".ts.net"):
+if scheme == "https" and host.endswith(suffix) and len(host) > len(suffix):
+    if host == "noesis.example.ts.net" or host.endswith(".example.ts.net"):
+        sys.exit(1)
     sys.exit(0)
 if scheme == "http" and host in ("127.0.0.1", "localhost"):
     sys.exit(0)
@@ -75,12 +82,18 @@ if [ -z "${XERJ_BIN}" ]; then
 fi
 
 # Fast <=1.5s reachability probe so offline/sleeping Noesis never hangs Mac MCP initialization.
+# Authenticated XERJ servers respond HTTP 401/403 to unauthenticated GET / — treat 200/204/401/403 as reachable!
 PROBE_URL="${NOESIS_XERJ_URL%/}/"
-if ! curl -fsS --connect-timeout 1 --max-time "${NOESIS_PROBE_TIMEOUT_SECS}" -o /dev/null "${PROBE_URL}" 2>/dev/null; then
-  printf '{"status":"noesis_offline","url":"%s","timeout_secs":"%s","fallback":"local_mac_xerj_and_offline_manifest_cache","cache_dir":"%s"}\n' \
-    "${NOESIS_XERJ_URL}" "${NOESIS_PROBE_TIMEOUT_SECS}" "${OFFLINE_CACHE_DIR}" >&2
-  exit 75
-fi
+HTTP_CODE="$(curl -sS --connect-timeout 1 --max-time "${NOESIS_PROBE_TIMEOUT_SECS}" -o /dev/null -w '%{http_code}' "${PROBE_URL}" 2>/dev/null || echo "000")"
+case "${HTTP_CODE}" in
+  200|204|401|403)
+    ;;
+  *)
+    printf '{"status":"noesis_offline","http_code":"%s","url":"%s","timeout_secs":"%s","action":"exited_75_use_local_mac_xerj_and_offline_cache","recommended_fallback":"local_mac_xerj_and_offline_manifest_cache","cache_dir":"%s"}\n' \
+      "${HTTP_CODE}" "${NOESIS_XERJ_URL}" "${NOESIS_PROBE_TIMEOUT_SECS}" "${OFFLINE_CACHE_DIR}" >&2
+    exit 75
+    ;;
+esac
 
 # Never auto-start or disturb local Mac XERJ; strictly proxy to verified remote Noesis XERJ.
 export XERJ_NO_AUTOSTART=1
