@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "official": {
+      "serverUrl": "http://127.0.0.1:13316/mcp"
+    }
+  }
+}

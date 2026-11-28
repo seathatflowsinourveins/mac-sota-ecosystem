@@ -1,0 +1,191 @@
+{
+  "$schema": "./registry.schema.json",
+  "schema_version": 1,
+  "as_of": "2026-11-28",
+  "scope": "Dual-machine host registry (2026-11-28) superseding Sep-2026 velanext/legacy-vela entries with stationary Noesis-SOTA WSL2 workstation and mac-portable Apple Silicon coordinator. Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
+  "machines": {
+    "threadripper-4090": {
+      "status": "verified",
+      "model": "Noesis Custom Workstation",
+      "form_factor": "workstation",
+      "cpu": "AMD Ryzen Threadripper PRO 5975WX (48 vCPUs visible in WSL2)",
+      "memory_gb": 128,
+      "gpu": "NVIDIA GeForce RTX 4090 (24564 MiB VRAM)",
+      "os_host": "Windows 11 + WSL2 Ubuntu 26.04.1 LTS (Noesis-SOTA, networkingMode=mirrored, 80GB WSL2 cap)",
+      "aliases": [
+        "Noesis",
+        "Noesis-SOTA"
+      ],
+      "provenance": {
+        "source": [
+          "Noesis-SOTA live preflight & ADR-0034 remote doctor receipts",
+          "seathatflowsinourveins/noesis docs/adr/ADR-0017.md & ADR-0034.md"
+        ],
+        "date": "2026-11-28"
+      },
+      "notes": [
+        "Stationary primary compute, simulation, paper-farm, and portal host reached via NOESIS_TAILSCALE_HOST (placeholder noesis.<tailnet>.ts.net).",
+        "Supersedes retired Sep-2026 velanext and legacy-vela workstation entries.",
+        "Single active broker/paper-farm host; all live broker ports 4001/7496/8796/8798 remain strictly closed."
+      ]
+    },
+    "mac-portable": {
+      "status": "user-confirmed",
+      "model": "MacBook Pro (Apple Silicon arm64)",
+      "form_factor": "laptop",
+      "cpu": "Apple Silicon (arm64)",
+      "memory_gb": "unconfirmed",
+      "gpu": "Apple Silicon integrated GPU (Metal)",
+      "os_host": "macOS (Apple Silicon arm64)",
+      "aliases": [
+        "Mac Coordinator",
+        "mac-portable"
+      ],
+      "provenance": {
+        "source": [
+          "Owner sovereign Mac dual-machine architecture directive (2026-11-28)"
+        ],
+        "date": "2026-11-28"
+      },
+      "notes": [
+        "Sovereign general-purpose, creative studio (TouchDesigner/AV), independent research convergence, and optional Noesis coordination workstation.",
+        "Enforces MAC_BROKER_PORTS=0 (no broker ports, no live trading keys, no global trading MCPs).",
+        "Pending live Tailscale enrollment and hardware telemetry verification on the Mac."
+      ]
+    }
+  },
+  "hosts": [
+    {
+      "id": "noesis-sota",
+      "machine": "threadripper-4090",
+      "platform": "linux-wsl2-x86_64",
+      "os": "Ubuntu 26.04.1 LTS (WSL2 Noesis-SOTA)",
+      "role": "stationary-compute-and-trading-workstation",
+      "status": "active",
+      "lanes": [
+        {
+          "lane": "trading",
+          "detail": "Sim-backtest, 4-account Paper Farm, Half-Auto TV, and Stage-4/5 Live Gate (live_execution_enabled=false)"
+        },
+        {
+          "lane": "foundation",
+          "detail": "15+4 loopback portals, Docker Compose stack, OmniRoute :20128, loopback sshd :2222, and headless user-space Orca v1.4.281 server on 127.0.0.1:6768"
+        }
+      ],
+      "owner": "noesis-owner",
+      "ssh_alias": "noesis",
+      "reachability": {
+        "status": "pass",
+        "probe": "scripts/remote/noesis_remote_doctor.sh --json",
+        "result": "8/8 remote doctor checks PASS (sshd 127.0.0.1:2222, Linger=yes, orca-serve 127.0.0.1:6768, 15/15 portals, 0 live/CDP ports, 0 wildcard binds)",
+        "checked_at": "2026-11-28"
+      },
+      "services": [
+        {
+          "name": "openssh-server",
+          "bind": "127.0.0.1:2222",
+          "manager": "systemd ssh.service (key-only, PermitRootLogin=no, AllowAgentForwarding=no)"
+        },
+        {
+          "name": "orca-serve",
+          "version": "1.4.281",
+          "bind": "127.0.0.1:6768",
+          "manager": "systemd --user orca-serve.service (Linger=yes, ORCA_TERMINAL_MEMORY_MAX=16G)"
+        },
+        {
+          "name": "xerj",
+          "version": "1.0.0-rc.104",
+          "bind": "127.0.0.1:9200",
+          "manager": "docker compose (docker-xerj-1)"
+        },
+        {
+          "name": "omniroute",
+          "version": "3.8.54",
+          "bind": "127.0.0.1:20128",
+          "manager": "Windows OmniRoute autostart (mirrored loopback)"
+        }
+      ],
+      "checkouts": [
+        {
+          "path": "/mnt/z/noesis",
+          "role": "maintained",
+          "notes": "Production working tree imported by live 24/5 services; never mutate directly — land all changes via PR from isolated /mnt/z/workspaces/<job> worktrees."
+        }
+      ],
+      "crosswalk": {
+        "nas_host_ids": [
+          {
+            "id": "noesis-sota",
+            "status": "confirmed"
+          }
+        ],
+        "catalog_host_id": "noesis-sota"
+      },
+      "evidence_paths": [
+        "https://github.com/seathatflowsinourveins/noesis"
+      ],
+      "notes": [
+        "Tailscale runs on Windows host only; never install a duplicate tailscaled inside WSL2.",
+        "Windows Admin PowerShell activates Tailscale Serve TCP (:2222, :6768) + port-matched HTTPS portals with Funnel strictly OFF."
+      ]
+    },
+    {
+      "id": "mac-portable",
+      "machine": "mac-portable",
+      "platform": "macos-arm64",
+      "os": "macOS (Apple Silicon arm64, version pending live probe)",
+      "role": "sovereign-portable-coordinator-research-and-creative-host",
+      "status": "unenrolled",
+      "lanes": [
+        {
+          "lane": "foundation",
+          "detail": "Layer-A domain-neutral AGY 2.0 + 6-runtime parity + local loopback XERJ/codebase-memory + AirPlay-safe M3 research portals + toggleable Layer-B creative/RAG/noesis-remote-bridge plugins"
+        }
+      ],
+      "owner": "noesis-owner",
+      "ssh_alias": null,
+      "reachability": {
+        "status": "not-probed",
+        "probe": null,
+        "result": null,
+        "checked_at": null
+      },
+      "services": [
+        {
+          "name": "xerj-local",
+          "version": "1.0.0-rc.105",
+          "bind": "127.0.0.1:9200",
+          "manager": "LaunchAgent org.xerj.local",
+          "notes": "Independent offline-first Mac memory/RAG store; never shares DB files with Noesis."
+        },
+        {
+          "name": "qmd-daemon",
+          "version": "2.9.0",
+          "bind": "127.0.0.1:8181",
+          "manager": "LaunchAgent com.mac-sota.qmd-daemon",
+          "notes": "Shared Metal GGUF local markdown/notes RAG daemon."
+        },
+        {
+          "name": "omniroute-local",
+          "version": "3.8.54",
+          "bind": "127.0.0.1:20128",
+          "manager": "LaunchAgent com.mac-sota.omniroute-local",
+          "notes": "Offline-fallback multi-model router; interactive CLIs use native OAuth directly."
+        }
+      ],
+      "checkouts": [],
+      "crosswalk": {
+        "nas_host_ids": [],
+        "catalog_host_id": null
+      },
+      "evidence_paths": [
+        "https://github.com/seathatflowsinourveins/mac-sota-ecosystem",
+        "https://github.com/seathatflowsinourveins/agy-sota-convergence"
+      ],
+      "notes": [
+        "Enforces MAC_BROKER_PORTS=0 and AirPlay port refusal (5000, 7000).",
+        "Connects to Noesis optionally via NOESIS_TAILSCALE_HOST, SSH alias noesis (:2222), paired Orca environment noesis (:6768), and off-repo noesis-remote-bridge plugin (disabled by default)."
+      ]
+    }
+  ]
+}

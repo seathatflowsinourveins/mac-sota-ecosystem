@@ -1,0 +1,148 @@
+# Scheduled Weekly Upstream Release Drift Audit for mac-sota-ecosystem.
+# Strictly read-only; uploads structured JSON drift report artifact and step summary.
+
+name: mac-sota-ecosystem — Weekly Upstream Drift
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: mac-sota-weekly-drift-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  upstream-release-drift:
+    name: Check Latest Releases for Pinned Upstreams
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Query latest GitHub releases against UPSTREAM_MAP.toml pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_PATH: ${{ runner.temp }}/upstream-drift-report.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          tracked_keys = [
+              "xerj",
+              "codebase-memory-mcp",
+              "qmd",
+              "touchdesigner-mcp",
+              "orca",
+              "inspect-ai",
+              "dspy",
+              "mlflow",
+              "optuna",
+              "zensical",
+              "skillevaluator",
+          ]
+
+          cfg = tomllib.loads(Path("UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+          pins = cfg.get("pins", {})
+          results = []
+
+          for key in tracked_keys:
+              entry = pins.get(key, {})
+              repo = str(entry.get("repo", ""))
+              pinned = str(entry.get("version", ""))
+              latest = "unknown"
+              published_at = ""
+              status = "error"
+
+              if repo:
+                  proc = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/releases/latest", "--jq", "[.tag_name, .published_at] | @tsv"],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                  )
+                  if proc.returncode == 0 and proc.stdout.strip():
+                      parts = proc.stdout.strip().split("\t")
+                      latest = parts[0]
+                      published_at = parts[1] if len(parts) > 1 else ""
+                  else:
+                      tag_proc = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/tags?per_page=1", "--jq", ".[0].name"],
+                          capture_output=True,
+                          text=True,
+                          check=False,
+                      )
+                      if tag_proc.returncode == 0 and tag_proc.stdout.strip():
+                          latest = tag_proc.stdout.strip()
+
+                  norm_pinned = pinned.lstrip("v")
+                  norm_latest = latest.lstrip("v")
+                  if latest == "unknown":
+                      status = "lookup-failed"
+                  elif norm_pinned == norm_latest:
+                      status = "current"
+                  else:
+                      status = "drift-available"
+
+              results.append(
+                  {
+                      "name": key,
+                      "repo": repo,
+                      "pinned": pinned,
+                      "latest": latest,
+                      "published_at": published_at,
+                      "status": status,
+                  }
+              )
+
+          report = {
+              "schema": "mac.upstream-drift.v1",
+              "checked_count": len(results),
+              "drift_count": sum(1 for r in results if r["status"] == "drift-available"),
+              "items": results,
+          }
+          report_path = Path(os.environ["REPORT_PATH"])
+          report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+          summary_lines = [
+              "### Weekly Upstream Release Drift Report",
+              "",
+              "| Package | Repo | Pinned | Latest | Status |",
+              "|---|---|---|---|---|",
+          ]
+          for item in results:
+              summary_lines.append(
+                  f"| `{item['name']}` | `{item['repo']}` | `{item['pinned']}` | `{item['latest']}` | `{item['status']}` |"
+              )
+          summary_text = "\n".join(summary_lines) + "\n"
+          print(summary_text)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with Path(step_summary).open("a", encoding="utf-8") as fh:
+                  fh.write(summary_text)
+          PY
+
+      - name: Upload structured drift report artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weekly-upstream-drift-report
+          path: ${{ runner.temp }}/upstream-drift-report.json
+          retention-days: 30
+          if-no-files-found: error

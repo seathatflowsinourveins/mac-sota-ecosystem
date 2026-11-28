@@ -1,0 +1,20 @@
+# Declarative Trivy v0.76.2 config for repo & uv.lock SPDX license audit.
+exit-code: 1
+format: table
+severity:
+  - HIGH
+  - CRITICAL
+license:
+  full: true
+  ignored: []
+scan:
+  scanners:
+    - license
+  skip-dirs:
+    - .venv
+    - .git
+    - site
+    - .cache
+    - .ruff_cache
+    - .pytest_cache
+    - .hypothesis

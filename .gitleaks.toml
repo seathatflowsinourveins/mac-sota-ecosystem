@@ -1,0 +1,54 @@
+title = "mac-sota-ecosystem gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "mac-sota-hardcoded-home-path"
+description = "Disallow hardcoded local user home directory paths in tracked files."
+regex = '''(?:/[Uu]sers/|/home/|/mnt/[A-Za-z]/[Uu]sers/|[A-Za-z]:[/\\][Uu]sers[/\\])([A-Za-z0-9._-]+)[/\\]'''
+secretGroup = 1
+tags = ["privacy", "path-leak"]
+
+[[rules.allowlists]]
+paths = [
+  '''(?:^|/)\.gitleaks\.toml$''',
+]
+
+[[rules]]
+id = "mac-sota-broker-account-id"
+description = "Disallow brokerage account IDs or API key prefixes inside this domain-neutral repository."
+regex = '''\b(?:PA|DU)[0-9][0-9A-Z]{6,13}\b|\b(?:AK|PK)[0-9A-Z]{16,28}\b'''
+tags = ["privacy", "broker-id"]
+
+[[rules.allowlists]]
+paths = [
+  '''(?:^|/)\.gitleaks\.toml$''',
+]
+
+[[rules]]
+id = "mac-sota-personal-tailnet-id"
+description = "Disallow hardcoded personal Tailscale tailnet IDs (*.tailXXXX.ts.net) in tracked files; use NOESIS_TAILSCALE_HOST or example.ts.net."
+regex = '''\btail[0-9a-f]{4,}\.ts\.net\b'''
+tags = ["privacy", "tailnet-id"]
+
+[[rules.allowlists]]
+paths = [
+  '''(?:^|/)\.gitleaks\.toml$''',
+]
+
+[allowlist]
+description = "Exclude ignored virtualenvs, docs builds, caches, and local research stores."
+paths = [
+  '''(?:^|/)\.venv/''',
+  '''(?:^|/)site/''',
+  '''(?:^|/)\.cache/''',
+  '''(?:^|/)__pycache__/''',
+  '''\.pyc$''',
+  '''(?:^|/)\.pytest_cache/''',
+  '''(?:^|/)\.ruff_cache/''',
+  '''(?:^|/)\.hypothesis/''',
+  '''(?:^|/)mlruns/''',
+  '''(?:^|/)mlartifacts/''',
+  '''(?:^|/)reports/''',
+]

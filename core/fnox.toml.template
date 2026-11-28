@@ -1,0 +1,23 @@
+# ~/.config/fnox/config.toml — Encrypted macOS Workstation Secret Profiles (jdx/fnox + FiloSottile/age)
+# Rendered by scripts/install-mac-foundation.sh replacing __AGE_RECIPIENT__ with the local Mac public key.
+# Private key lives strictly at ~/.config/fnox/age.txt (chmod 600), never copied between hosts.
+# SECURITY INVARIANT: ZERO live or paper trading broker keys on the portable Mac (MAC_BROKER_PORTS=0).
+
+default_provider = "age"
+
+[providers.age]
+type = "age"
+recipients = ["__AGE_RECIPIENT__"]
+
+[secrets]
+GITHUB_TOKEN = { provider = "age", description = "Optional GitHub API token (gh CLI uses macOS Keychain by default)", if_missing = "ignore" }
+
+[profiles.research.secrets]
+CONTEXT7_API_KEY = { provider = "age", description = "Optional Context7 API key for higher rate limits (free keyless tier works without it)", if_missing = "ignore" }
+EXA_API_KEY = { provider = "age", description = "Optional Exa semantic search API key for opt-in rag-exa variant", if_missing = "ignore" }
+BRAVE_API_KEY = { provider = "age", description = "Optional Brave Search API key", if_missing = "ignore" }
+TAVILY_API_KEY = { provider = "age", description = "Optional Tavily search API key", if_missing = "ignore" }
+
+[profiles.noesis-remote.secrets]
+NOESIS_XERJ_AUTH = { provider = "age", description = "Optional remote Noesis XERJ ApiKey header when tailnet auth is enforced", if_missing = "ignore" }
+NOESIS_OMNIROUTE_API_KEY = { provider = "age", description = "Optional remote Noesis OmniRoute API key over Tailscale HTTPS", if_missing = "ignore" }

@@ -1,0 +1,53 @@
+{
+  "skillListingBudgetFraction": 0.03,
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "UV_COMPILE_BYTECODE": "1",
+    "XERJ_URL": "http://127.0.0.1:9200",
+    "XERJ_DISABLE_FEEDBACK": "true"
+  },
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*.credentials.json)",
+      "Read(**/.config/fnox/age.txt)",
+      "Read(**/.ssh/id_*)",
+      "Bash(*:4001*)",
+      "Bash(*:4002*)",
+      "Bash(*:7496*)",
+      "Bash(*:7497*)",
+      "Bash(*:8796*)",
+      "Bash(*:8798*)"
+    ]
+  },
+  "model": "claude-fable-5-2",
+  "fallbackModel": [
+    "opus",
+    "sonnet"
+  ],
+  "enableWorkflows": true,
+  "enabledPlugins": {},
+  "promptCacheTtl": "1h",
+  "subagentPromptCacheTtl": "1h",
+  "effortLevel": "xhigh",
+  "modelSettings": {
+    "claude-fable-5-2": {
+      "effortLevel": "xhigh",
+      "autoCompactWindow": 600000
+    },
+    "opus": {
+      "effortLevel": "high",
+      "autoCompactWindow": 600000
+    },
+    "sonnet": {
+      "effortLevel": "high",
+      "autoCompactWindow": 600000
+    }
+  },
+  "showThinkingSummaries": true,
+  "theme": "dark"
+}

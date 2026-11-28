@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# Standalone Mac-native multi-runtime convergence loop (M3).
+# Runs mechanical gates + normal-speed read-only multi-model perspectives (codex/claude/omp if installed)
+# in an isolated /tmp detached git worktree on ANY target git repo without touching its working tree.
+# Optional --dispatch-heavy-on-noesis hands off heavy GPU/sim jobs cleanly via noesis_dispatch.sh
+# (or appends to the explicit operator-confirmed offline queue when Noesis is sleeping).
+# Strictly Bash 3.2+ compatible (macOS & Linux) and zero hardcoded user home paths.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+TARGET_REPO="${REPO_ROOT}"
+STATE_ROOT="${MAC_SOTA_STATE_DIR:-${HOME}/.local/state/mac-sota}"
+CONV_DIR="${STATE_ROOT}/convergence"
+STATUS_FILE="${CONV_DIR}/loop_status.json"
+ONCE="0"
+DRY_RUN="0"
+TIMEOUT_SECS="180"
+DISPATCH_HEAVY_CMD=""
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/run_mac_convergence_loop.sh [options]
+
+Options:
+  --target-repo <path>              Git repository to audit read-only (default: this repo)
+  --once                            Execute a single convergence round and exit
+  --dry-run                         Validate target repo, runtimes, and status plan without invoking models
+  --timeout-secs <N>                Per-worker timeout in seconds (default: 180)
+  --dispatch-heavy-on-noesis <cmd>  Optional heavy GPU/sim command to dispatch on Noesis (or queue if offline)
+  -h, --help                        Show this help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target-repo)
+      [ $# -ge 2 ] || { echo "error: --target-repo requires a path" >&2; exit 2; }
+      TARGET_REPO="$2"
+      shift 2
+      ;;
+    --once)
+      ONCE="1"
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN="1"
+      ONCE="1"
+      shift
+      ;;
+    --timeout-secs)
+      [ $# -ge 2 ] || { echo "error: --timeout-secs requires an integer" >&2; exit 2; }
+      TIMEOUT_SECS="$2"
+      shift 2
+      ;;
+    --dispatch-heavy-on-noesis)
+      [ $# -ge 2 ] || { echo "error: --dispatch-heavy-on-noesis requires a command" >&2; exit 2; }
+      DISPATCH_HEAVY_CMD="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option '$1'" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "${TIMEOUT_SECS}" in
+  ""|*[^0-9]*)
+    echo "error: --timeout-secs must be a positive integer" >&2
+    exit 2
+    ;;
+esac
+
+TARGET_REPO="$(cd "${TARGET_REPO}" && pwd)"
+IS_GIT_REPO="0"
+if git -C "${TARGET_REPO}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  IS_GIT_REPO="1"
+fi
+
+AUDIT_DIR=""
+WORKDIR=""
+cleanup() {
+  if [ -n "${AUDIT_DIR}" ] && [ -d "${AUDIT_DIR}" ]; then
+    if [ "${IS_GIT_REPO}" = "1" ]; then
+      git -C "${TARGET_REPO}" worktree remove --force "${AUDIT_DIR}" >/dev/null 2>&1 || rm -rf "${AUDIT_DIR}"
+    else
+      rm -rf "${AUDIT_DIR}"
+    fi
+  fi
+  if [ -n "${WORKDIR}" ] && [ -d "${WORKDIR}" ]; then
+    rm -rf "${WORKDIR}"
+  fi
+}
+trap cleanup EXIT INT TERM
+
+has_bin() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+resolve_python() {
+  local cand
+  for cand in "${PYTHON_BIN:-}" /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+    if [ -n "${cand}" ] && [ -x "${cand}" ] && "${cand}" -c 'import json' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  echo "error: no usable python3 interpreter found" >&2
+  exit 127
+}
+
+PYTHON_BIN="$(resolve_python)"
+
+run_with_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "${secs}" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "${secs}" "$@"
+  else
+    "$@"
+  fi
+}
+
+CODEX_AVAIL="false"; has_bin codex && CODEX_AVAIL="true"
+CLAUDE_AVAIL="false"; has_bin claude && CLAUDE_AVAIL="true"
+OMP_AVAIL="false"; has_bin omp && OMP_AVAIL="true"
+
+if [ "${DRY_RUN}" = "1" ]; then
+  "${PYTHON_BIN}" - "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" "${CODEX_AVAIL}" "${CLAUDE_AVAIL}" "${OMP_AVAIL}" "${TIMEOUT_SECS}" "${DISPATCH_HEAVY_CMD}" <<'PY'
+import json, sys
+from datetime import datetime, timezone
+target, is_git, status_file, codex_ok, claude_ok, omp_ok, timeout_s, heavy_cmd = sys.argv[1:9]
+doc = {
+    "schema_version": "mac.convergence-loop-status.v1",
+    "mode": "dry_run",
+    "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "target_repo": target,
+    "is_git_repo": is_git == "1",
+    "status_file": status_file,
+    "mac_broker_ports": 0,
+    "timeout_secs": int(timeout_s),
+    "runtimes_detected": {
+        "codex": codex_ok == "true",
+        "claude": claude_ok == "true",
+        "omp": omp_ok == "true",
+    },
+    "heavy_noesis_dispatch_requested": bool(heavy_cmd),
+    "verdict": "DRY_RUN_OK",
+}
+print(json.dumps(doc, indent=2, allow_nan=False))
+PY
+  exit 0
+fi
+
+mkdir -p "${CONV_DIR}"
+UTC_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+WORKDIR="$(mktemp -d "/tmp/mac_conv_work_${UTC_STAMP}_XXXXXX")"
+
+if [ "${IS_GIT_REPO}" = "1" ]; then
+  AUDIT_DIR="$(mktemp -d "/tmp/mac_conv_wt_${UTC_STAMP}_XXXXXX")"
+  rm -rf "${AUDIT_DIR}"
+  git -C "${TARGET_REPO}" worktree add --detach --quiet "${AUDIT_DIR}" HEAD
+else
+  AUDIT_DIR="${TARGET_REPO}"
+fi
+
+PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
+
+run_codex_bg() {
+  if [ "${CODEX_AVAIL}" != "true" ]; then
+    printf '0 skipped_not_installed\n' > "${WORKDIR}/codex.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"codex not installed"}\n' > "${WORKDIR}/codex.out"
+    return 0
+  fi
+  local rc=0
+  set +e
+  run_with_timeout "${TIMEOUT_SECS}" codex exec \
+    --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
+    -c 'service_tier="default"' -c 'features.fast_mode=false' \
+    -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
+  rc=$?
+  set -e
+  printf '%s codex_readonly\n' "${rc}" > "${WORKDIR}/codex.meta"
+}
+
+run_claude_bg() {
+  if [ "${CLAUDE_AVAIL}" != "true" ]; then
+    printf '0 skipped_not_installed\n' > "${WORKDIR}/claude.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude not installed"}\n' > "${WORKDIR}/claude.out"
+    return 0
+  fi
+  local rc=0
+  set +e
+  (
+    cd "${AUDIT_DIR}" && \
+    printf '%s\n' "${PROMPT}" | run_with_timeout "${TIMEOUT_SECS}" claude -p \
+      --permission-mode plan \
+      --max-turns 8 \
+      --tools "Read,Grep,Glob" \
+      --strict-mcp-config \
+      --mcp-config '{"mcpServers":{}}' \
+      --no-session-persistence
+  ) >"${WORKDIR}/claude.out" 2>"${WORKDIR}/claude.err"
+  rc=$?
+  set -e
+  printf '%s claude_plan_readonly\n' "${rc}" > "${WORKDIR}/claude.meta"
+}
+
+run_omp_bg() {
+  if [ "${OMP_AVAIL}" != "true" ]; then
+    printf '0 skipped_not_installed\n' > "${WORKDIR}/omp.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"omp not installed"}\n' > "${WORKDIR}/omp.out"
+    return 0
+  fi
+  local rc=0
+  set +e
+  run_with_timeout "${TIMEOUT_SECS}" omp -p \
+    --no-session --no-tools --tools read,grep \
+    --cwd "${AUDIT_DIR}" "${PROMPT}" >"${WORKDIR}/omp.out" 2>"${WORKDIR}/omp.err"
+  rc=$?
+  set -e
+  printf '%s omp_readonly\n' "${rc}" > "${WORKDIR}/omp.meta"
+}
+
+run_codex_bg &
+PID_CODEX=$!
+run_claude_bg &
+PID_CLAUDE=$!
+run_omp_bg &
+PID_OMP=$!
+
+wait "${PID_CODEX}" "${PID_CLAUDE}" "${PID_OMP}"
+
+HEAVY_STATUS="not_requested"
+if [ -n "${DISPATCH_HEAVY_CMD}" ]; then
+  DISPATCH_CLI="${SCRIPT_DIR}/noesis_dispatch.sh"
+  JOB_ID="mac-heavy-${UTC_STAMP}"
+  if [ -x "${DISPATCH_CLI}" ]; then
+    if "${DISPATCH_CLI}" probe >/dev/null 2>&1; then
+      if "${DISPATCH_CLI}" run-job --id "${JOB_ID}" --cmd "${DISPATCH_HEAVY_CMD}" >/dev/null 2>&1; then
+        HEAVY_STATUS="dispatched_online:${JOB_ID}"
+      else
+        "${DISPATCH_CLI}" queue-add --id "${JOB_ID}" --kind systemd --cmd "${DISPATCH_HEAVY_CMD}" >/dev/null
+        HEAVY_STATUS="queued_after_dispatch_error:${JOB_ID}"
+      fi
+    else
+      "${DISPATCH_CLI}" queue-add --id "${JOB_ID}" --kind systemd --cmd "${DISPATCH_HEAVY_CMD}" >/dev/null
+      HEAVY_STATUS="queued_offline_explicit_flush_required:${JOB_ID}"
+    fi
+  else
+    HEAVY_STATUS="dispatch_cli_missing"
+  fi
+fi
+
+"${PYTHON_BIN}" - "${AUDIT_DIR}" "${TARGET_REPO}" "${WORKDIR}" "${STATUS_FILE}" "${ONCE}" "${HEAVY_STATUS}" <<'PY'
+import json, os, pathlib, subprocess, sys
+from datetime import datetime, timezone
+
+audit_dir = pathlib.Path(sys.argv[1])
+target_repo = pathlib.Path(sys.argv[2])
+workdir = pathlib.Path(sys.argv[3])
+status_file = pathlib.Path(sys.argv[4])
+once_flag = sys.argv[5] == "1"
+heavy_status = sys.argv[6]
+
+gaps = []
+
+# Mechanical gate 1: check shell scripts syntax if any exist
+sh_files = sorted(audit_dir.glob("scripts/*.sh"))
+for sh in sh_files:
+    r = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+        gaps.append(f"bash_syntax_fail:{sh.name}")
+
+# Mechanical gate 2: run sync_mac_manifest.py --check when auditing mac-sota-ecosystem
+sync_script = audit_dir / "scripts" / "sync_mac_manifest.py"
+manifest_ok = None
+if sync_script.is_file():
+    r = subprocess.run([sys.executable, str(sync_script), "--check"], cwd=str(audit_dir), capture_output=True, text=True, check=False)
+    manifest_ok = r.returncode == 0
+    if not manifest_ok:
+        gaps.append("sync_mac_manifest_check_failed")
+
+def read_worker(name: str) -> dict:
+    meta_p = workdir / f"{name}.meta"
+    out_p = workdir / f"{name}.out"
+    rc, mode = -1, "missing"
+    if meta_p.is_file():
+        parts = meta_p.read_text(encoding="utf-8").strip().split()
+        if parts:
+            rc = int(parts[0])
+        if len(parts) > 1:
+            mode = parts[1]
+    raw = out_p.read_text(encoding="utf-8", errors="replace").strip() if out_p.is_file() else ""
+    parsed = {}
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            parsed = obj
+    except Exception:
+        parsed = {"raw_excerpt": raw[:400]}
+    return {"exit_code": rc, "mode": mode, "parsed": parsed}
+
+per_runtime = {k: read_worker(k) for k in ("codex", "claude", "omp")}
+doc = {
+    "schema_version": "mac.convergence-loop-status.v1",
+    "mode": "once" if once_flag else "loop",
+    "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "target_repo": str(target_repo),
+    "mac_broker_ports": 0,
+    "manifest_check_ok": manifest_ok,
+    "mechanical_gaps": gaps,
+    "per_runtime": per_runtime,
+    "heavy_noesis_dispatch": heavy_status,
+    "verdict": "PASS" if not gaps else "FAIL",
+}
+raw_json = json.dumps(doc, indent=2, allow_nan=False) + "\n"
+tmp = status_file.parent / f".{status_file.name}.tmp"
+tmp.write_text(raw_json, encoding="utf-8")
+os.replace(tmp, status_file)
+print(raw_json, end="")
+PY

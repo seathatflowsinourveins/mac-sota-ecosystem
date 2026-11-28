@@ -1,0 +1,34 @@
+{
+  "tagOwners": {
+    "tag:owner-mac": ["autogroup:owner"],
+    "tag:noesis-workstation": ["autogroup:owner"]
+  },
+  "acls": [
+    {
+      "action": "accept",
+      "src": ["tag:owner-mac"],
+      "dst": [
+        "tag:noesis-workstation:2222",
+        "tag:noesis-workstation:6768",
+        "tag:noesis-workstation:8793",
+        "tag:noesis-workstation:5000",
+        "tag:noesis-workstation:8080",
+        "tag:noesis-workstation:3000",
+        "tag:noesis-workstation:3001",
+        "tag:noesis-workstation:8010",
+        "tag:noesis-workstation:9200",
+        "tag:noesis-workstation:2718",
+        "tag:noesis-workstation:7575",
+        "tag:noesis-workstation:6900",
+        "tag:noesis-workstation:20128"
+      ]
+    }
+  ],
+  "ssh": [],
+  "nodeAttrs": [
+    {
+      "target": ["tag:noesis-workstation"],
+      "attr": []
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+# Dual-Machine Tailscale SSH Config Template for macOS -> Noesis WSL2 (Noesis-SOTA)
+# Copy to ~/.ssh/config.d/noesis, replace noesis.<tailnet>.ts.net with your private NOESIS_TAILSCALE_HOST,
+# and add `Include ~/.ssh/config.d/noesis` at the top of ~/.ssh/config.
+#
+# Prerequisites:
+#   1. Generate dedicated Ed25519 key on Mac:
+#        ssh-keygen -t ed25519 -a 64 -C "mac-to-noesis-tailnet" -f ~/.ssh/id_ed25519_noesis
+#   2. Copy ONLY ~/.ssh/id_ed25519_noesis.pub to Noesis WSL2 ~/.ssh/authorized_keys (chmod 600).
+#   3. Pin Noesis host key fingerprint in Mac ~/.ssh/known_hosts before first non-interactive use.
+#   4. Never enable ForwardAgent or forward broker ports (4001/4002/7496/7497/8796/8798).
+
+Host noesis
+    HostName noesis.<tailnet>.ts.net
+    Port 2222
+    User sota
+    IdentityFile ~/.ssh/id_ed25519_noesis
+    IdentitiesOnly yes
+    ForwardAgent no
+    StrictHostKeyChecking yes
+    ConnectTimeout 5
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+    ControlMaster auto
+    ControlPersist 10m
+    ControlPath ~/.ssh/cm-%r@%h:%p
+
+# Loopback portal tunnel for services requiring strict localhost Origin / cross-port links:
+#   - FINOS Workspace (:1420) + FINOS API (:8000) + OpenBB Backend (:6900)
+#   - DuckDB SQL UI (:4213 -> Caddy Origin-normalising proxy preserving HTTP 401 CSRF)
+#   - marimo Workbench (:2718 -> preserves internal 127.0.0.1 links)
+# Usage: ssh -fN noesis-portals  (or: scripts/noesis_dispatch.sh portal-tunnel start)
+Host noesis-portals
+    HostName noesis.<tailnet>.ts.net
+    Port 2222
+    User sota
+    IdentityFile ~/.ssh/id_ed25519_noesis
+    IdentitiesOnly yes
+    ForwardAgent no
+    StrictHostKeyChecking yes
+    ConnectTimeout 5
+    ServerAliveInterval 15
+    ServerAliveCountMax 3
+    ExitOnForwardFailure yes
+    SessionType none
+    LocalForward 127.0.0.1:1420 127.0.0.1:1420
+    LocalForward 127.0.0.1:8000 127.0.0.1:8000
+    LocalForward 127.0.0.1:6900 127.0.0.1:6900
+    LocalForward 127.0.0.1:4213 127.0.0.1:4213
+    LocalForward 127.0.0.1:2718 127.0.0.1:2718
+
+# Optional break-glass Windows host rescue (uncomment only if Windows OpenSSH is enabled on :22)
+# Keep Windows OpenSSH default shell as PowerShell so it can run `wsl --shutdown` / `just resume` if WSL2 wedges.
+# Host noesis-win
+#     HostName noesis.<tailnet>.ts.net
+#     Port 22
+#     User <windows-admin-user>
+#     IdentityFile ~/.ssh/id_ed25519_noesis
+#     IdentitiesOnly yes
+#     ForwardAgent no
+#     StrictHostKeyChecking yes
+#     ConnectTimeout 5

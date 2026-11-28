@@ -1,0 +1,57 @@
+# ~/.omp/agent/models.yml — Post-Nov-30 Frontier Models via OmniRoute (Mac local fallback or Noesis tunnel)
+# Strictly excludes all retiring 2026-11-30 model families.
+# Point baseUrl at local loopback OmniRoute (http://127.0.0.1:20128/v1) or SSH-tunneled/Tailscale Noesis OmniRoute.
+
+providers:
+  omniroute:
+    baseUrl: http://127.0.0.1:20128/v1
+    apiKey: omniroute-local
+    api: openai-completions
+    models:
+      - id: cx/gpt-6.2-astra-high
+        name: OmniRoute Codex GPT-6.2 Astra High
+        reasoning: true
+        input: [text]
+        contextWindow: 272000
+        maxTokens: 32768
+      - id: cx/gpt-6.2-astra-medium
+        name: OmniRoute Codex GPT-6.2 Astra Medium
+        reasoning: true
+        input: [text]
+        contextWindow: 272000
+        maxTokens: 32768
+      - id: agy/claude-opus-5-5-high
+        name: OmniRoute Claude Opus 5.5 High
+        reasoning: true
+        input: [text, image]
+        contextWindow: 200000
+        maxTokens: 32768
+      - id: agy/claude-sonnet-5-5-high
+        name: OmniRoute Claude Sonnet 5.5 High
+        reasoning: true
+        input: [text, image]
+        contextWindow: 200000
+        maxTokens: 32768
+      - id: agy/gemini-4-neon-high
+        name: OmniRoute Gemini 4 Neon High
+        reasoning: true
+        input: [text, image]
+        contextWindow: 512000
+        maxTokens: 65536
+      - id: agy/gemini-4-hydrogen-high
+        name: OmniRoute Gemini 4 Hydrogen High
+        reasoning: true
+        input: [text, image]
+        contextWindow: 1000000
+        maxTokens: 65536
+  omniroute-responses:
+    baseUrl: http://127.0.0.1:20128/v1
+    apiKey: omniroute-local
+    api: openai-responses
+    models:
+      - id: cx/gpt-6.2-astra-high
+        name: OmniRoute Codex GPT-6.2 Astra High (Responses)
+        reasoning: true
+        input: [text]
+        contextWindow: 272000
+        maxTokens: 32768

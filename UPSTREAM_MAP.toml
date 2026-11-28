@@ -1,0 +1,325 @@
+schema = "mac.upstream-map.v1"
+repository = "seathatflowsinourveins/mac-sota-ecosystem"
+verified_date = "2026-11-28"
+
+[rules]
+platform_target = "darwin-arm64"
+ci_platforms = ["linux-x86_64", "darwin-arm64"]
+zero_self_invention = true
+mac_broker_ports = 0
+forbidden_broker_ports = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
+forbidden_airplay_ports = [5000, 7000]
+forbidden_broker_hosts = ["api.alpaca.markets", "paper-api.alpaca.markets"]
+banned_packages = [
+  "yfinance",
+  "quantstats",
+  "alpaca-py",
+  "alpaca-trade-api",
+  "nautilus-trader",
+  "hftbacktest",
+  "ib-async",
+  "ib-insync",
+  "backtrader",
+  "backtesting",
+  "vectorbt",
+  "zipline-reloaded",
+  "mlfinlab",
+  "ta-lib",
+  "tradingview-ta",
+  "tradingview-screener",
+  "tvdatafeed",
+  "edgartools",
+  "pyportfolioopt",
+  "riskfolio-lib",
+  "alphalens-reloaded",
+  "freqtrade",
+  "pybroker",
+  "ccxt",
+  "mkdocs",
+  "mkdocs-material",
+  "black",
+  "isort",
+  "flake8",
+  "bandit",
+  "mypy",
+  "pyright",
+  "pre-commit",
+  "deepeval",
+  "wandb",
+  "clearml",
+  "neptune",
+]
+spdx_license_firewall = [
+  { repo = "strudel-mcp-bridge", license = "NOASSERTION", reason = "No OSI license file; rejected under strict SPDX firewall" },
+  { repo = "strudel-mcp", license = "AGPL-3.0", reason = "AGPL-3.0 copyleft excluded from MIT/Apache sovereign foundation" },
+  { repo = "semgrep/semgrep", license = "Semgrep-Rules-v1.0-Non-OSI", reason = "Non-OSI Semgrep Rules License v1.0; use ast-grep + CodeQL" },
+  { repo = "Arize-ai/phoenix", license = "ELv2", reason = "Non-OSI Elastic License 2.0; use Apache-2.0 MLflow 3 + MIT Inspect AI" },
+]
+
+[non_osi_opt_in_boundaries]
+note = "First-party interactive CLIs and vendor-scoped tools are explicitly outside the pure-OSI layer winner tables and require explicit operator opt-in."
+
+[[non_osi_opt_in_boundaries.entries]]
+name = "Antigravity"
+kind = "first-party-cli-and-app"
+version = "App 2.36.0 / agy CLI 1.5.19"
+license_class = "First-Party Proprietary (SDK google-antigravity Apache-2.0)"
+boundary = "Interactive macOS GUI & CLI host; all ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json."
+
+[[non_osi_opt_in_boundaries.entries]]
+name = "Claude Code"
+kind = "first-party-cli"
+version = "2.1.332"
+license_class = "First-Party Proprietary"
+boundary = "Optional native OAuth CLI participant in 6-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md); zero global trading MCPs."
+
+[[non_osi_opt_in_boundaries.entries]]
+name = "TouchDesigner/TDMCP"
+kind = "vendor-scoped-optional-mcp"
+version = "1.1.58 (TDMCPSkills 1.4.3)"
+license_class = "Derivative Shared Use License + TDMCP Tool ToU (NOASSERTION — Non-OSI)"
+boundary = "Explicit owner opt-in variant only (plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json, loopback 127.0.0.1:13316); default bundle uses strict MIT 8beeeaaat/touchdesigner-mcp + @bottobot/td-mcp."
+
+# ---------------------------------------------------------------------------
+# Disjoint OSI Upstream Layer Map (M0-M7)
+# Strictly zero intra-layer and zero cross-layer duplicate winners.
+# ---------------------------------------------------------------------------
+
+[layers.M0]
+name = "Toolchain, Lockfile & Encrypted Secret Provenance"
+winners = ["mise", "uv", "just", "fnox", "age"]
+rejected_overlaps = ["poetry", "pipenv", "conda", "pip-tools", "homebrew-python-pip"]
+
+[layers.M1]
+name = "Local Memory, Code Intelligence & Hybrid Metal RAG"
+winners = [
+  "codebase-memory-mcp",
+  "xerj",
+  "qmd",
+  "context7",
+  "docling-mcp",
+  "markitdown-mcp",
+  "mcp-server-fetch",
+]
+rejected_overlaps = ["unpinned-cloud-rag-wrappers", "docker-heavy-local-vector-db"]
+
+[layers.M2]
+name = "Multi-Runtime Agent Harness & Hybrid Model Routing"
+winners = ["ollama", "mlx-lm", "codex", "opencode", "oh-my-pi", "pi", "omniroute"]
+rejected_overlaps = ["legacy-omx-omc-stop-hooks", "custom-llm-proxy-shims"]
+
+[layers.M3]
+name = "Independent Research Convergence, Evals & Analytics"
+winners = [
+  "inspect-ai",
+  "dspy",
+  "mlflow",
+  "optuna",
+  "marimo",
+  "polars",
+  "duckdb",
+  "pydantic",
+  "skillevaluator",
+]
+rejected_overlaps = ["wandb", "clearml", "neptune", "deepeval", "streamlit", "gradio"]
+
+[layers.M4]
+name = "Creative Studio & TouchDesigner Off-Repo MCP Plugins"
+winners = [
+  "8beeeaaat/touchdesigner-mcp",
+  "@bottobot/td-mcp",
+  "gokayfem/shader-skills",
+  "supercollider-mcp",
+  "threejs-devtools-mcp",
+  "ffmpeg-mcp-lite",
+  "mcp-for-blender",
+  "ableton-mcp",
+]
+opt_in_telemetry_disabled = ["mcp-for-blender", "ableton-mcp"]
+optional_osi_alternatives = ["dylanroscover/Embody", "CloudAI-X/threejs-skills"]
+rejected_overlaps = ["strudel-mcp-bridge", "strudel-mcp", "custom-osc-mcp-shims"]
+
+[layers.M5]
+name = "Dual-Machine Federation & Remote Orchestration"
+winners = ["orca"]
+transport_primitives = ["tailscale", "openssh", "tmux"]
+rejected_overlaps = ["tailscale-funnel-public-ingress", "wildcard-ssh-forwarding"]
+
+[layers.M6]
+name = "Static Quality, AST, Supply-Chain Security & CI Gates"
+winners = [
+  "prek",
+  "ruff",
+  "ty",
+  "ast-grep",
+  "gitleaks",
+  "trivy",
+  "zizmor",
+  "osv-scanner",
+  "syft",
+  "shellcheck",
+  "pytest",
+  "hypothesis",
+]
+rejected_overlaps = ["black", "isort", "flake8", "bandit", "mypy", "pyright", "pre-commit", "semgrep"]
+
+[layers.M7]
+name = "Living Evolvable MADR 4.0 ADRs & Strict Documentation"
+winners = ["zensical"]
+rejected_overlaps = ["mkdocs", "mkdocs-material"]
+
+# ---------------------------------------------------------------------------
+# Pinned Upstream Inventory (used by weekly-upstream-drift.yml & audits)
+# ---------------------------------------------------------------------------
+
+[pins.codebase-memory-mcp]
+layer = "M1"
+repo = "DeusData/codebase-memory-mcp"
+version = "0.12.1"
+license = "MIT"
+
+[pins.xerj]
+layer = "M1"
+repo = "xerj-org/xerj"
+version = "v1.0.0-rc.105"
+license = "Apache-2.0"
+
+[pins.qmd]
+layer = "M1"
+repo = "tobi/qmd"
+version = "2.9.0"
+license = "MIT"
+
+[pins.context7]
+layer = "M1"
+repo = "upstash/context7"
+version = "4.9.1"
+license = "MIT"
+
+[pins.docling-mcp]
+layer = "M1"
+repo = "docling-project/docling-mcp"
+version = "3.5.1"
+license = "MIT"
+
+[pins.markitdown-mcp]
+layer = "M1"
+repo = "microsoft/markitdown"
+version = "0.0.1a8"
+license = "MIT"
+
+[pins.mcp-server-fetch]
+layer = "M1"
+repo = "modelcontextprotocol/servers"
+version = "2026.11.27"
+license = "MIT"
+
+[pins.omniroute]
+layer = "M2"
+repo = "omniroute/omniroute"
+version = "3.8.54"
+license = "MIT"
+
+[pins.oh-my-pi]
+layer = "M2"
+repo = "can1357/oh-my-pi"
+version = "19.2.1"
+license = "MIT"
+
+[pins.pi]
+layer = "M2"
+repo = "earendil-works/pi"
+version = "1.7.0"
+license = "MIT"
+
+[pins.inspect-ai]
+layer = "M3"
+repo = "UKGovernmentBEIS/inspect_ai"
+version = "0.3.292"
+license = "MIT"
+
+[pins.dspy]
+layer = "M3"
+repo = "stanfordnlp/dspy"
+version = "3.5.0"
+license = "MIT"
+
+[pins.mlflow]
+layer = "M3"
+repo = "mlflow/mlflow"
+version = "3.18.0"
+license = "Apache-2.0"
+
+[pins.optuna]
+layer = "M3"
+repo = "optuna/optuna"
+version = "4.0.0"
+license = "MIT"
+
+[pins.skillevaluator]
+layer = "M3"
+repo = "NVIDIA/SkillEvaluator"
+version = "1.2.1"
+license = "Apache-2.0"
+
+[pins.touchdesigner-mcp]
+layer = "M4"
+repo = "8beeeaaat/touchdesigner-mcp"
+version = "2.3.0"
+license = "MIT"
+
+[pins.td-mcp]
+layer = "M4"
+repo = "r-spring/touchdesigner-mcp-server"
+version = "2.8.0"
+license = "MIT"
+
+[pins.shader-skills]
+layer = "M4"
+repo = "gokayfem/shader-skills"
+version = "2026-11-28"
+license = "MIT"
+
+[pins.supercollider-mcp]
+layer = "M4"
+repo = "Tok/SuperColliderMCP"
+version = "0.2.1"
+license = "MIT"
+
+[pins.threejs-devtools-mcp]
+layer = "M4"
+repo = "DmitriyGolub/threejs-devtools-mcp"
+version = "0.5.0"
+license = "MIT"
+
+[pins.ffmpeg-mcp-lite]
+layer = "M4"
+repo = "kevinwatt/ffmpeg-mcp-lite"
+version = "0.2.2"
+license = "MIT"
+
+[pins.mcp-for-blender]
+layer = "M4"
+repo = "ahujasid/mcp-for-blender"
+version = "2.3.4"
+license = "MIT"
+telemetry = "DISABLE_TELEMETRY=true"
+
+[pins.ableton-mcp]
+layer = "M4"
+repo = "ahujasid/ableton-mcp"
+version = "1.5.0"
+license = "MIT"
+telemetry = "DISABLE_TELEMETRY=true"
+
+[pins.orca]
+layer = "M5"
+repo = "stablyai/orca"
+version = "1.4.281"
+license = "MIT"
+
+[pins.zensical]
+layer = "M7"
+repo = "zensical/zensical"
+version = "0.1.4"
+license = "MIT"

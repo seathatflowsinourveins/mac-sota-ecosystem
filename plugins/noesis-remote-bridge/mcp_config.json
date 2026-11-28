@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "noesis-xerj": {
+      "command": "bin/launch_noesis_xerj.sh",
+      "args": [],
+      "env": {
+        "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net",
+        "NOESIS_XERJ_PORT": "9200",
+        "NOESIS_PROBE_TIMEOUT_SECS": "1.5",
+        "XERJ_NO_AUTOSTART": "1",
+        "XERJ_DISABLE_FEEDBACK": "true"
+      }
+    }
+  }
+}

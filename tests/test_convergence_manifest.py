@@ -1,0 +1,372 @@
+"""Contract tests for UPSTREAM_MAP.toml, sync_mac_manifest.py, ast-grep rules, and GitHub CI."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from scripts import sync_mac_manifest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SHA_PIN_RE = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+
+REQUIRED_WINNERS: frozenset[str] = frozenset(
+    {
+        "mise",
+        "uv",
+        "fnox",
+        "age",
+        "prek",
+        "ruff",
+        "ty",
+        "ast-grep",
+        "gitleaks",
+        "trivy",
+        "zizmor",
+        "osv-scanner",
+        "syft",
+        "shellcheck",
+        "codebase-memory-mcp",
+        "xerj",
+        "qmd",
+        "context7",
+        "docling-mcp",
+        "markitdown-mcp",
+        "mcp-server-fetch",
+        "ollama",
+        "mlx-lm",
+        "codex",
+        "opencode",
+        "oh-my-pi",
+        "pi",
+        "omniroute",
+        "orca",
+        "inspect-ai",
+        "dspy",
+        "mlflow",
+        "optuna",
+        "marimo",
+        "zensical",
+        "skillevaluator",
+        "8beeeaaat/touchdesigner-mcp",
+        "@bottobot/td-mcp",
+        "gokayfem/shader-skills",
+        "supercollider-mcp",
+        "threejs-devtools-mcp",
+        "ffmpeg-mcp-lite",
+        "mcp-for-blender",
+        "ableton-mcp",
+    }
+)
+
+
+def _create_valid_synthetic_repo(root: Path) -> None:
+    """Populate a minimal valid sovereign Mac repo tree in tmp_path for manifest tests."""
+    (root / "UPSTREAM_MAP.toml").write_text(
+        (REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (root / "mise.toml").write_text('[tools]\npython = "3.13"\nuv = "0.13.10"\n', encoding="utf-8")
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "mac-sota-ecosystem"\nversion = "1.0.0"\n'
+        '[dependency-groups]\ndev = ["pytest>=9.2.0"]\n',
+        encoding="utf-8",
+    )
+    (root / "rules").mkdir(parents=True, exist_ok=True)
+    (root / "rules" / "zero_self_invention.yml").write_text(
+        (REPO_ROOT / "rules" / "zero_self_invention.yml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "scripts" / "sync_mac_manifest.py").write_text(
+        (REPO_ROOT / "scripts" / "sync_mac_manifest.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (root / "scripts" / "install-mac-foundation.sh").write_text(
+        "#!/usr/bin/env bash\necho ok\n", encoding="utf-8"
+    )
+
+    adr_dir = root / "docs" / "adr"
+    adr_dir.mkdir(parents=True, exist_ok=True)
+    for idx in range(1, 9):
+        aid = f"ADR-{idx:04d}"
+        (adr_dir / f"{aid}.md").write_text(
+            f"---\nschema: mac.adr.v1\nid: {aid}\ntitle: Test {aid}\n"
+            f"status: accepted\ndate: 2026-11-28\nlayer: M{idx - 1}\n---\n\n# {aid}: Test\n",
+            encoding="utf-8",
+        )
+
+    for pname in sync_mac_manifest.EXPECTED_PLUGINS:
+        pdir = root / "plugins" / pname
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "plugin.json").write_text(
+            json.dumps({"name": pname, "version": "1.0.0", "disabled": False}) + "\n",
+            encoding="utf-8",
+        )
+
+    launchd_dir = root / "launchd"
+    launchd_dir.mkdir(parents=True, exist_ok=True)
+    labels = (
+        "org.xerj.local",
+        "com.mac-sota.qmd-daemon",
+        "com.mac-sota.omniroute-local",
+        "com.mac-sota.sync-and-doctor",
+    )
+    for label in labels:
+        plist_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+            '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            '<plist version="1.0"><dict>\n'
+            f"<key>Label</key><string>{label}</string>\n"
+            "<key>ProgramArguments</key><array>"
+            "<string>__REPO_DIR__/scripts/install-mac-foundation.sh</string>"
+            "<string>--host</string><string>127.0.0.1</string>"
+            "</array>\n"
+            "</dict></plist>\n"
+        )
+        (launchd_dir / f"{label}.plist.template").write_text(plist_xml, encoding="utf-8")
+
+
+def test_upstream_map_disjoint_and_complete() -> None:
+    cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    assert cfg["schema"] == "mac.upstream-map.v1"
+    assert cfg["rules"]["mac_broker_ports"] == 0
+    assert cfg["rules"]["zero_self_invention"] is True
+
+    layers, intra_dups, cross_dups = sync_mac_manifest._collect_layer_winners(cfg)
+    assert tuple(sorted(layers.keys())) == sync_mac_manifest.EXPECTED_LAYERS
+    assert intra_dups == []
+    assert cross_dups == []
+
+    all_winners = {w for layer in layers.values() for w in layer["winners"]}
+    missing = REQUIRED_WINNERS - all_winners
+    assert not missing, f"Missing required OSI winners in UPSTREAM_MAP.toml: {sorted(missing)}"
+
+    banned = {b.lower() for b in cfg["rules"]["banned_packages"]}
+    assert not ({w.lower() for w in all_winners} & banned)
+
+    boundaries = cfg.get("non_osi_opt_in_boundaries", {}).get("entries", [])
+    boundary_names = {entry["name"] for entry in boundaries}
+    assert {"Antigravity", "Claude Code", "TouchDesigner/TDMCP"} <= boundary_names
+
+
+def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None:
+    _create_valid_synthetic_repo(tmp_path)
+
+    rc1 = sync_mac_manifest.main(["--write", "--repo-root", str(tmp_path)])
+    assert rc1 == 0
+    manifest_file = tmp_path / sync_mac_manifest.MANIFEST_FILENAME
+    first_bytes = manifest_file.read_bytes()
+    first_data = json.loads(first_bytes.decode("utf-8"))
+
+    assert first_data["adr_count"] == 8
+    assert first_data["launchd_count"] == 4
+    assert first_data["plugins"] == list(sync_mac_manifest.EXPECTED_PLUGINS)
+    assert first_data["intra_layer_duplicate_winners"] == []
+    assert first_data["cross_layer_duplicate_winners"] == []
+    assert first_data["mac_broker_ports"] == 0
+    assert first_data["home_sota_leaks"] == 0
+    assert first_data["retiring_model_hits"] == 0
+    assert len(first_data["corpus_sha256"]) == 64
+
+    # Re-running write produces byte-for-byte identical output (zero wall-clock timestamps).
+    assert sync_mac_manifest.main(["--write", "--repo-root", str(tmp_path)]) == 0
+    assert manifest_file.read_bytes() == first_bytes
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) == 0
+
+    # Drift detection fails closed.
+    manifest_file.write_text(first_bytes.decode("utf-8") + "\n", encoding="utf-8")
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
+    assert sync_mac_manifest.main(["--write", "--repo-root", str(tmp_path)]) == 0
+
+    # Hardcoded workstation path leak fails closed.
+    core_dir = tmp_path / "core"
+    core_dir.mkdir(exist_ok=True)
+    leaked_user = "so" + "ta"
+    leak_file = core_dir / "bad.toml"
+    leak_file.write_text(f'path = "/home/{leaked_user}/work"\n', encoding="utf-8")
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
+    leak_file.unlink()
+
+    # Broker port in permissions.deny is allowed (guardrail), while endpoint/allow fails closed.
+    deny_file = core_dir / "claude-settings.json"
+    deny_file.write_text('{"permissions": {"deny": ["Bash(*:4001*)"]}}\n', encoding="utf-8")
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) == 0
+    deny_file.unlink()
+
+    broker_file = core_dir / "broker.json"
+    broker_file.write_text('{"endpoint": "http://127.0.0.1:4001"}\n', encoding="utf-8")
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
+    broker_file.unlink()
+
+    # Retiring 2026-11-30 model slug fails closed.
+    sunset_file = core_dir / "models.yml"
+    sunset_file.write_text("model: gemini-3.8-flash\n", encoding="utf-8")
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
+    sunset_file.unlink()
+
+
+def test_sync_mac_manifest_repo_check() -> None:
+    manifest_path = REPO_ROOT / sync_mac_manifest.MANIFEST_FILENAME
+    assert manifest_path.is_file(), (
+        f"{sync_mac_manifest.MANIFEST_FILENAME} missing; run `python3 scripts/sync_mac_manifest.py`"
+    )
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "sync_mac_manifest.py"), "--check"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"sync_mac_manifest --check failed:\n{proc.stderr}\n{proc.stdout}"
+    assert "SYNC_MAC_MANIFEST_CHECK_OK=1" in proc.stdout
+
+
+def test_ast_grep_ruleset_valid_and_enforces_bans(tmp_path: Path) -> None:
+    rules_path = REPO_ROOT / "rules" / "zero_self_invention.yml"
+    docs = [doc for doc in yaml.safe_load_all(rules_path.read_text(encoding="utf-8")) if doc]
+    rule_ids = {str(doc["id"]) for doc in docs}
+    expected_ids = {
+        "no-trading-or-banned-library-import",
+        "no-subprocess-shell-true",
+        "no-wildcard-bind-address",
+        "no-dynamic-eval-exec",
+        "no-mac-broker-endpoints",
+    }
+    assert expected_ids <= rule_ids
+    for doc in docs:
+        assert doc["language"] == "python"
+        assert doc["severity"] == "error"
+        assert "rule" in doc
+
+    ast_grep_bin = shutil.which("ast-grep")
+    if ast_grep_bin is None:
+        pytest.skip("ast-grep binary not in PATH")
+
+    # Repo scan must be 100% clean.
+    clean_proc = subprocess.run(
+        [ast_grep_bin, "scan", "--config", str(REPO_ROOT / "sgconfig.yml")],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clean_proc.returncode == 0, f"ast-grep failed on repo:\n{clean_proc.stdout}"
+
+    # Negative fixture must trigger all 4 domain-neutral security/zero-self-invention bans.
+    (tmp_path / "sgconfig.yml").write_text("ruleDirs:\n  - rules\n", encoding="utf-8")
+    (tmp_path / "rules").mkdir()
+    (tmp_path / "rules" / "zero_self_invention.yml").write_text(
+        rules_path.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (tmp_path / "scripts").mkdir()
+    bad_host = "0.0." + "0.0"
+    (tmp_path / "scripts" / "bad_fixture.py").write_text(
+        "import subprocess\n"
+        "import yfinance\n"
+        'subprocess.run("echo hi", shell=True)\n'
+        f'BIND_HOST = "{bad_host}"\n'
+        'eval("1 + 1")\n',
+        encoding="utf-8",
+    )
+    bad_proc = subprocess.run(
+        [ast_grep_bin, "scan", "--config", str(tmp_path / "sgconfig.yml")],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = bad_proc.stdout + bad_proc.stderr
+    assert bad_proc.returncode != 0
+    for expected in (
+        "no-trading-or-banned-library-import",
+        "no-subprocess-shell-true",
+        "no-wildcard-bind-address",
+        "no-dynamic-eval-exec",
+    ):
+        assert expected in combined, f"Expected rule {expected} to trigger; got:\n{combined}"
+
+
+def test_github_workflows_and_dependabot_security_invariants() -> None:
+    workflows_dir = REPO_ROOT / ".github" / "workflows"
+    ci_path = workflows_dir / "ci.yml"
+    drift_path = workflows_dir / "weekly-upstream-drift.yml"
+    dependabot_path = REPO_ROOT / ".github" / "dependabot.yml"
+
+    for wf_path in (ci_path, drift_path):
+        wf: dict[str, Any] = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        assert "permissions" in wf, f"{wf_path.name}: missing top-level permissions"
+        assert wf["permissions"] in ({}, {"contents": "read"})
+        assert "concurrency" in wf, f"{wf_path.name}: missing concurrency block"
+
+        jobs: dict[str, Any] = wf["jobs"]
+        assert jobs, f"{wf_path.name}: empty jobs"
+        for job_name, job in jobs.items():
+            assert job.get("permissions") == {"contents": "read"}, (
+                f"{wf_path.name}:{job_name}: expected least-privilege contents: read"
+            )
+            assert isinstance(job.get("timeout-minutes"), int), (
+                f"{wf_path.name}:{job_name}: missing timeout-minutes"
+            )
+            for step in job.get("steps", []):
+                uses = step.get("uses")
+                if not uses:
+                    continue
+                assert SHA_PIN_RE.match(uses), (
+                    f"{wf_path.name}:{job_name}: action `{uses}` must be pinned to 40-char SHA"
+                )
+                if uses.startswith("actions/checkout@"):
+                    assert step.get("with", {}).get("persist-credentials") is False, (
+                        f"{wf_path.name}:{job_name}: checkout must set persist-credentials: false"
+                    )
+
+    ci_data: dict[str, Any] = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    assert ci_data["jobs"]["linux-gates"]["runs-on"] == "ubuntu-latest"
+    assert ci_data["jobs"]["macos-arm64-native"]["runs-on"] == "macos-15"
+    ci_text = ci_path.read_text(encoding="utf-8")
+    for required_cmd in (
+        "sync_mac_manifest.py --check",
+        "zensical build --clean --strict",
+        "plutil -lint",
+        "install-mac-foundation.sh --dry-run --skip-doctor",
+        "research_portals.sh --dry-run",
+        "run_mac_convergence_loop.sh --dry-run",
+    ):
+        assert required_cmd in ci_text, f"ci.yml missing required gate `{required_cmd}`"
+
+    drift_data: dict[str, Any] = yaml.safe_load(drift_path.read_text(encoding="utf-8"))
+    on_cfg = drift_data.get("on", drift_data.get(True, {}))
+    assert on_cfg["schedule"] == [{"cron": "0 14 * * 1"}]
+    assert "workflow_dispatch" in on_cfg
+
+    dep_data: dict[str, Any] = yaml.safe_load(dependabot_path.read_text(encoding="utf-8"))
+    assert dep_data["version"] == 2
+    ecosystems = {u["package-ecosystem"] for u in dep_data["updates"]}
+    assert {"github-actions", "uv"} <= ecosystems
+    for update in dep_data["updates"]:
+        assert update["schedule"]["interval"] == "weekly"
+
+
+def test_zero_personal_tailnet_ids_in_repo() -> None:
+    tailnet_re = re.compile(r"\btail[0-9a-f]{4,}\.ts\.net\b", re.IGNORECASE)
+    offenders: list[str] = []
+    for path in sorted(REPO_ROOT.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(REPO_ROOT)
+        if any(part in sync_mac_manifest._PRUNED_DIRS for part in rel.parts):
+            continue
+        if rel.as_posix() == ".gitleaks.toml":
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if tailnet_re.search(text):
+            offenders.append(rel.as_posix())
+    assert offenders == [], f"Personal tailnet ID(s) found in repo: {offenders}"

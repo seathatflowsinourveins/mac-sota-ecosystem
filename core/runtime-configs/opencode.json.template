@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "anthropic/claude-sonnet-5-5",
+  "instructions": [
+    "__HOME__/.config/opencode/AGENTS.md"
+  ],
+  "mcp": {
+    "codebase-memory": {
+      "type": "local",
+      "command": [
+        "__HOME__/.local/bin/codebase-memory-mcp"
+      ],
+      "enabled": true
+    },
+    "xerj": {
+      "type": "local",
+      "command": [
+        "__HOME__/.local/bin/xerj",
+        "mcp",
+        "--disable-feedback"
+      ],
+      "environment": {
+        "XERJ_URL": "http://127.0.0.1:9200",
+        "XERJ_DISABLE_FEEDBACK": "true"
+      },
+      "enabled": true
+    }
+  },
+  "plugin": []
+}

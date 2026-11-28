@@ -1,0 +1,447 @@
+#!/usr/bin/env bash
+# Idempotent, zero-sudo macOS Apple Silicon (arm64) Layer-A Foundation + Layer-B general-research-rag installer.
+# Never mutates ~/.gemini/config/config.json (atomic AGY Language Server state); never touches trading keys/repos.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CORE_DIR="${ROOT_DIR}/core"
+LAUNCHD_DIR="${ROOT_DIR}/launchd"
+PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
+
+readonly XERJ_VERSION="1.0.0-rc.105"
+readonly XERJ_TAG="v${XERJ_VERSION}"
+readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
+readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
+readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
+readonly AGY_PRACTICE_PLUGIN_URL="https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/main/plugins/agy-sota-practice"
+
+WITH_RESEARCH=false
+WITH_LAUNCHD=false
+WITH_CREATIVE=false
+WITH_NOESIS_BRIDGE=false
+SKIP_RUNTIMES=false
+SKIP_DOCTOR=false
+FORCE_RUNTIME_CONFIGS=false
+DRY_RUN=false
+
+usage() {
+  cat <<'EOF'
+Usage: install-mac-foundation.sh [OPTIONS]
+
+Idempotent, zero-sudo installer for macOS Apple Silicon (arm64) Layer-A Foundation
+and Layer-B general-research-rag off-repo Antigravity plugin.
+
+Options:
+  --with-research          Run `uv sync --locked --group research` in repo root
+  --with-launchd           Install & bootstrap all 4 loopback-only launchd/*.plist.template agents
+  --with-creative          Also run scripts/install-mac-creative-plugins.sh
+  --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
+  --skip-runtimes          Skip npm global installs (qmd, omp, pi, omniroute)
+  --force-runtime-configs  Overwrite existing sibling runtime config files (with timestamped backups)
+  --skip-doctor            Skip doctor-mac-foundation.sh at the end
+  --dry-run                Print planned actions without modifying $HOME
+  -h, --help               Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --with-research) WITH_RESEARCH=true ;;
+    --with-launchd) WITH_LAUNCHD=true ;;
+    --with-creative) WITH_CREATIVE=true ;;
+    --with-noesis-bridge) WITH_NOESIS_BRIDGE=true ;;
+    --skip-runtimes) SKIP_RUNTIMES=true ;;
+    --force-runtime-configs) FORCE_RUNTIME_CONFIGS=true ;;
+    --skip-doctor) SKIP_DOCTOR=true ;;
+    --dry-run) DRY_RUN=true ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'ERROR: unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+log() {
+  printf '[mac-foundation] %s\n' "$*"
+}
+
+warn() {
+  printf '[mac-foundation] WARN: %s\n' "$*" >&2
+}
+
+die() {
+  printf '[mac-foundation] ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+run_cmd() {
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] %s\n' "$*"
+    return 0
+  fi
+  "$@"
+}
+
+# Zero-sudo & macOS Apple Silicon guards
+if [[ "${EUID}" -eq 0 ]]; then
+  die "do not run as root / sudo; this installer is strictly user-space"
+fi
+
+if [[ "${DRY_RUN}" != true ]]; then
+  [[ "$(uname -s)" == "Darwin" ]] || die "macOS (Darwin) required; detected $(uname -s)"
+  [[ "$(uname -m)" == "arm64" ]] || die "Apple Silicon (arm64) required; detected $(uname -m)"
+fi
+
+backup_if_diff() {
+  local src="$1"
+  local dst="$2"
+  if [[ -f "${dst}" ]] && ! cmp -s "${src}" "${dst}"; then
+    local ts
+    ts="$(date +%Y%m%d%H%M%S)"
+    run_cmd cp "${dst}" "${dst}.bak.${ts}"
+    log "Backed up existing ${dst} -> ${dst}.bak.${ts}"
+  fi
+}
+
+render_template() {
+  local src="$1"
+  local dst="$2"
+  local force="${3:-true}"
+  local age_recipient="${4:-}"
+
+  if [[ -f "${dst}" && "${force}" != true ]]; then
+    log "Preserving existing ${dst} (pass --force-runtime-configs to replace)"
+    return 0
+  fi
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] render %s -> %s (__HOME__=%s __REPO_DIR__=%s)\n' "${src}" "${dst}" "${HOME}" "${ROOT_DIR}"
+    return 0
+  fi
+
+  local tmp
+  tmp="$(mktemp)"
+  python3 - "${src}" "${tmp}" "${HOME}" "${ROOT_DIR}" "${age_recipient}" <<'PY'
+import pathlib, sys
+src, dst, home_dir, repo_dir, recipient = sys.argv[1:6]
+text = pathlib.Path(src).read_text(encoding="utf-8")
+text = text.replace("__HOME__", home_dir).replace("__REPO_DIR__", repo_dir)
+if recipient:
+    text = text.replace("__AGE_RECIPIENT__", recipient)
+pathlib.Path(dst).write_text(text, encoding="utf-8")
+PY
+  mkdir -p "$(dirname "${dst}")"
+  backup_if_diff "${tmp}" "${dst}"
+  mv "${tmp}" "${dst}"
+}
+
+link_safe() {
+  local target="$1"
+  local link_path="$2"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] ln -sfn %s %s\n' "${target}" "${link_path}"
+    return 0
+  fi
+  mkdir -p "$(dirname "${link_path}")"
+  if [[ -e "${link_path}" && ! -L "${link_path}" ]]; then
+    if [[ -d "${link_path}" ]]; then
+      if [[ -z "$(ls -A "${link_path}" 2>/dev/null || true)" ]]; then
+        rmdir "${link_path}"
+      else
+        warn "Refusing to overwrite non-empty directory ${link_path}; merge into ${target} manually"
+        return 0
+      fi
+    else
+      local ts
+      ts="$(date +%Y%m%d%H%M%S)"
+      mv "${link_path}" "${link_path}.bak.${ts}"
+      log "Backed up regular file ${link_path} -> ${link_path}.bak.${ts}"
+    fi
+  fi
+  ln -sfn "${target}" "${link_path}"
+}
+
+ensure_dirs() {
+  local d
+  for d in \
+    "${HOME}/.local/bin" \
+    "${HOME}/.local/share/xerj/data" \
+    "${HOME}/.local/state/mac-sota" \
+    "${HOME}/.config/mise" \
+    "${HOME}/.config/fnox" \
+    "${HOME}/.config/opencode" \
+    "${HOME}/.agents/skills" \
+    "${HOME}/.gemini/config/plugins" \
+    "${HOME}/.gemini/antigravity-cli" \
+    "${HOME}/.claude" \
+    "${HOME}/.codex" \
+    "${HOME}/.omp/agent" \
+    "${HOME}/.pi/agent" \
+    "${HOME}/Library/LaunchAgents" \
+    "${HOME}/Library/Logs"; do
+    run_cmd mkdir -p "${d}"
+  done
+  run_cmd chmod 700 "${HOME}/.local/share/xerj/data" "${HOME}/.config/fnox"
+}
+
+install_mise_toolchain() {
+  export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin:${PATH}"
+  if ! command -v mise >/dev/null 2>&1; then
+    log "Installing jdx/mise (user-space, zero sudo)..."
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] curl -fsSL https://mise.run | sh\n'
+    else
+      curl -fsSL https://mise.run | sh
+    fi
+  fi
+
+  local mise_dst="${HOME}/.config/mise/config.toml"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] install %s -> %s && mise install\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+  else
+    backup_if_diff "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+    cp "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+    mise install
+  fi
+}
+
+install_uv_tools_and_research() {
+  log "Installing pinned isolated uv tools (codebase-memory-mcp, zensical, skillevaluator)..."
+  run_cmd uv tool install --python 3.13 --force "codebase-memory-mcp==0.12.1"
+  run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
+  run_cmd uv tool install --python 3.13 --force "skillevaluator==1.2.1"
+
+  if [[ "${WITH_RESEARCH}" == true ]]; then
+    log "Syncing pure-OSI research convergence Python environment (uv sync --locked --group research)..."
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] (cd %s && uv sync --locked --group research)\n' "${ROOT_DIR}"
+    else
+      (cd "${ROOT_DIR}" && uv sync --locked --group research)
+    fi
+  fi
+}
+
+install_xerj_arm64() {
+  local xerj_bin="${HOME}/.local/bin/xerj"
+  if [[ -x "${xerj_bin}" ]] && "${xerj_bin}" --version 2>/dev/null | grep -qF "${XERJ_TAG}"; then
+    log "xerj ${XERJ_TAG} already installed at ${xerj_bin}"
+    return 0
+  fi
+
+  log "Downloading and verifying xerj ${XERJ_TAG} (aarch64-apple-darwin)..."
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] curl %s && verify sha256=%s && extract -> %s\n' "${XERJ_URL}" "${XERJ_SHA256}" "${xerj_bin}"
+    return 0
+  fi
+
+  local tmpdir
+  tmpdir="$(mktemp -d)"
+  trap 'rm -rf "${tmpdir}"' RETURN
+  curl -fsSL -o "${tmpdir}/${XERJ_TARBALL}" "${XERJ_URL}"
+  printf '%s  %s\n' "${XERJ_SHA256}" "${tmpdir}/${XERJ_TARBALL}" | shasum -a 256 -c -
+  tar -xzf "${tmpdir}/${XERJ_TARBALL}" -C "${tmpdir}"
+  local extracted
+  extracted="$(find "${tmpdir}" -maxdepth 3 -type f -name xerj | head -n 1)"
+  [[ -n "${extracted}" ]] || die "xerj binary missing from release archive ${XERJ_TARBALL}"
+  install -m 755 "${extracted}" "${xerj_bin}"
+  log "Installed verified xerj: $("${xerj_bin}" --version)"
+}
+
+install_launchagent() {
+  local tpl="$1"
+  local base_name plist_dst label
+  base_name="$(basename "${tpl}" .template)"
+  plist_dst="${HOME}/Library/LaunchAgents/${base_name}"
+  label="${base_name%.plist}"
+
+  render_template "${tpl}" "${plist_dst}" true
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
+    return 0
+  fi
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "${plist_dst}" >/dev/null
+  fi
+  local uid_num
+  uid_num="$(id -u)"
+  launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
+  launchctl bootstrap "gui/${uid_num}" "${plist_dst}"
+  log "Loaded LaunchAgent ${label}"
+}
+
+install_launchagents() {
+  # Always load native local XERJ LaunchAgent
+  install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"
+
+  if [[ "${WITH_LAUNCHD}" == true ]]; then
+    log "Installing full-automation LaunchAgents (QMD Metal HTTP, local OmniRoute, daily sync-and-doctor)..."
+    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.qmd-daemon.plist.template"
+    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.omniroute-local.plist.template"
+    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.sync-and-doctor.plist.template"
+  fi
+}
+
+setup_fnox_age() {
+  local age_key="${HOME}/.config/fnox/age.txt"
+  local fnox_cfg="${HOME}/.config/fnox/config.toml"
+
+  if [[ ! -f "${age_key}" ]]; then
+    log "Generating local macOS age key at ${age_key} (chmod 600)..."
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] age-keygen -o %s && chmod 600 %s\n' "${age_key}" "${age_key}"
+    else
+      age-keygen -o "${age_key}" >/dev/null
+      chmod 600 "${age_key}"
+    fi
+  fi
+
+  if [[ ! -f "${fnox_cfg}" ]]; then
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] render %s -> %s with local age public recipient\n' "${CORE_DIR}/fnox.toml.template" "${fnox_cfg}"
+    else
+      local recipient
+      recipient="$(age-keygen -y "${age_key}")"
+      render_template "${CORE_DIR}/fnox.toml.template" "${fnox_cfg}" true "${recipient}"
+      chmod 600 "${fnox_cfg}"
+    fi
+  else
+    log "Preserving existing ${fnox_cfg}"
+  fi
+}
+
+install_runtimes() {
+  if [[ "${SKIP_RUNTIMES}" == true ]]; then
+    log "Skipping npm/CLI runtime installs (--skip-runtimes)"
+    return 0
+  fi
+  if ! command -v agy >/dev/null 2>&1; then
+    log "Installing official Antigravity CLI (agy)..."
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] curl -fsSL https://antigravity.google/cli/install.sh | bash\n'
+    else
+      curl -fsSL https://antigravity.google/cli/install.sh | bash
+    fi
+  fi
+  log "Installing pinned npm tools (qmd@2.9.0, omp@19.2.1, pi@1.7.0, omniroute@3.8.54)..."
+  run_cmd npm install -g --save-exact \
+    "@tobilu/qmd@2.9.0" \
+    "@oh-my-pi/pi-coding-agent@19.2.1" \
+    "@earendil-works/pi-coding-agent@1.7.0" \
+    "omniroute@3.8.54"
+}
+
+wire_charter_and_runtimes() {
+  local charter_dst="${HOME}/.agents/CHARTER.md"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] cp %s %s\n' "${CORE_DIR}/CHARTER.md" "${charter_dst}"
+  else
+    backup_if_diff "${CORE_DIR}/CHARTER.md" "${charter_dst}"
+    cp "${CORE_DIR}/CHARTER.md" "${charter_dst}"
+  fi
+
+  # 6-runtime charter symlinks (1 SSOT file)
+  link_safe "${charter_dst}" "${HOME}/.gemini/GEMINI.md"
+  link_safe "${charter_dst}" "${HOME}/.claude/CLAUDE.md"
+  link_safe "${charter_dst}" "${HOME}/.codex/AGENTS.md"
+  link_safe "${charter_dst}" "${HOME}/.config/opencode/AGENTS.md"
+  link_safe "${charter_dst}" "${HOME}/.omp/agent/AGENTS.md"
+  link_safe "${charter_dst}" "${HOME}/.pi/agent/AGENTS.md"
+
+  # Canonical skill root symlinks (AGY 2.36.0+ & CLI 1.5.16+ natively discover ~/.agents/skills)
+  local skill_dir
+  for skill_dir in \
+    "${HOME}/.claude/skills" \
+    "${HOME}/.codex/skills" \
+    "${HOME}/.config/opencode/skills" \
+    "${HOME}/.omp/skills" \
+    "${HOME}/.pi/agent/skills"; do
+    link_safe "${HOME}/.agents/skills" "${skill_dir}"
+  done
+
+  if [[ -d "${HOME}/.gemini/skills" ]] && [[ -n "$(ls -A "${HOME}/.gemini/skills" 2>/dev/null || true)" ]]; then
+    warn "${HOME}/.gemini/skills is non-empty and shadows ~/.agents/skills; consolidate into ~/.agents/skills/"
+  fi
+
+  # Global AGY MCP config (NEVER touch ~/.gemini/config/config.json)
+  render_template "${CORE_DIR}/mcp_config.global.json.template" "${HOME}/.gemini/config/mcp_config.json" true
+
+  # 6-runtime configs (preserve user customizations unless --force-runtime-configs)
+  render_template "${CORE_DIR}/runtime-configs/antigravity-cli-settings.json" "${HOME}/.gemini/antigravity-cli/settings.json" "${FORCE_RUNTIME_CONFIGS}"
+  render_template "${CORE_DIR}/runtime-configs/claude-settings.json" "${HOME}/.claude/settings.json" "${FORCE_RUNTIME_CONFIGS}"
+  render_template "${CORE_DIR}/runtime-configs/codex-config.toml.template" "${HOME}/.codex/config.toml" "${FORCE_RUNTIME_CONFIGS}"
+  render_template "${CORE_DIR}/runtime-configs/opencode.json.template" "${HOME}/.config/opencode/opencode.json" "${FORCE_RUNTIME_CONFIGS}"
+  render_template "${CORE_DIR}/runtime-configs/omp-mcp.json.template" "${HOME}/.omp/agent/mcp.json" "${FORCE_RUNTIME_CONFIGS}"
+  render_template "${CORE_DIR}/runtime-configs/omp-models.yml.template" "${HOME}/.omp/agent/models.yml" "${FORCE_RUNTIME_CONFIGS}"
+}
+
+install_core_plugins() {
+  if command -v agy >/dev/null 2>&1; then
+    if [[ ! -d "${HOME}/.gemini/config/plugins/agy-sota-practice" ]]; then
+      log "Installing agy-sota-practice plugin from agy-sota-convergence..."
+      run_cmd agy plugin install "${AGY_PRACTICE_PLUGIN_URL}"
+    else
+      log "agy-sota-practice already installed under ~/.gemini/config/plugins/"
+    fi
+  else
+    warn "agy CLI not in PATH; install agy-sota-practice later via: agy plugin install ${AGY_PRACTICE_PLUGIN_URL}"
+  fi
+
+  local dst_plugin="${HOME}/.gemini/config/plugins/general-research-rag"
+  log "Installing general-research-rag plugin -> ${dst_plugin}..."
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] copy %s -> %s && chmod +x bin/*.sh\n' "${PLUGIN_SRC_DIR}" "${dst_plugin}"
+  else
+    rm -rf "${dst_plugin}"
+    mkdir -p "${dst_plugin}"
+    cp -R "${PLUGIN_SRC_DIR}/." "${dst_plugin}/"
+    chmod +x "${dst_plugin}/bin/"*.sh
+    if command -v agy >/dev/null 2>&1; then
+      agy plugin validate --strict --json "${dst_plugin}" >/dev/null
+      log "Verified general-research-rag via agy plugin validate --strict (PASS)"
+    fi
+  fi
+}
+
+install_optional_bundles() {
+  if [[ "${WITH_CREATIVE}" == true ]]; then
+    local creative_installer="${SCRIPT_DIR}/install-mac-creative-plugins.sh"
+    [[ -x "${creative_installer}" ]] || die "--with-creative requested, but ${creative_installer} is missing or not executable"
+    log "Running sibling creative plugins installer..."
+    run_cmd "${creative_installer}"
+  fi
+
+  if [[ "${WITH_NOESIS_BRIDGE}" == true ]]; then
+    local bridge_cli="${SCRIPT_DIR}/noesis_dispatch.sh"
+    [[ -x "${bridge_cli}" ]] || die "--with-noesis-bridge requested, but ${bridge_cli} is missing or not executable"
+    log "Installing sibling noesis-remote-bridge plugin..."
+    run_cmd "${bridge_cli}" install-plugin
+  fi
+}
+
+main() {
+  log "Starting macOS Apple Silicon Layer-A Foundation install..."
+  ensure_dirs
+  install_mise_toolchain
+  install_uv_tools_and_research
+  install_xerj_arm64
+  install_runtimes
+  setup_fnox_age
+  wire_charter_and_runtimes
+  install_core_plugins
+  install_launchagents
+  install_optional_bundles
+
+  if [[ "${SKIP_DOCTOR}" != true && "${DRY_RUN}" != true ]]; then
+    log "Running post-install verification (doctor-mac-foundation.sh)..."
+    "${SCRIPT_DIR}/doctor-mac-foundation.sh"
+  fi
+  log "Foundation bootstrap complete."
+}
+
+main

@@ -1,0 +1,27 @@
+# ~/.codex/config.toml — Domain-Neutral macOS Apple Silicon Codex CLI Config
+# Strictly post-Nov-30 frontier model, hooks=false, 2 global stdio MCPs only.
+
+model = "gpt-6.2-astra"
+model_reasoning_effort = "xhigh"
+service_tier = "priority"
+sandbox_mode = "workspace-write"
+project_doc_max_bytes = 65536
+
+[features]
+fast_mode = true
+multi_agent_v2 = true
+memories = true
+hooks = false
+goals = true
+
+[mcp_servers.codebase-memory]
+command = "__HOME__/.local/bin/codebase-memory-mcp"
+args = []
+
+[mcp_servers.xerj]
+command = "__HOME__/.local/bin/xerj"
+args = ["mcp", "--disable-feedback"]
+env = { XERJ_URL = "http://127.0.0.1:9200", XERJ_DISABLE_FEEDBACK = "true" }
+
+[plugins."superpowers@openai-api-curated"]
+enabled = false

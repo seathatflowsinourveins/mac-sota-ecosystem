@@ -1,0 +1,92 @@
+{
+  "schema_version": "mac.noesis-federation-contract.v1",
+  "as_of": "2026-11-28",
+  "sovereignty_model": "bidirectional-independent-peers",
+  "peers": {
+    "mac": {
+      "repo": "seathatflowsinourveins/mac-sota-ecosystem",
+      "role": "sovereign-portable-general-creative-research-and-unbiased-second-opinion",
+      "platform": "macos-arm64",
+      "invariants": {
+        "mac_broker_ports": 0,
+        "forbidden_broker_ports": [4001, 4002, 7496, 7497, 8796, 8798],
+        "forbidden_airplay_ports": [5000, 7000],
+        "domain_neutral_global_scope": true,
+        "trading_execution_mcps_global": 0,
+        "per_host_memory_isolation": true,
+        "offline_first_capable": true,
+        "bridge_plugin_default_disabled": true
+      },
+      "research_portals": {
+        "bind_host": "127.0.0.1",
+        "default_port_offset": 200,
+        "ports_at_default_offset": {
+          "zensical": 8210,
+          "mlflow": 5250,
+          "optuna": 8280,
+          "inspect": 7775,
+          "marimo": 2918
+        }
+      }
+    },
+    "noesis": {
+      "repo": "seathatflowsinourveins/noesis",
+      "adr_anchor": "ADR-0034",
+      "role": "stationary-heavy-compute-sim-backtest-ml-and-paper-farm-host",
+      "platform": "linux-wsl2-x86_64",
+      "hardware_profile": "Threadripper PRO 5975WX / 48 vCPU / 78 GiB WSL2 / RTX 4090",
+      "invariants": {
+        "loopback_only_binds": true,
+        "tailscale_funnel_enabled": false,
+        "live_broker_ports_open": 0,
+        "production_tree_immutable": true,
+        "production_repo_path": "/mnt/z/noesis",
+        "isolated_worktrees_root": "/mnt/z/workspaces",
+        "land_changes_via_pr_only": true
+      }
+    }
+  },
+  "transport": {
+    "overlay_network": "tailscale-wireguard",
+    "tailscale_host_env": "NOESIS_TAILSCALE_HOST",
+    "tailscale_host_placeholder": "noesis.<tailnet>.ts.net",
+    "tailscale_host_example": "noesis.example.ts.net",
+    "tailscale_ssh_enabled": false,
+    "ssh": {
+      "alias": "noesis",
+      "port": 2222,
+      "auth": "ed25519-key-only",
+      "forward_agent": false,
+      "strict_host_key_checking": true
+    },
+    "orca_server": {
+      "version_pin": "1.4.281",
+      "port": 6768,
+      "environment_name": "noesis",
+      "refuse_public": true
+    },
+    "portal_tunnel": {
+      "alias": "noesis-portals",
+      "local_forwards": [1420, 8000, 6900, 4213, 2718]
+    },
+    "https_portals": [8793, 5000, 8080, 3000, 3001, 8010, 9200, 2718, 7575, 6900, 20128]
+  },
+  "workflows": {
+    "read_only_manifest_mirror": {
+      "remote_root": "/mnt/z/sota-data/manifests",
+      "mac_cache_dir": "~/.cache/noesis-offline-mirror",
+      "cross_perspective_audit_enabled": true
+    },
+    "sleep_proof_dispatch": {
+      "primary": "orca orchestration worker-start --on noesis",
+      "headless_systemd": "scripts/noesis_dispatch.sh run-job",
+      "interactive_tmux": "scripts/noesis_dispatch.sh tmux-job"
+    },
+    "offline_degradation": {
+      "probe_timeout_secs": 1.5,
+      "queue_file": "~/.local/state/noesis-queue/pending_jobs.jsonl",
+      "auto_flush_on_reconnect": false,
+      "explicit_operator_confirm_flag": "--confirm"
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "rag-qmd": {
+      "command": "/bin/bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/launch_qmd.sh"
+      ]
+    },
+    "rag-context7": {
+      "url": "https://mcp.context7.com/mcp"
+    },
+    "rag-docling": {
+      "command": "/bin/bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/launch_docling.sh"
+      ],
+      "env": {
+        "DOCLING_MCP_CONVERSION_MODE": "local"
+      }
+    },
+    "rag-markitdown": {
+      "command": "/bin/bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/launch_markitdown.sh"
+      ]
+    },
+    "rag-fetch": {
+      "command": "/bin/bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/launch_fetch.sh"
+      ]
+    }
+  }
+}

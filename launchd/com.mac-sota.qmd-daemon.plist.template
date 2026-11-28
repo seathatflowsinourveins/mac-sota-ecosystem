@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Shared Apple Silicon Metal GGUF QMD HTTP daemon supervised directly by launchd (loopback 127.0.0.1:8181). -->
+<!-- Runs foreground HTTP mode (launchd handles daemonization + KeepAlive without double-forking). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.mac-sota.qmd-daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/share/mise/shims/qmd</string>
+    <string>mcp</string>
+    <string>--http</string>
+    <string>--host</string>
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>8181</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__HOME__/.local/share/mise/shims:__HOME__/.local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>QMD_HOST</key>
+    <string>127.0.0.1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/mac-sota-qmd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/mac-sota-qmd.err.log</string>
+</dict>
+</plist>

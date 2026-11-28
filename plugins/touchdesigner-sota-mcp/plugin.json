@@ -1,0 +1,14 @@
+{
+  "name": "touchdesigner-sota-mcp",
+  "displayName": "TouchDesigner SOTA MCP (MIT Core)",
+  "version": "2.3.0",
+  "disabled": false,
+  "description": "Zero-self-invention MIT TouchDesigner MCP bundle pairing 8beeeaaat/touchdesigner-mcp (2.3.0, loopback WebServer DAT on 127.0.0.1:9981) with offline r-spring/touchdesigner-mcp-server (@bottobot/td-mcp@2.8.0) and MIT GLSL shader authoring guidance.",
+  "homepage": "https://github.com/8beeeaaat/touchdesigner-mcp",
+  "repository": "https://github.com/8beeeaaat/touchdesigner-mcp",
+  "suggestedPrompts": [
+    "Inspect the active TouchDesigner network under /project1, check node errors and warnings, and capture a TOP preview",
+    "Look up TouchDesigner 2025 POP and GLSL TOP parameter signatures offline before building an audio-reactive chain",
+    "Profile cook times across /project1 and optimize any slow Python or TOP feedback bottlenecks"
+  ]
+}

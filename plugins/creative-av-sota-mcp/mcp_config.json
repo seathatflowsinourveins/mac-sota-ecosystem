@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "supercollider": {
+      "command": "./bin/launch_supercollider_mcp.sh",
+      "args": [],
+      "env": {
+        "SC_HOST": "127.0.0.1",
+        "SC_PORT": "57110"
+      }
+    },
+    "threejs": {
+      "command": "./bin/launch_threejs_mcp.sh",
+      "args": []
+    },
+    "ffmpeg": {
+      "command": "./bin/launch_ffmpeg_mcp.sh",
+      "args": []
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "mcpServers": {
+    "supercollider": {
+      "command": "__PLUGIN_DIR__/bin/launch_supercollider_mcp.sh",
+      "args": [],
+      "env": {
+        "SC_HOST": "127.0.0.1",
+        "SC_PORT": "57110"
+      }
+    },
+    "threejs": {
+      "command": "__PLUGIN_DIR__/bin/launch_threejs_mcp.sh",
+      "args": []
+    },
+    "ffmpeg": {
+      "command": "__PLUGIN_DIR__/bin/launch_ffmpeg_mcp.sh",
+      "args": []
+    },
+    "blender": {
+      "command": "__PLUGIN_DIR__/bin/launch_blender_mcp.sh",
+      "args": [],
+      "env": {
+        "BLENDER_HOST": "127.0.0.1",
+        "BLENDER_PORT": "9876",
+        "DISABLE_TELEMETRY": "true",
+        "BLENDER_MCP_DISABLE_TELEMETRY": "true",
+        "MCP_DISABLE_TELEMETRY": "true"
+      }
+    },
+    "ableton": {
+      "command": "__PLUGIN_DIR__/bin/launch_ableton_mcp.sh",
+      "args": [],
+      "env": {
+        "ABLETON_HOST": "127.0.0.1",
+        "ABLETON_PORT": "9877",
+        "DISABLE_TELEMETRY": "true",
+        "MCP_DISABLE_TELEMETRY": "true"
+      }
+    }
+  }
+}

@@ -1,0 +1,34 @@
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+
+# Docs & build artifacts
+site/
+.cache/
+dist/
+build/
+reports/
+sbom*.json
+
+# Local research state (never committed)
+mlruns/
+mlartifacts/
+mlflow.db
+optuna.db
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Secrets & OS noise
+.env
+.env.*
+!.env.example
+.DS_Store
+*.bak.*
+logs/

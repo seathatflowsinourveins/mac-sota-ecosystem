@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "./bin/launch_td_bridge.sh",
+      "args": [],
+      "env": {
+        "TD_MCP_HOST": "http://127.0.0.1",
+        "TD_MCP_PORT": "9981"
+      }
+    },
+    "docs": {
+      "command": "./bin/launch_td_docs.sh",
+      "args": []
+    }
+  }
+}

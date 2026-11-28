@@ -1,0 +1,48 @@
+# Mac SOTA Ecosystem (`seathatflowsinourveins/mac-sota-ecosystem`)
+
+Sovereign, domain-neutral, zero-self-invention **Apple Silicon (`arm64`) Agent Harness, Local Metal RAG, Creative Studio & Dual-Machine Research Convergence** ecosystem.
+
+Built to stand completely on its own — serving as both the owner's daily portable workstation (creative TouchDesigner/audio/WebGPU + general software & research) and an unbiased, clean-perspective second-opinion coordinator federated optionally over Tailscale with the heavy-compute **Noesis** workstation.
+
+## One-Command Zero-Touch Mac Bootstrap
+
+```bash
+gh repo clone seathatflowsinourveins/mac-sota-ecosystem ~/mac-sota-ecosystem && cd ~/mac-sota-ecosystem && just bootstrap-full
+```
+
+Or install only the minimal Layer-A general foundation + research RAG plugin (zero creative or Noesis bridge plugins):
+
+```bash
+just bootstrap
+```
+
+## Sovereign Architecture (`M0`–`M7`)
+
+- **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.
+- **Layer A — Global General Foundation (`core/`, `mise.toml`, `launchd/`):**
+  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) symlinked cleanly across **6 runtimes** (`Antigravity 2.36.0` / `agy 1.5.19`, `Claude Code`, `Codex`, `OpenCode`, `oh-my-pi`, `Pi`).
+  - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`).
+  - Hybrid multi-model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): remote Noesis OmniRoute (`:20128`) primary when online -> local Mac OmniRoute (`127.0.0.1:20128`) offline fallback -> native Apple Silicon `Ollama` (`qwen3-embedding:4b`, `:11434`) / `mlx-lm` -> native OAuth for interactive CLIs.
+- **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**
+  1. `general-research-rag` *(enabled)*: `QMD` (`2.9.0` Metal GGUF), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
+  2. `touchdesigner-sota-mcp` *(creative)*: MIT `8beeeaaat/touchdesigner-mcp` (`2.3.0`, `127.0.0.1:9981`) + offline `@bottobot/td-mcp` (`2.8.0`) + GLSL shader skills (with opt-in `Embody` & Derivative Official `TDMCP` variants).
+  3. `creative-av-sota-mcp` *(disabled by default)*: MIT `SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite` (+ opt-in telemetry-disabled Blender & Ableton launchers).
+  4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + Orca `v1.4.281` / `systemd-run` / `tmux` sleep-proof dispatch.
+- **Independent Research Convergence & Evals (`M3`, `pyproject.toml`, `scripts/research_portals.sh`, `evals/`):**
+  - Pure-OSI `uv.lock` (`dev` + `research` groups: `inspect-ai`, `dspy`, `mlflow`, `optuna`, `marimo`, `polars`, `duckdb`, `pydantic`, `skillevaluator`).
+  - AirPlay-safe Mac loopback portals (`CONVERGENCE_PORT_OFFSET=200`: `Zensical :8210`, `MLflow :5250`, `Optuna :8280`, `Inspect :7775`, `marimo :2918`; hard fail-closed refusal of macOS AirPlay ports `5000`/`7000`).
+  - Standalone multi-runtime convergence loop (`just converge`) and `Inspect AI` harness evals (`just eval`).
+- **Full Automation & Living ADRs (`M7`, `launchd/`, `docs/adr/ADR-0001..0008.md`, `.github/workflows/`):**
+  - 4 loopback-only macOS `launchd` agents (`XERJ`, `QMD Metal HTTP`, local `OmniRoute`, daily `sync-and-doctor`).
+  - Dual-OS CI (`ubuntu-latest` + native Apple Silicon `macos-15`), weekly upstream drift detection, and `Dependabot`.
+
+## Essential Commands
+
+```bash
+just doctor            # Read-only MAC_BROKER_PORTS=0, loopback, charter, XERJ & plugin audit
+just check             # Full lint, typecheck, ast-grep, manifest sync, Zensical strict, shellcheck, pytest & gitleaks
+just security          # Gitleaks, Zizmor (offline), and Trivy vuln/secret/misconfig/SPDX scan
+just research-up       # Start AirPlay-safe Mac loopback research portals
+just converge          # Run multi-runtime read-only convergence loop in isolated /tmp worktree
+just noesis-probe      # Check hybrid model router + Noesis Tailscale reachability (<=1.5s)
+```

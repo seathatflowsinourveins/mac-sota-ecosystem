@@ -1,0 +1,56 @@
+id: no-trading-or-banned-library-import
+language: python
+severity: error
+message: Trading, broker, or banned library import prohibited inside the domain-neutral sovereign Mac repository.
+rule:
+  any:
+    - { kind: import_statement, regex: '\b(?:yfinance|quantstats|alpaca|alpaca_trade_api|nautilus_trader|hftbacktest|ib_async|ib_insync|ibapi|backtrader|backtesting|vectorbt|zipline|mlfinlab|talib|tradingview_ta|tradingview_screener|tvdatafeed|pandas_datareader|pypfopt|pyportfolioopt|riskfolio|alphalens|freqtrade|pybroker|ccxt|edgartools)\b' }
+    - { kind: import_from_statement, regex: '^from\s+(?:yfinance|quantstats|alpaca|alpaca_trade_api|nautilus_trader|hftbacktest|ib_async|ib_insync|ibapi|backtrader|backtesting|vectorbt|zipline|mlfinlab|talib|tradingview_ta|tradingview_screener|tvdatafeed|pandas_datareader|pypfopt|pyportfolioopt|riskfolio|alphalens|freqtrade|pybroker|ccxt|edgartools)\b' }
+    - all: [{ kind: call, regex: '(?:import_module|__import__)' }, { has: { kind: string_content, regex: '^(?:yfinance|quantstats|alpaca|alpaca_trade_api|nautilus_trader|hftbacktest|ib_async|ib_insync|ibapi|backtrader|backtesting|vectorbt|zipline|mlfinlab|talib|tradingview_ta|tradingview_screener|tvdatafeed|pandas_datareader|pypfopt|pyportfolioopt|riskfolio|alphalens|freqtrade|pybroker|ccxt|edgartools)(?:\..*)?$', stopBy: end } }]
+files: [scripts/**/*.py, evals/**/*.py, src/**/*.py]
+---
+id: no-subprocess-shell-true
+language: python
+severity: error
+message: Shell invocation via subprocess(..., shell=True) or os.system/os.popen is prohibited; pass explicit argv lists.
+rule:
+  any:
+    - all: [{ kind: call, regex: '(?:^|\.)(?:run|Popen|call|check_call|check_output)\s*\(' }, { has: { kind: keyword_argument, regex: '^shell\s*=\s*True$', stopBy: end } }]
+    - { pattern: os.system($$$) }
+    - { pattern: os.popen($$$) }
+files: [scripts/**/*.py, evals/**/*.py, src/**/*.py]
+---
+id: no-wildcard-bind-address
+language: python
+severity: error
+message: "Wildcard 0.0.0.0 or :: server bind is prohibited on the sovereign Mac foundation; bind strictly to 127.0.0.1."
+rule:
+  any:
+    - { kind: string_content, regex: '^(?:0\.0\.0\.0|::|\[::\])(?::\d+)?$' }
+    - { kind: string_content, regex: '^(?:https?|wss?|tcp)://(?:0\.0\.0\.0|\[::\])(?::\d+)?(?:/.*)?$' }
+    - { kind: keyword_argument, regex: '^(?:host|bind|listen|address)\s*=\s*["''](?:0\.0\.0\.0|::|\[::\]|\*)["'']$' }
+files: [scripts/**/*.py, evals/**/*.py, src/**/*.py]
+---
+id: no-dynamic-eval-exec
+language: python
+severity: error
+message: Dynamic eval()/exec() execution or aliasing is prohibited under the Zero-Self-Invention security contract.
+rule:
+  any:
+    - { pattern: eval($$$) }
+    - { pattern: exec($$$) }
+    - { pattern: builtins.eval($$$) }
+    - { pattern: builtins.exec($$$) }
+    - { kind: assignment, regex: '=\s*(?:(?:(?:builtins|__builtins__)\.)?(?:exec|eval)|__builtins__\[["''](?:exec|eval)["'']\]|(?:builtins\.)?getattr\([^,]+,\s*["''](?:exec|eval)["'']\))$' }
+files: [scripts/**/*.py, evals/**/*.py, src/**/*.py]
+---
+id: no-mac-broker-endpoints
+language: python
+severity: error
+message: Broker endpoints or broker/CDP ports (4001/4002/7496/7497/8796/8798/9223) are prohibited in sovereign Mac runtime code (MAC_BROKER_PORTS=0).
+rule:
+  any:
+    - { kind: string_content, regex: '(?i)(?:^|//|[^a-z0-9.-])(?:paper-)?api\.alpaca\.markets' }
+    - { kind: string_content, regex: '(?i)(?:https?|wss?|tcp)://[^\s"''`]*?:(?:4001|4002|7496|7497|8796|8798|9223)\b' }
+    - { kind: keyword_argument, regex: '(?i)^(?:[A-Za-z0-9_]*_)?port\s*=\s*["'']?(?:4001|4002|7496|7497|8796|8798|9223)["'']?$' }
+files: [scripts/**/*.py, evals/**/*.py, src/**/*.py]

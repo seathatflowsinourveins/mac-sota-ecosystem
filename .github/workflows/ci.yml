@@ -1,0 +1,187 @@
+# Sovereign Mac SOTA Ecosystem — Cross-Platform CI (Linux + Native Apple Silicon macos-15)
+# All actions are SHA-pinned, least-privilege, and verified clean under zizmor --offline --persona=pedantic.
+
+name: mac-sota-ecosystem — CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: mac-sota-ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  linux-gates:
+    name: Linux Quality, AST, Manifest, Docs & Security Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync locked dev environment
+        run: uv sync --locked --group dev --no-progress
+
+      - name: Lint, format, and type check (ruff, ty)
+        run: |
+          uv run --no-sync ruff format --check tests scripts evals
+          uv run --no-sync ruff check tests scripts evals
+          uv run --no-sync ty check tests scripts evals
+
+      - name: Structural AST zero-self-invention scan (ast-grep)
+        run: uvx --from ast-grep-cli==0.51.3 ast-grep scan --config sgconfig.yml
+
+      - name: Verify deterministic convergence manifest and strict Zensical docs
+        run: |
+          uv run --no-sync python scripts/sync_mac_manifest.py --check
+          uv run --no-sync zensical build --clean --strict
+          rm -rf site
+
+      - name: Shell syntax and static analysis (bash -n, shellcheck)
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          scripts=(scripts/*.sh plugins/**/bin/*.sh)
+          if [ "${#scripts[@]}" -eq 0 ]; then
+            echo "No shell scripts found" >&2
+            exit 1
+          fi
+          for s in "${scripts[@]}"; do
+            bash -n "$s"
+          done
+          shellcheck "${scripts[@]}"
+
+      - name: Run unit & contract test suite (pytest)
+        run: uv run --no-sync pytest -q
+
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          GITLEAKS_VERSION: "8.30.1"
+
+      - name: Workflow security audit (zizmor offline pedantic)
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: "."
+          online-audits: "false"
+          persona: "pedantic"
+          advanced-security: "false"
+          strict-collection: "true"
+          version: "1.33.1"
+
+      - name: Filesystem vulnerability, secret & misconfig scan (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "vuln,secret,misconfig"
+          severity: "HIGH,CRITICAL"
+          exit-code: "1"
+          format: "table"
+          skip-dirs: ".venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis"
+          version: "v0.76.2"
+
+      - name: SPDX license firewall scan (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          scanners: "license"
+          severity: "HIGH,CRITICAL"
+          exit-code: "1"
+          format: "table"
+          skip-dirs: ".venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis"
+          trivy-config: ".github/trivy-license-fs.yaml"
+          version: "v0.76.2"
+
+  macos-arm64-native:
+    name: macOS Apple Silicon (macos-15) Native Verification
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync locked dev environment (darwin/arm64)
+        run: uv sync --locked --group dev --no-progress
+
+      - name: Verify deterministic convergence manifest on macOS ARM64
+        run: uv run --no-sync python scripts/sync_mac_manifest.py --check
+
+      - name: Verify native macOS /bin/bash 3.2 syntax across all shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          /bin/bash --version | head -n 1
+          count=0
+          while IFS= read -r -d '' script; do
+            /bin/bash -n "$script"
+            count=$((count + 1))
+          done < <(find scripts plugins -type f -name '*.sh' -print0)
+          echo "Verified ${count} shell scripts under native macOS /bin/bash"
+          test "$count" -gt 0
+
+      - name: Render and plutil -lint all 4 LaunchAgent plist templates
+        shell: bash
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/rendered-plists"
+          mkdir -p "$out_dir"
+          count=0
+          for tpl in launchd/*.plist.template; do
+            name="$(basename "$tpl" .template)"
+            rendered="${out_dir}/${name}"
+            sed -e "s|__HOME__|${HOME}|g" -e "s|__REPO_DIR__|${PWD}|g" "$tpl" > "$rendered"
+            plutil -lint "$rendered"
+            count=$((count + 1))
+          done
+          echo "Validated ${count} LaunchAgent plists via plutil -lint"
+          test "$count" -eq 4
+
+      - name: Run unit & contract tests natively on darwin/arm64
+        run: uv run --no-sync pytest -q
+
+      - name: Dry-run Mac foundation installer, research portals, and convergence loop
+        shell: bash
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/install-mac-foundation.sh --dry-run --skip-doctor
+          /bin/bash scripts/research_portals.sh --dry-run
+          /bin/bash scripts/run_mac_convergence_loop.sh --dry-run

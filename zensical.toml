@@ -1,0 +1,71 @@
+[project]
+site_name = "Mac SOTA Ecosystem — Sovereign Apple Silicon Architecture"
+site_description = "Independent, domain-neutral, zero-self-invention macOS Apple Silicon (arm64) SOTA workstation ecosystem (M0..M7), living evolvable MADR 4.0 ADRs (ADR-0001..ADR-0008), local Metal RAG & research convergence, TouchDesigner/AV creative plugins, and optional Tailscale/Orca federation."
+docs_dir = "docs"
+site_dir = "site"
+
+nav = [
+  { "Overview" = "index.md" },
+  { "ADR Catalog (Living MADR 4.0)" = "adr/CATALOG.md" },
+  { "ADR-0001: Sovereign Mac Foundation & Clean-Perspective Independence" = "adr/ADR-0001.md" },
+  { "ADR-0002: Zero-Self-Invention & OSI Upstream-Only Convergence" = "adr/ADR-0002.md" },
+  { "ADR-0003: General-Purpose Local Memory, Hybrid Search & Metal RAG" = "adr/ADR-0003.md" },
+  { "ADR-0004: 6-Runtime Harness Parity & Hybrid Multi-Model Routing" = "adr/ADR-0004.md" },
+  { "ADR-0005: Independent Mac Research Convergence & Eval Frameworks" = "adr/ADR-0005.md" },
+  { "ADR-0006: Creative Studio & TouchDesigner Off-Repo MCP Plugins" = "adr/ADR-0006.md" },
+  { "ADR-0007: Dual-Machine Federation with Noesis via Orca & Tailscale" = "adr/ADR-0007.md" },
+  { "ADR-0008: Full Automation, Self-Healing LaunchAgents & Drift Convergence" = "adr/ADR-0008.md" },
+]
+
+[project.theme]
+language = "en"
+features = [
+  "content.code.copy",
+  "content.code.select",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.instant",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+pymdownx.betterem = {}
+pymdownx.details = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tabbed.combine_header_slug = true
+pymdownx.tasklist.custom_checkbox = true
