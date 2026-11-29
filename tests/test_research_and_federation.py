@@ -1204,6 +1204,21 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
                 found = shutil.which(tool)
                 if found:
                     (no_rsync_bin / tool).symlink_to(found)
+            mock_ssh_scp = no_rsync_bin / "ssh"
+            mock_ssh_scp.write_text(
+                "#!/usr/bin/env bash\n"
+                "cat >/dev/null\n"
+                "printf 'M\\tOK\\tnative_dashboard_manifest.json\\t10\\n'\n"
+                "printf 'M\\tOK\\th111_prewall_dossier.json\\t10\\n'\n"
+                "printf 'M\\tOK\\th112_prewall_dossier.json\\t10\\n'\n"
+                "printf 'M\\tOK\\th113_prewall_dossier.json\\t10\\n'\n"
+                "printf 'M\\tOK\\th114_prewall_dossier.json\\t10\\n'\n"
+                "printf 'M\\tOK\\tpersymbol_e2e_2020_2026_manifest.json\\t10\\n'\n"
+                "printf 'T\\tOK\\treport.html\\t10\\n'\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            mock_ssh_scp.chmod(0o755)
             mock_scp = no_rsync_bin / "scp"
             mock_scp.write_text(
                 '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 19; fi\nexit 0\n',
@@ -1224,7 +1239,8 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
             )
             assert r_scp.returncode == 19
             scp_rcpt = json.loads((scp_mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
-            assert scp_rcpt["online"] is True
+            assert scp_rcpt["online"] is False
+            assert scp_rcpt["last_successful_synced_at_utc"] is None
             assert scp_rcpt["manifests_ok"] is True
             assert scp_rcpt["tearsheets_ok"] is False
             assert scp_rcpt["tearsheets_rc"] == 19
@@ -1528,7 +1544,7 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
         assert "--include=*.json" not in rs_logged
         assert "--include=*.md" not in rs_logged
 
-        # scp fallback prunes oversized files (> MIRROR_MAX_MANIFEST_SIZE) and symlinks.
+        # scp fallback enforces pre-transfer size cap & symlink rejection AND post-transfer bounds.
         scp_bin = tmp_path / "scp_bounds_bin"
         scp_bin.mkdir()
         for tool in (
@@ -1547,12 +1563,27 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
             found = shutil.which(tool)
             if found:
                 (scp_bin / tool).symlink_to(found)
+        scp_calls_log = tmp_path / "scp_bounds_calls.log"
+        (scp_bin / "ssh").write_text(
+            "#!/usr/bin/env bash\n"
+            "cat >/dev/null\n"
+            "printf 'M\\tOVERSIZED\\tnative_dashboard_manifest.json\\t2049\\n'\n"
+            "printf 'M\\tSYMLINK\\th111_prewall_dossier.json\\t0\\n'\n"
+            "printf 'M\\tOK\\th112_prewall_dossier.json\\t10\\n'\n"
+            "printf 'M\\tOK\\th113_prewall_dossier.json\\t10\\n'\n"
+            "printf 'M\\tOK\\th114_prewall_dossier.json\\t10\\n'\n"
+            "printf 'M\\tOK\\tpersymbol_e2e_2020_2026_manifest.json\\t10\\n'\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (scp_bin / "ssh").chmod(0o755)
         (scp_bin / "scp").write_text(
             "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$*" >> "{scp_calls_log}"\n'
             'dst="${!#}"\n'
-            'if [[ "$*" == *"native_dashboard_manifest.json"* ]]; then\n'
-            '  printf "%02048d\\n" 0 > "${dst}/native_dashboard_manifest.json"\n'
-            '  ln -sf /etc/hosts "${dst}/bad_link.json"\n'
+            'if [[ "$*" == *"h112_prewall_dossier.json"* ]]; then\n'
+            '  printf "{}\\n" > "${dst}"\n'
+            '  ln -sf /etc/hosts "$(dirname "${dst}")/bad_link.json"\n'
             "fi\n"
             "exit 0\n",
             encoding="utf-8",
@@ -1576,10 +1607,484 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
             text=True,
             check=False,
         )
-        assert r_scpb.returncode == 0, r_scpb.stderr
+        assert r_scpb.returncode != 0
+        scp_logged = scp_calls_log.read_text(encoding="utf-8")
+        assert "native_dashboard_manifest.json" not in scp_logged
+        assert "h111_prewall_dossier.json" not in scp_logged
         assert not (scp_b_dir / "manifests" / "native_dashboard_manifest.json").exists()
         assert not (scp_b_dir / "manifests" / "bad_link.json").is_symlink()
         scpb_rcpt = json.loads((scp_b_dir / "mirror_receipt.json").read_text(encoding="utf-8"))
+        assert scpb_rcpt["online"] is False
+        assert scpb_rcpt["manifests_ok"] is False
         pruned = scpb_rcpt["oversized_or_symlink_pruned"]
         assert "oversized:native_dashboard_manifest.json" in pruned
+        assert "symlink:h111_prewall_dossier.json" in pruned
         assert "symlink:bad_link.json" in pruned
+
+
+def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
+    tmp_path: Path,
+) -> None:
+    # [P2-10] model_router_probe.sh strips path, query, and fragment from URLs before logging.
+    probe_script = SCRIPTS_DIR / "model_router_probe.sh"
+    noesis_tok_url = "https://noesis.real.ts.net:20128/custom/v1?token=supersecret-tok#frag"
+    r_strip = subprocess.run(
+        [BASH_BIN, str(probe_script), "--dry-run"],
+        env={
+            **os.environ,
+            "NOESIS_OMNIROUTE_URL": noesis_tok_url,
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1?local_tok=secret2#f2",
+            "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434/api/tags?oll_tok=secret3#f3",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for leaked in ("supersecret-tok", "secret2", "secret3", "/custom/", "#frag", "#f2", "#f3"):
+        assert leaked not in r_strip.stdout
+        assert leaked not in r_strip.stderr
+    stripped = json.loads(r_strip.stdout)
+    assert (
+        stripped["probes"]["noesis_omniroute"]["health_url"]
+        == "https://noesis.real.ts.net:20128/api/health"
+    )
+    assert (
+        stripped["probes"]["noesis_omniroute"]["base_url"] == "https://noesis.real.ts.net:20128/v1"
+    )
+    assert (
+        stripped["probes"]["local_omniroute"]["health_url"] == "http://127.0.0.1:21128/api/health"
+    )
+    assert stripped["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
+    assert stripped["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
+    assert stripped["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
+
+    # [P2-1] Convergence runner routes codex and omp through selected endpoint.
+    class HealthyOmniHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/api/health":
+                self.send_response(200)
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            _ = (format, args)
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), HealthyOmniHandler)
+    omni_port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        proj = tmp_path / "conv_proj"
+        proj.mkdir()
+        mock_bin = tmp_path / "conv_bin"
+        mock_bin.mkdir()
+        codex_args_file = tmp_path / "codex_args.txt"
+        omp_env_file = tmp_path / "omp_env.txt"
+        (mock_bin / "codex").write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "login" ]; then exit 1; fi\n'
+            f'printf "%s\\n" "$*" > "{codex_args_file}"\n'
+            'out=""\n'
+            "while [ $# -gt 0 ]; do\n"
+            '  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n'
+            "  shift\n"
+            "done\n"
+            "printf '%s\\n' "
+            '\'{"open_gaps":[],"verdict":"PASS","summary":"codex routed"}\' > "${out}"\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (mock_bin / "codex").chmod(0o755)
+        (mock_bin / "omp").write_text(
+            "#!/usr/bin/env bash\n"
+            'printf "PI_CODING_AGENT_DIR=%s\\nENDPOINT=%s\\n" '
+            f'"${{PI_CODING_AGENT_DIR:-}}" "${{MAC_CONVERGENCE_ACTIVE_ENDPOINT:-}}" '
+            f'> "{omp_env_file}"\n'
+            'if [ -n "${PI_CODING_AGENT_DIR:-}" ] '
+            '&& [ -f "${PI_CODING_AGENT_DIR}/models.yml" ]; then\n'
+            f'  cat "${{PI_CODING_AGENT_DIR}}/models.yml" >> "{omp_env_file}"\n'
+            "fi\n"
+            'printf \'%s\\n\' \'{"open_gaps":[],"verdict":"PASS","summary":"omp routed"}\'\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (mock_bin / "omp").chmod(0o755)
+
+        expected_ep = f"http://127.0.0.1:{omni_port}/v1"
+        r_conv = subprocess.run(
+            [
+                BASH_BIN,
+                str(SCRIPTS_DIR / "run_mac_convergence_loop.sh"),
+                "--once",
+                "--target-repo",
+                str(proj),
+            ],
+            env={
+                "HOME": str(tmp_path),
+                "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+                "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+                "PYTHON_BIN": sys.executable,
+                "LOCAL_OMNIROUTE_URL": expected_ep,
+                "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+                "PROBE_TIMEOUT_SECS": "0.5",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_conv.returncode == 0, f"stdout={r_conv.stdout}\nstderr={r_conv.stderr}"
+        conv_doc = json.loads(r_conv.stdout)
+        assert conv_doc["active_model_route"] == "local_omniroute"
+        assert conv_doc["active_model_endpoint"] == expected_ep
+        assert conv_doc["per_runtime"]["codex"]["mode"] == "codex_local_omniroute_readonly"
+        assert conv_doc["per_runtime"]["omp"]["mode"] == "omp_local_omniroute_readonly"
+        assert expected_ep in codex_args_file.read_text(encoding="utf-8")
+        omp_captured = omp_env_file.read_text(encoding="utf-8")
+        assert f"ENDPOINT={expected_ep}" in omp_captured
+        assert f"baseUrl: {expected_ep}" in omp_captured
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_round18_noesis_dispatch_probe_timeout_port_validation_and_mirror_hardening(
+    tmp_path: Path,
+) -> None:
+    dispatch = SCRIPTS_DIR / "noesis_dispatch.sh"
+
+    # [P2-2] Enforce <= 1.5s hard probe timeout cap in noesis_dispatch.sh (reject > 1.5s e.g. 8.0s).
+    for bad_timeout in ("8.0", "1.51", "0", "-0.5", "nan", "inf", "not-a-float"):
+        r_to = subprocess.run(
+            [BASH_BIN, str(dispatch), "probe"],
+            env={
+                **os.environ,
+                "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+                "NOESIS_PROBE_TIMEOUT_SECS": bad_timeout,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_to.returncode == 78, (
+            f"Expected exit 78 for timeout {bad_timeout!r}, got {r_to.returncode}"
+        )
+        assert "FAIL-CLOSED" in r_to.stderr
+        assert "Traceback" not in r_to.stderr
+
+    # [P2-9] Strict integer & forbidden port validation for NOESIS_SSH_PORT and NOESIS_ORCA_PORT.
+    for env_key in ("NOESIS_SSH_PORT", "NOESIS_ORCA_PORT"):
+        for bad_port in (
+            "abc",
+            "02222",
+            "0",
+            "65536",
+            "-22",
+            "4001",
+            "4002",
+            "5000",
+            "7000",
+            "9223",
+            "9981",
+            "57110",
+        ):
+            r_bp = subprocess.run(
+                [BASH_BIN, str(dispatch), "probe"],
+                env={
+                    **os.environ,
+                    "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+                    env_key: bad_port,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_bp.returncode == 78, (
+                f"Expected exit 78 for {env_key}={bad_port!r}, got {r_bp.returncode}"
+            )
+            assert "FAIL-CLOSED" in r_bp.stderr
+            assert "Traceback" not in r_bp.stderr
+
+    # [P2-3..6](b) Verify atomic receipt writes (zero shell redirects or bare write_text).
+    dispatch_src = dispatch.read_text(encoding="utf-8")
+    assert '> "${MIRROR_DIR}/mirror_receipt.json"' not in dispatch_src
+    assert "receipt_p.write_text(" not in dispatch_src
+    assert "probe_p.write_text(" not in dispatch_src
+
+    # [P2-3..6](a)&(c) Partial failure never sets online:true or last_successful_synced_at_utc,
+    # and SCP fallback discovers multiple persymbol_e2e*.json and requires all copies to succeed.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        port = srv.getsockname()[1]
+
+        scp_bin = tmp_path / "scp_r18_bin"
+        scp_bin.mkdir()
+        for tool in (
+            "bash",
+            "env",
+            "dirname",
+            "pwd",
+            "mkdir",
+            "chmod",
+            "cat",
+            "date",
+            "curl",
+            "rm",
+            "ln",
+        ):
+            found = shutil.which(tool)
+            if found:
+                (scp_bin / tool).symlink_to(found)
+
+        (scp_bin / "ssh").write_text(
+            "#!/usr/bin/env bash\n"
+            "cat >/dev/null\n"
+            "printf 'M\\tOK\\tnative_dashboard_manifest.json\\t12\\n'\n"
+            "printf 'M\\tOK\\th111_prewall_dossier.json\\t12\\n'\n"
+            "printf 'M\\tOK\\th112_prewall_dossier.json\\t12\\n'\n"
+            "printf 'M\\tOK\\th113_prewall_dossier.json\\t12\\n'\n"
+            "printf 'M\\tOK\\th114_prewall_dossier.json\\t12\\n'\n"
+            "printf 'M\\tOK\\tpersymbol_e2e_2020_2026_manifest.json\\t12\\n'\n"
+            "printf 'M\\tOK\\tpersymbol_e2e_wave2_manifest.json\\t12\\n'\n"
+            "printf 'T\\tOK\\treport_a.html\\t24\\n'\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (scp_bin / "ssh").chmod(0o755)
+        fail_h113 = tmp_path / "fail_h113.flag"
+        scp_log = tmp_path / "scp_r18.log"
+        (scp_bin / "scp").write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "%s\\n" "$*" >> "{scp_log}"\n'
+            f'if [[ -f "{fail_h113}" ]] && [[ "$*" == *"h113_prewall_dossier.json"* ]]; then\n'
+            "  exit 21\n"
+            "fi\n"
+            'dst="${!#}"\n'
+            'printf "{}\\n" > "${dst}"\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (scp_bin / "scp").chmod(0o755)
+
+        mirror_dir = tmp_path / "r18_mirror"
+        env_scp = {
+            **os.environ,
+            "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+            "NOESIS_SSH_PORT": str(port),
+            "NOESIS_ORCA_PORT": "1",
+            "NOESIS_PROBE_TIMEOUT_SECS": "0.5",
+            "NOESIS_OFFLINE_MIRROR_DIR": str(mirror_dir),
+            "PATH": str(scp_bin),
+            "PYTHON_BIN": sys.executable,
+        }
+
+        # Partial failure (h113 fails while others succeed): manifests_rc != 0 and online=False.
+        fail_h113.write_text("1", encoding="utf-8")
+        r_partial = subprocess.run(
+            [BASH_BIN, str(dispatch), "sync-mirror"],
+            env=env_scp,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_partial.returncode == 21
+        rcpt_partial = json.loads((mirror_dir / "mirror_receipt.json").read_text(encoding="utf-8"))
+        assert rcpt_partial["online"] is False
+        assert rcpt_partial["manifests_ok"] is False
+        assert rcpt_partial["manifests_rc"] == 21
+        assert rcpt_partial["last_successful_synced_at_utc"] is None
+
+        # Offline probe after partial failure must NOT treat failed sync as good prior sync.
+        r_off_after_fail = subprocess.run(
+            [BASH_BIN, str(dispatch), "sync-mirror"],
+            env={**env_scp, "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_off_after_fail.returncode == 1
+        off_probe_doc = json.loads(
+            (mirror_dir / "last_offline_probe.json").read_text(encoding="utf-8")
+        )
+        assert off_probe_doc["preserved_last_sync_receipt"] is False
+        assert off_probe_doc["last_successful_synced_at_utc"] is None
+
+        # Full success: all manifests (incl. multiple persymbol_e2e*.json) & tearsheets succeed.
+        fail_h113.unlink()
+        scp_log.unlink()
+        r_full = subprocess.run(
+            [BASH_BIN, str(dispatch), "sync-mirror"],
+            env=env_scp,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_full.returncode == 0, r_full.stderr
+        rcpt_full = json.loads((mirror_dir / "mirror_receipt.json").read_text(encoding="utf-8"))
+        assert rcpt_full["online"] is True
+        assert rcpt_full["last_successful_synced_at_utc"] == rcpt_full["synced_at_utc"]
+        assert "persymbol_e2e_wave2_manifest.json" in rcpt_full["persymbol_e2e_manifests_present"]
+        assert "*.html" not in scp_log.read_text(encoding="utf-8")
+        assert (mirror_dir / "tearsheets" / "report_a.html").is_file()
+        assert not list(mirror_dir.glob("*.tmp"))
+
+
+def test_round18_tmux_job_quoting_and_readonly_worktree_enforcement(tmp_path: Path) -> None:
+    # [P2-7] & [P2-8]: Execute generated remote_cmd for run-job --readonly and tmux-job --readonly
+    # against a local git repo to verify chmod -R a-w, fail-closed checks, and .tmux.done status.
+    dispatch = SCRIPTS_DIR / "noesis_dispatch.sh"
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    chmod_bin = shutil.which("chmod") or "/bin/chmod"
+    src_repo = tmp_path / "src_repo"
+    src_repo.mkdir()
+    subprocess.run([git_bin, "init", "-q", str(src_repo)], check=True)
+    subprocess.run(
+        [git_bin, "-C", str(src_repo), "config", "user.email", "test@example.com"], check=True
+    )
+    subprocess.run([git_bin, "-C", str(src_repo), "config", "user.name", "Test"], check=True)
+    (src_repo / "README.md").write_text("hello\n", encoding="utf-8")
+    subprocess.run([git_bin, "-C", str(src_repo), "add", "README.md"], check=True)
+    subprocess.run([git_bin, "-C", str(src_repo), "commit", "-q", "-m", "init"], check=True)
+
+    # Create bare remote origin so `git fetch --quiet origin -- main` succeeds locally.
+    bare_origin = tmp_path / "origin.git"
+    subprocess.run([git_bin, "clone", "--bare", "-q", str(src_repo), str(bare_origin)], check=True)
+    subprocess.run(
+        [git_bin, "-C", str(src_repo), "remote", "add", "origin", str(bare_origin)], check=True
+    )
+    subprocess.run([git_bin, "-C", str(src_repo), "fetch", "-q", "origin"], check=True)
+    head_branch = subprocess.check_output(
+        [git_bin, "-C", str(src_repo), "rev-parse", "--abbrev-ref", "HEAD"], text=True
+    ).strip()
+
+    ws_root = tmp_path / "workspaces"
+    manifests_root = tmp_path / "manifests"
+    mock_bin = tmp_path / "exec_bin"
+    mock_bin.mkdir()
+    # Mock ssh executes the exact remote_cmd locally in bash!
+    (mock_bin / "ssh").write_text(
+        '#!/usr/bin/env bash\nset -euo pipefail\nremote_cmd="${!#}"\nbash -c "${remote_cmd}"\n',
+        encoding="utf-8",
+    )
+    (mock_bin / "ssh").chmod(0o755)
+
+    # Mock systemd-run & systemctl to run the inner bash -lc command synchronously for verification.
+    (mock_bin / "systemd-run").write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'wd=""\n'
+        "while [ $# -gt 0 ]; do\n"
+        '  case "$1" in\n'
+        '    --working-directory=*) wd="${1#--working-directory=}"; shift ;;\n'
+        "    --) shift; break ;;\n"
+        "    *) shift ;;\n"
+        "  esac\n"
+        "done\n"
+        'cd "${wd}"\n'
+        'exec "$@"\n',
+        encoding="utf-8",
+    )
+    (mock_bin / "systemd-run").chmod(0o755)
+    (mock_bin / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (mock_bin / "systemctl").chmod(0o755)
+
+    env_exec = {
+        **os.environ,
+        "NOESIS_REPO_ROOT": str(src_repo),
+        "NOESIS_WORKSPACES_ROOT": str(ws_root),
+        "NOESIS_MANIFESTS_ROOT": str(manifests_root),
+        "NOESIS_SSH_HOST": "noesis-local-test",
+        "PATH": f"{mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+    }
+
+    # [P2-8] run-job --readonly must chmod -R a-w the detached worktree and block writes inside it.
+    r_ro = subprocess.run(
+        [
+            BASH_BIN,
+            str(dispatch),
+            "run-job",
+            "--id",
+            "ro-test-01",
+            "--base-ref",
+            f"origin/{head_branch}",
+            "--readonly",
+            "--cmd",
+            'test "$NOESIS_JOB_READONLY" = "1" && touch evil.txt',
+        ],
+        env=env_exec,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ro.returncode != 0
+    wt_ro = ws_root / "ro-test-01"
+    assert wt_ro.is_dir()
+    assert not (wt_ro / "evil.txt").exists()
+    assert ((wt_ro / "README.md").stat().st_mode & 0o222) == 0
+
+    # [P2-7] tmux-job quoting: mock tmux (or real tmux if installed) runs the inner command
+    # and .tmux.done must record the real exit_code=7 and UTC timestamp.
+    tmux_bin = shutil.which("tmux")
+    mock_tmux_rc_file = tmp_path / "mock_tmux_pane_rc.txt"
+    if tmux_bin is None:
+        (mock_bin / "tmux").write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "has-session" ]; then exit 1; fi\n'
+            'if [ "${1:-}" = "new-session" ]; then\n'
+            '  cwd=""; shift\n'
+            "  while [ $# -gt 1 ]; do\n"
+            '    if [ "$1" = "-c" ]; then cwd="$2"; shift 2; continue; fi\n'
+            '    if [ "$1" = "-d" ]; then shift; continue; fi\n'
+            '    if [ "$1" = "-s" ]; then shift 2; continue; fi\n'
+            "    shift\n"
+            "  done\n"
+            "  set +e\n"
+            '  ( cd "${cwd}" && /bin/sh -c "$1" )\n'
+            f'  printf "%s\\n" "$?" > "{mock_tmux_rc_file}"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (mock_bin / "tmux").chmod(0o755)
+
+    r_tmux = subprocess.run(
+        [
+            BASH_BIN,
+            str(dispatch),
+            "tmux-job",
+            "--id",
+            "tmux-q-01",
+            "--base-ref",
+            f"origin/{head_branch}",
+            "--readonly",
+            "--cmd",
+            "echo inner_ok; exit 7",
+        ],
+        env=env_exec,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_tmux.returncode == 0, f"stdout={r_tmux.stdout}\nstderr={r_tmux.stderr}"
+    if tmux_bin is None:
+        assert mock_tmux_rc_file.read_text(encoding="utf-8").strip() == "7"
+    done_file = manifests_root / "jobs" / "tmux-q-01.tmux.done"
+    deadline = time.monotonic() + 5.0
+    while not done_file.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert done_file.is_file(), "tmux-job did not write .tmux.done file"
+    done_text = done_file.read_text(encoding="utf-8").strip()
+    assert re.match(
+        r"^exit_code=7 finished_utc=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$", done_text
+    ), f"Unexpected .tmux.done content: {done_text!r}"
+    if tmux_bin is not None:
+        subprocess.run(
+            [tmux_bin, "kill-session", "-t", "job-tmux-q-01"], check=False, capture_output=True
+        )
+    # Restore write bits in tmpdir so pytest TemporaryDirectory cleanup removes ro worktrees.
+    for ro_p in (ws_root / "ro-test-01", ws_root / "tmux-q-01"):
+        if ro_p.exists():
+            subprocess.run([chmod_bin, "-R", "u+w", str(ro_p)], check=False)

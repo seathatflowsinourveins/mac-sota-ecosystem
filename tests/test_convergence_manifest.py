@@ -159,27 +159,33 @@ def test_upstream_map_disjoint_and_complete() -> None:
     boundary_names = {entry["name"] for entry in boundaries}
     assert {"Antigravity", "Claude Code", "TouchDesigner/TDMCP"} <= boundary_names
 
-    # Every M6 static/security/test winner must have a [pins.<name>] synced to mise.toml / uv.lock.
+    # Every winner across M0-M7 must have a 1:1 [pins.<winner>] key synced to mise.toml / uv.lock.
     pins = cfg.get("pins", {})
+    assert set(pins.keys()) == all_winners, (
+        f"UPSTREAM_MAP.toml [pins.*] keys must match M0-M7 winners 1:1: "
+        f"extra={sorted(set(pins.keys()) - all_winners)}, "
+        f"missing={sorted(all_winners - set(pins.keys()))}"
+    )
     mise_tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
     uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     locked_py = {
         str(pkg.get("name", "")).lower().replace("_", "-"): str(pkg.get("version", ""))
         for pkg in uv_lock.get("package", [])
     }
-    for m6_winner in layers["M6"]["winners"]:
-        assert m6_winner in pins, f"Missing [pins.{m6_winner}] in UPSTREAM_MAP.toml"
-        pin_entry = pins[m6_winner]
-        assert pin_entry.get("layer") == "M6"
-        assert pin_entry.get("repo") and pin_entry.get("version") and pin_entry.get("license")
-        if m6_winner in mise_tools:
-            assert pin_entry["version"] == mise_tools[m6_winner], (
-                f"UPSTREAM_MAP [pins.{m6_winner}] != mise.toml"
-            )
-        elif m6_winner in locked_py:
-            assert pin_entry["version"] == locked_py[m6_winner], (
-                f"UPSTREAM_MAP [pins.{m6_winner}] != uv.lock"
-            )
+    for layer_id, layer_data in layers.items():
+        for winner in layer_data["winners"]:
+            assert winner in pins, f"Missing [pins.{winner}] in UPSTREAM_MAP.toml"
+            pin_entry = pins[winner]
+            assert pin_entry.get("layer") == layer_id
+            assert pin_entry.get("repo") and pin_entry.get("version") and pin_entry.get("license")
+            if winner in mise_tools:
+                assert pin_entry["version"] == mise_tools[winner], (
+                    f"UPSTREAM_MAP [pins.{winner}] != mise.toml"
+                )
+            elif layer_id == "M6" and winner in locked_py:
+                assert pin_entry["version"] == locked_py[winner], (
+                    f"UPSTREAM_MAP [pins.{winner}] != uv.lock"
+                )
 
 
 def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None:
@@ -370,7 +376,11 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     assert ci_data["jobs"]["linux-gates"]["runs-on"] == "ubuntu-latest"
     assert ci_data["jobs"]["macos-arm64-native"]["runs-on"] == "macos-15"
     ci_text = ci_path.read_text(encoding="utf-8")
+    assert "uvx" not in ci_text, "ci.yml must use mise-pinned ast-grep instead of unhashed uvx"
+    assert "ast-grep-cli" not in ci_text
+    assert 'install_args: "ast-grep ' in ci_text
     for required_cmd in (
+        "ast-grep scan --config sgconfig.yml",
         "sync_mac_manifest.py --check",
         "verify_clean_install_layers.sh",
         "zensical build --clean --strict",

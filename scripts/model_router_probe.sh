@@ -27,44 +27,27 @@ LOCAL_OMNIROUTE_RAW="${LOCAL_OMNIROUTE_URL:-http://127.0.0.1:20128/v1}"
 LOCAL_OLLAMA_RAW="${LOCAL_OLLAMA_URL:-http://127.0.0.1:11434}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT_SECS:-${NOESIS_PROBE_TIMEOUT_SECS:-1.5}}"
 
-normalize_omniroute_base() {
-  local raw="${1%/}"
-  raw="${raw%/api/health}"
-  raw="${raw%/v1}"
-  printf '%s' "${raw}"
-}
-
-normalize_ollama_base() {
-  local raw="${1%/}"
-  raw="${raw%/api/tags}"
-  printf '%s' "${raw}"
-}
-
-NOESIS_BASE="$(normalize_omniroute_base "${NOESIS_OMNIROUTE_RAW}")"
-NOESIS_HEALTH_URL="${NOESIS_BASE}/api/health"
-NOESIS_V1_URL="${NOESIS_BASE}/v1"
-
-LOCAL_OMNI_BASE="$(normalize_omniroute_base "${LOCAL_OMNIROUTE_RAW}")"
-LOCAL_OMNI_HEALTH_URL="${LOCAL_OMNI_BASE}/api/health"
-LOCAL_OMNI_V1_URL="${LOCAL_OMNI_BASE}/v1"
-
-LOCAL_OLLAMA_BASE="$(normalize_ollama_base "${LOCAL_OLLAMA_RAW}")"
-LOCAL_OLLAMA_HEALTH_URL="${LOCAL_OLLAMA_BASE}/api/tags"
-
-PYTHON_BIN=""
-for _py in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
-  if [[ -n "${_py}" && -x "${_py}" ]] && "${_py}" -c 'import json, urllib.parse' >/dev/null 2>&1 </dev/null; then
-    PYTHON_BIN="${_py}"
-    break
-  fi
-done
+PYTHON_BIN="${PYTHON_BIN:-}"
+if [[ -z "${PYTHON_BIN}" ]] || ! [[ -x "${PYTHON_BIN}" ]] || ! "${PYTHON_BIN}" -c 'import json, urllib.parse' >/dev/null 2>&1 </dev/null; then
+  PYTHON_BIN=""
+  for _py in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+    if [[ -n "${_py}" && -x "${_py}" ]] && "${_py}" -c 'import json, urllib.parse' >/dev/null 2>&1 </dev/null; then
+      PYTHON_BIN="${_py}"
+      break
+    fi
+  done
+fi
 [[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
 
 # Fail-closed URL & timeout policy: local endpoints MUST be loopback HTTP; remote Noesis MUST be HTTPS *<suffix> or loopback HTTP.
+# Strip path, query, and fragment from all URLs (matching launch_noesis_xerj.sh) so tokenized query strings never leak into logs.
 NOESIS_IS_PLACEHOLDER="false"
-if ! NOESIS_IS_PLACEHOLDER="$("${PYTHON_BIN}" - "${NOESIS_BASE}" "${LOCAL_OMNI_BASE}" "${LOCAL_OLLAMA_BASE}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" "${PROBE_TIMEOUT}" <<'PY'
+NOESIS_BASE=""
+LOCAL_OMNI_BASE=""
+LOCAL_OLLAMA_BASE=""
+if ! PROBE_CFG="$("${PYTHON_BIN}" - "${NOESIS_OMNIROUTE_RAW}" "${LOCAL_OMNIROUTE_RAW}" "${LOCAL_OLLAMA_RAW}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" "${PROBE_TIMEOUT}" <<'PY'
 import math, sys
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 noesis_u, local_omni_u, local_ollama_u, suffix, timeout_raw = sys.argv[1:6]
 suffix = suffix.strip().lower()
@@ -85,7 +68,10 @@ def parse_checked(url: str):
     host = (parts.hostname or "").lower()
     if not scheme or not host:
         raise ValueError("missing_scheme_or_host")
-    return scheme, host, port
+    host_netloc = f"[{host}]" if ":" in host else host
+    netloc = f"{host_netloc}:{port}" if port is not None else host_netloc
+    origin = urlunsplit((scheme, netloc, "", "", ""))
+    return scheme, host, port, origin
 
 try:
     try:
@@ -98,7 +84,7 @@ try:
     if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
         raise ValueError(f"invalid NOESIS_ALLOWED_TAILNET_SUFFIX: {suffix!r}")
 
-    ns_scheme, ns_host, ns_port = parse_checked(noesis_u)
+    ns_scheme, ns_host, ns_port, ns_origin = parse_checked(noesis_u)
     is_placeholder = ns_host == "noesis.example.ts.net" or ns_host.endswith(".example.ts.net")
     if not (
         (ns_scheme == "https" and (is_placeholder or (ns_host.endswith(suffix) and len(ns_host) > len(suffix))))
@@ -108,13 +94,19 @@ try:
     if ns_host in loopback_hosts and ns_port in forbidden_loopback_ports:
         raise ValueError(f"NOESIS_OMNIROUTE_URL uses forbidden broker/CDP/AirPlay port {ns_port}")
 
+    local_origins = []
     for label, u in (("LOCAL_OMNIROUTE_URL", local_omni_u), ("LOCAL_OLLAMA_URL", local_ollama_u)):
-        sc, ho, pt = parse_checked(u)
+        sc, ho, pt, origin = parse_checked(u)
         if not (sc == "http" and ho in loopback_hosts):
             raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost")
         if pt in forbidden_loopback_ports:
             raise ValueError(f"{label} uses forbidden broker/CDP/AirPlay port {pt}")
+        local_origins.append(origin)
+
     print("true" if is_placeholder else "false")
+    print(ns_origin)
+    print(local_origins[0])
+    print(local_origins[1])
 except ValueError as exc:
     print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
     sys.exit(1)
@@ -123,6 +115,23 @@ PY
 then
   exit 78
 fi
+
+{
+  IFS= read -r NOESIS_IS_PLACEHOLDER
+  IFS= read -r NOESIS_BASE
+  IFS= read -r LOCAL_OMNI_BASE
+  IFS= read -r LOCAL_OLLAMA_BASE
+} <<EOF
+${PROBE_CFG}
+EOF
+
+NOESIS_HEALTH_URL="${NOESIS_BASE}/api/health"
+NOESIS_V1_URL="${NOESIS_BASE}/v1"
+
+LOCAL_OMNI_HEALTH_URL="${LOCAL_OMNI_BASE}/api/health"
+LOCAL_OMNI_V1_URL="${LOCAL_OMNI_BASE}/v1"
+
+LOCAL_OLLAMA_HEALTH_URL="${LOCAL_OLLAMA_BASE}/api/tags"
 
 probe_http() {
   local url="$1"

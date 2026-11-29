@@ -49,8 +49,16 @@ jobs:
           uv run --no-sync ruff check tests scripts evals
           uv run --no-sync ty check tests scripts evals
 
-      - name: Structural AST zero-self-invention scan (ast-grep)
-        run: uvx --from ast-grep-cli==0.51.3 ast-grep scan --config sgconfig.yml
+      - name: Set up pinned M6 security & lint tools via mise (ast-grep, shellcheck, osv-scanner, syft)
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          version: "2026.11.14"
+          install_args: "ast-grep shellcheck osv-scanner syft"
+
+      - name: Structural AST zero-self-invention scan (mise-pinned ast-grep 0.51.3)
+        run: |
+          ast-grep --version
+          ast-grep scan --config sgconfig.yml
 
       - name: Verify deterministic convergence manifest, clean-install layers, and strict Zensical docs
         run: |
@@ -58,12 +66,6 @@ jobs:
           bash scripts/verify_clean_install_layers.sh
           uv run --no-sync zensical build --clean --strict
           rm -rf site
-
-      - name: Set up pinned M6 security & lint tools via mise (shellcheck, osv-scanner, syft)
-        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
-        with:
-          version: "2026.11.14"
-          install_args: "shellcheck osv-scanner syft"
 
       - name: Shell syntax and static analysis (bash -n, mise-pinned shellcheck 0.11.0)
         shell: bash
