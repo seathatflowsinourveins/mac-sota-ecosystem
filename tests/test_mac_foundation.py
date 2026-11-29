@@ -700,3 +700,63 @@ def test_round15_plane2_pin_timeout_studio_ports_and_launchd_doctor(tmp_path: Pa
     assert r_miss.returncode == 1
     miss_doc = json.loads(r_miss.stdout)
     assert miss_doc["doctor_verdict"] == "FAIL_MISSING_DOCTOR"
+
+
+def test_doctor_accepts_codebase_memory_mcp_key_and_rejects_extra_servers(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home = tmp_path / "home"
+    (fake_home / ".agents").mkdir(parents=True)
+    (fake_home / ".agents" / "CHARTER.md").write_text(
+        (REPO_ROOT / "core" / "CHARTER.md").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True)
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    mock_lsof = mock_bin / "lsof"
+    mock_lsof.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    mock_lsof.chmod(0o755)
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+    }
+
+    for valid_keys in (
+        {"codebase-memory": {"command": "c"}, "xerj": {"command": "x"}},
+        {"codebase-memory-mcp": {"command": "c"}, "xerj": {"command": "x"}},
+    ):
+        mcp_cfg.write_text(json.dumps({"mcpServers": valid_keys}) + "\n", encoding="utf-8")
+        proc = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        failures = "\n".join(json.loads(proc.stdout)["failures"])
+        assert "Global MCP config mismatch" not in failures
+
+    mcp_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "codebase-memory-mcp": {"command": "c"},
+                    "xerj": {"command": "x"},
+                    "extra-domain": {"command": "e"},
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    proc_bad = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    failures_bad = "\n".join(json.loads(proc_bad.stdout)["failures"])
+    assert "Global MCP config mismatch" in failures_bad
