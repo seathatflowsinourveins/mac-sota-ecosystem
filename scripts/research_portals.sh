@@ -138,6 +138,10 @@ validate_ports_fail_closed() {
         echo "FAIL-CLOSED: refusing to bind ${svc} on forbidden broker/CDP port ${port} (MAC_BROKER_PORTS=0)" >&2
         exit 78
         ;;
+      9981|9870|9876|13316|9877|57120|57110)
+        echo "FAIL-CLOSED: refusing to bind ${svc} on reserved creative studio port ${port} (ADR-0006)" >&2
+        exit 78
+        ;;
     esac
     case "${seen_ports}" in
       *" ${port} "*)

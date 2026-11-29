@@ -69,7 +69,10 @@ from urllib.parse import urlsplit
 noesis_u, local_omni_u, local_ollama_u, suffix, timeout_raw = sys.argv[1:6]
 suffix = suffix.strip().lower()
 loopback_hosts = {"127.0.0.1", "localhost", "::1"}
-forbidden_loopback_ports = {4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223}
+forbidden_loopback_ports = {
+    4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223,
+    9981, 9870, 9876, 13316, 9877, 57120, 57110,
+}
 
 def parse_checked(url: str):
     if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
@@ -89,8 +92,8 @@ try:
         timeout_val = float(timeout_raw)
     except ValueError as exc:
         raise ValueError(f"invalid PROBE_TIMEOUT_SECS: {timeout_raw!r}") from exc
-    if not math.isfinite(timeout_val) or timeout_val <= 0.0:
-        raise ValueError(f"PROBE_TIMEOUT_SECS must be a positive finite number: {timeout_raw!r}")
+    if not math.isfinite(timeout_val) or timeout_val <= 0.0 or timeout_val > 1.5:
+        raise ValueError(f"PROBE_TIMEOUT_SECS must be in (0, 1.5] per ADR-0004: {timeout_raw!r}")
 
     if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
         raise ValueError(f"invalid NOESIS_ALLOWED_TAILNET_SUFFIX: {suffix!r}")

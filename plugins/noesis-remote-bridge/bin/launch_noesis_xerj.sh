@@ -32,13 +32,21 @@ fi
 # own local XERJ daemon port 9200 and forbidden broker/CDP ports).
 # Emits properly JSON-escaped stderr with userinfo, query, and fragment stripped (never leaks credentials).
 SANITIZED_XERJ_URL=""
-if ! SANITIZED_XERJ_URL="$("${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" <<'PY'
-import json, sys
+if ! SANITIZED_XERJ_URL="$("${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" "${NOESIS_PROBE_TIMEOUT_SECS}" <<'PY'
+import json, math, sys
 from urllib.parse import urlsplit, urlunsplit
 
 url = sys.argv[1]
 suffix = sys.argv[2].strip().lower()
-forbidden_loopback_ports = {4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223}
+timeout_raw = sys.argv[3]
+forbidden_loopback_ports = {
+    # Broker / CDP & AirPlay ports
+    4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223,
+    # Creative studio loopback ports (ADR-0006)
+    9981, 9870, 9876, 13316, 9877, 57120, 57110,
+    # Local Mac / Noesis web portal & LLM loopback ports (prevent misdirection)
+    1420, 2718, 2918, 4213, 5250, 6900, 7775, 8000, 8181, 8210, 8280, 11434, 20128,
+}
 
 def redact_url(raw: str) -> str:
     try:
@@ -63,6 +71,13 @@ def refuse(reason: str = "non_tailnet_or_non_loopback_url") -> None:
         file=sys.stderr,
     )
     sys.exit(1)
+
+try:
+    timeout_val = float(timeout_raw)
+    if not math.isfinite(timeout_val) or timeout_val <= 0.0 or timeout_val > 1.5:
+        refuse("invalid_probe_timeout_secs")
+except ValueError:
+    refuse("invalid_probe_timeout_secs")
 
 if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
     refuse()

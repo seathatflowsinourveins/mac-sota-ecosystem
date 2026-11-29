@@ -248,7 +248,7 @@ def test_federation_templates_and_acl_invariants() -> None:
     cockpit = contract["peers"]["noesis"]["unified_cockpit_and_observability"]
     assert cockpit["native_dashboard_manifest"] == "native_dashboard_manifest.json"
     assert cockpit["local_upstream_surfaces_total"] == 9
-    assert cockpit["openbb_widgets_total"] == 49
+    assert cockpit["openbb_widgets_total"] == 52
     assert cockpit["zero_custom_html_js"] is True
     obs = cockpit["wave0_wave3a_observability"]
     assert obs["loki_loopback_port"] == 3100
@@ -260,6 +260,7 @@ def test_federation_templates_and_acl_invariants() -> None:
         "h111_prewall_dossier.json",
         "h112_prewall_dossier.json",
         "h113_prewall_dossier.json",
+        "h114_prewall_dossier.json",
         "persymbol_e2e_2020_2026_manifest.json",
     ):
         assert km in mirror_cfg["key_manifests"]
@@ -1198,6 +1199,7 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
                 "date",
                 "curl",
                 "rm",
+                "ln",
             ):
                 found = shutil.which(tool)
                 if found:
@@ -1299,3 +1301,285 @@ def test_inspect_ai_mac_harness_eval_invariants_and_scorers() -> None:
 
         t = mac_harness_invariants()
         assert len(t.dataset) == 4
+
+
+def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
+    tmp_path: Path,
+) -> None:
+    # 1. research_portals.sh refuses creative studio ports (9981, 9870, 9876, 13316).
+    portals_script = SCRIPTS_DIR / "research_portals.sh"
+    for studio_port in ("9981", "9870", "9876", "13316"):
+        r_rp = subprocess.run(
+            [BASH_BIN, str(portals_script), "--dry-run"],
+            env={**os.environ, "MAC_ZENSICAL_PORT": studio_port},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_rp.returncode == 78, f"Expected exit 78 for studio port {studio_port}"
+        assert "FAIL-CLOSED" in r_rp.stderr
+
+    # 2. launch_noesis_xerj.sh enforces 1.5s timeout cap & blocks studio + local portal ports.
+    xerj_launcher = REPO_ROOT / "plugins" / "noesis-remote-bridge" / "bin" / "launch_noesis_xerj.sh"
+    r_xto = subprocess.run(
+        [BASH_BIN, str(xerj_launcher)],
+        env={**os.environ, "NOESIS_PROBE_TIMEOUT_SECS": "2.0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_xto.returncode == 78
+    assert json.loads(r_xto.stderr)["reason"] == "invalid_probe_timeout_secs"
+
+    for bad_port in (9981, 9870, 2718, 8210, 11434, 20128):
+        r_xp = subprocess.run(
+            [BASH_BIN, str(xerj_launcher)],
+            env={**os.environ, "NOESIS_XERJ_URL": f"http://127.0.0.1:{bad_port}"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_xp.returncode == 78, f"Expected exit 78 for port {bad_port}"
+        assert json.loads(r_xp.stderr)["status"] == "refused"
+
+    # 3. Python timeout fallback in run_mac_convergence_loop.sh preserves piped stdin to claude.
+    conv_script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+    plain_dir = tmp_path / "stdin_proj"
+    plain_dir.mkdir()
+    no_timeout_bin = tmp_path / "bin_stdin"
+    no_timeout_bin.mkdir()
+    stdin_capture = tmp_path / "claude_stdin.txt"
+    mock_claude = no_timeout_bin / "claude"
+    mock_claude.write_text(
+        "#!/usr/bin/env bash\n"
+        f'cat > "{stdin_capture}"\n'
+        'printf \'%s\\n\' \'{"open_gaps":[],"verdict":"PASS","summary":"stdin ok"}\'\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    mock_claude.chmod(0o755)
+    for tool in (
+        "bash",
+        "git",
+        "date",
+        "mktemp",
+        "rm",
+        "mkdir",
+        "cat",
+        "dirname",
+        "pwd",
+        "lsof",
+        "ss",
+    ):
+        found_tool = shutil.which(tool) or (
+            f"/usr/sbin/{tool}" if Path(f"/usr/sbin/{tool}").is_file() else None
+        )
+        if found_tool:
+            (no_timeout_bin / tool).symlink_to(found_tool)
+    r_stdin = subprocess.run(
+        [
+            BASH_BIN,
+            str(conv_script),
+            "--once",
+            "--timeout-secs",
+            "5",
+            "--target-repo",
+            str(plain_dir),
+        ],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": str(no_timeout_bin),
+            "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+            "PYTHON_BIN": sys.executable,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_stdin.returncode == 0, f"stdout={r_stdin.stdout}\nstderr={r_stdin.stderr}"
+    captured_prompt = stdin_capture.read_text(encoding="utf-8")
+    assert "Strictly READ-ONLY" in captured_prompt
+
+    # 4. noesis_dispatch.sh: SSH alias injection, size spec injection, zero LocalForward, 9870.
+    dispatch = SCRIPTS_DIR / "noesis_dispatch.sh"
+    r_inj_ssh = subprocess.run(
+        [BASH_BIN, str(dispatch), "run-job", "--id", "inj-1", "--cmd", "echo ok"],
+        env={**os.environ, "NOESIS_SSH_HOST": "-oProxyCommand=evil"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_inj_ssh.returncode != 0
+    assert "invalid NOESIS_SSH_HOST" in r_inj_ssh.stderr
+
+    r_inj_tun = subprocess.run(
+        [BASH_BIN, str(dispatch), "portal-tunnel", "start"],
+        env={**os.environ, "NOESIS_PORTAL_HOST": "-oProxyCommand=evil"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_inj_tun.returncode != 0
+    assert "invalid NOESIS_PORTAL_HOST" in r_inj_tun.stderr
+
+    tun_bin = tmp_path / "tun_bin"
+    tun_bin.mkdir()
+    fake_ssh = tun_bin / "ssh"
+    for body, expected_msg in (
+        ('echo "hostname noesis.example.ts.net"', "zero allowlisted LocalForward entries"),
+        ('echo "localforward [127.0.0.1]:9870 [127.0.0.1]:9870"', "creative studio port"),
+    ):
+        fake_ssh.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
+        fake_ssh.chmod(0o755)
+        r_t = subprocess.run(
+            [BASH_BIN, str(dispatch), "portal-tunnel", "start"],
+            env={
+                **os.environ,
+                "HOME": str(tmp_path),
+                "PATH": f"{tun_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_t.returncode != 0
+        assert expected_msg in r_t.stderr
+
+    # 5. sync-mirror: offline preserves prior online receipt; rsync strict allowlist + --no-links;
+    #    scp fallback enforces size caps and prunes symlinks/oversized files.
+    preserved_dir = tmp_path / "preserved_mirror"
+    preserved_dir.mkdir()
+    prior_receipt = {
+        "synced_at_utc": "2026-11-29T00:00:00Z",
+        "online": True,
+        "manifests_ok": True,
+        "tearsheets_ok": True,
+    }
+    (preserved_dir / "mirror_receipt.json").write_text(
+        json.dumps(prior_receipt) + "\n", encoding="utf-8"
+    )
+    r_off_keep = subprocess.run(
+        [BASH_BIN, str(dispatch), "sync-mirror"],
+        env={
+            **os.environ,
+            "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net",
+            "NOESIS_OFFLINE_MIRROR_DIR": str(preserved_dir),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_off_keep.returncode == 1
+    kept = json.loads((preserved_dir / "mirror_receipt.json").read_text(encoding="utf-8"))
+    assert kept["online"] is True
+    assert kept["synced_at_utc"] == "2026-11-29T00:00:00Z"
+    probe_doc = json.loads((preserved_dir / "last_offline_probe.json").read_text(encoding="utf-8"))
+    assert probe_doc["online"] is False
+    assert probe_doc["preserved_last_sync_receipt"] is True
+    assert ((preserved_dir / "last_offline_probe.json").stat().st_mode & 0o777) == 0o600
+
+    r_bad_sz = subprocess.run(
+        [BASH_BIN, str(dispatch), "sync-mirror"],
+        env={
+            **os.environ,
+            "NOESIS_OFFLINE_MIRROR_DIR": str(tmp_path / "bad_sz_mirror"),
+            "NOESIS_MIRROR_MAX_MANIFEST_SIZE": "--delete",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_bad_sz.returncode != 0
+    assert "invalid NOESIS_MIRROR_MAX_MANIFEST_SIZE" in r_bad_sz.stderr
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        port = srv.getsockname()[1]
+
+        rs_bin = tmp_path / "rs_strict_bin"
+        rs_bin.mkdir()
+        rs_log = tmp_path / "rs_strict.log"
+        (rs_bin / "rsync").write_text(
+            f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{rs_log}"\nexit 0\n',
+            encoding="utf-8",
+        )
+        (rs_bin / "rsync").chmod(0o755)
+        r_rs2 = subprocess.run(
+            [BASH_BIN, str(dispatch), "sync-mirror"],
+            env={
+                **os.environ,
+                "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+                "NOESIS_SSH_PORT": str(port),
+                "NOESIS_ORCA_PORT": "1",
+                "NOESIS_PROBE_TIMEOUT_SECS": "0.5",
+                "NOESIS_OFFLINE_MIRROR_DIR": str(tmp_path / "rs_strict_mirror"),
+                "PATH": f"{rs_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "PYTHON_BIN": sys.executable,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_rs2.returncode == 0, r_rs2.stderr
+        rs_logged = rs_log.read_text(encoding="utf-8")
+        assert "--no-links" in rs_logged
+        assert "--include=h114_prewall_dossier.json" in rs_logged
+        assert "--include=*.json" not in rs_logged
+        assert "--include=*.md" not in rs_logged
+
+        # scp fallback prunes oversized files (> MIRROR_MAX_MANIFEST_SIZE) and symlinks.
+        scp_bin = tmp_path / "scp_bounds_bin"
+        scp_bin.mkdir()
+        for tool in (
+            "bash",
+            "env",
+            "dirname",
+            "pwd",
+            "mkdir",
+            "chmod",
+            "cat",
+            "date",
+            "curl",
+            "rm",
+            "ln",
+        ):
+            found = shutil.which(tool)
+            if found:
+                (scp_bin / tool).symlink_to(found)
+        (scp_bin / "scp").write_text(
+            "#!/usr/bin/env bash\n"
+            'dst="${!#}"\n'
+            'if [[ "$*" == *"native_dashboard_manifest.json"* ]]; then\n'
+            '  printf "%02048d\\n" 0 > "${dst}/native_dashboard_manifest.json"\n'
+            '  ln -sf /etc/hosts "${dst}/bad_link.json"\n'
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (scp_bin / "scp").chmod(0o755)
+        scp_b_dir = tmp_path / "scp_bounds_mirror"
+        r_scpb = subprocess.run(
+            [BASH_BIN, str(dispatch), "sync-mirror"],
+            env={
+                **os.environ,
+                "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+                "NOESIS_SSH_PORT": str(port),
+                "NOESIS_ORCA_PORT": "1",
+                "NOESIS_PROBE_TIMEOUT_SECS": "0.5",
+                "NOESIS_MIRROR_MAX_MANIFEST_SIZE": "1k",
+                "NOESIS_OFFLINE_MIRROR_DIR": str(scp_b_dir),
+                "PATH": str(scp_bin),
+                "PYTHON_BIN": sys.executable,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_scpb.returncode == 0, r_scpb.stderr
+        assert not (scp_b_dir / "manifests" / "native_dashboard_manifest.json").exists()
+        assert not (scp_b_dir / "manifests" / "bad_link.json").is_symlink()
+        scpb_rcpt = json.loads((scp_b_dir / "mirror_receipt.json").read_text(encoding="utf-8"))
+        pruned = scpb_rcpt["oversized_or_symlink_pruned"]
+        assert "oversized:native_dashboard_manifest.json" in pruned
+        assert "symlink:bad_link.json" in pruned

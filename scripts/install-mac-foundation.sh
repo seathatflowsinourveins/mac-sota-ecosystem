@@ -15,7 +15,8 @@ readonly XERJ_TAG="v${XERJ_VERSION}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-readonly AGY_PRACTICE_PLUGIN_URL="https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/main/plugins/agy-sota-practice"
+readonly AGY_PRACTICE_COMMIT_SHA="f6a05f49ffa22aa72476ee1ee174d9047428ef51"
+readonly AGY_PRACTICE_PLUGIN_URL="https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/${AGY_PRACTICE_COMMIT_SHA}/plugins/agy-sota-practice"
 
 WITH_RESEARCH=false
 WITH_LAUNCHD=false

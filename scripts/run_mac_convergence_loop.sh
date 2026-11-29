@@ -147,16 +147,13 @@ run_with_timeout() {
     gtimeout "${secs}" "$@"
   else
     # Portable stdlib Python timeout fallback (stock macOS has neither GNU timeout nor gtimeout).
-    "${PYTHON_BIN}" - "${secs}" "$@" <<'PY'
-import subprocess, sys
+    # Uses `-c` rather than heredoc stdin so piped prompts (e.g., `claude -p`) pass through intact.
+    "${PYTHON_BIN}" -c 'import subprocess, sys
 timeout_s = float(sys.argv[1])
-cmd = sys.argv[2:]
 try:
-    proc = subprocess.run(cmd, timeout=timeout_s, check=False)
-    sys.exit(proc.returncode)
+    sys.exit(subprocess.run(sys.argv[2:], timeout=timeout_s, check=False).returncode)
 except subprocess.TimeoutExpired:
-    sys.exit(124)
-PY
+    sys.exit(124)' "${secs}" "$@"
   fi
 }
 

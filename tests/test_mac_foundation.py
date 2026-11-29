@@ -642,3 +642,61 @@ def test_plane2_shell_hardening_launchagent_git_status_and_probe_timeout(tmp_pat
         )
         assert res_bad_to.returncode == 78, f"Expected exit 78 for PROBE_TIMEOUT_SECS={bad_to!r}"
         assert "FAIL-CLOSED" in res_bad_to.stderr
+
+
+def test_round15_plane2_pin_timeout_studio_ports_and_launchd_doctor(tmp_path: Path) -> None:
+    installer_text = (REPO_ROOT / "scripts" / "install-mac-foundation.sh").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(r'AGY_PRACTICE_COMMIT_SHA="[0-9a-f]{40}"', installer_text)
+    assert "tree/main" not in installer_text
+
+    # model_router_probe.sh enforces ADR-0004 1.5s timeout ceiling and blocks studio ports.
+    probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
+    for over_to in ("1.51", "2.0", "8.0"):
+        r_over = subprocess.run(
+            [BASH_BIN, str(probe_script), "--dry-run"],
+            env={**os.environ, "PROBE_TIMEOUT_SECS": over_to},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_over.returncode == 78, f"Expected exit 78 for PROBE_TIMEOUT_SECS={over_to!r}"
+        assert "FAIL-CLOSED" in r_over.stderr
+
+    for studio_port in (9981, 9870, 9876, 13316, 57120):
+        r_sp = subprocess.run(
+            [BASH_BIN, str(probe_script), "--dry-run"],
+            env={**os.environ, "LOCAL_OMNIROUTE_URL": f"http://127.0.0.1:{studio_port}/v1"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_sp.returncode == 78, f"Expected exit 78 for studio port {studio_port}"
+        assert "FAIL-CLOSED" in r_sp.stderr
+
+    # Non-dry-run sync_and_doctor_launchd.sh must FAIL (rc=1) when doctor script is missing.
+    fake_repo = tmp_path / "repo_missing_doctor"
+    (fake_repo / "scripts").mkdir(parents=True)
+    copied_sync = fake_repo / "scripts" / "sync_and_doctor_launchd.sh"
+    copied_sync.write_text(
+        (REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    copied_sync.chmod(0o755)
+    fake_state = tmp_path / "sync_state"
+    r_miss = subprocess.run(
+        [BASH_BIN, str(copied_sync)],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "MAC_SOTA_REPO_DIR": str(fake_repo),
+            "MAC_SOTA_STATE_DIR": str(fake_state),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_miss.returncode == 1
+    miss_doc = json.loads(r_miss.stdout)
+    assert miss_doc["doctor_verdict"] == "FAIL_MISSING_DOCTOR"

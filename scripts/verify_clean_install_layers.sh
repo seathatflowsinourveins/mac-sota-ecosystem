@@ -232,8 +232,24 @@ for rel_guard in (
         errors.append(f"M5/M6: {rel_guard} missing forbidden broker/CDP port(s): {missing_ports}")
 
 adrs = sorted((repo_root / "docs" / "adr").glob("ADR-*.md"))
-if len(adrs) != 8:
-    errors.append(f"M7: expected 8 ADRs, found {len(adrs)}")
+expected_adr_ids = [f"ADR-{i:04d}" for i in range(1, 9)]
+if [p.stem for p in adrs] != expected_adr_ids:
+    errors.append(f"M7: expected ADR IDs {expected_adr_ids}, found {[p.stem for p in adrs]}")
+for adr_p in adrs:
+    adr_txt = adr_p.read_text(encoding="utf-8").replace("\r\n", "\n")
+    if not adr_txt.startswith("---\n") or "\n---\n" not in adr_txt[4:]:
+        errors.append(f"M7: {adr_p.name} missing valid YAML frontmatter")
+        continue
+    fm_block = adr_txt[4 : adr_txt.index("\n---\n", 4)]
+    if f"id: {adr_p.stem}" not in fm_block:
+        errors.append(f"M7: {adr_p.name} frontmatter id mismatch")
+    if "schema: mac.adr.v1" not in fm_block:
+        errors.append(f"M7: {adr_p.name} missing schema: mac.adr.v1")
+    if "status: accepted" not in fm_block:
+        errors.append(f"M7: {adr_p.name} missing status: accepted")
+    fc_lines = [ln for ln in fm_block.splitlines() if ln.startswith("  - ") and "owner" not in ln]
+    if "fitness-checks:" not in fm_block or len(fc_lines) < 2:
+        errors.append(f"M7: {adr_p.name} must declare >=2 fitness-checks")
 
 if errors:
     for err in errors:
