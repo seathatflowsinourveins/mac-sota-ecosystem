@@ -38,7 +38,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 url = sys.argv[1]
 suffix = sys.argv[2].strip().lower()
-forbidden_loopback_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
+forbidden_loopback_ports = {4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223}
 
 def redact_url(raw: str) -> str:
     try:

@@ -326,6 +326,9 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         {"LOCAL_OLLAMA_URL": "http://192.168.1.50:11434"},
         {"NOESIS_OMNIROUTE_URL": "https://evil.example.com:20128/v1"},
         {"NOESIS_OMNIROUTE_URL": "https://user@noesis.example.ts.net:20128/v1"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:4002/v1"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:5000"},
+        {"NOESIS_OMNIROUTE_URL": "http://127.0.0.1:9223/v1"},
         {
             "NOESIS_ALLOWED_TAILNET_SUFFIX": ".owner-pin.ts.net",
             "NOESIS_OMNIROUTE_URL": "https://noesis.foreign.ts.net:20128/v1",
@@ -359,6 +362,18 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     pdata = json.loads(proc_placeholder.stdout)
     assert pdata["probes"]["noesis_omniroute"]["status"] == "unconfigured_placeholder"
 
+    # Every loopback/tailnet curl probe must set --noproxy so ambient proxy env cannot hijack it.
+    for rel_script in (
+        "scripts/model_router_probe.sh",
+        "scripts/doctor-mac-foundation.sh",
+        "scripts/run_mac_convergence_loop.sh",
+        "scripts/noesis_dispatch.sh",
+        "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
+    ):
+        assert "--noproxy" in (REPO_ROOT / rel_script).read_text(encoding="utf-8"), (
+            f"Missing --noproxy on curl probe in {rel_script}"
+        )
+
 
 def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Path) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
@@ -377,6 +392,33 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
     )
     assert "antigravity.google/cli/install.sh" not in res_default.stdout
     assert "pass --with-agy-cli" in res_default.stdout
+    assert "uv sync --locked --group dev" in res_default.stdout
+
+    # XML-escaping in render_template must produce valid plist XML even when HOME contains '&'.
+    amp_home = tmp_path / "home&amp_test"
+    amp_home.mkdir()
+    out_plist = tmp_path / "rendered.plist"
+    src_tpl = REPO_ROOT / "launchd" / "org.xerj.local.plist.template"
+    render_check = subprocess.run(
+        [
+            BASH_BIN,
+            "-c",
+            f'eval "$(sed -n "/^render_template()/,/^}}/p" "{installer}")"; '
+            'DRY_RUN=false; ROOT_DIR="$1"; HOME="$2"; backup_if_diff() { :; }; '
+            'render_template "$3" "$4" true',
+            "--",
+            str(amp_home / "repo&dir"),
+            str(amp_home),
+            str(src_tpl),
+            str(out_plist),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert render_check.returncode == 0, render_check.stderr
+    parsed_plist = plistlib.loads(out_plist.read_bytes())
+    assert str(amp_home) in parsed_plist["ProgramArguments"][0]
 
     res_optin = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor", "--with-agy-cli"],
@@ -430,9 +472,13 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.symlink_to(charter)
     # Create only 4 of 5 skill symlinks (omit ~/.pi/agent/skills), omit mcp_config.json,
-    # and plant trading bleed in ~/.claude.json user-scope MCP registry.
+    # and plant trading bleed in ~/.claude.json AND lowercase 'alpaca' in ~/.codex/config.toml.
     (fake_home / ".claude.json").write_text(
         json.dumps({"mcpServers": {"nautilus-engine": {"command": "uv"}}}) + "\n",
+        encoding="utf-8",
+    )
+    (fake_home / ".codex" / "config.toml").write_text(
+        '[mcp_servers.alpaca]\ncommand = "uv"\n',
         encoding="utf-8",
     )
     for srel in (
@@ -467,6 +513,8 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     assert ".pi/agent/skills" in failures_joined
     assert "Required Layer-A global MCP config missing" in failures_joined
     assert "Claude Code user-scope MCP registry bleed" in failures_joined
+    assert "Global domain/host bleed detected" in failures_joined
+    assert ".codex/config.toml" in failures_joined
 
     # Empty-output lsof exit code 2 MUST fail closed rather than silently passing.
     mock_lsof.write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")

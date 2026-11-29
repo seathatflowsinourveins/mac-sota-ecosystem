@@ -419,9 +419,17 @@ fi
 
 case "${ACTION}" in
   up)
+    started_count=0
+    failed_count=0
     for svc in ${SERVICES}; do
-      start_service "${svc}" "$(port_for_service "${svc}")"
+      if start_service "${svc}" "$(port_for_service "${svc}")"; then
+        started_count=$((started_count + 1))
+      else
+        failed_count=$((failed_count + 1))
+      fi
     done
+    printf '[SUMMARY] research_portals up: started=%d failed=%d\n' "${started_count}" "${failed_count}"
+    [ "${failed_count}" -eq 0 ] || exit 1
     ;;
   down)
     for svc in ${SERVICES}; do

@@ -310,7 +310,7 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
-      "sha256": "fc13625895cc8d66bf51abe59c2eac37a3316bffe9f2dfe2b396ec9504527102"
+      "sha256": "84f8793e78bdc631e06f5d46c7c98077074b395240385dfb265f98ea6bc43b98"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -322,7 +322,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "1334a3da09634af3c2ea6fc6ee81d81f6efd68e6c86c7c79068ba59b33a12d7d"
+      "sha256": "e658188accbf0504bfa6e77a63f98cadbac381e6b07c4c2c6410a5a94bd058f1"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -330,23 +330,23 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "acb65677e58ea6e8dd0d8c0a317497d60877b48c5c370fd85185c2fc58561290"
+      "sha256": "e2bbe66a9408688cfdc2283dce5d234fcd7e33a305e6679519900ba7c206ba35"
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "sha256": "fbf8a84c2951248930f17710560e7800a034bacb5a9823a57157351c25c09fef"
+      "sha256": "100b370ccee1d52cefe99c80c517b47b96c493d87645056b9f252c4f4a72a3c8"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "sha256": "060beb56c308426fc69e6614ff725f0232a8e62130b2e4aa918b8a421c54404c"
+      "sha256": "f9189beabde558ca0fd3fc7479bd1eb0eb4c942e46170b6691f93944271785b1"
     },
     {
       "path": "scripts/research_portals.sh",
-      "sha256": "514d926fdc184a52358a25db25db18110209b7be5c5bb4b1df7c0c4acb61d0c3"
+      "sha256": "d57aa3c33e2abdd6578a17154e13486056a5e0dd30417d98188425daa8f8476a"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "c15dd95e48184f5774c2fa3bd34b8dbbcb85e9a1565333f35a110ae8e5145637"
+      "sha256": "0a458c8f2d8277724abe9c6c6394f255a3b491db14c5a445a30a708261d82c5d"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -572,8 +572,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
-      "bytes": 5860,
-      "sha256": "fc13625895cc8d66bf51abe59c2eac37a3316bffe9f2dfe2b396ec9504527102"
+      "bytes": 5872,
+      "sha256": "84f8793e78bdc631e06f5d46c7c98077074b395240385dfb265f98ea6bc43b98"
     },
     {
       "path": "plugins/noesis-remote-bridge/mcp_config.json",
@@ -617,8 +617,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 14778,
-      "sha256": "1334a3da09634af3c2ea6fc6ee81d81f6efd68e6c86c7c79068ba59b33a12d7d"
+      "bytes": 14769,
+      "sha256": "e658188accbf0504bfa6e77a63f98cadbac381e6b07c4c2c6410a5a94bd058f1"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -627,28 +627,28 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 17266,
-      "sha256": "acb65677e58ea6e8dd0d8c0a317497d60877b48c5c370fd85185c2fc58561290"
+      "bytes": 18117,
+      "sha256": "e2bbe66a9408688cfdc2283dce5d234fcd7e33a305e6679519900ba7c206ba35"
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "bytes": 6984,
-      "sha256": "fbf8a84c2951248930f17710560e7800a034bacb5a9823a57157351c25c09fef"
+      "bytes": 7403,
+      "sha256": "100b370ccee1d52cefe99c80c517b47b96c493d87645056b9f252c4f4a72a3c8"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "bytes": 31019,
-      "sha256": "060beb56c308426fc69e6614ff725f0232a8e62130b2e4aa918b8a421c54404c"
+      "bytes": 31832,
+      "sha256": "f9189beabde558ca0fd3fc7479bd1eb0eb4c942e46170b6691f93944271785b1"
     },
     {
       "path": "scripts/research_portals.sh",
-      "bytes": 13916,
-      "sha256": "514d926fdc184a52358a25db25db18110209b7be5c5bb4b1df7c0c4acb61d0c3"
+      "bytes": 14218,
+      "sha256": "d57aa3c33e2abdd6578a17154e13486056a5e0dd30417d98188425daa8f8476a"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 20863,
-      "sha256": "c15dd95e48184f5774c2fa3bd34b8dbbcb85e9a1565333f35a110ae8e5145637"
+      "bytes": 20877,
+      "sha256": "0a458c8f2d8277724abe9c6c6394f255a3b491db14c5a445a30a708261d82c5d"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -676,5 +676,5 @@
       "sha256": "9181d4edc0c3abad256aeaf1236a153da41dce8624598b81ae92fed794ac3731"
     }
   ],
-  "corpus_sha256": "5d37ba4460fc54ad83ecada59a325e5cc3317cb0d6b4fbbedecc20f06a748322"
+  "corpus_sha256": "a0a9cdbdb48a66fe97d1cd58cdafe7748cbc7f1edf97e3e43eedaa6bd232fc78"
 }

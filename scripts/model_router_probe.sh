@@ -69,36 +69,41 @@ from urllib.parse import urlsplit
 noesis_u, local_omni_u, local_ollama_u, suffix = sys.argv[1:5]
 suffix = suffix.strip().lower()
 loopback_hosts = {"127.0.0.1", "localhost", "::1"}
+forbidden_loopback_ports = {4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223}
 
 def parse_checked(url: str):
     if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
         raise ValueError("empty_or_control_char_url")
     parts = urlsplit(url)
-    _ = parts.port
+    port = parts.port
     if parts.username is not None or parts.password is not None:
         raise ValueError("userinfo_forbidden")
     scheme = (parts.scheme or "").lower()
     host = (parts.hostname or "").lower()
     if not scheme or not host:
         raise ValueError("missing_scheme_or_host")
-    return scheme, host
+    return scheme, host, port
 
 try:
     if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
         raise ValueError(f"invalid NOESIS_ALLOWED_TAILNET_SUFFIX: {suffix!r}")
 
-    ns_scheme, ns_host = parse_checked(noesis_u)
+    ns_scheme, ns_host, ns_port = parse_checked(noesis_u)
     is_placeholder = ns_host == "noesis.example.ts.net" or ns_host.endswith(".example.ts.net")
     if not (
         (ns_scheme == "https" and (is_placeholder or (ns_host.endswith(suffix) and len(ns_host) > len(suffix))))
         or (ns_scheme == "http" and ns_host in loopback_hosts)
     ):
         raise ValueError(f"NOESIS_OMNIROUTE_URL must be https://*{suffix} or loopback http")
+    if ns_host in loopback_hosts and ns_port in forbidden_loopback_ports:
+        raise ValueError(f"NOESIS_OMNIROUTE_URL uses forbidden broker/CDP/AirPlay port {ns_port}")
 
     for label, u in (("LOCAL_OMNIROUTE_URL", local_omni_u), ("LOCAL_OLLAMA_URL", local_ollama_u)):
-        sc, ho = parse_checked(u)
+        sc, ho, pt = parse_checked(u)
         if not (sc == "http" and ho in loopback_hosts):
             raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost")
+        if pt in forbidden_loopback_ports:
+            raise ValueError(f"{label} uses forbidden broker/CDP/AirPlay port {pt}")
     print("true" if is_placeholder else "false")
 except ValueError as exc:
     print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
@@ -117,7 +122,7 @@ probe_http() {
     return 0
   fi
   local code
-  code="$(curl -sS --max-time "${PROBE_TIMEOUT}" -o /dev/null -w '%{http_code}' "${url}" 2>/dev/null || echo "000")"
+  code="$(curl -sS --noproxy '*' --max-time "${PROBE_TIMEOUT}" -o /dev/null -w '%{http_code}' "${url}" 2>/dev/null || echo "000")"
   if [[ "${code}" == "200" ]]; then
     printf 'up'
   elif [[ "${accept_auth_codes}" == "true" ]] && [[ "${code}" == "401" || "${code}" == "403" ]]; then
