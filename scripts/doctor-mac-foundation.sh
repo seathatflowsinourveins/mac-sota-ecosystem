@@ -251,7 +251,7 @@ import json, sys
 try:
     doc = json.load(open(sys.argv[1], encoding="utf-8"))
     keys = sorted(doc.get("mcpServers", {}).keys())
-    if keys == ["codebase-memory", "xerj"]:
+    if keys in (["codebase-memory", "xerj"], ["codebase-memory-mcp", "xerj"]):
         print("OK")
     else:
         print(f"DRIFT:{keys}")
@@ -260,7 +260,7 @@ except Exception as exc:
 PY
 )"
     if [[ "${mcp_check}" == "OK" ]]; then
-      pass "Global MCP config declares strictly 2 domain-neutral servers (codebase-memory, xerj)"
+      pass "Global MCP config declares strictly 2 domain-neutral servers (codebase-memory[-mcp], xerj)"
     else
       fail "Global MCP config mismatch (${global_mcp}): ${mcp_check}"
     fi
