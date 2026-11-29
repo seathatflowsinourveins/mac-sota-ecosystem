@@ -161,12 +161,52 @@ CODEX_AVAIL="false"; has_bin codex && CODEX_AVAIL="true"
 CLAUDE_AVAIL="false"; has_bin claude && CLAUDE_AVAIL="true"
 OMP_AVAIL="false"; has_bin omp && OMP_AVAIL="true"
 
+ROUTER_PROBE_SCRIPT="${SCRIPT_DIR}/model_router_probe.sh"
+if [ -z "${LOCAL_OMNIROUTE_URL:-}" ] && [ -n "${LOCAL_OMNIROUTE_HEALTH_URL:-}" ]; then
+  export LOCAL_OMNIROUTE_URL="${LOCAL_OMNIROUTE_HEALTH_URL}"
+fi
+
+resolve_router_selection() {
+  local probe_mode_flag="${1:-}"
+  local out_file="${2:-}"
+  local raw_probe="" probe_rc=0
+  if [ -x "${ROUTER_PROBE_SCRIPT}" ]; then
+    set +e
+    if [ -n "${probe_mode_flag}" ]; then
+      raw_probe="$(PYTHON_BIN="${PYTHON_BIN}" bash "${ROUTER_PROBE_SCRIPT}" "${probe_mode_flag}")"
+    else
+      raw_probe="$(PYTHON_BIN="${PYTHON_BIN}" bash "${ROUTER_PROBE_SCRIPT}")"
+    fi
+    probe_rc=$?
+    set -e
+    if [ "${probe_rc}" -ne 0 ]; then
+      printf 'error: model_router_probe.sh failed closed (rc=%s)\n' "${probe_rc}" >&2
+      exit "${probe_rc}"
+    fi
+  else
+    # Fallback only if model_router_probe.sh is absent
+    local fb_health="${LOCAL_OMNIROUTE_HEALTH_URL:-http://127.0.0.1:20128/api/health}"
+    local fb_route="native_oauth" fb_ep=""
+    if curl -fsS --noproxy '*' --max-time 1.5 -o /dev/null "${fb_health}" 2>/dev/null; then
+      fb_route="local_omniroute"
+      fb_ep="http://127.0.0.1:20128/v1"
+    fi
+    raw_probe="$("${PYTHON_BIN}" -c 'import json,sys; print(json.dumps({"schema_version":"mac-sota.model-router-probe.v1","active_route":sys.argv[1],"active_endpoint":sys.argv[2] or None}))' "${fb_route}" "${fb_ep}")"
+  fi
+  if [ -n "${out_file}" ]; then
+    printf '%s\n' "${raw_probe}" > "${out_file}"
+  fi
+  printf '%s' "${raw_probe}"
+}
+
 if [ "${DRY_RUN}" = "1" ]; then
-  "${PYTHON_BIN}" - "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" "${CODEX_AVAIL}" "${CLAUDE_AVAIL}" "${OMP_AVAIL}" "${TIMEOUT_SECS}" "${DISPATCH_HEAVY_CMD}" <<'PY'
+  DRY_ROUTER_JSON="$(resolve_router_selection "--dry-run")"
+  "${PYTHON_BIN}" - "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" "${CODEX_AVAIL}" "${CLAUDE_AVAIL}" "${OMP_AVAIL}" "${TIMEOUT_SECS}" "${DISPATCH_HEAVY_CMD}" "${DRY_ROUTER_JSON}" <<'PY'
 import json, pathlib, re, shutil, subprocess, sys
 from datetime import datetime, timezone
 
-target, is_git, status_file, codex_ok, claude_ok, omp_ok, timeout_s, heavy_cmd = sys.argv[1:9]
+target, is_git, status_file, codex_ok, claude_ok, omp_ok, timeout_s, heavy_cmd, router_raw = sys.argv[1:10]
+router_doc = json.loads(router_raw)
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 probe_mode = "measured"
 open_hits = []
@@ -210,6 +250,9 @@ doc = {
     "mac_broker_port_hits": open_hits,
     "mac_broker_ports_probe": probe_mode,
     "timeout_secs": int(timeout_s),
+    "active_model_route": router_doc.get("active_route"),
+    "active_model_endpoint": router_doc.get("active_endpoint"),
+    "router_probe": router_doc,
     "runtimes_detected": {
         "codex": codex_ok == "true",
         "claude": claude_ok == "true",
@@ -242,9 +285,26 @@ fi
 PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
 
 CODEX_OMNI_MODEL="${MAC_CONVERGENCE_CODEX_MODEL:-cx/gpt-6.2-astra-medium}"
+CODEX_OLLAMA_MODEL="${MAC_CONVERGENCE_CODEX_OLLAMA_MODEL:-gemma4:26b-a4b}"
 CLAUDE_MODEL="${MAC_CONVERGENCE_CLAUDE_MODEL:-sonnet}"
 OMP_MODEL="${MAC_CONVERGENCE_OMP_MODEL:-omniroute/cx/gpt-6.2-astra-medium}"
-OMNIROUTE_HEALTH_URL="${LOCAL_OMNIROUTE_HEALTH_URL:-http://127.0.0.1:20128/api/health}"
+OMP_OLLAMA_MODEL="${MAC_CONVERGENCE_OMP_OLLAMA_MODEL:-ollama/gemma4:26b-a4b}"
+
+ROUTER_PROBE_FILE="${WORKDIR}/router_probe.json"
+resolve_router_selection "" "${ROUTER_PROBE_FILE}" >/dev/null
+ROUTER_SELECTION="$("${PYTHON_BIN}" - "${ROUTER_PROBE_FILE}" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+print(doc.get("active_route") or "native_oauth")
+print(doc.get("active_endpoint") or "")
+PY
+)"
+{
+  IFS= read -r ROUTER_ROUTE || true
+  IFS= read -r ROUTER_ENDPOINT || true
+} <<EOF
+${ROUTER_SELECTION}
+EOF
 
 run_codex_bg() {
   if [ "${CODEX_AVAIL}" != "true" ]; then
@@ -254,7 +314,7 @@ run_codex_bg() {
   fi
   local rc=0 mode="codex_readonly"
   set +e
-  if codex login status >/dev/null 2>&1; then
+  if [ "${MAC_CONVERGENCE_PREFER_ROUTER:-0}" != "1" ] && codex login status >/dev/null 2>&1; then
     mode="codex_native_oauth_readonly"
     run_with_timeout "${TIMEOUT_SECS}" codex exec \
       --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
@@ -262,24 +322,49 @@ run_codex_bg() {
       -c 'model_reasoning_effort="medium"' \
       -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
     rc=$?
-  elif curl -fsS --noproxy '*' --max-time 1.5 -o /dev/null "${OMNIROUTE_HEALTH_URL}" 2>/dev/null; then
-    mode="codex_omniroute_readonly"
-    OMNIROUTE_LOCAL_KEY="omniroute-local" run_with_timeout "${TIMEOUT_SECS}" codex exec \
+  elif [ "${ROUTER_ROUTE}" = "noesis_omniroute" ] || [ "${ROUTER_ROUTE}" = "local_omniroute" ]; then
+    mode="codex_${ROUTER_ROUTE}_readonly"
+    local omni_key="${OMNIROUTE_LOCAL_KEY:-omniroute-local}"
+    if [ "${ROUTER_ROUTE}" = "noesis_omniroute" ] && [ -n "${NOESIS_OMNIROUTE_API_KEY:-}" ]; then
+      omni_key="${NOESIS_OMNIROUTE_API_KEY}"
+    fi
+    OMNIROUTE_LOCAL_KEY="${omni_key}" \
+      MAC_CONVERGENCE_ACTIVE_ROUTE="${ROUTER_ROUTE}" \
+      MAC_CONVERGENCE_ACTIVE_ENDPOINT="${ROUTER_ENDPOINT}" \
+      run_with_timeout "${TIMEOUT_SECS}" codex exec \
       --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
       -m "${CODEX_OMNI_MODEL}" \
       -c 'service_tier="default"' -c 'features.fast_mode=false' \
       -c 'model_reasoning_effort="medium"' \
       -c 'model_provider="omniroute"' \
       -c 'model_providers.omniroute.name="OmniRoute"' \
-      -c 'model_providers.omniroute.base_url="http://127.0.0.1:20128/v1"' \
+      -c "model_providers.omniroute.base_url=\"${ROUTER_ENDPOINT}\"" \
       -c 'model_providers.omniroute.wire_api="responses"' \
       -c 'model_providers.omniroute.env_key="OMNIROUTE_LOCAL_KEY"' \
+      -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
+    rc=$?
+  elif [ "${ROUTER_ROUTE}" = "local_ollama" ] && [ -n "${ROUTER_ENDPOINT}" ]; then
+    mode="codex_local_ollama_readonly"
+    local ollama_v1="${ROUTER_ENDPOINT%/}/v1"
+    OLLAMA_API_KEY="${OLLAMA_API_KEY:-ollama}" \
+      MAC_CONVERGENCE_ACTIVE_ROUTE="${ROUTER_ROUTE}" \
+      MAC_CONVERGENCE_ACTIVE_ENDPOINT="${ROUTER_ENDPOINT}" \
+      run_with_timeout "${TIMEOUT_SECS}" codex exec \
+      --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
+      -m "${CODEX_OLLAMA_MODEL}" \
+      -c 'service_tier="default"' -c 'features.fast_mode=false' \
+      -c 'model_reasoning_effort="medium"' \
+      -c 'model_provider="ollama"' \
+      -c 'model_providers.ollama.name="Ollama"' \
+      -c "model_providers.ollama.base_url=\"${ollama_v1}\"" \
+      -c 'model_providers.ollama.wire_api="responses"' \
+      -c 'model_providers.ollama.env_key="OLLAMA_API_KEY"' \
       -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
     rc=$?
   else
     mode="skipped_no_auth"
     rc=0
-    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"codex not logged in and OmniRoute offline"}\n' > "${WORKDIR}/codex.out"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"codex not logged in and OmniRoute/Ollama offline"}\n' > "${WORKDIR}/codex.out"
   fi
   set -e
   printf '%s %s\n' "${rc}" "${mode}" > "${WORKDIR}/codex.meta"
@@ -309,23 +394,130 @@ run_claude_bg() {
   printf '%s claude_plan_readonly\n' "${rc}" > "${WORKDIR}/claude.meta"
 }
 
+prepare_omp_agent_dir() {
+  local agent_dir="${WORKDIR}/omp_agent"
+  local src_dir="${PI_CODING_AGENT_DIR:-${HOME}/.omp/agent}"
+  local tpl_models="${REPO_ROOT}/core/runtime-configs/omp-models.yml.template"
+  mkdir -p "${agent_dir}"
+  if [ -d "${src_dir}" ]; then
+    local entry base
+    for entry in "${src_dir}"/*; do
+      [ -e "${entry}" ] || continue
+      base="$(basename "${entry}")"
+      [ "${base}" = "models.yml" ] && continue
+      ln -sf "${entry}" "${agent_dir}/${base}"
+    done
+  fi
+  "${PYTHON_BIN}" - "${src_dir}/models.yml" "${tpl_models}" "${agent_dir}/models.yml" \
+    "${ROUTER_ROUTE}" "${ROUTER_ENDPOINT}" "${NOESIS_OMNIROUTE_API_KEY:-${OMNIROUTE_LOCAL_KEY:-omniroute-local}}" \
+    "${OMP_OLLAMA_MODEL#ollama/}" <<'PY'
+import json, pathlib, re, sys
+
+src_models = pathlib.Path(sys.argv[1])
+tpl_models = pathlib.Path(sys.argv[2])
+dst_models = pathlib.Path(sys.argv[3])
+route, endpoint, omni_key, ollama_model_id = sys.argv[4:8]
+
+if route in ("noesis_omniroute", "local_omniroute"):
+    base_text = ""
+    if src_models.is_file():
+        base_text = src_models.read_text(encoding="utf-8")
+    elif tpl_models.is_file():
+        base_text = tpl_models.read_text(encoding="utf-8")
+    if base_text:
+        base_text = re.sub(
+            r"(?m)^(\s*baseUrl:\s*).*$",
+            lambda m: f"{m.group(1)}{endpoint}",
+            base_text,
+        )
+        if route == "noesis_omniroute" and omni_key:
+            base_text = re.sub(
+                r"(?m)^(\s*apiKey:\s*).*$",
+                lambda m: f"{m.group(1)}{json.dumps(omni_key)}",
+                base_text,
+            )
+        dst_models.write_text(base_text, encoding="utf-8")
+        sys.exit(0)
+    doc = {
+        "providers": {
+            "omniroute": {
+                "baseUrl": endpoint,
+                "apiKey": omni_key,
+                "api": "openai-completions",
+                "models": [{"id": "cx/gpt-6.2-astra-medium", "name": "OmniRoute Codex"}],
+            }
+        }
+    }
+    dst_models.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+elif route == "local_ollama":
+    ollama_v1 = f"{endpoint.rstrip('/')}/v1"
+    doc = {
+        "providers": {
+            "ollama": {
+                "baseUrl": ollama_v1,
+                "apiKey": "ollama",
+                "api": "openai-completions",
+                "models": [{"id": ollama_model_id, "name": f"Ollama {ollama_model_id}"}],
+            }
+        }
+    }
+    dst_models.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
+  printf '%s' "${agent_dir}"
+}
+
 run_omp_bg() {
   if [ "${OMP_AVAIL}" != "true" ]; then
     printf '0 skipped_not_installed\n' > "${WORKDIR}/omp.meta"
     printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"omp not installed"}\n' > "${WORKDIR}/omp.out"
     return 0
   fi
-  local rc=0
+  local rc=0 mode="omp_readonly"
   set +e
-  run_with_timeout "${TIMEOUT_SECS}" omp -p \
-    --no-session --no-tools --tools read,grep \
-    --model "${OMP_MODEL}" \
-    --thinking low \
-    --service-tier none \
-    --cwd "${AUDIT_DIR}" "${PROMPT}" >"${WORKDIR}/omp.out" 2>"${WORKDIR}/omp.err"
-  rc=$?
+  if [ "${ROUTER_ROUTE}" = "noesis_omniroute" ] || [ "${ROUTER_ROUTE}" = "local_omniroute" ]; then
+    mode="omp_${ROUTER_ROUTE}_readonly"
+    local omp_dir
+    omp_dir="$(prepare_omp_agent_dir)"
+    PI_CODING_AGENT_DIR="${omp_dir}" \
+      MAC_CONVERGENCE_ACTIVE_ROUTE="${ROUTER_ROUTE}" \
+      MAC_CONVERGENCE_ACTIVE_ENDPOINT="${ROUTER_ENDPOINT}" \
+      run_with_timeout "${TIMEOUT_SECS}" omp -p \
+      --no-session --no-tools --tools read,grep \
+      --model "${OMP_MODEL}" \
+      --thinking low \
+      --service-tier none \
+      --cwd "${AUDIT_DIR}" "${PROMPT}" >"${WORKDIR}/omp.out" 2>"${WORKDIR}/omp.err"
+    rc=$?
+  elif [ "${ROUTER_ROUTE}" = "local_ollama" ] && [ -n "${ROUTER_ENDPOINT}" ]; then
+    mode="omp_local_ollama_readonly"
+    local omp_dir
+    omp_dir="$(prepare_omp_agent_dir)"
+    PI_CODING_AGENT_DIR="${omp_dir}" \
+      MAC_CONVERGENCE_ACTIVE_ROUTE="${ROUTER_ROUTE}" \
+      MAC_CONVERGENCE_ACTIVE_ENDPOINT="${ROUTER_ENDPOINT}" \
+      run_with_timeout "${TIMEOUT_SECS}" omp -p \
+      --no-session --no-tools --tools read,grep \
+      --model "${OMP_OLLAMA_MODEL}" \
+      --thinking low \
+      --service-tier none \
+      --cwd "${AUDIT_DIR}" "${PROMPT}" >"${WORKDIR}/omp.out" 2>"${WORKDIR}/omp.err"
+    rc=$?
+  elif [ -n "${MAC_CONVERGENCE_OMP_MODEL:-}" ] && [ "${OMP_MODEL#omniroute/}" = "${OMP_MODEL}" ]; then
+    mode="omp_native_oauth_readonly"
+    run_with_timeout "${TIMEOUT_SECS}" omp -p \
+      --no-session --no-tools --tools read,grep \
+      --model "${OMP_MODEL}" \
+      --thinking low \
+      --service-tier none \
+      --cwd "${AUDIT_DIR}" "${PROMPT}" >"${WORKDIR}/omp.out" 2>"${WORKDIR}/omp.err"
+    rc=$?
+  else
+    mode="skipped_no_auth"
+    rc=0
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"OmniRoute and Ollama offline"}\n' > "${WORKDIR}/omp.out"
+  fi
   set -e
-  printf '%s omp_readonly\n' "${rc}" > "${WORKDIR}/omp.meta"
+  printf '%s %s\n' "${rc}" "${mode}" > "${WORKDIR}/omp.meta"
 }
 
 run_codex_bg &
@@ -523,6 +715,14 @@ elif executed_workers == 0:
 else:
     verdict = "PASS"
 
+router_probe_file = workdir / "router_probe.json"
+router_probe_doc = {}
+if router_probe_file.is_file():
+    try:
+        router_probe_doc = json.loads(router_probe_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        router_probe_doc = {}
+
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "once" if once_flag else "loop",
@@ -531,6 +731,9 @@ doc = {
     "mac_broker_ports": len(open_broker_ports) if broker_probe_mode == "measured" else None,
     "mac_broker_port_hits": open_broker_ports,
     "mac_broker_ports_probe": broker_probe_mode,
+    "active_model_route": router_probe_doc.get("active_route"),
+    "active_model_endpoint": router_probe_doc.get("active_endpoint"),
+    "router_probe": router_probe_doc,
     "manifest_check_ok": manifest_ok,
     "harness_eval_ok": harness_eval_ok,
     "mechanical_gaps": gaps,

@@ -269,12 +269,14 @@ PY
 
 cmd_probe() {
   ensure_python
-  local probe_json
+  local probe_json="" probe_rc=0
+  set +e
   probe_json="$("${PYTHON_BIN}" - \
     "${NOESIS_TAILSCALE_HOST}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" "${NOESIS_SSH_PORT}" "${NOESIS_ORCA_PORT}" \
     "${PROBE_TIMEOUT_SECS}" "$(utc_now)" "${MIRROR_DIR}" <<'PY'
 import concurrent.futures
 import json
+import math
 import pathlib
 import re
 import socket
@@ -283,9 +285,36 @@ import sys
 from urllib.parse import urlsplit
 
 host, allowed_suffix, ssh_port_s, orca_port_s, timeout_s, checked_at, mirror_dir = sys.argv[1:8]
-ssh_port = int(ssh_port_s)
-orca_port = int(orca_port_s)
-timeout = max(0.2, float(timeout_s))
+
+forbidden_ports = {
+    4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223,
+    9981, 9870, 9876, 13316, 9877, 57120, 57110,
+}
+
+def parse_strict_port(raw: str, label: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]*", raw):
+        raise ValueError(f"invalid {label}: {raw!r} (expected strict integer 1..65535)")
+    port = int(raw)
+    if port < 1 or port > 65535:
+        raise ValueError(f"invalid {label}: {port} (out of range 1..65535)")
+    if port in forbidden_ports:
+        raise ValueError(f"{label} uses forbidden broker/CDP/AirPlay/studio port {port}")
+    return port
+
+try:
+    ssh_port = parse_strict_port(ssh_port_s, "NOESIS_SSH_PORT")
+    orca_port = parse_strict_port(orca_port_s, "NOESIS_ORCA_PORT")
+    try:
+        timeout = float(timeout_s)
+    except ValueError as exc:
+        raise ValueError(f"invalid NOESIS_PROBE_TIMEOUT_SECS: {timeout_s!r}") from exc
+    if not math.isfinite(timeout) or timeout <= 0.0 or timeout > 1.5:
+        raise ValueError(
+            f"NOESIS_PROBE_TIMEOUT_SECS must be in (0, 1.5] per ADR-0007: {timeout_s!r}"
+        )
+except ValueError as exc:
+    print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
+    sys.exit(78)
 
 norm_host = host.strip().lower()
 suffix = allowed_suffix.strip().lower()
@@ -393,6 +422,11 @@ doc = {
 print(json.dumps(doc, indent=2))
 PY
 )"
+  probe_rc=$?
+  set -e
+  if [ "${probe_rc}" -ne 0 ]; then
+    exit "${probe_rc}"
+  fi
   printf '%s\n' "${probe_json}"
   "${PYTHON_BIN}" -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1])["online"] else 1)' "${probe_json}"
 }
@@ -418,13 +452,35 @@ remote_prepare_worktree_cmd() {
       ;;
   esac
   if [ "${readonly_flag}" = "1" ]; then
-    printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add --detach %q %q' \
-      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}"
+    # Mechanically enforce read-only worktree via chmod -R a-w and fail-closed write-bit verification.
+    local ro_verify_py='import os, stat, sys
+root = sys.argv[1]
+for dp, ds, fs in os.walk(root):
+    for p in [dp] + [os.path.join(dp, n) for n in ds + fs]:
+        st = os.lstat(p)
+        if not stat.S_ISLNK(st.st_mode) and (st.st_mode & 0o222):
+            print(f"FAIL-CLOSED: --readonly worktree path retains write bits: {p}", file=sys.stderr)
+            sys.exit(78)'
+    # shellcheck disable=SC2016 # $(id -u) intentionally expands on the remote Noesis shell
+    printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add --detach %q %q && chmod -R a-w %q && if [ "$(id -u)" -ne 0 ] && [ -w %q ]; then echo "FAIL-CLOSED: --readonly worktree remains writable" >&2; exit 78; fi && python3 -c %q %q' \
+      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}" "${wt_dir}" "${wt_dir}" "${ro_verify_py}" "${wt_dir}"
   else
     local branch="mac-dispatch/${job_id}"
     printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add -B %q %q %q' \
       "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${branch}" "${wt_dir}" "${base_ref}"
   fi
+}
+
+build_readonly_runtime_guard() {
+  local readonly_flag="$1"
+  local wt_dir="$2"
+  if [ "${readonly_flag}" != "1" ]; then
+    return 0
+  fi
+  # Fail closed inside the job shell before running user --cmd if worktree is unexpectedly writable.
+  # shellcheck disable=SC2016 # $(id -u) intentionally expands on the remote Noesis shell
+  printf 'if [ "$(id -u)" -ne 0 ] && [ -w %q ]; then echo "FAIL-CLOSED: --readonly worktree is writable" >&2; exit 78; fi; if ( : > %q/.noesis_ro_probe ) 2>/dev/null; then rm -f %q/.noesis_ro_probe; if [ "$(id -u)" -ne 0 ]; then echo "FAIL-CLOSED: --readonly worktree write probe succeeded" >&2; exit 78; fi; fi; ' \
+    "${wt_dir}" "${wt_dir}" "${wt_dir}"
 }
 
 cmd_run_job() {
@@ -446,17 +502,19 @@ cmd_run_job() {
   validate_job_id "${job_id}"
   validate_base_ref "${base_ref}"
   assert_zero_mac_broker_ports
+  ensure_python
 
   local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
   local log_dir="${NOESIS_MANIFESTS_ROOT}/jobs"
   local log_file="${log_dir}/${job_id}.log"
   local unit="tier0-job-${job_id}"
-  local prep_cmd
+  local prep_cmd ro_guard
   prep_cmd="$(remote_prepare_worktree_cmd "${job_id}" "${base_ref}" "${readonly_flag}")"
+  ro_guard="$(build_readonly_runtime_guard "${readonly_flag}" "${wt_dir}")"
 
   local inner_script
   # shellcheck disable=SC2016 # $HOME intentionally expands on the remote Noesis WSL2 shell
-  inner_script="$(printf 'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" TIER0_DATA_ROOT="/mnt/z/sota-data" MLFLOW_TRACKING_URI="http://127.0.0.1:5000" XERJ_URL="http://127.0.0.1:9200" PYTHONDONTWRITEBYTECODE=1 NOESIS_JOB_READONLY=%q; %s' "${readonly_flag}" "${job_cmd}")"
+  inner_script="$(printf 'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" TIER0_DATA_ROOT="/mnt/z/sota-data" MLFLOW_TRACKING_URI="http://127.0.0.1:5000" XERJ_URL="http://127.0.0.1:9200" PYTHONDONTWRITEBYTECODE=1 NOESIS_JOB_READONLY=%q; %s%s' "${readonly_flag}" "${ro_guard}" "${job_cmd}")"
 
   local remote_cmd
   remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; systemd-run --user --unit=%q --working-directory=%q -p MemoryHigh=%q -p MemoryMax=%q -p CPUQuota=%q -p Nice=10 -p StandardOutput=append:%q -p StandardError=inherit -- bash -lc %q; systemctl --user show %q --property=Id,ActiveState,SubState,MainPID' \
@@ -483,21 +541,51 @@ cmd_tmux_job() {
   validate_job_id "${job_id}"
   validate_base_ref "${base_ref}"
   assert_zero_mac_broker_ports
+  ensure_python
 
   local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
   local log_dir="${NOESIS_MANIFESTS_ROOT}/jobs"
   local done_file="${log_dir}/${job_id}.tmux.done"
   local sess="job-${job_id}"
-  local prep_cmd
+  local prep_cmd ro_guard remote_cmd
   prep_cmd="$(remote_prepare_worktree_cmd "${job_id}" "${base_ref}" "${readonly_flag}")"
+  ro_guard="$(build_readonly_runtime_guard "${readonly_flag}" "${wt_dir}")"
 
-  local inner_script
-  # shellcheck disable=SC2016 # $HOME and $rc intentionally expand on the remote Noesis WSL2 shell
-  inner_script="$(printf 'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" TIER0_DATA_ROOT="/mnt/z/sota-data" MLFLOW_TRACKING_URI="http://127.0.0.1:5000" XERJ_URL="http://127.0.0.1:9200" PYTHONDONTWRITEBYTECODE=1 NOESIS_JOB_READONLY=%q; set +e; %s; rc=$?; printf "exit_code=%%s finished_utc=%%s\n" "$rc" "$(date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ)" > %q; exit "$rc"' "${readonly_flag}" "${job_cmd}" "${done_file}")"
+  # Build single-quoted POSIX shlex layers so $HOME, $rc, and $(date ...) expand ONLY inside the inner bash.
+  remote_cmd="$("${PYTHON_BIN}" - \
+    "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${sess}" "${wt_dir}" \
+    "${readonly_flag}" "${ro_guard}" "${job_cmd}" "${done_file}" <<'PY'
+import shlex, sys
 
-  local remote_cmd
-  remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; if tmux has-session -t %q 2>/dev/null; then echo "tmux session %s already exists" >&2; exit 1; fi; tmux new-session -d -s %q -c %q "bash -lc %q"; echo "started tmux session=%s worktree=%s"' \
-    "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${sess}" "${sess}" "${sess}" "${wt_dir}" "${inner_script}" "${sess}" "${wt_dir}")"
+ws_root, log_dir, prep_cmd, sess, wt_dir, ro_flag, ro_guard, job_cmd, done_file = sys.argv[1:10]
+inner_script = (
+    'export PATH="$HOME/noesis/.venv/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" '
+    'UV_PROJECT_ENVIRONMENT="$HOME/noesis/.venv" '
+    'FNOX_AGE_KEY_FILE="$HOME/.config/fnox/age.txt" '
+    'TIER0_DATA_ROOT="/mnt/z/sota-data" '
+    'MLFLOW_TRACKING_URI="http://127.0.0.1:5000" '
+    'XERJ_URL="http://127.0.0.1:9200" '
+    'PYTHONDONTWRITEBYTECODE=1 '
+    f'NOESIS_JOB_READONLY={shlex.quote(ro_flag)}; '
+    f'{ro_guard}'
+    'set +e; '
+    f'bash -c {shlex.quote(job_cmd)}; '
+    'rc=$?; '
+    f'printf "exit_code=%s finished_utc=%s\\n" "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > {shlex.quote(done_file)}; '
+    'exit "$rc"'
+)
+tmux_shell_cmd = f"bash -lc {shlex.quote(inner_script)}"
+remote_cmd = (
+    f"set -euo pipefail; mkdir -p {shlex.quote(ws_root)} {shlex.quote(log_dir)}; "
+    f"{prep_cmd}; "
+    f"if tmux has-session -t {shlex.quote(sess)} 2>/dev/null; then "
+    f"echo {shlex.quote(f'tmux session {sess} already exists')} >&2; exit 1; fi; "
+    f"tmux new-session -d -s {shlex.quote(sess)} -c {shlex.quote(wt_dir)} {shlex.quote(tmux_shell_cmd)}; "
+    f"echo {shlex.quote(f'started tmux session={sess} worktree={wt_dir}')}"
+)
+print(remote_cmd)
+PY
+)"
 
   validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
   ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${NOESIS_SSH_HOST}" "${remote_cmd}"
@@ -553,10 +641,38 @@ cmd_sync_mirror() {
   validate_size_spec "${MIRROR_MAX_TEARSHEET_SIZE}" "NOESIS_MIRROR_MAX_TEARSHEET_SIZE"
   mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
   chmod 700 "${MIRROR_DIR}"
-  if ! cmd_probe >/dev/null 2>&1; then
+  local probe_rc=0
+  cmd_probe >/dev/null 2>&1 || probe_rc=$?
+  if [ "${probe_rc}" -eq 78 ]; then
+    cmd_probe >/dev/null
+    return 78
+  fi
+  if [ "${probe_rc}" -ne 0 ]; then
     "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY'
-import json, os, pathlib, sys
+import json, os, pathlib, sys, tempfile
 ts, src, mdir, max_m, max_t = sys.argv[1:6]
+
+def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = pathlib.Path(fh.name)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
 expected = [
     "native_dashboard_manifest.json",
     "h111_prewall_dossier.json",
@@ -579,9 +695,12 @@ last_sync_ts = None
 if receipt_p.is_file():
     try:
         prior = json.loads(receipt_p.read_text(encoding="utf-8"))
-        if isinstance(prior, dict) and prior.get("online") is True:
-            preserved_last_sync = True
-            last_sync_ts = prior.get("synced_at_utc")
+        if isinstance(prior, dict):
+            if prior.get("online") is True and prior.get("manifests_ok") is True and prior.get("tearsheets_ok") is True:
+                preserved_last_sync = True
+                last_sync_ts = prior.get("last_successful_synced_at_utc") or prior.get("synced_at_utc")
+            elif prior.get("last_successful_synced_at_utc"):
+                last_sync_ts = prior.get("last_successful_synced_at_utc")
     except (OSError, json.JSONDecodeError):
         pass
 
@@ -604,17 +723,15 @@ offline_doc = {
 }
 rendered = json.dumps(offline_doc) + "\n"
 probe_p = mdir_root / "last_offline_probe.json"
-probe_p.write_text(rendered, encoding="utf-8")
-os.chmod(probe_p, 0o600)
+atomic_write_text(probe_p, rendered, 0o600)
 if not preserved_last_sync:
-    receipt_p.write_text(rendered, encoding="utf-8")
-    os.chmod(receipt_p, 0o600)
+    atomic_write_text(receipt_p, rendered, 0o600)
 sys.stdout.write(rendered)
 PY
     printf 'WARN: Noesis unreachable during sync-mirror probe; offline cache unchanged\n' >&2
     return 1
   fi
-  local manifests_rc=0 tearsheets_rc=0
+  local manifests_rc=0 tearsheets_rc=0 pretransfer_rejected=""
   if command -v rsync >/dev/null 2>&1; then
     set +e
     rsync -rz --no-links --timeout=10 --max-size="${MIRROR_MAX_MANIFEST_SIZE}" \
@@ -635,37 +752,181 @@ PY
     tearsheets_rc=$?
     set -e
   else
+    local remote_inspect_cmd inspect_out="" inspect_rc=0
+    remote_inspect_cmd="$("${PYTHON_BIN}" - "${NOESIS_MANIFESTS_ROOT}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY'
+import re, shlex, sys
+
+root, max_m, max_t = sys.argv[1:4]
+
+def parse_size_bytes(spec: str) -> int:
+    m = re.match(r"^(\d+)([kKmMgGbB]?)$", spec.strip())
+    if not m:
+        return 10 * 1024 * 1024
+    num = int(m.group(1))
+    unit = m.group(2).lower()
+    mult = {"": 1, "b": 1, "k": 1024, "m": 1024 * 1024, "g": 1024 * 1024 * 1024}[unit]
+    return num * mult
+
+max_m_b = parse_size_bytes(max_m)
+max_t_b = parse_size_bytes(max_t)
+remote_py = (
+    "import os, re, stat, sys\n"
+    "root, max_mb, max_tb = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])\n"
+    "safe_re = re.compile(r'^[a-zA-Z0-9._-]+$')\n"
+    "fixed = [\n"
+    "    'native_dashboard_manifest.json',\n"
+    "    'h111_prewall_dossier.json',\n"
+    "    'h112_prewall_dossier.json',\n"
+    "    'h113_prewall_dossier.json',\n"
+    "    'h114_prewall_dossier.json',\n"
+    "]\n"
+    "persym = []\n"
+    "if os.path.isdir(root) and not os.path.islink(root):\n"
+    "    for fn in sorted(os.listdir(root)):\n"
+    "        if fn.startswith('persymbol_e2e') and fn.endswith('.json') and safe_re.match(fn) and not fn.startswith('-'):\n"
+    "            persym.append(fn)\n"
+    "if 'persymbol_e2e_2020_2026_manifest.json' not in persym:\n"
+    "    persym.append('persymbol_e2e_2020_2026_manifest.json')\n"
+    "seen = set()\n"
+    "for fn in fixed + persym:\n"
+    "    if fn in seen:\n"
+    "        continue\n"
+    "    seen.add(fn)\n"
+    "    p = os.path.join(root, fn)\n"
+    "    try:\n"
+    "        st = os.lstat(p)\n"
+    "    except FileNotFoundError:\n"
+    "        print(f'M\\tMISSING\\t{fn}\\t0')\n"
+    "        continue\n"
+    "    if stat.S_ISLNK(st.st_mode):\n"
+    "        print(f'M\\tSYMLINK\\t{fn}\\t0')\n"
+    "    elif not stat.S_ISREG(st.st_mode):\n"
+    "        print(f'M\\tNONREGULAR\\t{fn}\\t0')\n"
+    "    elif st.st_size > max_mb:\n"
+    "        print(f'M\\tOVERSIZED\\t{fn}\\t{st.st_size}')\n"
+    "    else:\n"
+    "        print(f'M\\tOK\\t{fn}\\t{st.st_size}')\n"
+    "tdir = os.path.join(root, 'tearsheets')\n"
+    "if os.path.isdir(tdir) and not os.path.islink(tdir):\n"
+    "    for fn in sorted(os.listdir(tdir)):\n"
+    "        if not fn.endswith('.html') or not safe_re.match(fn) or fn.startswith('-'):\n"
+    "            continue\n"
+    "        p = os.path.join(tdir, fn)\n"
+    "        st = os.lstat(p)\n"
+    "        if stat.S_ISLNK(st.st_mode):\n"
+    "            print(f'T\\tSYMLINK\\t{fn}\\t0')\n"
+    "        elif not stat.S_ISREG(st.st_mode):\n"
+    "            print(f'T\\tNONREGULAR\\t{fn}\\t0')\n"
+    "        elif st.st_size > max_tb:\n"
+    "            print(f'T\\tOVERSIZED\\t{fn}\\t{st.st_size}')\n"
+    "        else:\n"
+    "            print(f'T\\tOK\\t{fn}\\t{st.st_size}')\n"
+)
+print(f"python3 -c {shlex.quote(remote_py)} {shlex.quote(root)} {max_m_b} {max_t_b}")
+PY
+)"
     set +e
-    local mf any_mf_ok="0" last_mf_rc=1
-    for mf in \
-      native_dashboard_manifest.json \
-      h111_prewall_dossier.json \
-      h112_prewall_dossier.json \
-      h113_prewall_dossier.json \
-      h114_prewall_dossier.json \
-      persymbol_e2e_2020_2026_manifest.json; do
-      scp -q -o BatchMode=yes -o ConnectTimeout=5 -- \
-        "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/${mf}" "${MIRROR_DIR}/manifests/"
-      last_mf_rc=$?
-      if [ "${last_mf_rc}" -eq 0 ]; then
-        any_mf_ok="1"
-      fi
-    done
-    if [ "${any_mf_ok}" = "1" ]; then
-      manifests_rc=0
-    else
-      manifests_rc="${last_mf_rc}"
-    fi
-    scp -q -o BatchMode=yes -o ConnectTimeout=5 -- \
-      "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/*.html" "${MIRROR_DIR}/tearsheets/"
-    tearsheets_rc=$?
+    inspect_out="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 -- "${NOESIS_SSH_HOST}" "${remote_inspect_cmd}")"
+    inspect_rc=$?
     set -e
+    if [ "${inspect_rc}" -ne 0 ]; then
+      manifests_rc="${inspect_rc}"
+      tearsheets_rc="${inspect_rc}"
+    else
+      local seen_manifest_rows=0 kind status fname _fsize copy_rc
+      while IFS=$'\t' read -r kind status fname _fsize; do
+        [ -n "${kind}" ] || continue
+        case "${fname}" in
+          ""|-*|*/*|*..*|*[^a-zA-Z0-9._-]*)
+            if [ "${kind}" = "M" ]; then manifests_rc=1; fi
+            if [ "${kind}" = "T" ]; then tearsheets_rc=1; fi
+            continue
+            ;;
+        esac
+        if [ "${kind}" = "M" ]; then
+          seen_manifest_rows=1
+          case "${status}" in
+            OK)
+              set +e
+              scp -q -o BatchMode=yes -o ConnectTimeout=5 -- \
+                "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/${fname}" "${MIRROR_DIR}/manifests/${fname}"
+              copy_rc=$?
+              set -e
+              if [ "${copy_rc}" -ne 0 ]; then
+                manifests_rc="${copy_rc}"
+              fi
+              ;;
+            SYMLINK)
+              pretransfer_rejected="${pretransfer_rejected:+${pretransfer_rejected},}symlink:${fname}"
+              manifests_rc=1
+              ;;
+            OVERSIZED)
+              pretransfer_rejected="${pretransfer_rejected:+${pretransfer_rejected},}oversized:${fname}"
+              manifests_rc=1
+              ;;
+            *)
+              manifests_rc=1
+              ;;
+          esac
+        elif [ "${kind}" = "T" ]; then
+          case "${status}" in
+            OK)
+              set +e
+              scp -q -o BatchMode=yes -o ConnectTimeout=5 -- \
+                "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/${fname}" "${MIRROR_DIR}/tearsheets/${fname}"
+              copy_rc=$?
+              set -e
+              if [ "${copy_rc}" -ne 0 ]; then
+                tearsheets_rc="${copy_rc}"
+              fi
+              ;;
+            SYMLINK)
+              pretransfer_rejected="${pretransfer_rejected:+${pretransfer_rejected},}symlink:${fname}"
+              tearsheets_rc=1
+              ;;
+            OVERSIZED)
+              pretransfer_rejected="${pretransfer_rejected:+${pretransfer_rejected},}oversized:${fname}"
+              tearsheets_rc=1
+              ;;
+            *)
+              tearsheets_rc=1
+              ;;
+          esac
+        fi
+      done <<EOF
+${inspect_out}
+EOF
+      if [ "${seen_manifest_rows}" -eq 0 ]; then
+        manifests_rc=1
+      fi
+    fi
   fi
-  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
-import json, pathlib, re, sys
-ts, src, mdir, mrc_s, trc_s, max_m, max_t = sys.argv[1:8]
+  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" "${pretransfer_rejected}" <<'PY'
+import json, os, pathlib, re, sys, tempfile
+ts, src, mdir, mrc_s, trc_s, max_m, max_t, pre_rej_raw = sys.argv[1:9]
 mrc = int(mrc_s)
 trc = int(trc_s)
+
+def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = pathlib.Path(fh.name)
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 def parse_size_bytes(spec: str) -> int:
     m = re.match(r"^(\d+)([kKmMgGbB]?)$", spec.strip())
@@ -692,8 +953,24 @@ def enforce_bounds(directory: pathlib.Path, max_bytes: int) -> list[str]:
 mdir_root = pathlib.Path(mdir)
 mdir_p = mdir_root / "manifests"
 tdir_p = mdir_root / "tearsheets"
+receipt_p = mdir_root / "mirror_receipt.json"
+
+prior_last_sync = None
+if receipt_p.is_file():
+    try:
+        prior = json.loads(receipt_p.read_text(encoding="utf-8"))
+        if isinstance(prior, dict):
+            if prior.get("online") is True and prior.get("manifests_ok") is True and prior.get("tearsheets_ok") is True:
+                prior_last_sync = prior.get("last_successful_synced_at_utc") or prior.get("synced_at_utc")
+            elif prior.get("last_successful_synced_at_utc"):
+                prior_last_sync = prior.get("last_successful_synced_at_utc")
+    except (OSError, json.JSONDecodeError):
+        pass
+
 pruned_m = enforce_bounds(mdir_p, parse_size_bytes(max_m))
 pruned_t = enforce_bounds(tdir_p, parse_size_bytes(max_t))
+pre_rejected = [tok for tok in pre_rej_raw.split(",") if tok]
+all_pruned = sorted(set(pre_rejected + pruned_m + pruned_t))
 
 expected = [
     "native_dashboard_manifest.json",
@@ -703,31 +980,36 @@ expected = [
     "h114_prewall_dossier.json",
     "persymbol_e2e_2020_2026_manifest.json",
 ]
-present = [name for name in expected if (mdir_p / name).is_file()]
-persym_glob = sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json")) if mdir_p.is_dir() else []
-print(
-    json.dumps(
-        {
-            "synced_at_utc": ts,
-            "source": src,
-            "mirror_dir": mdir,
-            "online": True,
-            "max_manifest_size": max_m,
-            "max_tearsheet_size": max_t,
-            "manifests_ok": mrc == 0,
-            "manifests_rc": mrc,
-            "tearsheets_ok": trc == 0,
-            "tearsheets_rc": trc,
-            "oversized_or_symlink_pruned": pruned_m + pruned_t,
-            "expected_key_manifests": expected,
-            "key_manifests_present": present,
-            "persymbol_e2e_manifests_present": persym_glob,
-        }
-    )
+present = [name for name in expected if (mdir_p / name).is_file() and not (mdir_p / name).is_symlink()]
+persym_glob = (
+    sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json") if p.is_file() and not p.is_symlink())
+    if mdir_p.is_dir()
+    else []
 )
+sync_ok = (mrc == 0 and trc == 0)
+last_success_ts = ts if sync_ok else prior_last_sync
+
+doc = {
+    "synced_at_utc": ts,
+    "source": src,
+    "mirror_dir": mdir,
+    "online": sync_ok,
+    "last_successful_synced_at_utc": last_success_ts,
+    "max_manifest_size": max_m,
+    "max_tearsheet_size": max_t,
+    "manifests_ok": mrc == 0,
+    "manifests_rc": mrc,
+    "tearsheets_ok": trc == 0,
+    "tearsheets_rc": trc,
+    "oversized_or_symlink_pruned": all_pruned,
+    "expected_key_manifests": expected,
+    "key_manifests_present": present,
+    "persymbol_e2e_manifests_present": persym_glob,
+}
+rendered = json.dumps(doc) + "\n"
+atomic_write_text(receipt_p, rendered, 0o600)
+sys.stdout.write(rendered)
 PY
-  chmod 600 "${MIRROR_DIR}/mirror_receipt.json"
-  cat "${MIRROR_DIR}/mirror_receipt.json"
   if [ "${manifests_rc}" -ne 0 ]; then
     printf 'WARN: manifests sync failed (rc=%s); offline manifests may be stale\n' "${manifests_rc}" >&2
     return "${manifests_rc}"
@@ -859,7 +1141,15 @@ cmd_queue_flush() {
   fi
   ensure_python
   assert_zero_mac_broker_ports
-  cmd_probe >/dev/null || die "Noesis is offline; refusing queue-flush"
+  local probe_rc=0
+  cmd_probe >/dev/null 2>&1 || probe_rc=$?
+  if [ "${probe_rc}" -eq 78 ]; then
+    cmd_probe >/dev/null
+    exit 78
+  fi
+  if [ "${probe_rc}" -ne 0 ]; then
+    die "Noesis is offline; refusing queue-flush"
+  fi
 
   mkdir -p "${QUEUE_DIR}"
   chmod 700 "${QUEUE_DIR}"
