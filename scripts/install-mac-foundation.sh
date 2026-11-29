@@ -131,14 +131,20 @@ render_template() {
 
   local tmp
   tmp="$(mktemp)"
-  python3 - "${src}" "${tmp}" "${HOME}" "${ROOT_DIR}" "${age_recipient}" <<'PY'
+  python3 - "${src}" "${tmp}" "${HOME}" "${ROOT_DIR}" "${age_recipient}" "${dst}" <<'PY'
 import pathlib, sys
-src, dst, home_dir, repo_dir, recipient = sys.argv[1:6]
+from xml.sax.saxutils import escape
+
+src, tmp_dst, home_dir, repo_dir, recipient, final_dst = sys.argv[1:7]
+if src.endswith(".plist.template") or final_dst.endswith(".plist"):
+    home_dir = escape(home_dir)
+    repo_dir = escape(repo_dir)
+    recipient = escape(recipient)
 text = pathlib.Path(src).read_text(encoding="utf-8")
 text = text.replace("__HOME__", home_dir).replace("__REPO_DIR__", repo_dir)
 if recipient:
     text = text.replace("__AGE_RECIPIENT__", recipient)
-pathlib.Path(dst).write_text(text, encoding="utf-8")
+pathlib.Path(tmp_dst).write_text(text, encoding="utf-8")
 PY
   mkdir -p "$(dirname "${dst}")"
   backup_if_diff "${tmp}" "${dst}"
@@ -222,11 +228,18 @@ install_uv_tools_and_research() {
   run_cmd uv tool install --python 3.13 --force "skillevaluator==1.2.1"
 
   if [[ "${WITH_RESEARCH}" == true ]]; then
-    log "Syncing pure-OSI research convergence Python environment (uv sync --locked --group research)..."
+    log "Syncing pure-OSI research + dev Python environment (uv sync --locked --group research --group dev)..."
     if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] (cd %s && uv sync --locked --group research)\n' "${ROOT_DIR}"
+      printf '[dry-run] (cd %s && uv sync --locked --group research --group dev)\n' "${ROOT_DIR}"
     else
-      (cd "${ROOT_DIR}" && uv sync --locked --group research)
+      (cd "${ROOT_DIR}" && uv sync --locked --group research --group dev)
+    fi
+  else
+    log "Syncing minimal dev verification Python environment (uv sync --locked --group dev)..."
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] (cd %s && uv sync --locked --group dev)\n' "${ROOT_DIR}"
+    else
+      (cd "${ROOT_DIR}" && uv sync --locked --group dev)
     fi
   fi
 }
@@ -293,15 +306,28 @@ PY
 }
 
 install_launchagents() {
+  local failed=0
   # Always load native local XERJ LaunchAgent
-  install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"
+  if ! install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"; then
+    failed=$((failed + 1))
+  fi
 
   if [[ "${WITH_LAUNCHD}" == true ]]; then
     log "Installing full-automation LaunchAgents (QMD Metal HTTP, local OmniRoute, daily sync-and-doctor, 2h convergence loop)..."
-    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.qmd-daemon.plist.template"
-    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.omniroute-local.plist.template"
-    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.sync-and-doctor.plist.template"
-    install_launchagent "${LAUNCHD_DIR}/com.mac-sota.convergence-loop.plist.template"
+    local tpl
+    for tpl in \
+      "${LAUNCHD_DIR}/com.mac-sota.qmd-daemon.plist.template" \
+      "${LAUNCHD_DIR}/com.mac-sota.omniroute-local.plist.template" \
+      "${LAUNCHD_DIR}/com.mac-sota.sync-and-doctor.plist.template" \
+      "${LAUNCHD_DIR}/com.mac-sota.convergence-loop.plist.template"; do
+      if ! install_launchagent "${tpl}"; then
+        failed=$((failed + 1))
+      fi
+    done
+  fi
+  if [[ "${failed}" -ne 0 ]]; then
+    warn "${failed} LaunchAgent(s) could not be bootstrapped (missing runtime binary); install runtimes and re-run"
+    return 1
   fi
 }
 

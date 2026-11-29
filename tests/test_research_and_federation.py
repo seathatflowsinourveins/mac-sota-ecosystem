@@ -127,6 +127,21 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
         assert local_err["reason"] == "refused_local_mac_xerj_loopback_port"
         assert "secret-query" not in r_local.stderr
 
+    # Broker/CDP and macOS AirPlay loopback ports must also fail closed (exit 78).
+    for forbidden_url in (
+        "http://127.0.0.1:4002",
+        "http://127.0.0.1:5000",
+        "http://localhost:7000",
+    ):
+        env_fb = dict(os.environ)
+        env_fb["NOESIS_XERJ_URL"] = forbidden_url
+        r_fb = subprocess.run(
+            [BASH_BIN, str(launcher)], env=env_fb, capture_output=True, text=True, check=False
+        )
+        assert r_fb.returncode == 78, f"expected exit 78 for {forbidden_url}"
+        fb_err = json.loads(r_fb.stderr)
+        assert fb_err["reason"] == "refused_forbidden_loopback_port"
+
     # Optional tailnet suffix pin must reject hosts from other tailnets.
     env_suffix = dict(os.environ)
     env_suffix["NOESIS_ALLOWED_TAILNET_SUFFIX"] = ".owner-pin.ts.net"
@@ -326,6 +341,27 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
             sleeper.terminate()
             sleeper.wait(timeout=5)
 
+    # `up` must continue across remaining services and print a [SUMMARY] even if service #1 fails.
+    with tempfile.TemporaryDirectory(prefix="mac_upsum_") as utmp:
+        ustate = Path(utmp) / "state"
+        mock_uv_bin = Path(utmp) / "bin"
+        mock_uv_bin.mkdir()
+        (mock_uv_bin / "uv").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+        (mock_uv_bin / "uv").chmod(0o755)
+        r_up = subprocess.run(
+            [BASH_BIN, str(script), "up"],
+            env={
+                **os.environ,
+                "MAC_SOTA_STATE_DIR": str(ustate),
+                "PATH": f"{mock_uv_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_up.returncode == 1
+        assert "[SUMMARY] research_portals up: started=0 failed=5" in r_up.stdout
+
 
 def test_run_mac_convergence_loop_dry_run() -> None:
     script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
@@ -524,6 +560,97 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
                 assert "another queue-flush is already running" in r_dup.stderr
             finally:
                 shutil.rmtree(lock_dir, ignore_errors=True)
+
+            # Mid-batch die() inside job #2 must NOT abort atomic removal of already-flushed job #1.
+            trip_file = tmp_path / "trip_broker.flag"
+            mock_ssh.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "cat >/dev/null\n"
+                'if [[ "$*" == *"atom-01"* ]]; then\n'
+                f'  : > "{trip_file}"\n'
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            mock_ssh.chmod(0o755)
+            mock_lsof = mock_bin / "lsof"
+            mock_lsof.write_text(
+                "#!/usr/bin/env bash\n"
+                f'if [[ -f "{trip_file}" ]]; then\n'
+                '  echo "ibgw 999 mac 4u IPv4 0x1 0t0 TCP 127.0.0.1:4002 (LISTEN)"\n'
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            mock_lsof.chmod(0o755)
+            (queue_dir / "pending_jobs.jsonl").write_text(
+                json.dumps(
+                    {
+                        "id": "atom-01",
+                        "kind": "systemd",
+                        "base_ref": "origin/main",
+                        "readonly": False,
+                        "cmd": "echo first",
+                    }
+                )
+                + "\n"
+                + json.dumps(
+                    {
+                        "id": "atom-02",
+                        "kind": "systemd",
+                        "base_ref": "origin/main",
+                        "readonly": False,
+                        "cmd": "echo second",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            env_atom = {**env, "NOESIS_FORCE_BROKER_PORT_CHECK": "1"}
+            r_atom = subprocess.run(
+                [BASH_BIN, str(script), "queue-flush", "--confirm"],
+                env=env_atom,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_atom.returncode == 0, r_atom.stderr
+            rem_atom = json.loads(
+                subprocess.check_output([BASH_BIN, str(script), "queue-list"], env=env, text=True)
+            )
+            assert [row["id"] for row in rem_atom] == ["atom-02"]
+            flushed_ids = [
+                json.loads(ln)["id"]
+                for ln in (queue_dir / "flushed_jobs.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+                if ln.strip()
+            ]
+            assert "atom-01" in flushed_ids
+            assert "atom-02" not in flushed_ids
+
+            # sync-mirror must NOT silently report ok when tearsheets rsync fails.
+            mock_rsync = mock_bin / "rsync"
+            mock_rsync.write_text(
+                '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 23; fi\nexit 0\n',
+                encoding="utf-8",
+            )
+            mock_rsync.chmod(0o755)
+            mirror_tmp = tmp_path / "mirror"
+            env_mir = {**env, "NOESIS_OFFLINE_MIRROR_DIR": str(mirror_tmp)}
+            r_mir = subprocess.run(
+                [BASH_BIN, str(script), "sync-mirror"],
+                env=env_mir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_mir.returncode == 23
+            receipt = json.loads((mirror_tmp / "mirror_receipt.json").read_text(encoding="utf-8"))
+            assert receipt["manifests_ok"] is True
+            assert receipt["tearsheets_ok"] is False
+            assert receipt["tearsheets_rc"] == 23
 
 
 def test_noesis_dispatch_probe_parallel_within_budget() -> None:

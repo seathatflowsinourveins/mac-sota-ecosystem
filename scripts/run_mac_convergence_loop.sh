@@ -265,7 +265,7 @@ run_codex_bg() {
       -c 'model_reasoning_effort="medium"' \
       -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
     rc=$?
-  elif curl -fsS --max-time 1.5 -o /dev/null "${OMNIROUTE_HEALTH_URL}" 2>/dev/null; then
+  elif curl -fsS --noproxy '*' --max-time 1.5 -o /dev/null "${OMNIROUTE_HEALTH_URL}" 2>/dev/null; then
     mode="codex_omniroute_readonly"
     OMNIROUTE_LOCAL_KEY="omniroute-local" run_with_timeout "${TIMEOUT_SECS}" codex exec \
       --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \

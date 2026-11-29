@@ -183,7 +183,7 @@ except Exception:
 PY
 )"
   else
-    http_code="$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:9200/ 2>/dev/null || echo "000")"
+    http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:9200/ 2>/dev/null || echo "000")"
   fi
 
   if [[ "${http_code}" == "200" ]]; then
@@ -238,7 +238,7 @@ check_charter_and_hygiene() {
     pass "6/6 runtime global charter symlinks match ~/.agents/CHARTER.md"
   fi
 
-  local bleed_regex='nautilus-engine|edgartools|alpaca-sota|tradingview-sota|quant-research-sota|TIER0_|SOTA_DATA_ROOT|ALPACA_|IBKR_|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
+  local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
   local sunset_regex='gemini-3\.8-flash|Gemini 3\.8 Flash|Gemini 4 Argon|gemini-4-argon|gpt-oss-120b|GPT-OSS-120b|claude-(sonnet|opus)-4\.6|Claude (Sonnet|Opus) 4\.6'
 
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
@@ -305,7 +305,7 @@ PY
     "${HOME}/.omp/agent/mcp.json" \
     "${HOME}/.omp/agent/models.yml"; do
     [[ -f "${cfg}" ]] || continue
-    if grep -qE "${bleed_regex}" "${cfg}"; then
+    if grep -qiE "${bleed_regex}" "${cfg}"; then
       fail "Global domain/host bleed detected in ${cfg}"
       bleed_hits=$((bleed_hits + 1))
     fi

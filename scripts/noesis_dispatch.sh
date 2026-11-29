@@ -288,6 +288,8 @@ def https_code(url: str) -> str:
             [
                 "curl",
                 "-sS",
+                "--noproxy",
+                "*",
                 "--connect-timeout",
                 f"{min(1.0, timeout):.2f}",
                 "--max-time",
@@ -489,22 +491,45 @@ cmd_portal_tunnel() {
 }
 
 cmd_sync_mirror() {
+  ensure_python
   mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
+  local tearsheets_rc=0
   if command -v rsync >/dev/null 2>&1; then
     rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.json' --include='*.md' --exclude='*' \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/" "${MIRROR_DIR}/manifests/"
+    set +e
     rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.html' --exclude='*' \
-      "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/" "${MIRROR_DIR}/tearsheets/" || true
+      "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/" "${MIRROR_DIR}/tearsheets/"
+    tearsheets_rc=$?
+    set -e
   else
     scp -q -o BatchMode=yes -o ConnectTimeout=5 \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/*.json" "${MIRROR_DIR}/manifests/"
   fi
-  printf '{"synced_at_utc":"%s","source":"%s:%s","mirror_dir":"%s"}\n' \
-    "$(utc_now)" "${NOESIS_SSH_HOST}" "${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" \
-    > "${MIRROR_DIR}/mirror_receipt.json"
+  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${tearsheets_rc}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
+import json, sys
+ts, src, mdir, trc_s = sys.argv[1:5]
+trc = int(trc_s)
+print(
+    json.dumps(
+        {
+            "synced_at_utc": ts,
+            "source": src,
+            "mirror_dir": mdir,
+            "manifests_ok": True,
+            "tearsheets_ok": trc == 0,
+            "tearsheets_rc": trc,
+        }
+    )
+)
+PY
   cat "${MIRROR_DIR}/mirror_receipt.json"
+  if [ "${tearsheets_rc}" -ne 0 ]; then
+    printf 'WARN: tearsheets rsync failed (rc=%s); offline tearsheets may be stale\n' "${tearsheets_rc}" >&2
+    return "${tearsheets_rc}"
+  fi
 }
 
 cmd_queue_add() {
@@ -591,6 +616,7 @@ cmd_queue_flush() {
     return 0
   fi
   ensure_python
+  assert_zero_mac_broker_ports
   cmd_probe >/dev/null || die "Noesis is offline; refusing queue-flush"
 
   mkdir -p "${QUEUE_DIR}"
@@ -688,14 +714,16 @@ EOF
         args+=(--readonly)
       fi
 
+      # Isolate each per-job dispatch in a nested subshell so a die()/exit inside one job
+      # NEVER aborts the outer flush loop or skips the atomic pending_jobs.jsonl rewrite.
       if [ "${kind}" = "tmux" ]; then
-        if cmd_tmux_job "${args[@]}" </dev/null; then
+        if ( cmd_tmux_job "${args[@]}" </dev/null ); then
           printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
         else
           printf '%s\n' "${line}" >> "${tmp_remaining}"
         fi
       else
-        if cmd_run_job "${args[@]}" </dev/null; then
+        if ( cmd_run_job "${args[@]}" </dev/null ); then
           printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
         else
           printf '%s\n' "${line}" >> "${tmp_remaining}"
