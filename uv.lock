@@ -993,14 +993,14 @@ dev = [
 ]
 research = [
     { name = "dspy", specifier = ">=3.5.0" },
-    { name = "duckdb", specifier = ">=1.4.0" },
+    { name = "duckdb", specifier = ">=2.0.1" },
     { name = "inspect-ai", specifier = ">=0.3.292" },
-    { name = "marimo", specifier = ">=0.13.0" },
+    { name = "marimo", specifier = ">=0.26.0" },
     { name = "mlflow", specifier = ">=3.18.0" },
     { name = "optuna", specifier = ">=5.1.0" },
     { name = "optuna-dashboard", specifier = ">=0.21.0" },
-    { name = "polars", specifier = ">=1.30.0" },
-    { name = "pydantic", specifier = ">=2.10.0" },
+    { name = "polars", specifier = ">=2.2.0" },
+    { name = "pydantic", specifier = ">=2.14.4" },
 ]
 
 [[package]]

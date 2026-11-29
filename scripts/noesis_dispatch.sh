@@ -66,6 +66,18 @@ validate_job_id() {
   fi
 }
 
+validate_base_ref() {
+  local ref="$1"
+  case "${ref}" in
+    ""|-*|.*|*..*|*[^a-zA-Z0-9._/@-]*)
+      die "invalid --base-ref '${ref}' (must not start with '-' or '.', contain '..', or non-ref chars)"
+      ;;
+  esac
+  if [ "${#ref}" -gt 128 ]; then
+    die "invalid --base-ref '${ref}' (max length 128)"
+  fi
+}
+
 utc_now() {
   date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
@@ -128,31 +140,79 @@ assert_zero_mac_broker_ports() {
 
 assert_portal_tunnel_ssh_config_safe() {
   ensure_python
-  local ssh_cfg_out
-  ssh_cfg_out="$(ssh -G "${NOESIS_PORTAL_HOST}" 2>/dev/null || true)"
-  [ -n "${ssh_cfg_out}" ] || return 0
+  local ssh_cfg_out ssh_rc=0
+  set +e
+  if [ -n "${NOESIS_SSH_CONFIG_FILE:-}" ]; then
+    ssh_cfg_out="$(ssh -F "${NOESIS_SSH_CONFIG_FILE}" -G "${NOESIS_PORTAL_HOST}" 2>&1)"
+  else
+    ssh_cfg_out="$(ssh -G "${NOESIS_PORTAL_HOST}" 2>&1)"
+  fi
+  ssh_rc=$?
+  set -e
+  if [ "${ssh_rc}" -ne 0 ] || [ -z "${ssh_cfg_out}" ]; then
+    die "failed to inspect SSH config via 'ssh -G ${NOESIS_PORTAL_HOST}' (rc=${ssh_rc}); refusing fail-open tunnel start"
+  fi
   "${PYTHON_BIN}" - "${ssh_cfg_out}" <<'PY' || die "SSH LocalForward policy violated for ${NOESIS_PORTAL_HOST}"
 import sys
 
-forbidden = {"4001", "4002", "7496", "7497", "8796", "8798", "9223"}
-loopback = {"127.0.0.1", "localhost", "::1", "[::1]"}
+forbidden_ports = {"4001", "4002", "7496", "7497", "8796", "8798", "9223"}
+forbidden_airplay_ports = {"5000", "7000"}
+forbidden_hosts = {"api.alpaca.markets", "paper-api.alpaca.markets"}
+loopback = {"127.0.0.1", "localhost", "::1"}
 
-for line in sys.argv[1].splitlines():
-    parts = line.strip().split()
-    if len(parts) < 3 or parts[0].lower() != "localforward":
+gateway_ports = "no"
+lines = [ln.strip() for ln in sys.argv[1].splitlines() if ln.strip()]
+for ln in lines:
+    parts = ln.split()
+    if len(parts) >= 2 and parts[0].lower() == "gatewayports":
+        gateway_ports = parts[1].lower()
+
+def split_host_port(spec: str):
+    spec = spec.strip()
+    if ":" in spec:
+        host, _, port = spec.rpartition(":")
+        return host.strip("[]").lower(), port
+    return "", spec
+
+for ln in lines:
+    parts = ln.split()
+    if not parts:
         continue
-    bind_spec, target_spec = parts[1], parts[2]
-    if ":" in bind_spec:
-        bind_host, _, bind_port = bind_spec.rpartition(":")
-        if bind_host.lower() not in loopback:
-            print(f"refused non-loopback LocalForward bind: {bind_spec}", file=sys.stderr)
-            sys.exit(1)
-    else:
-        bind_port = bind_spec
-    _, _, target_port = target_spec.rpartition(":")
-    if bind_port in forbidden or target_port in forbidden:
-        print(f"refused forbidden broker/CDP port in LocalForward: {bind_spec} -> {target_spec}", file=sys.stderr)
+    key = parts[0].lower()
+    if key == "remoteforward":
+        print(f"refused RemoteForward in portal tunnel config: {ln}", file=sys.stderr)
         sys.exit(1)
+    if key == "dynamicforward" and len(parts) >= 2:
+        bhost, bport = split_host_port(parts[1])
+        if bhost:
+            if bhost not in loopback:
+                print(f"refused non-loopback DynamicForward bind: {parts[1]}", file=sys.stderr)
+                sys.exit(1)
+        elif gateway_ports != "no":
+            print(f"refused wildcard DynamicForward with GatewayPorts={gateway_ports}: {parts[1]}", file=sys.stderr)
+            sys.exit(1)
+        if bport in forbidden_ports or bport in forbidden_airplay_ports:
+            print(f"refused forbidden port in DynamicForward: {parts[1]}", file=sys.stderr)
+            sys.exit(1)
+    if key == "localforward" and len(parts) >= 3:
+        bhost, bport = split_host_port(parts[1])
+        thost, tport = split_host_port(parts[2])
+        if bhost:
+            if bhost not in loopback:
+                print(f"refused non-loopback LocalForward bind: {parts[1]}", file=sys.stderr)
+                sys.exit(1)
+        elif gateway_ports != "no":
+            print(f"refused wildcard LocalForward with GatewayPorts={gateway_ports}: {parts[1]}", file=sys.stderr)
+            sys.exit(1)
+        if bport in forbidden_ports or tport in forbidden_ports:
+            print(f"refused forbidden broker/CDP port in LocalForward: {parts[1]} -> {parts[2]}", file=sys.stderr)
+            sys.exit(1)
+        if bport in forbidden_airplay_ports:
+            print(f"refused macOS AirPlay bind port in LocalForward: {parts[1]}", file=sys.stderr)
+            sys.exit(1)
+        if thost in forbidden_hosts:
+            print(f"refused forbidden broker target host in LocalForward: {parts[2]}", file=sys.stderr)
+            sys.exit(1)
 PY
 }
 
@@ -298,7 +358,7 @@ remote_prepare_worktree_cmd() {
   case "${base_ref}" in
     origin/*)
       local remote_branch="${base_ref#origin/}"
-      fetch_cmd="$(printf 'git -C %q fetch origin %q --quiet' "${NOESIS_REPO_ROOT}" "${remote_branch}")"
+      fetch_cmd="$(printf 'git -C %q fetch origin -- %q --quiet' "${NOESIS_REPO_ROOT}" "${remote_branch}")"
       ;;
     *)
       fetch_cmd="$(printf 'git -C %q fetch origin --quiet' "${NOESIS_REPO_ROOT}")"
@@ -331,6 +391,7 @@ cmd_run_job() {
   [ -n "${job_id}" ] || die "run-job requires --id"
   [ -n "${job_cmd}" ] || die "run-job requires --cmd"
   validate_job_id "${job_id}"
+  validate_base_ref "${base_ref}"
   assert_zero_mac_broker_ports
 
   local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
@@ -349,7 +410,7 @@ cmd_run_job() {
     "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${unit}" "${wt_dir}" \
     "${mem_high}" "${mem_max}" "${cpu_quota}" "${log_file}" "${inner_script}" "${unit}")"
 
-  ssh -n -o BatchMode=yes "${NOESIS_SSH_HOST}" "${remote_cmd}"
+  ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_SSH_HOST}" "${remote_cmd}"
 }
 
 cmd_tmux_job() {
@@ -366,6 +427,7 @@ cmd_tmux_job() {
   [ -n "${job_id}" ] || die "tmux-job requires --id"
   [ -n "${job_cmd}" ] || die "tmux-job requires --cmd"
   validate_job_id "${job_id}"
+  validate_base_ref "${base_ref}"
   assert_zero_mac_broker_ports
 
   local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
@@ -383,7 +445,7 @@ cmd_tmux_job() {
   remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; if tmux has-session -t %q 2>/dev/null; then echo "tmux session %s already exists" >&2; exit 1; fi; tmux new-session -d -s %q -c %q "bash -lc %q"; echo "started tmux session=%s worktree=%s"' \
     "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${sess}" "${sess}" "${sess}" "${wt_dir}" "${inner_script}" "${sess}" "${wt_dir}")"
 
-  ssh -n -o BatchMode=yes "${NOESIS_SSH_HOST}" "${remote_cmd}"
+  ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_SSH_HOST}" "${remote_cmd}"
 }
 
 cmd_portal_tunnel() {
@@ -397,7 +459,11 @@ cmd_portal_tunnel() {
         printf 'portal-tunnel already active (%s)\n' "${TUNNEL_CTL}"
         return 0
       fi
-      ssh -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes "${NOESIS_PORTAL_HOST}"
+      if [ -n "${NOESIS_SSH_CONFIG_FILE:-}" ]; then
+        ssh -F "${NOESIS_SSH_CONFIG_FILE}" -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_PORTAL_HOST}"
+      else
+        ssh -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_PORTAL_HOST}"
+      fi
       printf 'portal-tunnel started: http://127.0.0.1:{1420,8000,6900,4213,2718}\n'
       ;;
     stop)
@@ -425,10 +491,10 @@ cmd_portal_tunnel() {
 cmd_sync_mirror() {
   mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
   if command -v rsync >/dev/null 2>&1; then
-    rsync -az --timeout=10 \
+    rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.json' --include='*.md' --exclude='*' \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/" "${MIRROR_DIR}/manifests/"
-    rsync -az --timeout=10 \
+    rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.html' --exclude='*' \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/" "${MIRROR_DIR}/tearsheets/" || true
   else
@@ -459,7 +525,7 @@ cmd_queue_add() {
     die "--kind must be systemd or tmux"
   fi
   validate_job_id "${job_id}"
-
+  validate_base_ref "${base_ref}"
   ensure_python
   mkdir -p "${QUEUE_DIR}"
   local lock_file="${QUEUE_DIR}/.queue.lock"
@@ -572,7 +638,7 @@ PY
       [ -n "${line}" ] || continue
       set +e
       parsed_out="$("${PYTHON_BIN}" - "${line}" <<'PY'
-import json, sys
+import json, re, sys
 try:
     obj = json.loads(sys.argv[1])
     if not isinstance(obj, dict):
@@ -583,6 +649,10 @@ try:
     ro = "1" if obj.get("readonly") else "0"
     cmd = str(obj["cmd"])
     if not jid or kind not in ("systemd", "tmux") or not base_ref or not cmd:
+        sys.exit(1)
+    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", jid):
+        sys.exit(1)
+    if ".." in base_ref or not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._/@-]{0,127}$", base_ref):
         sys.exit(1)
     if any("\n" in v or "\r" in v for v in (jid, kind, base_ref, cmd)):
         sys.exit(1)

@@ -266,6 +266,32 @@ PY
     fi
   fi
 
+  local claude_user_cfg="${HOME}/.claude.json"
+  if [[ -f "${claude_user_cfg}" ]]; then
+    local claude_mcp_check
+    claude_mcp_check="$("${PYTHON_BIN}" - "${claude_user_cfg}" <<'PY'
+import json, re, sys
+bleed_re = re.compile(r"nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0", re.I)
+try:
+    doc = json.load(open(sys.argv[1], encoding="utf-8"))
+    servers = doc.get("mcpServers", {})
+    if isinstance(servers, dict):
+        bad = [k for k, v in servers.items() if bleed_re.search(str(k)) or bleed_re.search(json.dumps(v))]
+        if bad:
+            print("BLEED:" + ",".join(sorted(bad)))
+            sys.exit(0)
+    print("OK")
+except Exception as exc:
+    print(f"ERR:{exc}")
+PY
+)"
+    if [[ "${claude_mcp_check}" == "OK" ]]; then
+      pass "Claude Code user-scope MCP registry (~/.claude.json) has zero trading bleed"
+    else
+      fail "Claude Code user-scope MCP registry bleed (${claude_user_cfg}): ${claude_mcp_check}"
+    fi
+  fi
+
   local bleed_hits=0
   local sunset_hits=0
   local cfg

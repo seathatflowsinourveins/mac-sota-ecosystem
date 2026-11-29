@@ -234,6 +234,9 @@ def test_sync_mac_manifest_repo_check() -> None:
     tracked_paths = {item["path"] for item in manifest["tracked_inputs"]}
     assert "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh" in tracked_paths
     assert "plugins/noesis-remote-bridge/mcp_config.json" in tracked_paths
+    assert ".github/workflows/ci.yml" in tracked_paths
+    assert "justfile" in tracked_paths
+    assert "uv.lock" in tracked_paths
 
 
 def test_ast_grep_ruleset_valid_and_enforces_bans(tmp_path: Path) -> None:
