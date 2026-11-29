@@ -2027,6 +2027,7 @@ def test_round18_tmux_job_quoting_and_readonly_worktree_enforcement(tmp_path: Pa
     # [P2-7] tmux-job quoting: mock tmux (or real tmux if installed) runs the inner command
     # and .tmux.done must record the real exit_code=7 and UTC timestamp.
     tmux_bin = shutil.which("tmux")
+    mock_tmux_rc_file = tmp_path / "mock_tmux_pane_rc.txt"
     if tmux_bin is None:
         (mock_bin / "tmux").write_text(
             "#!/usr/bin/env bash\n"
@@ -2039,8 +2040,10 @@ def test_round18_tmux_job_quoting_and_readonly_worktree_enforcement(tmp_path: Pa
             '    if [ "$1" = "-s" ]; then shift 2; continue; fi\n'
             "    shift\n"
             "  done\n"
-            '  cd "${cwd}" && /bin/sh -c "$1"\n'
-            "  exit $?\n"
+            "  set +e\n"
+            '  ( cd "${cwd}" && /bin/sh -c "$1" )\n'
+            f'  printf "%s\\n" "$?" > "{mock_tmux_rc_file}"\n'
+            "  exit 0\n"
             "fi\n"
             "exit 0\n",
             encoding="utf-8",
@@ -2066,6 +2069,8 @@ def test_round18_tmux_job_quoting_and_readonly_worktree_enforcement(tmp_path: Pa
         check=False,
     )
     assert r_tmux.returncode == 0, f"stdout={r_tmux.stdout}\nstderr={r_tmux.stderr}"
+    if tmux_bin is None:
+        assert mock_tmux_rc_file.read_text(encoding="utf-8").strip() == "7"
     done_file = manifests_root / "jobs" / "tmux-q-01.tmux.done"
     deadline = time.monotonic() + 5.0
     while not done_file.is_file() and time.monotonic() < deadline:
