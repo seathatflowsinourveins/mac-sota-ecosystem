@@ -111,6 +111,22 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
         if "supersecret" in bad_url:
             assert "***@" in err_doc["url"]
 
+    # Mac's local XERJ loopback port (9200) must NEVER be accepted as a remote bridge target.
+    for local_xerj_url in (
+        "http://127.0.0.1:9200",
+        "http://localhost:9200",
+        "http://127.0.0.1:9200/mcp?token=secret-query",
+    ):
+        env_local = dict(os.environ)
+        env_local["NOESIS_XERJ_URL"] = local_xerj_url
+        r_local = subprocess.run(
+            [BASH_BIN, str(launcher)], env=env_local, capture_output=True, text=True, check=False
+        )
+        assert r_local.returncode == 78, f"expected exit 78 for {local_xerj_url}"
+        local_err = json.loads(r_local.stderr)
+        assert local_err["reason"] == "refused_local_mac_xerj_loopback_port"
+        assert "secret-query" not in r_local.stderr
+
     # Optional tailnet suffix pin must reject hosts from other tailnets.
     env_suffix = dict(os.environ)
     env_suffix["NOESIS_ALLOWED_TAILNET_SUFFIX"] = ".owner-pin.ts.net"
@@ -133,18 +149,21 @@ def test_noesis_xerj_launcher_fail_closed_and_offline() -> None:
         )
         stub_xerj.chmod(0o755)
 
-        # Offline closed port must return exit 75 with structured JSON within <= 2.5s.
+        # Offline closed port must return exit 75 with redacted, valid JSON within <= 2.5s.
         env_off = dict(os.environ)
         env_off["HOME"] = str(stub_home)
         env_off["PATH"] = f"{stub_bin}:{env_off.get('PATH', '/usr/bin:/bin')}"
-        env_off["NOESIS_XERJ_URL"] = "http://127.0.0.1:1"
+        env_off["NOESIS_XERJ_URL"] = 'http://127.0.0.1:1/q"uote?token=offline-secret#frag'
         env_off["NOESIS_PROBE_TIMEOUT_SECS"] = "0.5"
         t0 = time.monotonic()
         r_off = subprocess.run(
             [BASH_BIN, str(launcher)], env=env_off, capture_output=True, text=True, check=False
         )
         assert r_off.returncode == 75, r_off.stderr
-        assert "noesis_offline" in r_off.stderr
+        off_doc = json.loads(r_off.stderr)
+        assert off_doc["status"] == "noesis_offline"
+        assert off_doc["url"] == 'http://127.0.0.1:1/q"uote'
+        assert "offline-secret" not in r_off.stderr
         assert (time.monotonic() - t0) < 2.5
 
         # Reachable auth-protected XERJ returning HTTP 401 MUST NOT be treated as offline!
@@ -449,7 +468,10 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             assert flushed_lines == ["job-01", "job-02", "job-03"]
             ssh_log_text = ssh_log.read_text(encoding="utf-8")
             assert len(ssh_log_text.splitlines()) == 3
-            assert "fetch origin -- feature-alpha" in ssh_log_text
+            assert "fetch --quiet origin -- feature-alpha" in ssh_log_text
+            assert "fetch --quiet origin -- main" in ssh_log_text
+            assert "-- feature-alpha --quiet" not in ssh_log_text
+            assert "-- main --quiet" not in ssh_log_text
             assert "already exists; pass a unique --id" in ssh_log_text
 
             # Malformed queue line must be quarantined without aborting valid jobs or leaving temps.

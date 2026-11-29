@@ -358,14 +358,14 @@ remote_prepare_worktree_cmd() {
   case "${base_ref}" in
     origin/*)
       local remote_branch="${base_ref#origin/}"
-      fetch_cmd="$(printf 'git -C %q fetch origin -- %q --quiet' "${NOESIS_REPO_ROOT}" "${remote_branch}")"
+      fetch_cmd="$(printf 'git -C %q fetch --quiet origin -- %q' "${NOESIS_REPO_ROOT}" "${remote_branch}")"
       ;;
     *)
-      fetch_cmd="$(printf 'git -C %q fetch origin --quiet' "${NOESIS_REPO_ROOT}")"
+      fetch_cmd="$(printf 'git -C %q fetch --quiet origin' "${NOESIS_REPO_ROOT}")"
       ;;
   esac
   if [ "${readonly_flag}" = "1" ]; then
-    printf '%s && if [ -d %q ]; then git -C %q checkout --detach --force %q --quiet; else git -C %q worktree add --detach %q %q; fi' \
+    printf '%s && if [ -d %q ]; then git -C %q checkout --quiet --detach --force %q; else git -C %q worktree add --detach %q %q; fi' \
       "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${base_ref}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}"
   else
     local branch="mac-dispatch/${job_id}"
