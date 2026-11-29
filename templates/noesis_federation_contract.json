@@ -47,7 +47,7 @@
       "unified_cockpit_and_observability": {
         "native_dashboard_manifest": "native_dashboard_manifest.json",
         "local_upstream_surfaces_total": 9,
-        "openbb_widgets_total": 49,
+        "openbb_widgets_total": 52,
         "openbb_tabs_total": 8,
         "zero_custom_html_js": true,
         "wave0_wave3a_observability": {
@@ -98,6 +98,7 @@
         "h111_prewall_dossier.json",
         "h112_prewall_dossier.json",
         "h113_prewall_dossier.json",
+        "h114_prewall_dossier.json",
         "persymbol_e2e_2020_2026_manifest.json"
       ],
       "persymbol_glob": "persymbol_e2e*.json",

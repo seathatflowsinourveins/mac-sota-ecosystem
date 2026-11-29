@@ -51,7 +51,7 @@ banned_packages = [
 ]
 spdx_license_firewall = [
   { repo = "strudel-mcp-bridge", license = "NOASSERTION", reason = "No OSI license file; rejected under strict SPDX firewall" },
-  { repo = "strudel-mcp", license = "AGPL-3.0", reason = "AGPL-3.0 copyleft excluded from MIT/Apache sovereign foundation" },
+  { repo = "strudel-mcp", license = "AGPL-3.0", reason = "AGPL-3.0 network copyleft excluded from permissive/weak-copyleft OSI sovereign foundation (CLI-only GPL tools like shellcheck are never linked/imported)" },
   { repo = "semgrep/semgrep", license = "Semgrep-Rules-v1.0-Non-OSI", reason = "Non-OSI Semgrep Rules License v1.0; use ast-grep + CodeQL" },
   { repo = "Arize-ai/phoenix", license = "ELv2", reason = "Non-OSI Elastic License 2.0; use Apache-2.0 MLflow 3 + MIT Inspect AI" },
 ]

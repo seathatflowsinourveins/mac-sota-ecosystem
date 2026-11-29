@@ -60,13 +60,18 @@ fi
 
 doctor_verdict="dry_run"
 doctor_rc=0
-if [[ "${DRY_RUN}" != true && -x "${SCRIPT_DIR}/doctor-mac-foundation.sh" ]]; then
-  doctor_out="$("${SCRIPT_DIR}/doctor-mac-foundation.sh" --json 2>/dev/null || true)"
-  if printf '%s' "${doctor_out}" | grep -q '"passed": true'; then
-    doctor_verdict="PASS"
-    doctor_rc=0
+if [[ "${DRY_RUN}" != true ]]; then
+  if [[ -x "${SCRIPT_DIR}/doctor-mac-foundation.sh" ]]; then
+    doctor_out="$("${SCRIPT_DIR}/doctor-mac-foundation.sh" --json 2>/dev/null || true)"
+    if printf '%s' "${doctor_out}" | grep -q '"passed": true'; then
+      doctor_verdict="PASS"
+      doctor_rc=0
+    else
+      doctor_verdict="FAIL"
+      doctor_rc=1
+    fi
   else
-    doctor_verdict="FAIL"
+    doctor_verdict="FAIL_MISSING_DOCTOR"
     doctor_rc=1
   fi
 fi

@@ -80,6 +80,29 @@ validate_base_ref() {
   fi
 }
 
+validate_ssh_alias() {
+  local alias="$1"
+  local label="$2"
+  case "${alias}" in
+    ""|-*|.*|*[^a-zA-Z0-9._-]*)
+      die "invalid ${label} '${alias}' (must start with alphanumeric and contain only [a-zA-Z0-9._-])"
+      ;;
+  esac
+  if [ "${#alias}" -gt 128 ]; then
+    die "invalid ${label} '${alias}' (max length 128)"
+  fi
+}
+
+validate_size_spec() {
+  local spec="$1"
+  local label="$2"
+  case "${spec}" in
+    ""|-*|0|*[^0-9kKmMgGbB]*)
+      die "invalid ${label} '${spec}' (expected positive size like 10m or 25m)"
+      ;;
+  esac
+}
+
 utc_now() {
   date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
@@ -142,12 +165,13 @@ assert_zero_mac_broker_ports() {
 
 assert_portal_tunnel_ssh_config_safe() {
   ensure_python
+  validate_ssh_alias "${NOESIS_PORTAL_HOST}" "NOESIS_PORTAL_HOST"
   local ssh_cfg_out ssh_rc=0
   set +e
   if [ -n "${NOESIS_SSH_CONFIG_FILE:-}" ]; then
-    ssh_cfg_out="$(ssh -F "${NOESIS_SSH_CONFIG_FILE}" -G "${NOESIS_PORTAL_HOST}" 2>&1)"
+    ssh_cfg_out="$(ssh -F "${NOESIS_SSH_CONFIG_FILE}" -G -- "${NOESIS_PORTAL_HOST}" 2>&1)"
   else
-    ssh_cfg_out="$(ssh -G "${NOESIS_PORTAL_HOST}" 2>&1)"
+    ssh_cfg_out="$(ssh -G -- "${NOESIS_PORTAL_HOST}" 2>&1)"
   fi
   ssh_rc=$?
   set -e
@@ -159,7 +183,7 @@ import sys
 
 forbidden_ports = {"4001", "4002", "7496", "7497", "8796", "8798", "9223"}
 forbidden_airplay_ports = {"5000", "7000"}
-forbidden_studio_ports = {"9981", "9876", "13316", "9877", "57120", "57110"}
+forbidden_studio_ports = {"9981", "9870", "9876", "13316", "9877", "57120", "57110"}
 allowed_portal_ports = {"1420", "8000", "6900", "4213", "2718"}
 loopback = {"127.0.0.1", "localhost", "::1"}
 
@@ -236,6 +260,9 @@ for ln in lines:
             sys.exit(1)
         if bport not in forwarded_ports:
             forwarded_ports.append(bport)
+if not forwarded_ports:
+    print("refused portal tunnel config with zero allowlisted LocalForward entries", file=sys.stderr)
+    sys.exit(1)
 print(",".join(forwarded_ports))
 PY
 }
@@ -436,7 +463,8 @@ cmd_run_job() {
     "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${unit}" "${wt_dir}" \
     "${mem_high}" "${mem_max}" "${cpu_quota}" "${log_file}" "${inner_script}" "${unit}")"
 
-  ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_SSH_HOST}" "${remote_cmd}"
+  validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
+  ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${NOESIS_SSH_HOST}" "${remote_cmd}"
 }
 
 cmd_tmux_job() {
@@ -471,40 +499,42 @@ cmd_tmux_job() {
   remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; if tmux has-session -t %q 2>/dev/null; then echo "tmux session %s already exists" >&2; exit 1; fi; tmux new-session -d -s %q -c %q "bash -lc %q"; echo "started tmux session=%s worktree=%s"' \
     "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${sess}" "${sess}" "${sess}" "${wt_dir}" "${inner_script}" "${sess}" "${wt_dir}")"
 
-  ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_SSH_HOST}" "${remote_cmd}"
+  validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
+  ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${NOESIS_SSH_HOST}" "${remote_cmd}"
 }
 
 cmd_portal_tunnel() {
   local action="${1:-status}"
   local inspected_ports=""
+  validate_ssh_alias "${NOESIS_PORTAL_HOST}" "NOESIS_PORTAL_HOST"
   case "${action}" in
     start)
       assert_zero_mac_broker_ports
       inspected_ports="$(assert_portal_tunnel_ssh_config_safe)"
       mkdir -p "${HOME}/.ssh"
-      if ssh -S "${TUNNEL_CTL}" -O check "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
+      if ssh -S "${TUNNEL_CTL}" -O check -- "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
         printf 'portal-tunnel already active (%s)\n' "${TUNNEL_CTL}"
         return 0
       fi
       if [ -n "${NOESIS_SSH_CONFIG_FILE:-}" ]; then
-        ssh -F "${NOESIS_SSH_CONFIG_FILE}" -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_PORTAL_HOST}"
+        ssh -F "${NOESIS_SSH_CONFIG_FILE}" -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${NOESIS_PORTAL_HOST}"
       else
-        ssh -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_PORTAL_HOST}"
+        ssh -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- "${NOESIS_PORTAL_HOST}"
       fi
-      printf 'portal-tunnel started: http://127.0.0.1:{%s}\n' "${inspected_ports:-1420,8000,6900,4213,2718}"
+      printf 'portal-tunnel started: http://127.0.0.1:{%s}\n' "${inspected_ports}"
       ;;
     stop)
-      if ssh -S "${TUNNEL_CTL}" -O check "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
-        ssh -S "${TUNNEL_CTL}" -O exit "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1 || true
+      if ssh -S "${TUNNEL_CTL}" -O check -- "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
+        ssh -S "${TUNNEL_CTL}" -O exit -- "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1 || true
         printf 'portal-tunnel stopped\n'
       else
         printf 'portal-tunnel not running\n'
       fi
       ;;
     status)
-      if ssh -S "${TUNNEL_CTL}" -O check "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
+      if ssh -S "${TUNNEL_CTL}" -O check -- "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
         inspected_ports="$(assert_portal_tunnel_ssh_config_safe 2>/dev/null || true)"
-        printf 'portal-tunnel=active control=%s ports=%s\n' "${TUNNEL_CTL}" "${inspected_ports:-1420,8000,6900,4213,2718}"
+        printf 'portal-tunnel=active control=%s ports=%s\n' "${TUNNEL_CTL}" "${inspected_ports:-unknown}"
       else
         printf 'portal-tunnel=stopped\n'
         return 1
@@ -518,89 +548,161 @@ cmd_portal_tunnel() {
 
 cmd_sync_mirror() {
   ensure_python
+  validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
+  validate_size_spec "${MIRROR_MAX_MANIFEST_SIZE}" "NOESIS_MIRROR_MAX_MANIFEST_SIZE"
+  validate_size_spec "${MIRROR_MAX_TEARSHEET_SIZE}" "NOESIS_MIRROR_MAX_TEARSHEET_SIZE"
   mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
   chmod 700 "${MIRROR_DIR}"
   if ! cmd_probe >/dev/null 2>&1; then
-    "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
-import json, pathlib, sys
+    "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY'
+import json, os, pathlib, sys
 ts, src, mdir, max_m, max_t = sys.argv[1:6]
 expected = [
     "native_dashboard_manifest.json",
     "h111_prewall_dossier.json",
     "h112_prewall_dossier.json",
     "h113_prewall_dossier.json",
+    "h114_prewall_dossier.json",
     "persymbol_e2e_2020_2026_manifest.json",
 ]
-mdir_p = pathlib.Path(mdir) / "manifests"
-present = [name for name in expected if (mdir_p / name).is_file()]
-persym_glob = sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json")) if mdir_p.is_dir() else []
-print(
-    json.dumps(
-        {
-            "synced_at_utc": ts,
-            "source": src,
-            "mirror_dir": mdir,
-            "online": False,
-            "max_manifest_size": max_m,
-            "max_tearsheet_size": max_t,
-            "manifests_ok": False,
-            "manifests_rc": 1,
-            "tearsheets_ok": False,
-            "tearsheets_rc": 1,
-            "expected_key_manifests": expected,
-            "key_manifests_present": present,
-            "persymbol_e2e_manifests_present": persym_glob,
-        }
-    )
+mdir_root = pathlib.Path(mdir)
+mdir_p = mdir_root / "manifests"
+present = [name for name in expected if (mdir_p / name).is_file() and not (mdir_p / name).is_symlink()]
+persym_glob = (
+    sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json") if p.is_file() and not p.is_symlink())
+    if mdir_p.is_dir()
+    else []
 )
+receipt_p = mdir_root / "mirror_receipt.json"
+preserved_last_sync = False
+last_sync_ts = None
+if receipt_p.is_file():
+    try:
+        prior = json.loads(receipt_p.read_text(encoding="utf-8"))
+        if isinstance(prior, dict) and prior.get("online") is True:
+            preserved_last_sync = True
+            last_sync_ts = prior.get("synced_at_utc")
+    except (OSError, json.JSONDecodeError):
+        pass
+
+offline_doc = {
+    "synced_at_utc": ts,
+    "source": src,
+    "mirror_dir": mdir,
+    "online": False,
+    "preserved_last_sync_receipt": preserved_last_sync,
+    "last_successful_synced_at_utc": last_sync_ts,
+    "max_manifest_size": max_m,
+    "max_tearsheet_size": max_t,
+    "manifests_ok": False,
+    "manifests_rc": 1,
+    "tearsheets_ok": False,
+    "tearsheets_rc": 1,
+    "expected_key_manifests": expected,
+    "key_manifests_present": present,
+    "persymbol_e2e_manifests_present": persym_glob,
+}
+rendered = json.dumps(offline_doc) + "\n"
+probe_p = mdir_root / "last_offline_probe.json"
+probe_p.write_text(rendered, encoding="utf-8")
+os.chmod(probe_p, 0o600)
+if not preserved_last_sync:
+    receipt_p.write_text(rendered, encoding="utf-8")
+    os.chmod(receipt_p, 0o600)
+sys.stdout.write(rendered)
 PY
-    chmod 600 "${MIRROR_DIR}/mirror_receipt.json"
-    cat "${MIRROR_DIR}/mirror_receipt.json"
     printf 'WARN: Noesis unreachable during sync-mirror probe; offline cache unchanged\n' >&2
     return 1
   fi
   local manifests_rc=0 tearsheets_rc=0
   if command -v rsync >/dev/null 2>&1; then
     set +e
-    rsync -az --timeout=10 --max-size="${MIRROR_MAX_MANIFEST_SIZE}" \
+    rsync -rz --no-links --timeout=10 --max-size="${MIRROR_MAX_MANIFEST_SIZE}" \
       -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='native_dashboard_manifest.json' \
       --include='h111_prewall_dossier.json' \
       --include='h112_prewall_dossier.json' \
       --include='h113_prewall_dossier.json' \
+      --include='h114_prewall_dossier.json' \
       --include='persymbol_e2e*.json' \
-      --include='*.json' --include='*.md' --exclude='*' \
-      "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/" "${MIRROR_DIR}/manifests/"
+      --exclude='*' \
+      -- "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/" "${MIRROR_DIR}/manifests/"
     manifests_rc=$?
-    rsync -az --timeout=10 --max-size="${MIRROR_MAX_TEARSHEET_SIZE}" \
+    rsync -rz --no-links --timeout=10 --max-size="${MIRROR_MAX_TEARSHEET_SIZE}" \
       -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.html' --exclude='*' \
-      "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/" "${MIRROR_DIR}/tearsheets/"
+      -- "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/" "${MIRROR_DIR}/tearsheets/"
     tearsheets_rc=$?
     set -e
   else
     set +e
-    scp -q -o BatchMode=yes -o ConnectTimeout=5 \
-      "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/*.json" "${MIRROR_DIR}/manifests/"
-    manifests_rc=$?
-    scp -q -o BatchMode=yes -o ConnectTimeout=5 \
+    local mf any_mf_ok="0" last_mf_rc=1
+    for mf in \
+      native_dashboard_manifest.json \
+      h111_prewall_dossier.json \
+      h112_prewall_dossier.json \
+      h113_prewall_dossier.json \
+      h114_prewall_dossier.json \
+      persymbol_e2e_2020_2026_manifest.json; do
+      scp -q -o BatchMode=yes -o ConnectTimeout=5 -- \
+        "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/${mf}" "${MIRROR_DIR}/manifests/"
+      last_mf_rc=$?
+      if [ "${last_mf_rc}" -eq 0 ]; then
+        any_mf_ok="1"
+      fi
+    done
+    if [ "${any_mf_ok}" = "1" ]; then
+      manifests_rc=0
+    else
+      manifests_rc="${last_mf_rc}"
+    fi
+    scp -q -o BatchMode=yes -o ConnectTimeout=5 -- \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/*.html" "${MIRROR_DIR}/tearsheets/"
     tearsheets_rc=$?
     set -e
   fi
   "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
-import json, pathlib, sys
+import json, pathlib, re, sys
 ts, src, mdir, mrc_s, trc_s, max_m, max_t = sys.argv[1:8]
 mrc = int(mrc_s)
 trc = int(trc_s)
+
+def parse_size_bytes(spec: str) -> int:
+    m = re.match(r"^(\d+)([kKmMgGbB]?)$", spec.strip())
+    if not m:
+        return 10 * 1024 * 1024
+    num = int(m.group(1))
+    unit = m.group(2).lower()
+    mult = {"": 1, "b": 1, "k": 1024, "m": 1024 * 1024, "g": 1024 * 1024 * 1024}[unit]
+    return num * mult
+
+def enforce_bounds(directory: pathlib.Path, max_bytes: int) -> list[str]:
+    pruned = []
+    if not directory.is_dir():
+        return pruned
+    for p in sorted(directory.iterdir()):
+        if p.is_symlink():
+            p.unlink(missing_ok=True)
+            pruned.append(f"symlink:{p.name}")
+        elif p.is_file() and p.stat().st_size > max_bytes:
+            p.unlink(missing_ok=True)
+            pruned.append(f"oversized:{p.name}")
+    return pruned
+
+mdir_root = pathlib.Path(mdir)
+mdir_p = mdir_root / "manifests"
+tdir_p = mdir_root / "tearsheets"
+pruned_m = enforce_bounds(mdir_p, parse_size_bytes(max_m))
+pruned_t = enforce_bounds(tdir_p, parse_size_bytes(max_t))
+
 expected = [
     "native_dashboard_manifest.json",
     "h111_prewall_dossier.json",
     "h112_prewall_dossier.json",
     "h113_prewall_dossier.json",
+    "h114_prewall_dossier.json",
     "persymbol_e2e_2020_2026_manifest.json",
 ]
-mdir_p = pathlib.Path(mdir) / "manifests"
 present = [name for name in expected if (mdir_p / name).is_file()]
 persym_glob = sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json")) if mdir_p.is_dir() else []
 print(
@@ -616,6 +718,7 @@ print(
             "manifests_rc": mrc,
             "tearsheets_ok": trc == 0,
             "tearsheets_rc": trc,
+            "oversized_or_symlink_pruned": pruned_m + pruned_t,
             "expected_key_manifests": expected,
             "key_manifests_present": present,
             "persymbol_e2e_manifests_present": persym_glob,

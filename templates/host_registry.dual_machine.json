@@ -69,7 +69,7 @@
         },
         {
           "lane": "foundation",
-          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 49/49 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), OmniRoute :20128, loopback sshd :2222, and headless user-space Orca v1.4.281 server on 127.0.0.1:6768"
+          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), OmniRoute :20128, loopback sshd :2222, and headless user-space Orca v1.4.281 server on 127.0.0.1:6768"
         }
       ],
       "owner": "noesis-owner",
