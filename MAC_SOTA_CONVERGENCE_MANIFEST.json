@@ -322,7 +322,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "e658188accbf0504bfa6e77a63f98cadbac381e6b07c4c2c6410a5a94bd058f1"
+      "sha256": "cb73ad2ef26e6ae1d4e576dbb397788d179292b929192832a18d241100b1c9f9"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -371,7 +371,7 @@
     "shellcheck": "0.11.0",
     "syft": "1.57.2",
     "trivy": "0.76.2",
-    "ty": "0.0.112",
+    "ty": "0.0.113",
     "uv": "0.13.10",
     "zizmor": "1.33.1"
   },
@@ -382,7 +382,7 @@
       "pytest>=9.2.0",
       "pyyaml>=6.0.2",
       "ruff>=0.17.6",
-      "ty>=0.0.112",
+      "ty>=0.0.113",
       "zensical>=0.1.4"
     ],
     "research": [
@@ -437,8 +437,8 @@
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 10809,
-      "sha256": "375d0b01b4c4902632ff9d15350ceab5244c977dbba1d4e356a4cc65c1f61778"
+      "bytes": 10808,
+      "sha256": "96228313b4d133d7a505f7929e61a6a6246c6e957a3fa4ad6ef54ff81c9e9a2f"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -513,7 +513,7 @@
     {
       "path": "mise.toml",
       "bytes": 536,
-      "sha256": "0acb12dca46ac070753fd4aa8fd75ab30c5fe3a066061ce11538cec8423280d9"
+      "sha256": "a1856fa0fdb7e58fff7d66660eff5da81cbecaf1de16465fa910d9dd8e2df3e7"
     },
     {
       "path": "plugins/creative-av-sota-mcp/bin/launch_ableton_mcp.sh",
@@ -678,7 +678,7 @@
     {
       "path": "pyproject.toml",
       "bytes": 1282,
-      "sha256": "691d35aa888587c70b60ad1b12f3f3d7394daf56c9ef681a19fd604eda2e7154"
+      "sha256": "df95210e102e960c5af0b9b2b73d1165a8668871760620c8b17a762a341a8b21"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -687,8 +687,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 14769,
-      "sha256": "e658188accbf0504bfa6e77a63f98cadbac381e6b07c4c2c6410a5a94bd058f1"
+      "bytes": 14837,
+      "sha256": "cb73ad2ef26e6ae1d4e576dbb397788d179292b929192832a18d241100b1c9f9"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -727,8 +727,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 21119,
-      "sha256": "7731b87b723bf550237144b4eec353dc774529ea185765b59e5f458bf1588a93"
+      "bytes": 21249,
+      "sha256": "4a8798a89f0531064e195604eed91ec4ee62ba96987bcac1ab247c4d50ff14eb"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -762,8 +762,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 186228,
-      "sha256": "9181d4edc0c3abad256aeaf1236a153da41dce8624598b81ae92fed794ac3731"
+      "bytes": 186227,
+      "sha256": "b841bd68703066e8ec4e98c278737486103c75c5f2d4ae8f1f4f79abf985ca25"
     },
     {
       "path": "zensical.toml",
@@ -771,5 +771,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "8fe243f5c9caeed7ca912a3789cc00db9d92cea2a38f01e591673b3a82393540"
+  "corpus_sha256": "608f2bdd1d7eb23a38d8dcf28efe2634744ada310378b24e042034a449368758"
 }

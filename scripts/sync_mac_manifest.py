@@ -60,8 +60,13 @@ _BROKER_PORT_RE = re.compile(
 )
 _WILDCARD_BIND_RE = re.compile(r"(?:^|[\s=\"'(>])0\.0\.0\.0(?:[\s\"'/<,:)]|$)")
 _RETIRING_MODEL_RE = re.compile(
-    r"(?:gemini-3\.8-flash|Gemini 3\.8 Flash|Gemini 4 Argon|gemini-4-argon|"
-    r"gpt-oss-120b|GPT-OSS-120b|claude-(?:sonnet|opus)-4\.6|Claude (?:Sonnet|Opus) 4\.6)",
+    r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
+    r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gpt[-_ ]?oss[-_ ]?120b|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus)[-_ ]?4[._-]6|"
+    r"claude[-_ ]?4[._-]6)\b",
+    re.IGNORECASE,
 )
 
 

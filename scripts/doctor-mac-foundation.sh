@@ -239,7 +239,7 @@ check_charter_and_hygiene() {
   fi
 
   local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
-  local sunset_regex='gemini-3\.8-flash|Gemini 3\.8 Flash|Gemini 4 Argon|gemini-4-argon|gpt-oss-120b|GPT-OSS-120b|claude-(sonnet|opus)-4\.6|Claude (Sonnet|Opus) 4\.6'
+  local sunset_regex='gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6'
 
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
   if [[ ! -f "${global_mcp}" ]]; then
@@ -309,7 +309,7 @@ PY
       fail "Global domain/host bleed detected in ${cfg}"
       bleed_hits=$((bleed_hits + 1))
     fi
-    if grep -qE "${sunset_regex}" "${cfg}"; then
+    if grep -qiE "${sunset_regex}" "${cfg}"; then
       fail "Retiring 2026-11-30 model slug detected in ${cfg}"
       sunset_hits=$((sunset_hits + 1))
     fi
