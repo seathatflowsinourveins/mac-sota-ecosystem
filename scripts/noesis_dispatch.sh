@@ -20,6 +20,8 @@ NOESIS_MANIFESTS_ROOT="${NOESIS_MANIFESTS_ROOT:-/mnt/z/sota-data/manifests}"
 PROBE_TIMEOUT_SECS="${NOESIS_PROBE_TIMEOUT_SECS:-1.5}"
 
 MIRROR_DIR="${NOESIS_OFFLINE_MIRROR_DIR:-${HOME}/.cache/noesis-offline-mirror}"
+MIRROR_MAX_MANIFEST_SIZE="${NOESIS_MIRROR_MAX_MANIFEST_SIZE:-10m}"
+MIRROR_MAX_TEARSHEET_SIZE="${NOESIS_MIRROR_MAX_TEARSHEET_SIZE:-25m}"
 QUEUE_DIR="${NOESIS_QUEUE_DIR:-${HOME}/.local/state/noesis-queue}"
 PENDING_QUEUE="${QUEUE_DIR}/pending_jobs.jsonl"
 FLUSHED_QUEUE="${QUEUE_DIR}/flushed_jobs.jsonl"
@@ -40,7 +42,7 @@ Commands:
   tmux-job --id <id> --cmd <shell-cmd>    Detached tmux job in isolated /mnt/z/workspaces/<id>
            [--base-ref origin/main] [--readonly]
   portal-tunnel start|stop|status         Manage SSH LocalForward tunnel (1420,8000,6900,4213,2718; zero broker ports)
-  sync-mirror                             Read-only mirror of Noesis manifests & tearsheets to ~/.cache/noesis-offline-mirror/
+  sync-mirror                             Bounded read-only mirror of Noesis manifests (native_dashboard, H111..H113, persymbol_e2e) & tearsheets
   queue-add --id <id> --cmd <shell-cmd>   Append offline job intent to ~/.local/state/noesis-queue/pending_jobs.jsonl
             [--kind systemd|tmux] [--base-ref origin/main] [--readonly]
   queue-list                              List pending queued jobs
@@ -519,9 +521,19 @@ cmd_sync_mirror() {
   mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
   chmod 700 "${MIRROR_DIR}"
   if ! cmd_probe >/dev/null 2>&1; then
-    "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
-import json, sys
-ts, src, mdir = sys.argv[1:4]
+    "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
+import json, pathlib, sys
+ts, src, mdir, max_m, max_t = sys.argv[1:6]
+expected = [
+    "native_dashboard_manifest.json",
+    "h111_prewall_dossier.json",
+    "h112_prewall_dossier.json",
+    "h113_prewall_dossier.json",
+    "persymbol_e2e_2020_2026_manifest.json",
+]
+mdir_p = pathlib.Path(mdir) / "manifests"
+present = [name for name in expected if (mdir_p / name).is_file()]
+persym_glob = sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json")) if mdir_p.is_dir() else []
 print(
     json.dumps(
         {
@@ -529,10 +541,15 @@ print(
             "source": src,
             "mirror_dir": mdir,
             "online": False,
+            "max_manifest_size": max_m,
+            "max_tearsheet_size": max_t,
             "manifests_ok": False,
             "manifests_rc": 1,
             "tearsheets_ok": False,
             "tearsheets_rc": 1,
+            "expected_key_manifests": expected,
+            "key_manifests_present": present,
+            "persymbol_e2e_manifests_present": persym_glob,
         }
     )
 )
@@ -545,11 +562,18 @@ PY
   local manifests_rc=0 tearsheets_rc=0
   if command -v rsync >/dev/null 2>&1; then
     set +e
-    rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
+    rsync -az --timeout=10 --max-size="${MIRROR_MAX_MANIFEST_SIZE}" \
+      -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
+      --include='native_dashboard_manifest.json' \
+      --include='h111_prewall_dossier.json' \
+      --include='h112_prewall_dossier.json' \
+      --include='h113_prewall_dossier.json' \
+      --include='persymbol_e2e*.json' \
       --include='*.json' --include='*.md' --exclude='*' \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/" "${MIRROR_DIR}/manifests/"
     manifests_rc=$?
-    rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
+    rsync -az --timeout=10 --max-size="${MIRROR_MAX_TEARSHEET_SIZE}" \
+      -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.html' --exclude='*' \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/" "${MIRROR_DIR}/tearsheets/"
     tearsheets_rc=$?
@@ -564,11 +588,21 @@ PY
     tearsheets_rc=$?
     set -e
   fi
-  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
-import json, sys
-ts, src, mdir, mrc_s, trc_s = sys.argv[1:6]
+  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
+import json, pathlib, sys
+ts, src, mdir, mrc_s, trc_s, max_m, max_t = sys.argv[1:8]
 mrc = int(mrc_s)
 trc = int(trc_s)
+expected = [
+    "native_dashboard_manifest.json",
+    "h111_prewall_dossier.json",
+    "h112_prewall_dossier.json",
+    "h113_prewall_dossier.json",
+    "persymbol_e2e_2020_2026_manifest.json",
+]
+mdir_p = pathlib.Path(mdir) / "manifests"
+present = [name for name in expected if (mdir_p / name).is_file()]
+persym_glob = sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json")) if mdir_p.is_dir() else []
 print(
     json.dumps(
         {
@@ -576,10 +610,15 @@ print(
             "source": src,
             "mirror_dir": mdir,
             "online": True,
+            "max_manifest_size": max_m,
+            "max_tearsheet_size": max_t,
             "manifests_ok": mrc == 0,
             "manifests_rc": mrc,
             "tearsheets_ok": trc == 0,
             "tearsheets_rc": trc,
+            "expected_key_manifests": expected,
+            "key_manifests_present": present,
+            "persymbol_e2e_manifests_present": persym_glob,
         }
     )
 )
