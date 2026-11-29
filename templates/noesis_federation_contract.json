@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-11-28",
+  "as_of": "2026-11-29",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -43,6 +43,22 @@
         "production_repo_path": "/mnt/z/noesis",
         "isolated_worktrees_root": "/mnt/z/workspaces",
         "land_changes_via_pr_only": true
+      },
+      "unified_cockpit_and_observability": {
+        "native_dashboard_manifest": "native_dashboard_manifest.json",
+        "local_upstream_surfaces_total": 9,
+        "openbb_widgets_total": 49,
+        "openbb_tabs_total": 8,
+        "zero_custom_html_js": true,
+        "wave0_wave3a_observability": {
+          "loki_loopback_port": 3100,
+          "loki_access_mode": "grafana-datasource-tier0-loki-only",
+          "prometheus_port": 9090,
+          "alertmanager_port": 9093,
+          "ntfy_port": 8090,
+          "otel_metrics_port": 9464,
+          "valkey_pubsub_channel": "tier0:live:execution"
+        }
       }
     }
   },
@@ -69,12 +85,22 @@
       "alias": "noesis-portals",
       "local_forwards": [1420, 8000, 6900, 4213, 2718]
     },
-    "https_portals": [8793, 5000, 8080, 3000, 3001, 8010, 9200, 2718, 7575, 6900, 20128]
+    "https_portals": [8793, 5000, 8080, 3000, 3001, 8010, 9200, 2718, 7575, 6900, 20128, 1420, 9090, 9093, 8090]
   },
   "workflows": {
     "read_only_manifest_mirror": {
       "remote_root": "/mnt/z/sota-data/manifests",
       "mac_cache_dir": "~/.cache/noesis-offline-mirror",
+      "max_manifest_size": "10m",
+      "max_tearsheet_size": "25m",
+      "key_manifests": [
+        "native_dashboard_manifest.json",
+        "h111_prewall_dossier.json",
+        "h112_prewall_dossier.json",
+        "h113_prewall_dossier.json",
+        "persymbol_e2e_2020_2026_manifest.json"
+      ],
+      "persymbol_glob": "persymbol_e2e*.json",
       "cross_perspective_audit_enabled": true
     },
     "sleep_proof_dispatch": {

@@ -226,12 +226,51 @@ def test_federation_templates_and_acl_invariants() -> None:
     assert mac_inv["bridge_plugin_default_disabled"] is True
     assert contract["transport"]["tailscale_host_env"] == "NOESIS_TAILSCALE_HOST"
     assert contract["workflows"]["offline_degradation"]["auto_flush_on_reconnect"] is False
+    expected_https_ports = {
+        8793,
+        5000,
+        8080,
+        3000,
+        3001,
+        8010,
+        9200,
+        2718,
+        7575,
+        6900,
+        20128,
+        1420,
+        9090,
+        9093,
+        8090,
+    }
+    assert set(contract["transport"]["https_portals"]) == expected_https_ports
+    assert not (expected_https_ports & set(FORBIDDEN_BROKER_PORTS))
+    cockpit = contract["peers"]["noesis"]["unified_cockpit_and_observability"]
+    assert cockpit["native_dashboard_manifest"] == "native_dashboard_manifest.json"
+    assert cockpit["local_upstream_surfaces_total"] == 9
+    assert cockpit["openbb_widgets_total"] == 49
+    assert cockpit["zero_custom_html_js"] is True
+    obs = cockpit["wave0_wave3a_observability"]
+    assert obs["loki_loopback_port"] == 3100
+    assert obs["alertmanager_port"] == 9093
+    assert obs["ntfy_port"] == 8090
+    mirror_cfg = contract["workflows"]["read_only_manifest_mirror"]
+    for km in (
+        "native_dashboard_manifest.json",
+        "h111_prewall_dossier.json",
+        "h112_prewall_dossier.json",
+        "h113_prewall_dossier.json",
+        "persymbol_e2e_2020_2026_manifest.json",
+    ):
+        assert km in mirror_cfg["key_manifests"]
 
     acl = json.loads((TEMPLATES_DIR / "tailnet_acl_snippet.hujson").read_text(encoding="utf-8"))
     assert acl["ssh"] == []
     dsts = [d for rule in acl["acls"] for d in rule["dst"]]
     for bport in FORBIDDEN_BROKER_PORTS:
         assert not any(d.endswith(f":{bport}") for d in dsts)
+    for wport in (1420, 9090, 9093, 8090):
+        assert f"tag:noesis-workstation:{wport}" in dsts
     for node_attr in acl.get("nodeAttrs", []):
         assert "funnel" not in node_attr.get("attr", [])
 
@@ -1187,6 +1226,57 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
             assert scp_rcpt["manifests_ok"] is True
             assert scp_rcpt["tearsheets_ok"] is False
             assert scp_rcpt["tearsheets_rc"] == 19
+            assert scp_rcpt["max_manifest_size"] == "10m"
+            assert scp_rcpt["max_tearsheet_size"] == "25m"
+            assert "h113_prewall_dossier.json" in scp_rcpt["expected_key_manifests"]
+
+            # Bounded rsync sync-mirror enforces --max-size and inventories key SOTA manifests.
+            rsync_bin = tmp_path / "rsync_bin"
+            rsync_bin.mkdir()
+            rsync_args_log = tmp_path / "rsync_args.log"
+            mock_rsync_ok = rsync_bin / "rsync"
+            mock_rsync_ok.write_text(
+                "#!/usr/bin/env bash\n"
+                f'printf "%s\\n" "$*" >> "{rsync_args_log}"\n'
+                'if [[ "$*" != *"tearsheets"* ]]; then\n'
+                '  dst="${!#}"\n'
+                "  for f in native_dashboard_manifest.json h111_prewall_dossier.json "
+                "h112_prewall_dossier.json h113_prewall_dossier.json "
+                "persymbol_e2e_2020_2026_manifest.json; do\n"
+                '    printf "{}\\n" > "${dst}/${f}"\n'
+                "  done\n"
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            mock_rsync_ok.chmod(0o755)
+            rs_mirror = tmp_path / "rs_mirror"
+            r_rs = subprocess.run(
+                [BASH_BIN, str(script), "sync-mirror"],
+                env={
+                    **env_live,
+                    "NOESIS_OFFLINE_MIRROR_DIR": str(rs_mirror),
+                    "PATH": f"{rsync_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_rs.returncode == 0, r_rs.stderr
+            rs_rcpt = json.loads((rs_mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
+            assert rs_rcpt["online"] is True
+            assert rs_rcpt["manifests_ok"] is True
+            assert rs_rcpt["tearsheets_ok"] is True
+            assert len(rs_rcpt["key_manifests_present"]) == 5
+            assert (
+                "persymbol_e2e_2020_2026_manifest.json"
+                in rs_rcpt["persymbol_e2e_manifests_present"]
+            )
+            rs_args = rsync_args_log.read_text(encoding="utf-8")
+            assert "--max-size=10m" in rs_args
+            assert "--max-size=25m" in rs_args
+            assert "--include=h113_prewall_dossier.json" in rs_args
+            assert "--include=persymbol_e2e*.json" in rs_args
 
 
 def test_inspect_ai_mac_harness_eval_invariants_and_scorers() -> None:

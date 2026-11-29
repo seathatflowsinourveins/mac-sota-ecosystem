@@ -112,19 +112,22 @@ scripts/noesis_dispatch.sh tmux-job \
 ssh -t noesis 'tmux attach -t job-multi-runtime-audit'
 ```
 
-## 4. Portal Federation & Loopback Tunnel Map
+## 4. Portal Federation, Wave 0/3A Observability & Loopback Tunnel Map
 
 | Access Mode | Portals | URL / Command on Mac |
 |---|---|---|
-| **Tailscale Serve HTTPS** *(direct browser/API)* | Caddy Tearsheets/Allure (`:8793`), MLflow (`:5000`), Optuna (`:8080`), Dagster (`:3000`), Grafana (`:3001`), Zensical (`:8010`), XERJ (`:9200`), Inspect (`:7575`), OpenBB API (`:6900`), OmniRoute (`:20128`, ACL-locked) | `https://${NOESIS_TAILSCALE_HOST}:<port>/` |
+| **Tailscale Serve HTTPS (15 Portals)** *(direct browser/API)* | FINOS Workspace (`:1420`), OpenBB Unified API (`:6900`, `49/49` widgets / `8` tabs), Caddy Tearsheets/Allure (`:8793`), MLflow (`:5000`), Optuna (`:8080`), Dagster (`:3000`), Grafana + `tier0-loki` (`:3001`), Prometheus (`:9090`, 17 rules), Alertmanager (`:9093`), `ntfy` alert sink (`:8090`), Zensical (`:8010`), XERJ (`:9200`), Inspect (`:7575`), marimo (`:2718`), OmniRoute (`:20128`, ACL-locked) | `https://${NOESIS_TAILSCALE_HOST}:<port>/` |
 | **SSH Loopback Tunnel (`noesis-portals`)** *(preserves strict loopback Origins & internal links)* | FINOS Workspace (`:1420`), FINOS API (`:8000`), OpenBB (`:6900`), DuckDB SQL UI (`:4213`), marimo Workbench (`:2718`) | `scripts/noesis_dispatch.sh portal-tunnel start` -> `http://127.0.0.1:<port>/` |
+| **Internal Loopback Only on Noesis** *(never forwarded raw)* | `Loki` (`127.0.0.1:3100`, queried inside Grafana `:3001` via `tier0-loki`), `OTel Collector` (`:9464`/`:13133`), `Valkey` (`:6379`, `tier0:live:execution` Pub/Sub backing OpenBB live streams) | Inspect via Grafana `:3001` / OpenBB `:6900` |
 
-Never open or forward broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`) on Mac (`MAC_BROKER_PORTS=0`).
+Never open or forward broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `8798`) or CDP (`9223`) on Mac (`MAC_BROKER_PORTS=0`).
 
-## 5. Offline Mirror & Operator-Confirmed Queue
+## 5. Bounded Offline Mirror & Operator-Confirmed Queue
 
 ```bash
-# Refresh local read-only manifest & tearsheet cache while Noesis is online
+# Refresh local read-only bounded mirror (<=10m manifests, <=25m tearsheets) while Noesis is online.
+# Syncs native_dashboard_manifest.json (9/9 surfaces, 49/49 OpenBB widgets, zero_custom_html_js=true),
+# h111/h112/h113_prewall_dossier.json, persymbol_e2e*.json, and HTML tearsheets:
 scripts/noesis_dispatch.sh sync-mirror
 
 # Queue a job while Noesis is offline (never auto-dispatches on reconnect)
