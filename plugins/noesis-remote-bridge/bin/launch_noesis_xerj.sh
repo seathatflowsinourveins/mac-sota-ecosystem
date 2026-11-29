@@ -28,14 +28,17 @@ fi
 
 # Fail-closed URL policy: parse scheme, hostname, and reject userinfo/control chars/example placeholders.
 # Permit ONLY Tailscale MagicDNS (*<NOESIS_ALLOWED_TAILNET_SUFFIX> over HTTPS, excluding *.example.ts.net)
-# or explicit loopback (127.0.0.1 / localhost over HTTP).
-# Emits properly JSON-escaped stderr with any embedded userinfo redacted (never leaks credentials to logs).
-if ! "${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" <<'PY'
+# or explicit SSH-forwarded loopback tunnels (127.0.0.1 / localhost over HTTP, strictly excluding Mac's
+# own local XERJ daemon port 9200 and forbidden broker/CDP ports).
+# Emits properly JSON-escaped stderr with userinfo, query, and fragment stripped (never leaks credentials).
+SANITIZED_XERJ_URL=""
+if ! SANITIZED_XERJ_URL="$("${PYTHON_BIN}" - "${NOESIS_XERJ_URL}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" <<'PY'
 import json, sys
 from urllib.parse import urlsplit, urlunsplit
 
 url = sys.argv[1]
 suffix = sys.argv[2].strip().lower()
+forbidden_loopback_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 
 def redact_url(raw: str) -> str:
     try:
@@ -48,12 +51,12 @@ def redact_url(raw: str) -> str:
     except Exception:
         return "<unparseable-url>"
 
-def refuse() -> None:
+def refuse(reason: str = "non_tailnet_or_non_loopback_url") -> None:
     print(
         json.dumps(
             {
                 "status": "refused",
-                "reason": "non_tailnet_or_non_loopback_url",
+                "reason": reason,
                 "url": redact_url(url),
             }
         ),
@@ -67,7 +70,7 @@ if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
     refuse()
 try:
     parts = urlsplit(url)
-    _ = parts.port
+    port = parts.port
 except ValueError:
     refuse()
 if parts.username is not None or parts.password is not None:
@@ -79,12 +82,18 @@ if not host:
 if scheme == "https" and host.endswith(suffix) and len(host) > len(suffix):
     if host == "noesis.example.ts.net" or host.endswith(".example.ts.net"):
         refuse()
+    print(redact_url(url))
     sys.exit(0)
 if scheme == "http" and host in ("127.0.0.1", "localhost"):
+    if port == 9200:
+        refuse("refused_local_mac_xerj_loopback_port")
+    if port in forbidden_loopback_ports:
+        refuse("refused_forbidden_loopback_port")
+    print(redact_url(url))
     sys.exit(0)
 refuse()
 PY
-then
+)"; then
   exit 78
 fi
 
@@ -108,14 +117,28 @@ fi
 
 # Fast <=1.5s reachability probe so offline/sleeping Noesis never hangs Mac MCP initialization.
 # Authenticated XERJ servers respond HTTP 401/403 to unauthenticated GET / — treat 200/204/401/403 as reachable!
-PROBE_URL="${NOESIS_XERJ_URL%/}/"
-HTTP_CODE="$(curl -sS --connect-timeout 1 --max-time "${NOESIS_PROBE_TIMEOUT_SECS}" -o /dev/null -w '%{http_code}' "${PROBE_URL}" 2>/dev/null || echo "000")"
+PROBE_URL="${SANITIZED_XERJ_URL%/}/"
+HTTP_CODE="$(curl -sS --noproxy '*' --connect-timeout 1 --max-time "${NOESIS_PROBE_TIMEOUT_SECS}" -o /dev/null -w '%{http_code}' "${PROBE_URL}" 2>/dev/null || echo "000")"
 case "${HTTP_CODE}" in
   200|204|401|403)
     ;;
   *)
-    printf '{"status":"noesis_offline","http_code":"%s","url":"%s","timeout_secs":"%s","action":"exited_75_use_local_mac_xerj_and_offline_cache","recommended_fallback":"local_mac_xerj_and_offline_manifest_cache","cache_dir":"%s"}\n' \
-      "${HTTP_CODE}" "${NOESIS_XERJ_URL}" "${NOESIS_PROBE_TIMEOUT_SECS}" "${OFFLINE_CACHE_DIR}" >&2
+    "${PYTHON_BIN}" - "${HTTP_CODE}" "${SANITIZED_XERJ_URL}" "${NOESIS_PROBE_TIMEOUT_SECS}" "${OFFLINE_CACHE_DIR}" <<'PY' >&2
+import json, sys
+print(
+    json.dumps(
+        {
+            "status": "noesis_offline",
+            "http_code": sys.argv[1],
+            "url": sys.argv[2],
+            "timeout_secs": sys.argv[3],
+            "action": "exited_75_use_local_mac_xerj_and_offline_cache",
+            "recommended_fallback": "local_mac_xerj_and_offline_manifest_cache",
+            "cache_dir": sys.argv[4],
+        }
+    )
+)
+PY
     exit 75
     ;;
 esac
@@ -124,7 +147,7 @@ esac
 # Support both NOESIS_XERJ_API_KEY and fnox profile's NOESIS_XERJ_AUTH (stripping optional "ApiKey " prefix).
 export XERJ_NO_AUTOSTART=1
 export XERJ_DISABLE_FEEDBACK=true
-export XERJ_URL="${NOESIS_XERJ_URL}"
+export XERJ_URL="${SANITIZED_XERJ_URL}"
 raw_xerj_key="${NOESIS_XERJ_API_KEY:-${NOESIS_XERJ_AUTH:-}}"
 if [ -n "${raw_xerj_key}" ]; then
   raw_xerj_key="${raw_xerj_key#ApiKey }"
@@ -132,6 +155,6 @@ if [ -n "${raw_xerj_key}" ]; then
 fi
 
 exec "${XERJ_BIN}" mcp \
-  --url "${NOESIS_XERJ_URL}" \
+  --url "${SANITIZED_XERJ_URL}" \
   --no-autostart \
   --disable-feedback

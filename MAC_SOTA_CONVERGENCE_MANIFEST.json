@@ -310,7 +310,7 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
-      "sha256": "946db4aad37b22af8e447904a19b63ff236554c966c65b7cd626a47710eb45d0"
+      "sha256": "fc13625895cc8d66bf51abe59c2eac37a3316bffe9f2dfe2b396ec9504527102"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -338,7 +338,7 @@
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "sha256": "1c46a0c8981d1af07dcbcc92b1ce8dd191d7611937209c8c72b29d4e24999dd6"
+      "sha256": "060beb56c308426fc69e6614ff725f0232a8e62130b2e4aa918b8a421c54404c"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -572,8 +572,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
-      "bytes": 5158,
-      "sha256": "946db4aad37b22af8e447904a19b63ff236554c966c65b7cd626a47710eb45d0"
+      "bytes": 5860,
+      "sha256": "fc13625895cc8d66bf51abe59c2eac37a3316bffe9f2dfe2b396ec9504527102"
     },
     {
       "path": "plugins/noesis-remote-bridge/mcp_config.json",
@@ -638,7 +638,7 @@
     {
       "path": "scripts/noesis_dispatch.sh",
       "bytes": 31019,
-      "sha256": "1c46a0c8981d1af07dcbcc92b1ce8dd191d7611937209c8c72b29d4e24999dd6"
+      "sha256": "060beb56c308426fc69e6614ff725f0232a8e62130b2e4aa918b8a421c54404c"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -676,5 +676,5 @@
       "sha256": "9181d4edc0c3abad256aeaf1236a153da41dce8624598b81ae92fed794ac3731"
     }
   ],
-  "corpus_sha256": "7d268f46f78cd0de1a78a76802750ca2a771c3941687c5b81fae879a4f596dc2"
+  "corpus_sha256": "5d37ba4460fc54ad83ecada59a325e5cc3317cb0d6b4fbbedecc20f06a748322"
 }
