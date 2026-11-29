@@ -336,6 +336,13 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         "UPSTREAM_MAP.toml",
         "mise.toml",
         "pyproject.toml",
+        "uv.lock",
+        "justfile",
+        "sgconfig.yml",
+        ".gitleaks.toml",
+        ".github/workflows/ci.yml",
+        ".github/osv-scanner.toml",
+        ".github/trivy-license-fs.yaml",
         "rules/zero_self_invention.yml",
         "scripts/sync_mac_manifest.py",
     ):

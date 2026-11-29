@@ -429,7 +429,12 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         lp = fake_home / link_rel
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.symlink_to(charter)
-    # Create only 4 of 5 skill symlinks (omit ~/.pi/agent/skills) and omit mcp_config.json.
+    # Create only 4 of 5 skill symlinks (omit ~/.pi/agent/skills), omit mcp_config.json,
+    # and plant trading bleed in ~/.claude.json user-scope MCP registry.
+    (fake_home / ".claude.json").write_text(
+        json.dumps({"mcpServers": {"nautilus-engine": {"command": "uv"}}}) + "\n",
+        encoding="utf-8",
+    )
     for srel in (
         ".claude/skills",
         ".codex/skills",
@@ -461,6 +466,7 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     assert "Missing runtime skill root link" in failures_joined
     assert ".pi/agent/skills" in failures_joined
     assert "Required Layer-A global MCP config missing" in failures_joined
+    assert "Claude Code user-scope MCP registry bleed" in failures_joined
 
     # Empty-output lsof exit code 2 MUST fail closed rather than silently passing.
     mock_lsof.write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")

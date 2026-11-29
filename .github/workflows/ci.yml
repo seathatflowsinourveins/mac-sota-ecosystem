@@ -224,4 +224,5 @@ jobs:
           /bin/bash scripts/run_mac_convergence_loop.sh --dry-run
           /bin/bash scripts/model_router_probe.sh --dry-run
           /bin/bash scripts/noesis_dispatch.sh --help >/dev/null
-          /bin/bash scripts/noesis_dispatch.sh probe || true
+          probe_out="$(/bin/bash scripts/noesis_dispatch.sh probe || true)"
+          uv run --no-sync python -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["online"] is False and d["reason"] == "unconfigured_placeholder_host"' "${probe_out}"

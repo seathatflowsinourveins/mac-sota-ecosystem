@@ -206,11 +206,11 @@ is_owned_service_pid() {
   local cmdline
   cmdline="$(ps -p "${pid}" -o args= 2>/dev/null || true)"
   case "${svc}" in
-    zensical) printf '%s' "${cmdline}" | grep -qF "zensical" ;;
-    mlflow)   printf '%s' "${cmdline}" | grep -qF "mlflow" ;;
-    optuna)   printf '%s' "${cmdline}" | grep -qF "optuna" ;;
-    inspect)  printf '%s' "${cmdline}" | grep -qF "inspect" ;;
-    marimo)   printf '%s' "${cmdline}" | grep -qF "marimo" ;;
+    zensical) printf '%s' "${cmdline}" | grep -Eq 'zensical[[:space:]].*serve' ;;
+    mlflow)   printf '%s' "${cmdline}" | grep -Eq 'mlflow[[:space:]].*server' ;;
+    optuna)   printf '%s' "${cmdline}" | grep -Eq 'optuna-dashboard' ;;
+    inspect)  printf '%s' "${cmdline}" | grep -Eq 'inspect[[:space:]].*view' ;;
+    marimo)   printf '%s' "${cmdline}" | grep -Eq 'marimo[[:space:]].*run' ;;
     *) return 1 ;;
   esac
 }
@@ -303,28 +303,29 @@ PY
     fi
   fi
 
+  # Use ';' after cd (never '&&') so '&' backgrounds uv directly and '$!' is the service PID, not a wrapper subshell.
   case "${svc}" in
     zensical)
-      (cd "${REPO_ROOT}" && nohup uv run --no-sync zensical serve --dev-addr "127.0.0.1:${port}" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
+      (cd "${REPO_ROOT}" || exit 1; nohup uv run --no-sync zensical serve --dev-addr "127.0.0.1:${port}" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
     mlflow)
-      (cd "${REPO_ROOT}" && nohup uv run --no-sync mlflow server \
+      (cd "${REPO_ROOT}" || exit 1; nohup uv run --no-sync mlflow server \
         --backend-store-uri "sqlite:///${RESEARCH_DATA_DIR}/mlflow/mlflow.db" \
         --default-artifact-root "${RESEARCH_DATA_DIR}/mlflow/artifacts" \
         --host 127.0.0.1 --port "${port}" --workers 1 >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
     optuna)
-      (cd "${REPO_ROOT}" && nohup uv run --no-sync optuna-dashboard \
+      (cd "${REPO_ROOT}" || exit 1; nohup uv run --no-sync optuna-dashboard \
         "sqlite:///${RESEARCH_DATA_DIR}/mlflow/optuna.db" \
         --host 127.0.0.1 --port "${port}" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
     inspect)
-      (cd "${REPO_ROOT}" && nohup uv run --no-sync inspect view start \
+      (cd "${REPO_ROOT}" || exit 1; nohup uv run --no-sync inspect view start \
         --host 127.0.0.1 --port "${port}" \
         --log-dir "${RESEARCH_DATA_DIR}/inspect-logs" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
     marimo)
-      (cd "${REPO_ROOT}" && nohup uv run --no-sync marimo -q run "${marimo_app}" \
+      (cd "${REPO_ROOT}" || exit 1; nohup uv run --no-sync marimo -q run "${marimo_app}" \
         --host 127.0.0.1 --port "${port}" --headless --token --token-password-file "${marimo_token_file}" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
   esac
@@ -401,7 +402,9 @@ status_service() {
 
 validate_offset
 validate_ports_fail_closed
-check_host_broker_ports_closed
+if [ "${ACTION}" = "up" ] || [ "${DRY_RUN}" = "1" ]; then
+  check_host_broker_ports_closed
+fi
 
 if [ "${DRY_RUN}" = "1" ]; then
   printf '[DRY-RUN] Mac Research Portals Plan (action=%s, bind=127.0.0.1, offset=%s, MAC_BROKER_PORTS=0)\n' \

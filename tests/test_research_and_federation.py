@@ -269,21 +269,32 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
         assert r_bp.returncode == 78, f"expected exit 78 for {env_var}={forbidden_port}"
         assert "FAIL-CLOSED" in r_bp.stderr
 
-    # marimo MUST enforce token auth (never --no-token) to prevent local DNS-rebinding RCE.
+    # marimo MUST enforce token auth (never --no-token) to prevent local DNS-rebinding RCE,
+    # and launch commands must use ';' after cd (never '&&') so $! is the service PID.
     portals_src = script.read_text(encoding="utf-8")
     assert "--no-token" not in portals_src
     assert "--token-password-file" in portals_src
+    assert "&& nohup " not in portals_src
 
-    # stop_service must NOT kill an unrelated live PID recycled into a stale pidfile.
+    # stop_service must NOT kill an unrelated live PID recycled into a stale pidfile,
+    # and `down` must still succeed even if `lsof` fails with exit 2.
     with tempfile.TemporaryDirectory(prefix="mac_pidtest_") as ptmp:
         pstate = Path(ptmp) / "state"
         (pstate / "portals").mkdir(parents=True)
+        bad_lsof_bin = Path(ptmp) / "badbin"
+        bad_lsof_bin.mkdir()
+        (bad_lsof_bin / "lsof").write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")
+        (bad_lsof_bin / "lsof").chmod(0o755)
         sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         try:
             (pstate / "portals" / "marimo.pid").write_text(f"{sleeper.pid}\n", encoding="utf-8")
             r_down = subprocess.run(
                 [BASH_BIN, str(script), "down"],
-                env={**os.environ, "MAC_SOTA_STATE_DIR": str(pstate)},
+                env={
+                    **os.environ,
+                    "MAC_SOTA_STATE_DIR": str(pstate),
+                    "PATH": f"{bad_lsof_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                },
                 capture_output=True,
                 text=True,
                 check=False,
@@ -309,7 +320,10 @@ def test_run_mac_convergence_loop_dry_run() -> None:
     payload = json.loads(proc.stdout)
     assert payload["schema_version"] == "mac.convergence-loop-status.v1"
     assert payload["mode"] == "dry_run"
-    assert payload["mac_broker_ports"] == 0
+    if payload["mac_broker_ports_probe"] == "measured":
+        assert payload["mac_broker_ports"] == 0
+    else:
+        assert payload["mac_broker_ports"] is None
     assert payload["verdict"] == "DRY_RUN_OK"
 
 
@@ -435,7 +449,7 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             assert flushed_lines == ["job-01", "job-02", "job-03"]
             ssh_log_text = ssh_log.read_text(encoding="utf-8")
             assert len(ssh_log_text.splitlines()) == 3
-            assert "fetch origin feature-alpha" in ssh_log_text
+            assert "fetch origin -- feature-alpha" in ssh_log_text
             assert "already exists; pass a unique --id" in ssh_log_text
 
             # Malformed queue line must be quarantined without aborting valid jobs or leaving temps.
@@ -548,33 +562,90 @@ def test_noesis_dispatch_probe_parallel_within_budget() -> None:
         assert r_help.returncode == 0, r_help.stderr
         assert "Usage: scripts/noesis_dispatch.sh" in r_help.stdout
 
-    # portal-tunnel start must refuse SSH LocalForward targeting forbidden broker port 4002.
+    # portal-tunnel start must accept real templates/ssh_config.noesis ([127.0.0.1]:port)
+    # and fail closed on ssh -G failure, broker ports, AirPlay ports, broker hosts, or GatewayPorts.
+    real_ssh = shutil.which("ssh")
     with tempfile.TemporaryDirectory(prefix="mac_tun_") as tun_dir:
         tun_bin = Path(tun_dir) / "bin"
         tun_bin.mkdir()
         fake_ssh = tun_bin / "ssh"
-        fake_ssh.write_text(
-            "#!/usr/bin/env bash\n"
-            'if [ "${1:-}" = "-G" ]; then\n'
-            '  echo "localforward 127.0.0.1:4002 127.0.0.1:4002"\n'
-            "  exit 0\n"
-            "fi\n"
-            "exit 0\n",
-            encoding="utf-8",
-        )
-        fake_ssh.chmod(0o755)
-        r_tun = subprocess.run(
-            [BASH_BIN, str(script), "portal-tunnel", "start"],
-            env={
-                **os.environ,
-                "PATH": f"{tun_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert r_tun.returncode != 0
-        assert "LocalForward" in r_tun.stderr
+        if real_ssh:
+            # Delegate -G to real OpenSSH against templates/ssh_config.noesis; mock -M/-O tunnel op.
+            fake_ssh.write_text(
+                "#!/usr/bin/env bash\n"
+                'if [[ " $* " == *" -G "* ]]; then\n'
+                f'  exec "{real_ssh}" "$@"\n'
+                "fi\n"
+                'if [[ " $* " == *" -O "* ]]; then exit 1; fi\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_ssh.chmod(0o755)
+            r_ok_tun = subprocess.run(
+                [BASH_BIN, str(script), "portal-tunnel", "start"],
+                env={
+                    **os.environ,
+                    "HOME": tun_dir,
+                    "NOESIS_SSH_CONFIG_FILE": str(TEMPLATES_DIR / "ssh_config.noesis"),
+                    "PATH": f"{tun_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_ok_tun.returncode == 0, f"Documented template refused: {r_ok_tun.stderr}"
+            assert "portal-tunnel started" in r_ok_tun.stdout
+
+        bad_ssh_outputs = [
+            ("exit 255", "failed to inspect SSH config"),
+            ('echo "localforward [127.0.0.1]:4002 [127.0.0.1]:4002"', "LocalForward"),
+            ('echo "localforward [127.0.0.1]:5000 [127.0.0.1]:5000"', "AirPlay"),
+            ('echo "localforward [127.0.0.1]:8443 api.alpaca.markets:443"', "broker target host"),
+            (
+                'printf "gatewayports yes\\nlocalforward 8000 [127.0.0.1]:8000\\n"',
+                "wildcard LocalForward",
+            ),
+            ('echo "remoteforward [127.0.0.1]:9999 [127.0.0.1]:9999"', "RemoteForward"),
+        ]
+        for body, expected_msg in bad_ssh_outputs:
+            fake_ssh.write_text(
+                f"#!/usr/bin/env bash\n{body}\n",
+                encoding="utf-8",
+            )
+            fake_ssh.chmod(0o755)
+            r_tun = subprocess.run(
+                [BASH_BIN, str(script), "portal-tunnel", "start"],
+                env={
+                    **os.environ,
+                    "HOME": tun_dir,
+                    "PATH": f"{tun_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_tun.returncode != 0, f"Expected refusal for {body}"
+            assert expected_msg in r_tun.stderr, f"Missing {expected_msg!r} in {r_tun.stderr!r}"
+
+    # Leading '-' in --base-ref must be rejected before reaching git.
+    r_bad_ref = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "run-job",
+            "--id",
+            "ref-test",
+            "--base-ref",
+            "--upload-pack=evil",
+            "--cmd",
+            "echo nope",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_bad_ref.returncode != 0
+    assert "invalid --base-ref" in r_bad_ref.stderr
 
     # Workspaces root overlapping production repo root MUST fail closed.
     env_overlap = dict(os.environ)

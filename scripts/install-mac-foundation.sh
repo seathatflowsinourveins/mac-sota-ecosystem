@@ -9,6 +9,7 @@ CORE_DIR="${ROOT_DIR}/core"
 LAUNCHD_DIR="${ROOT_DIR}/launchd"
 PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 
+readonly MISE_VERSION_PIN="v2026.11.14"
 readonly XERJ_VERSION="1.0.0-rc.105"
 readonly XERJ_TAG="v${XERJ_VERSION}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
@@ -196,11 +197,11 @@ ensure_dirs() {
 install_mise_toolchain() {
   export PATH="${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin:${PATH}"
   if ! command -v mise >/dev/null 2>&1; then
-    log "Installing jdx/mise (user-space, zero sudo)..."
+    log "Installing pinned jdx/mise ${MISE_VERSION_PIN} (user-space, zero sudo)..."
     if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] curl -fsSL https://mise.run | sh\n'
+      printf '[dry-run] curl -fsSL https://mise.run | MISE_VERSION=%s sh\n' "${MISE_VERSION_PIN}"
     else
-      curl -fsSL https://mise.run | sh
+      curl -fsSL https://mise.run | MISE_VERSION="${MISE_VERSION_PIN}" sh
     fi
   fi
 
@@ -464,6 +465,7 @@ main() {
     "${SCRIPT_DIR}/doctor-mac-foundation.sh"
   fi
   log "Foundation bootstrap complete."
+  log "For interactive shells, add to ~/.zshrc: eval \"\$(~/.local/bin/mise activate zsh)\""
 }
 
 main
