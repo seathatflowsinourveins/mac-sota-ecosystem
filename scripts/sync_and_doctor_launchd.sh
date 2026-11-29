@@ -40,7 +40,12 @@ done
 
 git_sync_status="skipped_not_git_repo"
 if [[ -e "${REPO_DIR}/.git" ]] && git -C "${REPO_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if [[ -n "$(git -C "${REPO_DIR}" status --porcelain 2>/dev/null || true)" ]]; then
+  git_status_rc=0
+  git_status_out=""
+  git_status_out="$(git -C "${REPO_DIR}" status --porcelain 2>/dev/null)" || git_status_rc=$?
+  if [[ "${git_status_rc}" -ne 0 ]]; then
+    git_sync_status="skipped_git_status_failed"
+  elif [[ -n "${git_status_out}" ]]; then
     git_sync_status="skipped_dirty_tree"
   elif [[ "${DRY_RUN}" == true ]]; then
     git_sync_status="dry_run_clean_tree"

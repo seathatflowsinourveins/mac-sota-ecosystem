@@ -159,6 +159,28 @@ def test_upstream_map_disjoint_and_complete() -> None:
     boundary_names = {entry["name"] for entry in boundaries}
     assert {"Antigravity", "Claude Code", "TouchDesigner/TDMCP"} <= boundary_names
 
+    # Every M6 static/security/test winner must have a [pins.<name>] synced to mise.toml / uv.lock.
+    pins = cfg.get("pins", {})
+    mise_tools = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tools"]
+    uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked_py = {
+        str(pkg.get("name", "")).lower().replace("_", "-"): str(pkg.get("version", ""))
+        for pkg in uv_lock.get("package", [])
+    }
+    for m6_winner in layers["M6"]["winners"]:
+        assert m6_winner in pins, f"Missing [pins.{m6_winner}] in UPSTREAM_MAP.toml"
+        pin_entry = pins[m6_winner]
+        assert pin_entry.get("layer") == "M6"
+        assert pin_entry.get("repo") and pin_entry.get("version") and pin_entry.get("license")
+        if m6_winner in mise_tools:
+            assert pin_entry["version"] == mise_tools[m6_winner], (
+                f"UPSTREAM_MAP [pins.{m6_winner}] != mise.toml"
+            )
+        elif m6_winner in locked_py:
+            assert pin_entry["version"] == locked_py[m6_winner], (
+                f"UPSTREAM_MAP [pins.{m6_winner}] != uv.lock"
+            )
+
 
 def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None:
     _create_valid_synthetic_repo(tmp_path)

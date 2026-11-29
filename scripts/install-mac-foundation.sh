@@ -23,6 +23,7 @@ WITH_CREATIVE=false
 WITH_NOESIS_BRIDGE=false
 WITH_AGY_CLI=false
 SKIP_RUNTIMES=false
+SKIP_UV_SYNC=false
 SKIP_DOCTOR=false
 FORCE_RUNTIME_CONFIGS=false
 DRY_RUN=false
@@ -41,6 +42,7 @@ Options:
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
   --skip-runtimes          Skip npm global installs (qmd, omp, pi, omniroute)
+  --skip-uv-sync           Skip repo `uv sync` (preserves existing optional research packages)
   --force-runtime-configs  Overwrite existing sibling runtime config files (with timestamped backups)
   --skip-doctor            Skip doctor-mac-foundation.sh at the end
   --dry-run                Print planned actions without modifying $HOME
@@ -56,6 +58,7 @@ while [[ $# -gt 0 ]]; do
     --with-noesis-bridge) WITH_NOESIS_BRIDGE=true ;;
     --with-agy-cli) WITH_AGY_CLI=true ;;
     --skip-runtimes) SKIP_RUNTIMES=true ;;
+    --skip-uv-sync) SKIP_UV_SYNC=true ;;
     --force-runtime-configs) FORCE_RUNTIME_CONFIGS=true ;;
     --skip-doctor) SKIP_DOCTOR=true ;;
     --dry-run) DRY_RUN=true ;;
@@ -213,10 +216,12 @@ install_mise_toolchain() {
 
   local mise_dst="${HOME}/.config/mise/config.toml"
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] install %s -> %s && mise install\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+    printf '[dry-run] install %s -> %s && mise trust && mise install\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}"
   else
     backup_if_diff "${CORE_DIR}/mise.config.toml" "${mise_dst}"
     cp "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+    mise trust --quiet "${ROOT_DIR}/mise.toml" 2>/dev/null || true
+    mise trust --quiet "${mise_dst}" 2>/dev/null || true
     mise install
   fi
 }
@@ -227,7 +232,20 @@ install_uv_tools_and_research() {
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
   run_cmd uv tool install --python 3.13 --force "skillevaluator==1.2.1"
 
-  if [[ "${WITH_RESEARCH}" == true ]]; then
+  if [[ "${SKIP_UV_SYNC}" == true ]]; then
+    log "Skipping repo uv sync (--skip-uv-sync; existing environment preserved)"
+    return 0
+  fi
+
+  local sync_research="${WITH_RESEARCH}"
+  if [[ "${sync_research}" != true && -x "${ROOT_DIR}/.venv/bin/python" ]]; then
+    if "${ROOT_DIR}/.venv/bin/python" -c 'import mlflow, marimo' >/dev/null 2>&1; then
+      log "Detected existing research group packages in .venv; preserving --group research during uv sync..."
+      sync_research=true
+    fi
+  fi
+
+  if [[ "${sync_research}" == true ]]; then
     log "Syncing pure-OSI research + dev Python environment (uv sync --locked --group research --group dev)..."
     if [[ "${DRY_RUN}" == true ]]; then
       printf '[dry-run] (cd %s && uv sync --locked --group research --group dev)\n' "${ROOT_DIR}"
@@ -277,13 +295,19 @@ install_launchagent() {
   plist_dst="${HOME}/Library/LaunchAgents/${base_name}"
   label="${base_name%.plist}"
 
-  render_template "${tpl}" "${plist_dst}" true
+  if ! render_template "${tpl}" "${plist_dst}" true; then
+    warn "Failed to render LaunchAgent plist ${plist_dst}"
+    return 1
+  fi
   if [[ "${DRY_RUN}" == true ]]; then
     printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
     return 0
   fi
   if command -v plutil >/dev/null 2>&1; then
-    plutil -lint "${plist_dst}" >/dev/null
+    if ! plutil -lint "${plist_dst}" >/dev/null; then
+      warn "Refusing to bootstrap ${label}: plutil -lint failed for ${plist_dst}"
+      return 1
+    fi
   fi
   local prog_bin
   prog_bin="$(python3 - "${plist_dst}" <<'PY'
@@ -293,7 +317,10 @@ with open(sys.argv[1], "rb") as fh:
 args = doc.get("ProgramArguments") or []
 print(args[0] if args else "")
 PY
-)"
+)" || {
+    warn "Failed to inspect ProgramArguments for ${label} (${plist_dst})"
+    return 1
+  }
   if [[ -z "${prog_bin}" || ! -x "${prog_bin}" ]]; then
     warn "Refusing to bootstrap ${label}: executable missing or not +x (${prog_bin:-<empty>}); run mise reshim or install runtime first"
     return 1
@@ -301,7 +328,10 @@ PY
   local uid_num
   uid_num="$(id -u)"
   launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
-  launchctl bootstrap "gui/${uid_num}" "${plist_dst}"
+  if ! launchctl bootstrap "gui/${uid_num}" "${plist_dst}"; then
+    warn "Failed to bootstrap LaunchAgent ${label} via launchctl"
+    return 1
+  fi
   log "Loaded LaunchAgent ${label}"
 }
 
