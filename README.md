@@ -24,7 +24,7 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
 
 - **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.
 - **Layer A — Global General Foundation (`core/`, `mise.toml`, `launchd/`):**
-  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) symlinked cleanly across **6 runtimes** (`Antigravity 2.36.0` / `agy 1.5.19`, `Claude Code`, `Codex`, `OpenCode`, `oh-my-pi`, `Pi`).
+  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) symlinked cleanly across **6 runtimes** (`Antigravity 2.36.0` / `agy 1.5.20`, `Claude Code`, `Codex`, `OpenCode`, `oh-my-pi`, `Pi`).
   - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`).
   - Hybrid multi-model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): remote Noesis OmniRoute (`:20128`) primary when online -> local Mac OmniRoute (`127.0.0.1:20128`) offline fallback -> native Apple Silicon `Ollama` (`qwen3-embedding:4b`, `:11434`) / `mlx-lm` -> native OAuth for interactive CLIs.
 - **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**
