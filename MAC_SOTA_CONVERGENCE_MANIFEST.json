@@ -422,13 +422,13 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 8854,
-      "sha256": "0dddc283a221a930868a8f883d1656be035fa189cc8bf2d75f6dd710b81524e7"
+      "bytes": 9188,
+      "sha256": "10138be3fb83f6214a4f500af85c5c527e2c6a6778ce0db6eb312bb354c9f4c6"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
-      "bytes": 6094,
-      "sha256": "9e65e1d6c26fe6803f09a6a31344c8977615cdebe13d01fb29d18953bda59978"
+      "bytes": 6261,
+      "sha256": "14e73e7bfacb5c0df32be7e00245dd9cd7d4bd780cf70c07a8754a4d2e5fc243"
     },
     {
       "path": ".gitleaks.toml",
@@ -771,5 +771,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "5271a13003fcc84619eee082bd3baf76807077d6266eeb27177cf08223f8c952"
+  "corpus_sha256": "8fe243f5c9caeed7ca912a3789cc00db9d92cea2a38f01e591673b3a82393540"
 }
