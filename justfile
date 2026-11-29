@@ -54,9 +54,9 @@ converge target=".":
 eval *args="":
     uv run --group research inspect eval evals/mac_harness_eval.py {{args}}
 
-# Install & verify all 5 loopback-only macOS LaunchAgents
+# Install & verify all 5 loopback-only macOS LaunchAgents (preserves optional research packages)
 launchd-install:
-    bash scripts/install-mac-foundation.sh --with-launchd --skip-runtimes --skip-doctor
+    bash scripts/install-mac-foundation.sh --with-launchd --skip-runtimes --skip-uv-sync --skip-doctor
 
 launchd-status:
     bash -c 'if command -v launchctl >/dev/null 2>&1; then for lbl in org.xerj.local com.mac-sota.qmd-daemon com.mac-sota.omniroute-local com.mac-sota.sync-and-doctor com.mac-sota.convergence-loop; do launchctl print "gui/$(id -u)/${lbl}" >/dev/null 2>&1 && echo "[LOADED] ${lbl}" || echo "[NOT LOADED] ${lbl}"; done; else echo "launchctl unavailable (non-macOS host)"; fi'

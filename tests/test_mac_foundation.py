@@ -527,3 +527,118 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     )
     data_err = json.loads(proc_err.stdout)
     assert any("Listener probe failed (lsof exit=2)" in f for f in data_err["failures"])
+
+
+def test_plane2_shell_hardening_launchagent_git_status_and_probe_timeout(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    jf = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    assert "--skip-uv-sync" in jf
+
+    res_skip = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--dry-run",
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Skipping repo uv sync (--skip-uv-sync" in res_skip.stdout
+    assert "uv sync --locked --group dev" not in res_skip.stdout
+    assert "mise trust" in res_skip.stdout
+
+    # install_launchagent inside `if ! ...` must fail on bootstrap error and never log Loaded.
+    fake_home = tmp_path / "home"
+    (fake_home / ".local" / "bin").mkdir(parents=True)
+    fake_xerj = fake_home / ".local" / "bin" / "xerj"
+    fake_xerj.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    fake_xerj.chmod(0o755)
+    mock_bin = tmp_path / "mock_bin"
+    mock_bin.mkdir()
+    (mock_bin / "plutil").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (mock_bin / "plutil").chmod(0o755)
+    (mock_bin / "launchctl").write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = "bootstrap" ]; then exit 5; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    (mock_bin / "launchctl").chmod(0o755)
+    harness_cmd = (
+        "set -euo pipefail; "
+        'log() { printf "[log] %s\\n" "$*"; }; '
+        'warn() { printf "[warn] %s\\n" "$*" >&2; }; '
+        "backup_if_diff() { :; }; "
+        f'eval "$(sed -n "/^render_template()/,/^}}/p" "{installer}")"; '
+        f'eval "$(sed -n "/^install_launchagent()/,/^}}/p" "{installer}")"; '
+        'DRY_RUN=false; ROOT_DIR="$1"; HOME="$2"; '
+        'if ! install_launchagent "$3"; then echo "RETURNED_NONZERO"; else echo "RETURNED_ZERO"; fi'
+    )
+    res_la = subprocess.run(
+        [
+            BASH_BIN,
+            "-c",
+            harness_cmd,
+            "--",
+            str(REPO_ROOT),
+            str(fake_home),
+            str(REPO_ROOT / "launchd" / "org.xerj.local.plist.template"),
+        ],
+        env={**os.environ, "PATH": f"{mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "RETURNED_NONZERO" in res_la.stdout
+    assert "Loaded LaunchAgent" not in res_la.stdout
+    assert "Failed to bootstrap LaunchAgent" in res_la.stderr
+
+    # sync_and_doctor_launchd.sh must NOT treat failed `git status` as a clean tree.
+    fake_repo = tmp_path / "fake_repo"
+    (fake_repo / ".git").mkdir(parents=True)
+    pull_marker = tmp_path / "pull_called.flag"
+    git_mock_bin = tmp_path / "git_mock_bin"
+    git_mock_bin.mkdir()
+    (git_mock_bin / "git").write_text(
+        "#!/usr/bin/env bash\n"
+        'for a in "$@"; do\n'
+        '  case "$a" in\n'
+        "    rev-parse) exit 0 ;;\n"
+        "    status) exit 128 ;;\n"
+        f'    pull) : > "{pull_marker}"; exit 0 ;;\n'
+        "  esac\n"
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (git_mock_bin / "git").chmod(0o755)
+    res_sync_err = subprocess.run(
+        [BASH_BIN, str(REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh"), "--dry-run"],
+        env={
+            **os.environ,
+            "MAC_SOTA_REPO_DIR": str(fake_repo),
+            "PATH": f"{git_mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    sync_doc = json.loads(res_sync_err.stdout)
+    assert sync_doc["git_sync_status"] == "skipped_git_status_failed"
+    assert not pull_marker.exists()
+
+    # model_router_probe.sh must fail closed with exit 78 on invalid PROBE_TIMEOUT_SECS.
+    probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
+    for bad_to in ("abc", "0", "-1.5", "nan", "inf"):
+        res_bad_to = subprocess.run(
+            [BASH_BIN, str(probe_script), "--dry-run"],
+            env={**os.environ, "PROBE_TIMEOUT_SECS": bad_to},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_bad_to.returncode == 78, f"Expected exit 78 for PROBE_TIMEOUT_SECS={bad_to!r}"
+        assert "FAIL-CLOSED" in res_bad_to.stderr

@@ -157,8 +157,17 @@ import sys
 
 forbidden_ports = {"4001", "4002", "7496", "7497", "8796", "8798", "9223"}
 forbidden_airplay_ports = {"5000", "7000"}
-forbidden_hosts = {"api.alpaca.markets", "paper-api.alpaca.markets"}
+forbidden_studio_ports = {"9981", "9876", "13316", "9877", "57120", "57110"}
+allowed_portal_ports = {"1420", "8000", "6900", "4213", "2718"}
 loopback = {"127.0.0.1", "localhost", "::1"}
+
+def is_forbidden_broker_host(host: str) -> bool:
+    h = host.strip().lower().rstrip(".")
+    if not h:
+        return False
+    if h in {"alpaca.markets", "interactivebrokers.com", "ibkr.com", "ibgateway"}:
+        return True
+    return h.endswith((".alpaca.markets", ".interactivebrokers.com", ".ibkr.com"))
 
 gateway_ports = "no"
 lines = [ln.strip() for ln in sys.argv[1].splitlines() if ln.strip()]
@@ -174,6 +183,7 @@ def split_host_port(spec: str):
         return host.strip("[]").lower(), port
     return "", spec
 
+forwarded_ports = []
 for ln in lines:
     parts = ln.split()
     if not parts:
@@ -191,7 +201,7 @@ for ln in lines:
         elif gateway_ports != "no":
             print(f"refused wildcard DynamicForward with GatewayPorts={gateway_ports}: {parts[1]}", file=sys.stderr)
             sys.exit(1)
-        if bport in forbidden_ports or bport in forbidden_airplay_ports:
+        if bport in forbidden_ports or bport in forbidden_airplay_ports or bport in forbidden_studio_ports:
             print(f"refused forbidden port in DynamicForward: {parts[1]}", file=sys.stderr)
             sys.exit(1)
     if key == "localforward" and len(parts) >= 3:
@@ -204,15 +214,27 @@ for ln in lines:
         elif gateway_ports != "no":
             print(f"refused wildcard LocalForward with GatewayPorts={gateway_ports}: {parts[1]}", file=sys.stderr)
             sys.exit(1)
+        if is_forbidden_broker_host(thost):
+            print(f"refused forbidden broker target host in LocalForward: {parts[2]}", file=sys.stderr)
+            sys.exit(1)
         if bport in forbidden_ports or tport in forbidden_ports:
             print(f"refused forbidden broker/CDP port in LocalForward: {parts[1]} -> {parts[2]}", file=sys.stderr)
             sys.exit(1)
         if bport in forbidden_airplay_ports:
             print(f"refused macOS AirPlay bind port in LocalForward: {parts[1]}", file=sys.stderr)
             sys.exit(1)
-        if thost in forbidden_hosts:
-            print(f"refused forbidden broker target host in LocalForward: {parts[2]}", file=sys.stderr)
+        if bport in forbidden_studio_ports or tport in forbidden_studio_ports:
+            print(f"refused creative studio port in LocalForward: {parts[1]} -> {parts[2]}", file=sys.stderr)
             sys.exit(1)
+        if thost not in loopback:
+            print(f"refused non-loopback target host in LocalForward: {parts[2]}", file=sys.stderr)
+            sys.exit(1)
+        if bport not in allowed_portal_ports or tport not in allowed_portal_ports:
+            print(f"refused non-allowlisted portal port in LocalForward: {parts[1]} -> {parts[2]}", file=sys.stderr)
+            sys.exit(1)
+        if bport not in forwarded_ports:
+            forwarded_ports.append(bport)
+print(",".join(forwarded_ports))
 PY
 }
 
@@ -367,8 +389,8 @@ remote_prepare_worktree_cmd() {
       ;;
   esac
   if [ "${readonly_flag}" = "1" ]; then
-    printf '%s && if [ -d %q ]; then git -C %q checkout --quiet --detach --force %q; else git -C %q worktree add --detach %q %q; fi' \
-      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${base_ref}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}"
+    printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add --detach %q %q' \
+      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}"
   else
     local branch="mac-dispatch/${job_id}"
     printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add -B %q %q %q' \
@@ -452,10 +474,11 @@ cmd_tmux_job() {
 
 cmd_portal_tunnel() {
   local action="${1:-status}"
+  local inspected_ports=""
   case "${action}" in
     start)
       assert_zero_mac_broker_ports
-      assert_portal_tunnel_ssh_config_safe
+      inspected_ports="$(assert_portal_tunnel_ssh_config_safe)"
       mkdir -p "${HOME}/.ssh"
       if ssh -S "${TUNNEL_CTL}" -O check "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
         printf 'portal-tunnel already active (%s)\n' "${TUNNEL_CTL}"
@@ -466,7 +489,7 @@ cmd_portal_tunnel() {
       else
         ssh -M -S "${TUNNEL_CTL}" -fN -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 "${NOESIS_PORTAL_HOST}"
       fi
-      printf 'portal-tunnel started: http://127.0.0.1:{1420,8000,6900,4213,2718}\n'
+      printf 'portal-tunnel started: http://127.0.0.1:{%s}\n' "${inspected_ports:-1420,8000,6900,4213,2718}"
       ;;
     stop)
       if ssh -S "${TUNNEL_CTL}" -O check "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
@@ -478,7 +501,8 @@ cmd_portal_tunnel() {
       ;;
     status)
       if ssh -S "${TUNNEL_CTL}" -O check "${NOESIS_PORTAL_HOST}" >/dev/null 2>&1; then
-        printf 'portal-tunnel=active control=%s ports=1420,8000,6900,4213,2718\n' "${TUNNEL_CTL}"
+        inspected_ports="$(assert_portal_tunnel_ssh_config_safe 2>/dev/null || true)"
+        printf 'portal-tunnel=active control=%s ports=%s\n' "${TUNNEL_CTL}" "${inspected_ports:-1420,8000,6900,4213,2718}"
       else
         printf 'portal-tunnel=stopped\n'
         return 1
@@ -493,24 +517,57 @@ cmd_portal_tunnel() {
 cmd_sync_mirror() {
   ensure_python
   mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
-  local tearsheets_rc=0
+  chmod 700 "${MIRROR_DIR}"
+  if ! cmd_probe >/dev/null 2>&1; then
+    "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
+import json, sys
+ts, src, mdir = sys.argv[1:4]
+print(
+    json.dumps(
+        {
+            "synced_at_utc": ts,
+            "source": src,
+            "mirror_dir": mdir,
+            "online": False,
+            "manifests_ok": False,
+            "manifests_rc": 1,
+            "tearsheets_ok": False,
+            "tearsheets_rc": 1,
+        }
+    )
+)
+PY
+    chmod 600 "${MIRROR_DIR}/mirror_receipt.json"
+    cat "${MIRROR_DIR}/mirror_receipt.json"
+    printf 'WARN: Noesis unreachable during sync-mirror probe; offline cache unchanged\n' >&2
+    return 1
+  fi
+  local manifests_rc=0 tearsheets_rc=0
   if command -v rsync >/dev/null 2>&1; then
+    set +e
     rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.json' --include='*.md' --exclude='*' \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/" "${MIRROR_DIR}/manifests/"
-    set +e
+    manifests_rc=$?
     rsync -az --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=5" \
       --include='*.html' --exclude='*' \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/" "${MIRROR_DIR}/tearsheets/"
     tearsheets_rc=$?
     set -e
   else
+    set +e
     scp -q -o BatchMode=yes -o ConnectTimeout=5 \
       "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/*.json" "${MIRROR_DIR}/manifests/"
+    manifests_rc=$?
+    scp -q -o BatchMode=yes -o ConnectTimeout=5 \
+      "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}/tearsheets/*.html" "${MIRROR_DIR}/tearsheets/"
+    tearsheets_rc=$?
+    set -e
   fi
-  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${tearsheets_rc}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
+  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" <<'PY' > "${MIRROR_DIR}/mirror_receipt.json"
 import json, sys
-ts, src, mdir, trc_s = sys.argv[1:5]
+ts, src, mdir, mrc_s, trc_s = sys.argv[1:6]
+mrc = int(mrc_s)
 trc = int(trc_s)
 print(
     json.dumps(
@@ -518,16 +575,23 @@ print(
             "synced_at_utc": ts,
             "source": src,
             "mirror_dir": mdir,
-            "manifests_ok": True,
+            "online": True,
+            "manifests_ok": mrc == 0,
+            "manifests_rc": mrc,
             "tearsheets_ok": trc == 0,
             "tearsheets_rc": trc,
         }
     )
 )
 PY
+  chmod 600 "${MIRROR_DIR}/mirror_receipt.json"
   cat "${MIRROR_DIR}/mirror_receipt.json"
+  if [ "${manifests_rc}" -ne 0 ]; then
+    printf 'WARN: manifests sync failed (rc=%s); offline manifests may be stale\n' "${manifests_rc}" >&2
+    return "${manifests_rc}"
+  fi
   if [ "${tearsheets_rc}" -ne 0 ]; then
-    printf 'WARN: tearsheets rsync failed (rc=%s); offline tearsheets may be stale\n' "${tearsheets_rc}" >&2
+    printf 'WARN: tearsheets sync failed (rc=%s); offline tearsheets may be stale\n' "${tearsheets_rc}" >&2
     return "${tearsheets_rc}"
   fi
 }
@@ -553,10 +617,14 @@ cmd_queue_add() {
   validate_base_ref "${base_ref}"
   ensure_python
   mkdir -p "${QUEUE_DIR}"
+  chmod 700 "${QUEUE_DIR}"
   local lock_file="${QUEUE_DIR}/.queue.lock"
   "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${job_id}" "${kind}" "${base_ref}" "${readonly_flag}" "${job_cmd}" "$(utc_now)" <<'PY'
-import fcntl, json, sys
+import fcntl, json, os, sys
 lock_path, qpath, jid, kind, base_ref, ro, cmd, ts = sys.argv[1:9]
+if any("\n" in v or "\r" in v for v in (jid, kind, base_ref, cmd)):
+    print("error: queue-add --cmd must not contain newline or carriage-return characters", file=sys.stderr)
+    sys.exit(1)
 rec = {
     "id": jid,
     "kind": kind,
@@ -567,11 +635,13 @@ rec = {
     "status": "pending",
 }
 with open(lock_path, "a+", encoding="utf-8") as lfh:
+    os.chmod(lock_path, 0o600)
     fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
     try:
         with open(qpath, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, allow_nan=False) + "\n")
             f.flush()
+        os.chmod(qpath, 0o600)
     finally:
         fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
 print(json.dumps(rec, indent=2))
@@ -598,6 +668,36 @@ print(json.dumps(rows, indent=2))
 PY
 }
 
+remove_pending_line_atomic() {
+  local lock_path="$1"
+  local pending_path="$2"
+  local target_line="$3"
+  "${PYTHON_BIN}" - "${lock_path}" "${pending_path}" "${target_line}" <<'PY'
+import fcntl, os, pathlib, sys
+lock_p, pending_p, target = sys.argv[1:4]
+with open(lock_p, "a+", encoding="utf-8") as lfh:
+    os.chmod(lock_p, 0o600)
+    fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+    try:
+        p = pathlib.Path(pending_p)
+        lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
+        removed = False
+        kept = []
+        for ln in lines:
+            if not removed and ln == target:
+                removed = True
+                continue
+            if ln.strip():
+                kept.append(ln)
+        tmp_out = p.parent / f".{p.name}.atomic.tmp"
+        tmp_out.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+        os.chmod(tmp_out, 0o600)
+        os.replace(tmp_out, p)
+    finally:
+        fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
+PY
+}
+
 cmd_queue_flush() {
   local confirm="0"
   while [ $# -gt 0 ]; do
@@ -620,6 +720,7 @@ cmd_queue_flush() {
   cmd_probe >/dev/null || die "Noesis is offline; refusing queue-flush"
 
   mkdir -p "${QUEUE_DIR}"
+  chmod 700 "${QUEUE_DIR}"
   local lock_file="${QUEUE_DIR}/.queue.lock"
   local flush_lock_dir="${QUEUE_DIR}/.flush.lock.d"
   local corrupt_queue="${QUEUE_DIR}/corrupt_jobs.jsonl"
@@ -632,32 +733,48 @@ cmd_queue_flush() {
     if [ -n "${holder_pid}" ] && kill -0 "${holder_pid}" >/dev/null 2>&1; then
       die "another queue-flush is already running (pid=${holder_pid}); refusing duplicate dispatch"
     fi
+    if [ -z "${holder_pid}" ]; then
+      local lock_is_fresh="0"
+      lock_is_fresh="$("${PYTHON_BIN}" - "${flush_lock_dir}" <<'PY'
+import os, sys, time
+try:
+    age = time.time() - os.path.getmtime(sys.argv[1])
+    print("1" if age < 30.0 else "0")
+except OSError:
+    print("0")
+PY
+)"
+      if [ "${lock_is_fresh}" = "1" ]; then
+        die "another queue-flush is already running (initializing); refusing duplicate dispatch"
+      fi
+    fi
     rm -rf "${flush_lock_dir}"
     mkdir "${flush_lock_dir}" 2>/dev/null || die "failed to acquire exclusive queue-flush lock"
   fi
-  printf '%s\n' "$$" > "${flush_lock_dir}/pid"
+  chmod 700 "${flush_lock_dir}"
+  printf '%s\n' "$$" > "${flush_lock_dir}/pid.tmp"
+  mv -f "${flush_lock_dir}/pid.tmp" "${flush_lock_dir}/pid"
 
   # Execute inside a subshell so EXIT trap cleanly releases flush_lock_dir & temp files on every path.
   (
     snap_file="$(mktemp "${QUEUE_DIR}/inflight.XXXXXX")"
-    tmp_remaining="$(mktemp "${QUEUE_DIR}/remaining.XXXXXX")"
-    trap 'rm -rf "${flush_lock_dir}" "${snap_file}" "${tmp_remaining}"' EXIT
+    chmod 600 "${snap_file}"
+    trap 'rm -rf "${flush_lock_dir}" "${snap_file}"' EXIT
 
-    # Atomically snapshot the first N pending lines under LOCK_EX so concurrent queue-add never blocks or loses jobs.
-    snap_count="$("${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${snap_file}" <<'PY'
-import fcntl, pathlib, sys
+    # Atomically snapshot current pending lines under LOCK_EX so concurrent queue-add never blocks or loses jobs.
+    "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${snap_file}" <<'PY'
+import fcntl, os, pathlib, sys
 lock_path, pending_p, snap_p = sys.argv[1:4]
 with open(lock_path, "a+", encoding="utf-8") as lfh:
+    os.chmod(lock_path, 0o600)
     fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
     try:
         p = pathlib.Path(pending_p)
         lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
         pathlib.Path(snap_p).write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-        print(len(lines))
     finally:
         fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
 PY
-)"
 
     local line parsed_out jid kind base_ref ro cmd
     while IFS= read -r line <&3 || [ -n "${line}" ]; do
@@ -696,6 +813,8 @@ PY
       if [ "${parse_rc}" -ne 0 ]; then
         printf 'WARN: quarantining malformed queue line to %s\n' "${corrupt_queue}" >&2
         printf '%s\n' "${line}" >> "${corrupt_queue}"
+        chmod 600 "${corrupt_queue}"
+        remove_pending_line_atomic "${lock_file}" "${PENDING_QUEUE}" "${line}"
         continue
       fi
 
@@ -714,43 +833,22 @@ EOF
         args+=(--readonly)
       fi
 
-      # Isolate each per-job dispatch in a nested subshell so a die()/exit inside one job
-      # NEVER aborts the outer flush loop or skips the atomic pending_jobs.jsonl rewrite.
+      # Isolate each per-job dispatch in a nested subshell and atomically remove each
+      # dispatched line immediately so SIGKILL mid-batch never re-dispatches completed jobs.
       if [ "${kind}" = "tmux" ]; then
         if ( cmd_tmux_job "${args[@]}" </dev/null ); then
           printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
-        else
-          printf '%s\n' "${line}" >> "${tmp_remaining}"
+          chmod 600 "${FLUSHED_QUEUE}"
+          remove_pending_line_atomic "${lock_file}" "${PENDING_QUEUE}" "${line}"
         fi
       else
         if ( cmd_run_job "${args[@]}" </dev/null ); then
           printf '%s\n' "${line}" >> "${FLUSHED_QUEUE}"
-        else
-          printf '%s\n' "${line}" >> "${tmp_remaining}"
+          chmod 600 "${FLUSHED_QUEUE}"
+          remove_pending_line_atomic "${lock_file}" "${PENDING_QUEUE}" "${line}"
         fi
       fi
     done 3< "${snap_file}"
-
-    # Atomically replace only the snapped prefix [0:snap_count] with failed retries while preserving any
-    # lines concurrently appended by `queue-add` during the flush.
-    "${PYTHON_BIN}" - "${lock_file}" "${PENDING_QUEUE}" "${tmp_remaining}" "${snap_count}" <<'PY'
-import fcntl, os, pathlib, sys
-lock_path, pending_p, rem_p, snap_n_s = sys.argv[1:5]
-snap_n = int(snap_n_s)
-with open(lock_path, "a+", encoding="utf-8") as lfh:
-    fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
-    try:
-        p = pathlib.Path(pending_p)
-        current_lines = p.read_text(encoding="utf-8").splitlines() if p.is_file() else []
-        newly_added = current_lines[snap_n:]
-        rem_lines = pathlib.Path(rem_p).read_text(encoding="utf-8").splitlines()
-        merged = [ln for ln in (rem_lines + newly_added) if ln.strip()]
-        tmp_out = p.parent / f".{p.name}.atomic.tmp"
-        tmp_out.write_text("\n".join(merged) + ("\n" if merged else ""), encoding="utf-8")
-        os.replace(tmp_out, p)
-    finally:
-        fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
-PY
   )
   printf 'queue-flush complete; remaining pending jobs:\n'
   cmd_queue_list

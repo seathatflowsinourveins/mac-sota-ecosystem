@@ -60,13 +60,13 @@ for _py in /usr/bin/python3 /opt/homebrew/bin/python3 "$(command -v python3 2>/d
 done
 [[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
 
-# Fail-closed URL policy: local endpoints MUST be loopback HTTP; remote Noesis MUST be HTTPS *<suffix> or loopback HTTP.
+# Fail-closed URL & timeout policy: local endpoints MUST be loopback HTTP; remote Noesis MUST be HTTPS *<suffix> or loopback HTTP.
 NOESIS_IS_PLACEHOLDER="false"
-if ! NOESIS_IS_PLACEHOLDER="$("${PYTHON_BIN}" - "${NOESIS_BASE}" "${LOCAL_OMNI_BASE}" "${LOCAL_OLLAMA_BASE}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" <<'PY'
-import sys
+if ! NOESIS_IS_PLACEHOLDER="$("${PYTHON_BIN}" - "${NOESIS_BASE}" "${LOCAL_OMNI_BASE}" "${LOCAL_OLLAMA_BASE}" "${NOESIS_ALLOWED_TAILNET_SUFFIX}" "${PROBE_TIMEOUT}" <<'PY'
+import math, sys
 from urllib.parse import urlsplit
 
-noesis_u, local_omni_u, local_ollama_u, suffix = sys.argv[1:5]
+noesis_u, local_omni_u, local_ollama_u, suffix, timeout_raw = sys.argv[1:6]
 suffix = suffix.strip().lower()
 loopback_hosts = {"127.0.0.1", "localhost", "::1"}
 forbidden_loopback_ports = {4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223}
@@ -85,6 +85,13 @@ def parse_checked(url: str):
     return scheme, host, port
 
 try:
+    try:
+        timeout_val = float(timeout_raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid PROBE_TIMEOUT_SECS: {timeout_raw!r}") from exc
+    if not math.isfinite(timeout_val) or timeout_val <= 0.0:
+        raise ValueError(f"PROBE_TIMEOUT_SECS must be a positive finite number: {timeout_raw!r}")
+
     if not suffix.startswith(".") or not suffix.endswith(".ts.net"):
         raise ValueError(f"invalid NOESIS_ALLOWED_TAILNET_SUFFIX: {suffix!r}")
 

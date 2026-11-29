@@ -403,6 +403,48 @@ repo = "stablyai/orca"
 version = "1.4.281"
 license = "MIT"
 
+[pins.prek]
+layer = "M6"
+repo = "j178/prek"
+version = "0.5.12"
+license = "MIT"
+
+[pins.ruff]
+layer = "M6"
+repo = "astral-sh/ruff"
+version = "0.17.6"
+license = "MIT"
+
+[pins.ty]
+layer = "M6"
+repo = "astral-sh/ty"
+version = "0.0.112"
+license = "MIT"
+
+[pins.ast-grep]
+layer = "M6"
+repo = "ast-grep/ast-grep"
+version = "0.51.3"
+license = "MIT"
+
+[pins.gitleaks]
+layer = "M6"
+repo = "gitleaks/gitleaks"
+version = "8.30.1"
+license = "MIT"
+
+[pins.trivy]
+layer = "M6"
+repo = "aquasecurity/trivy"
+version = "0.76.2"
+license = "Apache-2.0"
+
+[pins.zizmor]
+layer = "M6"
+repo = "zizmorcore/zizmor"
+version = "1.33.1"
+license = "MIT"
+
 [pins.osv-scanner]
 layer = "M6"
 repo = "google/osv-scanner"
@@ -414,6 +456,24 @@ layer = "M6"
 repo = "anchore/syft"
 version = "1.57.2"
 license = "Apache-2.0"
+
+[pins.shellcheck]
+layer = "M6"
+repo = "koalaman/shellcheck"
+version = "0.11.0"
+license = "GPL-3.0-or-later"
+
+[pins.pytest]
+layer = "M6"
+repo = "pytest-dev/pytest"
+version = "9.2.0"
+license = "MIT"
+
+[pins.hypothesis]
+layer = "M6"
+repo = "HypothesisWorks/hypothesis"
+version = "6.170.23"
+license = "MPL-2.0"
 
 [pins.zensical]
 layer = "M7"

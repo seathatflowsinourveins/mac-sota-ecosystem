@@ -751,6 +751,17 @@ def test_noesis_dispatch_probe_parallel_within_budget() -> None:
             ('echo "localforward [127.0.0.1]:5000 [127.0.0.1]:5000"', "AirPlay"),
             ('echo "localforward [127.0.0.1]:8443 api.alpaca.markets:443"', "broker target host"),
             (
+                'echo "localforward [127.0.0.1]:8443 data.alpaca.markets:443"',
+                "broker target host",
+            ),
+            ('echo "localforward [127.0.0.1]:8443 api.ibkr.com:443"', "broker target host"),
+            ('echo "localforward [127.0.0.1]:9981 [127.0.0.1]:9981"', "creative studio port"),
+            ('echo "localforward [127.0.0.1]:9876 [127.0.0.1]:9876"', "creative studio port"),
+            (
+                'echo "localforward [127.0.0.1]:9090 [127.0.0.1]:9090"',
+                "non-allowlisted portal port",
+            ),
+            (
                 'printf "gatewayports yes\\nlocalforward 8000 [127.0.0.1]:8000\\n"',
                 "wildcard LocalForward",
             ),
@@ -1006,6 +1017,176 @@ def test_noesis_dispatch_offline_queue_requires_explicit_confirm() -> None:
             subprocess.check_output([BASH_BIN, str(script), "queue-list"], env=env, text=True)
         )
         assert len(remaining) == 1
+
+        # Queue directory & file permissions must be 0700 / 0600.
+        assert (Path(tmpdir).stat().st_mode & 0o777) == 0o700
+        assert ((Path(tmpdir) / "pending_jobs.jsonl").stat().st_mode & 0o777) == 0o600
+
+        # Multiline --cmd must be rejected at queue-add time (matching queue-flush).
+        for bad_cmd in ("echo first\necho second", "echo first\recho second"):
+            r_nl = subprocess.run(
+                [
+                    BASH_BIN,
+                    str(script),
+                    "queue-add",
+                    "--id",
+                    "bad-nl-01",
+                    "--cmd",
+                    bad_cmd,
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_nl.returncode != 0
+            assert "newline" in r_nl.stderr
+
+
+def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
+    script = SCRIPTS_DIR / "noesis_dispatch.sh"
+
+    # --readonly must fail closed if the target worktree already exists (never checkout --force).
+    script_text = script.read_text(encoding="utf-8")
+    assert "checkout --quiet --detach --force" not in script_text
+
+    with tempfile.TemporaryDirectory(prefix="mac_p2_") as tmpdir:
+        tmp_path = Path(tmpdir)
+
+        # Offline sync-mirror must fast-fail via cmd_probe and write online=false receipt.
+        off_mirror = tmp_path / "offline_mirror"
+        env_off = {
+            **os.environ,
+            "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net",
+            "NOESIS_OFFLINE_MIRROR_DIR": str(off_mirror),
+        }
+        r_off = subprocess.run(
+            [BASH_BIN, str(script), "sync-mirror"],
+            env=env_off,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_off.returncode == 1
+        off_rcpt = json.loads((off_mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
+        assert off_rcpt["online"] is False
+        assert off_rcpt["manifests_ok"] is False
+        assert off_rcpt["tearsheets_ok"] is False
+
+        # Live listener for empty-pid lock race, per-job incremental trim, and scp fallback tests.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(8)
+            port = srv.getsockname()[1]
+
+            queue_dir = tmp_path / "queue"
+            queue_dir.mkdir()
+            mock_bin = tmp_path / "bin"
+            mock_bin.mkdir()
+            job2_seen_pending = tmp_path / "job2_seen_pending.txt"
+            mock_ssh = mock_bin / "ssh"
+            mock_ssh.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "cat >/dev/null\n"
+                'if [[ "$*" == *"inc-02"* ]]; then\n'
+                f'  cp "{queue_dir}/pending_jobs.jsonl" "{job2_seen_pending}"\n'
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            mock_ssh.chmod(0o755)
+            env_live = {
+                **os.environ,
+                "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+                "NOESIS_SSH_PORT": str(port),
+                "NOESIS_ORCA_PORT": "1",
+                "NOESIS_PROBE_TIMEOUT_SECS": "0.5",
+                "NOESIS_QUEUE_DIR": str(queue_dir),
+                "PATH": f"{mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "PYTHON_BIN": sys.executable,
+            }
+
+            for jid in ("inc-01", "inc-02"):
+                subprocess.run(
+                    [BASH_BIN, str(script), "queue-add", "--id", jid, "--cmd", f"echo {jid}"],
+                    env=env_live,
+                    check=True,
+                    capture_output=True,
+                )
+
+            # Fresh empty .flush.lock.d (no pid file yet) MUST refuse concurrent dispatch!
+            fresh_lock = queue_dir / ".flush.lock.d"
+            fresh_lock.mkdir()
+            try:
+                r_init = subprocess.run(
+                    [BASH_BIN, str(script), "queue-flush", "--confirm"],
+                    env=env_live,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert r_init.returncode != 0
+                assert "initializing" in r_init.stderr
+            finally:
+                shutil.rmtree(fresh_lock, ignore_errors=True)
+
+            # Incremental per-job trim: before inc-02 finishes, inc-01 is already trimmed.
+            r_inc = subprocess.run(
+                [BASH_BIN, str(script), "queue-flush", "--confirm"],
+                env=env_live,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_inc.returncode == 0, r_inc.stderr
+            seen_during_j2 = job2_seen_pending.read_text(encoding="utf-8")
+            assert "inc-01" not in seen_during_j2
+            assert "inc-02" in seen_during_j2
+            assert ((queue_dir / "flushed_jobs.jsonl").stat().st_mode & 0o777) == 0o600
+
+            # scp fallback (when rsync absent) copies tearsheets and reports tearsheets_rc.
+            no_rsync_bin = tmp_path / "no_rsync_bin"
+            no_rsync_bin.mkdir()
+            for tool in (
+                "bash",
+                "env",
+                "dirname",
+                "pwd",
+                "mkdir",
+                "chmod",
+                "cat",
+                "date",
+                "curl",
+                "rm",
+            ):
+                found = shutil.which(tool)
+                if found:
+                    (no_rsync_bin / tool).symlink_to(found)
+            mock_scp = no_rsync_bin / "scp"
+            mock_scp.write_text(
+                '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 19; fi\nexit 0\n',
+                encoding="utf-8",
+            )
+            mock_scp.chmod(0o755)
+            scp_mirror = tmp_path / "scp_mirror"
+            r_scp = subprocess.run(
+                [BASH_BIN, str(script), "sync-mirror"],
+                env={
+                    **env_live,
+                    "NOESIS_OFFLINE_MIRROR_DIR": str(scp_mirror),
+                    "PATH": str(no_rsync_bin),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_scp.returncode == 19
+            scp_rcpt = json.loads((scp_mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
+            assert scp_rcpt["online"] is True
+            assert scp_rcpt["manifests_ok"] is True
+            assert scp_rcpt["tearsheets_ok"] is False
+            assert scp_rcpt["tearsheets_rc"] == 19
 
 
 def test_inspect_ai_mac_harness_eval_invariants_and_scorers() -> None:
