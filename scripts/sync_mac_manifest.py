@@ -339,6 +339,7 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
     candidates: list[Path] = []
     for fixed in (
         "UPSTREAM_MAP.toml",
+        "UPSTREAM.md",
         "mise.toml",
         "pyproject.toml",
         "uv.lock",
@@ -352,6 +353,7 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         ".github/osv-scanner.toml",
         ".github/trivy-license-fs.yaml",
         "rules/zero_self_invention.yml",
+        "scripts/check_upstream_drift.py",
         "scripts/sync_mac_manifest.py",
     ):
         p = repo_root / fixed

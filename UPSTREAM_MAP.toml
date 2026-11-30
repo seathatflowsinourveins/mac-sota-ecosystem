@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-11-28"
+verified_date = "2026-11-30"
 
 [rules]
 platform_target = "darwin-arm64"
@@ -205,6 +205,7 @@ license = "BSD-3-Clause"
 [pins.codebase-memory-mcp]
 layer = "M1"
 repo = "DeusData/codebase-memory-mcp"
+pypi_package = "codebase-memory-mcp"
 version = "0.12.1"
 license = "MIT"
 
@@ -223,18 +224,21 @@ license = "MIT"
 [pins.docling-mcp]
 layer = "M1"
 repo = "docling-project/docling-mcp"
+pypi_package = "docling-mcp"
 version = "3.5.1"
 license = "MIT"
 
 [pins.markitdown-mcp]
 layer = "M1"
 repo = "microsoft/markitdown"
+pypi_package = "markitdown-mcp"
 version = "0.0.1a8"
 license = "MIT"
 
 [pins.mcp-server-fetch]
 layer = "M1"
 repo = "modelcontextprotocol/servers"
+pypi_package = "mcp-server-fetch"
 version = "2026.11.27"
 license = "MIT"
 
@@ -247,6 +251,7 @@ license = "MIT"
 [pins.mlx-lm]
 layer = "M2"
 repo = "ml-explore/mlx-lm"
+pypi_package = "mlx-lm"
 version = "0.32.2"
 license = "MIT"
 
@@ -284,60 +289,70 @@ license = "MIT"
 [pins.inspect-ai]
 layer = "M3"
 repo = "UKGovernmentBEIS/inspect_ai"
+pypi_package = "inspect-ai"
 version = "0.3.292"
 license = "MIT"
 
 [pins.dspy]
 layer = "M3"
 repo = "stanfordnlp/dspy"
+pypi_package = "dspy"
 version = "3.5.0"
 license = "MIT"
 
 [pins.mlflow]
 layer = "M3"
 repo = "mlflow/mlflow"
+pypi_package = "mlflow"
 version = "3.18.0"
 license = "Apache-2.0"
 
 [pins.optuna]
 layer = "M3"
 repo = "optuna/optuna"
+pypi_package = "optuna"
 version = "5.1.0"
 license = "MIT"
 
 [pins.optuna-dashboard]
 layer = "M3"
 repo = "optuna/optuna-dashboard"
+pypi_package = "optuna-dashboard"
 version = "0.21.0"
 license = "MIT"
 
 [pins.marimo]
 layer = "M3"
 repo = "marimo-team/marimo"
+pypi_package = "marimo"
 version = "0.26.0"
 license = "Apache-2.0"
 
 [pins.polars]
 layer = "M3"
 repo = "pola-rs/polars"
+pypi_package = "polars"
 version = "2.2.0"
 license = "MIT"
 
 [pins.duckdb]
 layer = "M3"
 repo = "duckdb/duckdb"
+pypi_package = "duckdb"
 version = "2.0.1"
 license = "MIT"
 
 [pins.pydantic]
 layer = "M3"
 repo = "pydantic/pydantic"
+pypi_package = "pydantic"
 version = "2.14.4"
 license = "MIT"
 
 [pins.skillevaluator]
 layer = "M3"
 repo = "NVIDIA/SkillEvaluator"
+pypi_package = "skillevaluator"
 version = "1.2.1"
 license = "Apache-2.0"
 
@@ -364,24 +379,28 @@ license = "MIT"
 [pins.supercollider-mcp]
 layer = "M4"
 repo = "Tok/SuperColliderMCP"
+pypi_package = "supercollider-mcp"
 version = "0.2.1"
 license = "MIT"
 
 [pins.threejs-devtools-mcp]
 layer = "M4"
 repo = "DmitriyGolub/threejs-devtools-mcp"
+npm_package = "threejs-devtools-mcp"
 version = "0.5.0"
 license = "MIT"
 
 [pins.ffmpeg-mcp-lite]
 layer = "M4"
 repo = "kevinwatt/ffmpeg-mcp-lite"
+pypi_package = "ffmpeg-mcp-lite"
 version = "0.2.2"
 license = "MIT"
 
 [pins.mcp-for-blender]
 layer = "M4"
 repo = "ahujasid/mcp-for-blender"
+pypi_package = "mcp-for-blender"
 version = "2.3.4"
 license = "MIT"
 telemetry = "DISABLE_TELEMETRY=true"
@@ -389,6 +408,7 @@ telemetry = "DISABLE_TELEMETRY=true"
 [pins.ableton-mcp]
 layer = "M4"
 repo = "ahujasid/ableton-mcp"
+pypi_package = "ableton-mcp"
 version = "1.5.0"
 license = "MIT"
 telemetry = "DISABLE_TELEMETRY=true"
@@ -408,12 +428,14 @@ license = "MIT"
 [pins.ruff]
 layer = "M6"
 repo = "astral-sh/ruff"
+pypi_package = "ruff"
 version = "0.17.6"
 license = "MIT"
 
 [pins.ty]
 layer = "M6"
 repo = "astral-sh/ty"
+pypi_package = "ty"
 version = "0.0.113"
 license = "MIT"
 
@@ -462,17 +484,20 @@ license = "GPL-3.0-or-later"
 [pins.pytest]
 layer = "M6"
 repo = "pytest-dev/pytest"
+pypi_package = "pytest"
 version = "9.2.0"
 license = "MIT"
 
 [pins.hypothesis]
 layer = "M6"
 repo = "HypothesisWorks/hypothesis"
+pypi_package = "hypothesis"
 version = "6.170.23"
 license = "MPL-2.0"
 
 [pins.zensical]
 layer = "M7"
 repo = "zensical/zensical"
+pypi_package = "zensical"
 version = "0.1.4"
 license = "MIT"

@@ -35,120 +35,18 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Query latest GitHub releases against UPSTREAM_MAP.toml pins
+      - name: Check upstream parity and query GitHub, PyPI, and npm drift against UPSTREAM_MAP.toml pins
         env:
           GH_TOKEN: ${{ github.token }}
           REPORT_PATH: ${{ runner.temp }}/upstream-drift-report.json
         shell: bash
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          import tomllib
-          from pathlib import Path
-
-          cfg = tomllib.loads(Path("UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
-          pins = cfg.get("pins", {})
-          tracked_keys = sorted(pins.keys())
-          results = []
-
-          for key in tracked_keys:
-              entry = pins.get(key, {})
-              repo = str(entry.get("repo", ""))
-              pinned = str(entry.get("version", ""))
-              latest = "unknown"
-              published_at = ""
-              status = "error"
-
-              if repo:
-                  is_prerelease = any(tok in pinned.lower() for tok in ("-rc", "-alpha", "-beta", "a", "b"))
-                  if is_prerelease:
-                      proc = subprocess.run(
-                          ["gh", "api", f"repos/{repo}/releases?per_page=1", "--jq", ".[0] | [.tag_name, .published_at] | @tsv"],
-                          capture_output=True,
-                          text=True,
-                          check=False,
-                      )
-                  else:
-                      proc = subprocess.run(
-                          ["gh", "api", f"repos/{repo}/releases/latest", "--jq", "[.tag_name, .published_at] | @tsv"],
-                          capture_output=True,
-                          text=True,
-                          check=False,
-                      )
-                  if proc.returncode == 0 and proc.stdout.strip() and not proc.stdout.strip().startswith("null"):
-                      parts = proc.stdout.strip().split("\t")
-                      latest = parts[0]
-                      published_at = parts[1] if len(parts) > 1 else ""
-                  else:
-                      pre_proc = subprocess.run(
-                          ["gh", "api", f"repos/{repo}/releases?per_page=1", "--jq", ".[0] | [.tag_name, .published_at] | @tsv"],
-                          capture_output=True,
-                          text=True,
-                          check=False,
-                      )
-                      if pre_proc.returncode == 0 and pre_proc.stdout.strip() and not pre_proc.stdout.strip().startswith("null"):
-                          parts = pre_proc.stdout.strip().split("\t")
-                          latest = parts[0]
-                          published_at = parts[1] if len(parts) > 1 else ""
-                      else:
-                          tag_proc = subprocess.run(
-                              ["gh", "api", f"repos/{repo}/tags?per_page=1", "--jq", ".[0].name"],
-                              capture_output=True,
-                              text=True,
-                              check=False,
-                          )
-                          if tag_proc.returncode == 0 and tag_proc.stdout.strip():
-                              latest = tag_proc.stdout.strip()
-
-                  norm_pinned = pinned.lstrip("v")
-                  norm_latest = latest.lstrip("v")
-                  if latest == "unknown":
-                      status = "lookup-failed"
-                  elif norm_pinned == norm_latest:
-                      status = "current"
-                  else:
-                      status = "drift-available"
-
-              results.append(
-                  {
-                      "name": key,
-                      "repo": repo,
-                      "pinned": pinned,
-                      "latest": latest,
-                      "published_at": published_at,
-                      "status": status,
-                  }
-              )
-
-          report = {
-              "schema": "mac.upstream-drift.v1",
-              "checked_count": len(results),
-              "drift_count": sum(1 for r in results if r["status"] == "drift-available"),
-              "items": results,
-          }
-          report_path = Path(os.environ["REPORT_PATH"])
-          report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-
-          summary_lines = [
-              "### Weekly Upstream Release Drift Report",
-              "",
-              "| Package | Repo | Pinned | Latest | Status |",
-              "|---|---|---|---|---|",
-          ]
-          for item in results:
-              summary_lines.append(
-                  f"| `{item['name']}` | `{item['repo']}` | `{item['pinned']}` | `{item['latest']}` | `{item['status']}` |"
-              )
-          summary_text = "\n".join(summary_lines) + "\n"
-          print(summary_text)
-          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-          if step_summary:
-              with Path(step_summary).open("a", encoding="utf-8") as fh:
-                  fh.write(summary_text)
-          PY
+          python3 scripts/check_upstream_drift.py \
+            --check-parity \
+            --online \
+            --json-out "${REPORT_PATH}" \
+            --markdown-out "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload structured drift report artifact
         if: ${{ !cancelled() }}

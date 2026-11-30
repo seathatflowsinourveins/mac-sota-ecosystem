@@ -733,6 +733,11 @@ def test_noesis_dispatch_probe_parallel_within_budget() -> None:
         ph_doc = json.loads(r_ph.stdout)
         assert ph_doc["online"] is False
         assert ph_doc["reason"] == expected_reason
+        if expected_reason == "unconfigured_placeholder_host":
+            hint = ph_doc.get("hint", "")
+            assert "NOESIS_TAILSCALE_HOST" in hint
+            assert "orca host list --json" in hint
+            assert not re.search(r"\btail[0-9a-f]{4,}\.ts\.net\b", hint, re.IGNORECASE)
 
     # --help must work even when python3 is absent from PATH.
     with tempfile.TemporaryDirectory(prefix="mac_nopy_") as nopy_dir:

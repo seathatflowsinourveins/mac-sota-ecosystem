@@ -348,6 +348,12 @@ if not is_allowed_host:
         "offline_mirror_present": pathlib.Path(mirror_dir).is_dir(),
         "offline_mirror_dir": mirror_dir,
     }
+    if is_placeholder:
+        doc["hint"] = (
+            "Set NOESIS_TAILSCALE_HOST=noesis.<your-tailnet>.ts.net in your shell or fnox "
+            "(never in git) to probe SSH :2222 / WSL2 Orca :6768 / XERJ :9200; "
+            "for paired Orca WS (:6770) run 'orca host list --json'."
+        )
     print(json.dumps(doc, indent=2))
     sys.exit(0)
 

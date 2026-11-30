@@ -23,6 +23,7 @@ check:
     uv run --no-sync ty check tests scripts evals
     ast-grep scan --config sgconfig.yml
     uv run --no-sync python scripts/sync_mac_manifest.py --check
+    uv run --no-sync python scripts/check_upstream_drift.py --check-parity
     bash scripts/verify_clean_install_layers.sh
     uv run --no-sync zensical build --clean --strict
     bash -c 'scripts=(); while IFS= read -r -d "" s; do scripts+=("$s"); done < <(find scripts plugins -type f -name "*.sh" -print0 | sort -z); [ "${#scripts[@]}" -gt 0 ]; for s in "${scripts[@]}"; do bash -n "$s"; done; shellcheck "${scripts[@]}"'
@@ -73,3 +74,7 @@ noesis-probe:
 # Manage local SSH tunnel for Noesis web portals (defaults to start; pass stop or status)
 noesis-tunnel action="start":
     bash scripts/noesis_dispatch.sh portal-tunnel "{{action}}"
+
+# Check offline upstream parity and query live GitHub/PyPI/npm drift
+upstream-drift:
+    uv run --no-sync python scripts/check_upstream_drift.py --check-parity --online
