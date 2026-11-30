@@ -112,10 +112,11 @@ missing_research_lock = sorted(expected_research_pkgs - set(locked_versions.keys
 if missing_research_lock:
     errors.append(f"M3: missing research packages in uv.lock: {missing_research_lock}")
 
-# Verify UPSTREAM_MAP [pins.*] has valid OmniRoute repo and synced optuna/optuna-dashboard pins
+# Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon pins
 pins = upstream_cfg.get("pins", {})
-if pins.get("omniroute", {}).get("repo") != "cheaper-inference/OmniRoute":
-    errors.append(f"M2: UPSTREAM_MAP pins.omniroute.repo must be 'cheaper-inference/OmniRoute', got {pins.get('omniroute', {}).get('repo')!r}")
+for retired_pin in ("qmd", "oh-my-pi", "omniroute"):
+    if retired_pin in pins:
+        errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
 
 for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "inspect-ai", "zensical"):
     pin_ver = str(pins.get(py_pin, {}).get("version", "")).lstrip("v")
@@ -127,21 +128,21 @@ for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "inspect-ai", "ze
     elif tuple(int(p) for p in re.findall(r"\d+", lock_ver)[:3]) < tuple(int(p) for p in re.findall(r"\d+", pin_ver)[:3]):
         errors.append(f"M3/M7: uv.lock {py_pin}=={lock_ver} older than UPSTREAM_MAP pin {pin_ver}")
 
-# 3. M1/M2: install-mac-foundation.sh pins match UPSTREAM_MAP.toml + mise reshim
+# 3. M1/M2: install-mac-foundation.sh pins match UPSTREAM_MAP.toml + zero retired global npm installs
 expected_installer_tokens = [
     f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
     f'codebase-memory-mcp=={pins["codebase-memory-mcp"]["version"]}',
     f'zensical=={pins["zensical"]["version"]}',
     f'skillevaluator=={pins["skillevaluator"]["version"]}',
-    f'@tobilu/qmd@{pins["qmd"]["version"]}',
-    f'@oh-my-pi/pi-coding-agent@{pins["oh-my-pi"]["version"]}',
-    f'@earendil-works/pi-coding-agent@{pins["pi"]["version"]}',
-    f'omniroute@{pins["omniroute"]["version"]}',
+    f'aqua:earendil-works/pi@{pins["pi"]["version"]}',
     "mise reshim",
 ]
 for token in expected_installer_tokens:
     if token not in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh missing expected pin/step: {token}")
+for banned_install in ("@tobilu/qmd", "@oh-my-pi/pi-coding-agent", "omniroute@", "com.mac-sota."):
+    if banned_install in installer_text:
+        errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
 
 # 4. M4/M5: All 4 off-repo AGY plugins have logos, executable launchers, and 0-finding strict agy validation
 expected_plugins = (
@@ -190,13 +191,13 @@ for pname in expected_plugins:
             except Exception as exc:
                 errors.append(f"M4/M5: unparseable agy validate JSON for {pname}: {exc}")
 
-# 5. M6: 5 loopback-only LaunchAgents, ThrottleInterval on KeepAlive agents, zero orphan core plist
+# 5. M6: 1 loopback-only native LaunchAgent (org.xerj.local), zero custom com.mac-sota.* cron plists
 if (repo_root / "core" / "org.xerj.local.plist.template").exists():
     errors.append("M6: orphan duplicate core/org.xerj.local.plist.template must not exist")
 
 plists = sorted((repo_root / "launchd").glob("*.plist.template"))
-if len(plists) != 5:
-    errors.append(f"M6: expected 5 launchd/*.plist.template files, found {len(plists)}")
+if [p.name for p in plists] != ["org.xerj.local.plist.template"]:
+    errors.append(f"M6: expected strictly ['org.xerj.local.plist.template'], found {[p.name for p in plists]}")
 for tpl in plists:
     rendered = (
         tpl.read_text(encoding="utf-8")

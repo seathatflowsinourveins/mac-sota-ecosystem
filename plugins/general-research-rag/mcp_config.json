@@ -1,11 +1,5 @@
 {
   "mcpServers": {
-    "rag-qmd": {
-      "command": "/bin/bash",
-      "args": [
-        "${PLUGIN_ROOT}/bin/launch_qmd.sh"
-      ]
-    },
     "rag-context7": {
       "url": "https://mcp.context7.com/mcp"
     },

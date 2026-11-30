@@ -38,11 +38,11 @@ and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
   --with-research          Run `uv sync --locked --group research` in repo root
-  --with-launchd           Install & bootstrap all 5 loopback-only launchd/*.plist.template agents
+  --with-launchd           Install & bootstrap loopback-only native local XERJ LaunchAgent (org.xerj.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
-  --skip-runtimes          Skip npm global installs (qmd, omp, pi, omniroute)
+  --skip-runtimes          Skip native CLI runtime installs (pi via mise/npm)
   --skip-uv-sync           Skip repo `uv sync` (preserves existing optional research packages)
   --force-runtime-configs  Overwrite existing sibling runtime config files (with timestamped backups)
   --skip-doctor            Skip doctor-mac-foundation.sh at the end
@@ -195,7 +195,6 @@ ensure_dirs() {
     "${HOME}/.gemini/antigravity-cli" \
     "${HOME}/.claude" \
     "${HOME}/.codex" \
-    "${HOME}/.omp/agent" \
     "${HOME}/.pi/agent" \
     "${HOME}/Library/LaunchAgents" \
     "${HOME}/Library/Logs"; do
@@ -338,23 +337,13 @@ PY
 
 install_launchagents() {
   local failed=0
-  # Always load native local XERJ LaunchAgent
+  # Load only native local XERJ LaunchAgent (or prefer `xerj service install`).
+  # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
+  if [[ "${WITH_LAUNCHD}" == true ]]; then
+    log "Installing loopback-only local XERJ LaunchAgent (org.xerj.local)..."
+  fi
   if ! install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"; then
     failed=$((failed + 1))
-  fi
-
-  if [[ "${WITH_LAUNCHD}" == true ]]; then
-    log "Installing full-automation LaunchAgents (QMD Metal HTTP, local OmniRoute, daily sync-and-doctor, 2h convergence loop)..."
-    local tpl
-    for tpl in \
-      "${LAUNCHD_DIR}/com.mac-sota.qmd-daemon.plist.template" \
-      "${LAUNCHD_DIR}/com.mac-sota.omniroute-local.plist.template" \
-      "${LAUNCHD_DIR}/com.mac-sota.sync-and-doctor.plist.template" \
-      "${LAUNCHD_DIR}/com.mac-sota.convergence-loop.plist.template"; do
-      if ! install_launchagent "${tpl}"; then
-        failed=$((failed + 1))
-      fi
-    done
   fi
   if [[ "${failed}" -ne 0 ]]; then
     warn "${failed} LaunchAgent(s) could not be bootstrapped (missing runtime binary); install runtimes and re-run"
@@ -407,12 +396,10 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned npm tools (qmd@2.9.0, omp@19.2.1, pi@1.7.0, omniroute@3.8.54)..."
-  run_cmd npm install -g --save-exact \
-    "@tobilu/qmd@2.9.0" \
-    "@oh-my-pi/pi-coding-agent@19.2.1" \
-    "@earendil-works/pi-coding-agent@1.7.0" \
-    "omniroute@3.8.54"
+  log "Installing pinned native Pi runtime via mise (aqua:earendil-works/pi@1.7.0; zero retired global npm daemons)..."
+  if ! command -v pi >/dev/null 2>&1; then
+    run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
+  fi
   run_cmd mise reshim
 }
 
@@ -425,21 +412,19 @@ wire_charter_and_runtimes() {
     cp "${CORE_DIR}/CHARTER.md" "${charter_dst}"
   fi
 
-  # 6-runtime charter symlinks (1 SSOT file)
+  # 5-runtime charter symlinks (1 SSOT file across AGY, Claude, Codex, OpenCode, Pi)
   link_safe "${charter_dst}" "${HOME}/.gemini/GEMINI.md"
   link_safe "${charter_dst}" "${HOME}/.claude/CLAUDE.md"
   link_safe "${charter_dst}" "${HOME}/.codex/AGENTS.md"
   link_safe "${charter_dst}" "${HOME}/.config/opencode/AGENTS.md"
-  link_safe "${charter_dst}" "${HOME}/.omp/agent/AGENTS.md"
   link_safe "${charter_dst}" "${HOME}/.pi/agent/AGENTS.md"
 
-  # Canonical skill root symlinks (AGY 2.36.0+ & CLI 1.5.16+ natively discover ~/.agents/skills)
+  # Canonical skill root symlinks (AGY 2.36.0+ & CLI 1.5.20+ natively discover ~/.agents/skills)
   local skill_dir
   for skill_dir in \
     "${HOME}/.claude/skills" \
     "${HOME}/.codex/skills" \
     "${HOME}/.config/opencode/skills" \
-    "${HOME}/.omp/skills" \
     "${HOME}/.pi/agent/skills"; do
     link_safe "${HOME}/.agents/skills" "${skill_dir}"
   done
@@ -451,13 +436,11 @@ wire_charter_and_runtimes() {
   # Global AGY MCP config (NEVER touch ~/.gemini/config/config.json)
   render_template "${CORE_DIR}/mcp_config.global.json.template" "${HOME}/.gemini/config/mcp_config.json" true
 
-  # 6-runtime configs (preserve user customizations unless --force-runtime-configs)
+  # Runtime configs (preserve user customizations unless --force-runtime-configs)
   render_template "${CORE_DIR}/runtime-configs/antigravity-cli-settings.json" "${HOME}/.gemini/antigravity-cli/settings.json" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/claude-settings.json" "${HOME}/.claude/settings.json" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/codex-config.toml.template" "${HOME}/.codex/config.toml" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/opencode.json.template" "${HOME}/.config/opencode/opencode.json" "${FORCE_RUNTIME_CONFIGS}"
-  render_template "${CORE_DIR}/runtime-configs/omp-mcp.json.template" "${HOME}/.omp/agent/mcp.json" "${FORCE_RUNTIME_CONFIGS}"
-  render_template "${CORE_DIR}/runtime-configs/omp-models.yml.template" "${HOME}/.omp/agent/models.yml" "${FORCE_RUNTIME_CONFIGS}"
 }
 
 install_core_plugins() {

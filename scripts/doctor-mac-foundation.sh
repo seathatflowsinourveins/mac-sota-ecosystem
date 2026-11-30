@@ -215,17 +215,12 @@ check_charter_and_hygiene() {
   local target_real p
   target_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${charter}")"
   local missing_links=0
-  local charter_links=(
-    "${HOME}/.gemini/GEMINI.md"
-    "${HOME}/.claude/CLAUDE.md"
-    "${HOME}/.codex/AGENTS.md"
-    "${HOME}/.config/opencode/AGENTS.md"
-    "${HOME}/.pi/agent/AGENTS.md"
-  )
-  if [[ -d "${HOME}/.omp" ]] || command -v omp >/dev/null 2>&1; then
-    charter_links+=("${HOME}/.omp/agent/AGENTS.md")
-  fi
-  for p in "${charter_links[@]}"; do
+  for p in \
+    "${HOME}/.gemini/GEMINI.md" \
+    "${HOME}/.claude/CLAUDE.md" \
+    "${HOME}/.codex/AGENTS.md" \
+    "${HOME}/.config/opencode/AGENTS.md" \
+    "${HOME}/.pi/agent/AGENTS.md"; do
     if [[ -e "${p}" ]]; then
       local p_real
       p_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${p}")"
@@ -239,7 +234,7 @@ check_charter_and_hygiene() {
     fi
   done
   if [[ "${missing_links}" -eq 0 ]]; then
-    pass "${#charter_links[@]}/${#charter_links[@]} runtime global charter symlinks match ~/.agents/CHARTER.md"
+    pass "5/5 runtime global charter symlinks match ~/.agents/CHARTER.md"
   fi
 
   local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
@@ -305,9 +300,7 @@ PY
     "${HOME}/.gemini/antigravity-cli/settings.json" \
     "${HOME}/.claude/settings.json" \
     "${HOME}/.codex/config.toml" \
-    "${HOME}/.config/opencode/opencode.json" \
-    "${HOME}/.omp/agent/mcp.json" \
-    "${HOME}/.omp/agent/models.yml"; do
+    "${HOME}/.config/opencode/opencode.json"; do
     [[ -f "${cfg}" ]] || continue
     if grep -qiE "${bleed_regex}" "${cfg}"; then
       fail "Global domain/host bleed detected in ${cfg}"
@@ -337,16 +330,11 @@ PY
   else
     local skills_real missing_skill_links=0 sdir s_real
     skills_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${canonical_skills}")"
-    local skill_links=(
-      "${HOME}/.claude/skills"
-      "${HOME}/.codex/skills"
-      "${HOME}/.config/opencode/skills"
-      "${HOME}/.pi/agent/skills"
-    )
-    if [[ -d "${HOME}/.omp" ]]; then
-      skill_links+=("${HOME}/.omp/skills")
-    fi
-    for sdir in "${skill_links[@]}"; do
+    for sdir in \
+      "${HOME}/.claude/skills" \
+      "${HOME}/.codex/skills" \
+      "${HOME}/.config/opencode/skills" \
+      "${HOME}/.pi/agent/skills"; do
       if [[ -e "${sdir}" ]]; then
         s_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${sdir}")"
         if [[ "${s_real}" != "${skills_real}" ]]; then
@@ -359,7 +347,7 @@ PY
       fi
     done
     if [[ "${missing_skill_links}" -eq 0 ]]; then
-      pass "${#skill_links[@]}/${#skill_links[@]} runtime skill symlinks match ~/.agents/skills (ADR-0004)"
+      pass "4/4 runtime skill symlinks match ~/.agents/skills (ADR-0004)"
     fi
   fi
 }
@@ -408,6 +396,18 @@ check_core_bins() {
       pass "Optional/harness CLI present: ${bin}"
     else
       warn "Harness CLI not found in PATH: ${bin}"
+    fi
+  done
+  local retired_bin
+  for retired_bin in qmd omp omniroute; do
+    if [[ -e "${HOME}/.local/share/mise/shims/${retired_bin}" || -e "${HOME}/.local/bin/${retired_bin}" ]]; then
+      fail "Retired global shim present: ${retired_bin}"
+    fi
+  done
+  local rogue_plist
+  for rogue_plist in "${HOME}"/Library/LaunchAgents/com.mac-sota.*.plist; do
+    if [[ -e "${rogue_plist}" ]]; then
+      fail "Retired custom LaunchAgent present: ${rogue_plist}"
     fi
   done
 }

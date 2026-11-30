@@ -2,7 +2,7 @@
 name: noesis-orca-dispatch
 description: >-
   Pair, dispatch, monitor, and coordinate heavy multi-runtime workflows (sim, backtest,
-  ML, Optuna, Codex, Claude, OMP) from macOS onto the Noesis WSL2 workstation over
+  ML, Optuna, Codex, Claude, Pi) from macOS onto the Noesis WSL2 workstation over
   Tailscale using Orca v1.4.281 remote orchestration, sleep-proof systemd-run/tmux jobs,
   Tailscale Serve HTTPS portals, SSH loopback tunnels, and offline queue fallback.
 ---
@@ -105,7 +105,7 @@ scripts/noesis_dispatch.sh run-job \
 ssh noesis 'systemctl --user status tier0-job-heavy-check-01'
 ssh noesis 'journalctl --user -u tier0-job-heavy-check-01 -f'
 
-# Secondary: detached re-attachable tmux session for interactive Codex / Claude / OMP runs
+# Secondary: detached re-attachable tmux session for interactive Codex / Claude / Pi runs
 scripts/noesis_dispatch.sh tmux-job \
   --id multi-runtime-audit \
   --cmd "codex exec --sandbox read-only --ephemeral -c 'service_tier=\"default\"' -c 'features.fast_mode=false' 'Audit latest origin/main gates'"

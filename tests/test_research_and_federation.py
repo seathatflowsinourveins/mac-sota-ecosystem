@@ -1627,41 +1627,27 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
 ) -> None:
     # [P2-10] model_router_probe.sh strips path, query, and fragment from URLs before logging.
     probe_script = SCRIPTS_DIR / "model_router_probe.sh"
-    noesis_tok_url = "https://noesis.real.ts.net:20128/custom/v1?token=supersecret-tok#frag"
     r_strip = subprocess.run(
         [BASH_BIN, str(probe_script), "--dry-run"],
         env={
             **os.environ,
-            "NOESIS_OMNIROUTE_URL": noesis_tok_url,
-            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1?local_tok=secret2#f2",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434/api/tags?oll_tok=secret3#f3",
         },
         capture_output=True,
         text=True,
         check=True,
     )
-    for leaked in ("supersecret-tok", "secret2", "secret3", "/custom/", "#frag", "#f2", "#f3"):
+    for leaked in ("secret3", "oll_tok", "#f3"):
         assert leaked not in r_strip.stdout
         assert leaked not in r_strip.stderr
     stripped = json.loads(r_strip.stdout)
-    assert (
-        stripped["probes"]["noesis_omniroute"]["health_url"]
-        == "https://noesis.real.ts.net:20128/api/health"
-    )
-    assert (
-        stripped["probes"]["noesis_omniroute"]["base_url"] == "https://noesis.real.ts.net:20128/v1"
-    )
-    assert (
-        stripped["probes"]["local_omniroute"]["health_url"] == "http://127.0.0.1:21128/api/health"
-    )
-    assert stripped["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
     assert stripped["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
     assert stripped["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
 
-    # [P2-1] Convergence runner routes codex and omp through selected endpoint.
-    class HealthyOmniHandler(http.server.BaseHTTPRequestHandler):
+    # [P2-1] Convergence runner routes codex through local_ollama when codex OAuth is absent.
+    class HealthyOllamaHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path == "/api/health":
+            if self.path == "/api/tags":
                 self.send_response(200)
                 self.end_headers()
                 return
@@ -1671,8 +1657,8 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
         def log_message(self, format: str, *args: object) -> None:
             _ = (format, args)
 
-    srv = http.server.HTTPServer(("127.0.0.1", 0), HealthyOmniHandler)
-    omni_port = srv.server_address[1]
+    srv = http.server.HTTPServer(("127.0.0.1", 0), HealthyOllamaHandler)
+    ollama_port = srv.server_address[1]
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     try:
@@ -1681,7 +1667,6 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
         mock_bin = tmp_path / "conv_bin"
         mock_bin.mkdir()
         codex_args_file = tmp_path / "codex_args.txt"
-        omp_env_file = tmp_path / "omp_env.txt"
         (mock_bin / "codex").write_text(
             "#!/usr/bin/env bash\n"
             'if [ "${1:-}" = "login" ]; then exit 1; fi\n'
@@ -1697,22 +1682,8 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
             encoding="utf-8",
         )
         (mock_bin / "codex").chmod(0o755)
-        (mock_bin / "omp").write_text(
-            "#!/usr/bin/env bash\n"
-            'printf "PI_CODING_AGENT_DIR=%s\\nENDPOINT=%s\\n" '
-            f'"${{PI_CODING_AGENT_DIR:-}}" "${{MAC_CONVERGENCE_ACTIVE_ENDPOINT:-}}" '
-            f'> "{omp_env_file}"\n'
-            'if [ -n "${PI_CODING_AGENT_DIR:-}" ] '
-            '&& [ -f "${PI_CODING_AGENT_DIR}/models.yml" ]; then\n'
-            f'  cat "${{PI_CODING_AGENT_DIR}}/models.yml" >> "{omp_env_file}"\n'
-            "fi\n"
-            'printf \'%s\\n\' \'{"open_gaps":[],"verdict":"PASS","summary":"omp routed"}\'\n'
-            "exit 0\n",
-            encoding="utf-8",
-        )
-        (mock_bin / "omp").chmod(0o755)
 
-        expected_ep = f"http://127.0.0.1:{omni_port}/v1"
+        expected_ep = f"http://127.0.0.1:{ollama_port}"
         r_conv = subprocess.run(
             [
                 BASH_BIN,
@@ -1726,8 +1697,7 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
                 "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
                 "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
                 "PYTHON_BIN": sys.executable,
-                "LOCAL_OMNIROUTE_URL": expected_ep,
-                "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+                "LOCAL_OLLAMA_URL": expected_ep,
                 "PROBE_TIMEOUT_SECS": "0.5",
             },
             capture_output=True,
@@ -1736,14 +1706,11 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
         )
         assert r_conv.returncode == 0, f"stdout={r_conv.stdout}\nstderr={r_conv.stderr}"
         conv_doc = json.loads(r_conv.stdout)
-        assert conv_doc["active_model_route"] == "local_omniroute"
+        assert conv_doc["active_model_route"] == "local_ollama"
         assert conv_doc["active_model_endpoint"] == expected_ep
-        assert conv_doc["per_runtime"]["codex"]["mode"] == "codex_local_omniroute_readonly"
-        assert conv_doc["per_runtime"]["omp"]["mode"] == "omp_local_omniroute_readonly"
-        assert expected_ep in codex_args_file.read_text(encoding="utf-8")
-        omp_captured = omp_env_file.read_text(encoding="utf-8")
-        assert f"ENDPOINT={expected_ep}" in omp_captured
-        assert f"baseUrl: {expected_ep}" in omp_captured
+        assert conv_doc["per_runtime"]["codex"]["mode"] == "codex_local_ollama_readonly"
+        assert "omp" not in conv_doc["per_runtime"]
+        assert f"{expected_ep}/v1" in codex_args_file.read_text(encoding="utf-8")
     finally:
         srv.shutdown()
         srv.server_close()

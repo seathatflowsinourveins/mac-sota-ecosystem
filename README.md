@@ -24,11 +24,11 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
 
 - **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.
 - **Layer A — Global General Foundation (`core/`, `mise.toml`, `launchd/`):**
-  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) symlinked cleanly across **6 runtimes** (`Antigravity 2.36.0` / `agy 1.5.20`, `Claude Code`, `Codex`, `OpenCode`, `oh-my-pi`, `Pi`).
+  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) symlinked cleanly across **6 runtimes** (`Antigravity 2.36.0` / `agy 1.5.20`, `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`).
   - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`).
-  - Hybrid multi-model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): remote Noesis OmniRoute (`:20128`) primary when online -> local Mac OmniRoute (`127.0.0.1:20128`) offline fallback -> native Apple Silicon `Ollama` (`qwen3-embedding:4b`, `:11434`) / `mlx-lm` -> native OAuth for interactive CLIs.
+  - Native model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): native Apple Silicon `Ollama` (`nemotron-3.5-embed:8b-q8_0`, `127.0.0.1:11434`) / `mlx-lm` -> native OAuth for interactive CLIs (zero local OAuth proxy daemons).
 - **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**
-  1. `general-research-rag` *(enabled)*: `QMD` (`2.9.0` Metal GGUF), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
+  1. `general-research-rag` *(enabled)*: native `XERJ` (`127.0.0.1:9200`), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
   2. `touchdesigner-sota-mcp` *(creative)*: MIT `8beeeaaat/touchdesigner-mcp` (`2.3.0`, `127.0.0.1:9981`) + offline `@bottobot/td-mcp` (`2.8.0`) + GLSL shader skills (with opt-in `Embody` & Derivative Official `TDMCP` variants).
   3. `creative-av-sota-mcp` *(disabled by default)*: MIT `SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite` (+ opt-in telemetry-disabled Blender & Ableton launchers).
   4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + Orca `v1.4.281` / `systemd-run` / `tmux` sleep-proof dispatch.
@@ -37,7 +37,7 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
   - AirPlay-safe Mac loopback portals (`CONVERGENCE_PORT_OFFSET=200`: `Zensical :8210`, `MLflow :5250`, `Optuna :8280`, `Inspect :7775`, `marimo :2918`; hard fail-closed refusal of macOS AirPlay ports `5000`/`7000`).
   - Standalone multi-runtime convergence loop (`just converge`) and `Inspect AI` harness evals (`just eval`).
 - **Full Automation & Living ADRs (`M7`, `launchd/`, `docs/adr/ADR-0001..0008.md`, `.github/workflows/`):**
-  - 5 loopback-only macOS `launchd` agents (`XERJ`, `QMD Metal HTTP`, local `OmniRoute`, daily `sync-and-doctor`, 2-hour `convergence-loop`).
+  - Native loopback-only local `XERJ` `launchd` user agent (`org.xerj.local` / `xerj service install`); scheduled audits run via native Orca automations and GitHub Actions (zero custom cron LaunchAgents).
   - Dual-OS CI (`ubuntu-latest` + native Apple Silicon `macos-15`), weekly upstream drift detection, and `Dependabot`.
 
 ## Essential Commands

@@ -1,5 +1,8 @@
 {
   "model": "Gemini 4 Neon (XHigh)",
+  "agentMode": "auto",
+  "artifactReviewPolicy": "always-proceed",
+  "enableTerminalSandbox": true,
   "permissions": {
     "allow": [
       "mcp(codebase-memory/*)",
