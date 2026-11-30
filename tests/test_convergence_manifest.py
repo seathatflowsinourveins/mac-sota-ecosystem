@@ -645,3 +645,67 @@ def test_check_upstream_drift_online_network_and_gh_failures_degrade_cleanly(
     rep_gh_to = check_upstream_drift.run_online_checks({"mise": sample_pins["mise"]})
     assert rep_gh_to["lookup_failed_count"] == 1
     assert rep_gh_to["items"][0]["status"] == "lookup-failed"
+
+
+def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts import check_upstream_drift
+
+    # 1. PEP508_MIN_RE parses ==, ~=, and >= pins
+    assert check_upstream_drift.PEP508_MIN_RE.match("ruff==0.17.6") is not None
+    assert check_upstream_drift.PEP508_MIN_RE.match("ty~=0.0.113") is not None
+    assert check_upstream_drift.PEP508_MIN_RE.match("pytest>=9.2.0") is not None
+
+    # Exact == pin mismatch in pyproject.toml fails check_parity
+    t_exact = tmp_path / "exact_mismatch"
+    for rel in (
+        "UPSTREAM_MAP.toml",
+        "UPSTREAM.md",
+        "mise.toml",
+        "core/mise.config.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "scripts/install-mac-foundation.sh",
+        ".github/workflows/ci.yml",
+        ".github/workflows/weekly-upstream-drift.yml",
+    ):
+        target = t_exact / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+    for sh_file in (REPO_ROOT / "plugins").glob("*/bin/*.sh"):
+        rel_sh = sh_file.relative_to(REPO_ROOT)
+        target = t_exact / rel_sh
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
+    pyproj = t_exact / "pyproject.toml"
+    pyproj.write_text(
+        pyproj.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', '"ruff==0.17.5"'),
+        encoding="utf-8",
+    )
+    errs_exact, _ = check_upstream_drift.check_parity(t_exact)
+    assert any("pyproject.toml exact pin ==0.17.5" in e for e in errs_exact), errs_exact
+
+    # 2. Ahead-of-upstream pins report 'ahead' (never 'drift-available'); GA > rc is drift
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        if "opencode" in url:
+            return {"tag_name": "v2.4.2", "published_at": "2026-11-29T00:00:00Z"}
+        if "xerj" in url:
+            return {"tag_name": "v1.0.0", "published_at": "2026-11-30T00:00:00Z"}
+        return {"tag_name": "v2026.11.14", "published_at": "2026-11-24T00:00:00Z"}
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+    rep = check_upstream_drift.run_online_checks(
+        {
+            "opencode": {"layer": "M1", "repo": "sst/opencode", "version": "2.4.3"},
+            "xerj": {"layer": "M3", "repo": "xerj-org/xerj", "version": "v1.0.0-rc.105"},
+        }
+    )
+    by_name = {item["name"]: item for item in rep["items"]}
+    assert by_name["opencode"]["status"] == "ahead"
+    assert by_name["xerj"]["status"] == "drift-available"
+    assert rep["ahead_count"] == 1
+    assert rep["drift_count"] == 1
