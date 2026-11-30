@@ -34,7 +34,7 @@ UPSTREAM_ROW_RE = re.compile(
 USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)['\"]?(?:\s*#\s*(.+?))?\s*$")
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 PRERELEASE_RE = re.compile(r"(?:-rc|-alpha|-beta|\d+(?:a|b)\d+)", re.IGNORECASE)
-PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?\s*>=\s*([^\s,;]+)")
+PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?\s*(==|~=|>=)\s*([^\s,;]+)")
 
 
 def _norm_pkg(name: str) -> str:
@@ -44,6 +44,22 @@ def _norm_pkg(name: str) -> str:
 def _ver_tuple(ver: str) -> tuple[int, ...]:
     nums = re.findall(r"\d+", ver)
     return tuple(int(n) for n in nums[:4])
+
+
+def _semver_key(ver: str) -> tuple[tuple[int, ...], int, tuple[int, ...]]:
+    cleaned = ver.strip().lstrip("v")
+    pre_match = PRERELEASE_RE.search(cleaned)
+    if pre_match:
+        base_str = cleaned[: pre_match.start()]
+        pre_str = cleaned[pre_match.start() :]
+        is_stable = 0
+        pre_nums = tuple(int(n) for n in re.findall(r"\d+", pre_str)[:4])
+    else:
+        base_str = cleaned
+        is_stable = 1
+        pre_nums = ()
+    base_nums = tuple(int(n) for n in re.findall(r"\d+", base_str)[:4])
+    return (base_nums, is_stable, pre_nums)
 
 
 def _https_get_json(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
@@ -158,12 +174,12 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             locked_py[name] = ver
 
     pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    lower_bounds: dict[str, str] = {}
+    bounds: dict[str, tuple[str, str]] = {}
     for _grp, specs in sorted(pyproject.get("dependency-groups", {}).items()):
         for spec in specs:
             mm = PEP508_MIN_RE.match(str(spec).strip())
             if mm:
-                lower_bounds[_norm_pkg(mm.group(1))] = mm.group(2)
+                bounds[_norm_pkg(mm.group(1))] = (mm.group(2), mm.group(3))
 
     for key, p in sorted(pins.items()):
         pypi_pkg = p.get("pypi_package")
@@ -178,13 +194,30 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     f"uv.lock {norm_name}=={lock_ver} != "
                     f"UPSTREAM_MAP [pins.{key}].version={pinned_ver}"
                 )
-            if norm_name in lower_bounds:
-                min_ver = lower_bounds[norm_name]
-                if _ver_tuple(lock_ver) < _ver_tuple(min_ver):
+            if norm_name in bounds:
+                op, req_ver = bounds[norm_name]
+                if op == "==":
+                    if _semver_key(lock_ver) != _semver_key(req_ver):
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} != "
+                            f"pyproject.toml exact pin =={req_ver}"
+                        )
+                elif op == "~=":
+                    req_t = _ver_tuple(req_ver)
+                    lock_t = _ver_tuple(lock_ver)
+                    prefix_len = max(1, len(req_t) - 1)
+                    if (
+                        _semver_key(lock_ver) < _semver_key(req_ver)
+                        or lock_t[:prefix_len] != req_t[:prefix_len]
+                    ):
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml ~={req_ver}"
+                        )
+                elif _semver_key(lock_ver) < _semver_key(req_ver):
                     errors.append(
-                        f"uv.lock {norm_name}=={lock_ver} < pyproject.toml lower bound >={min_ver}"
+                        f"uv.lock {norm_name}=={lock_ver} < pyproject.toml lower bound >={req_ver}"
                     )
-        elif norm_name in lower_bounds:
+        elif norm_name in bounds:
             errors.append(
                 f"uv.lock missing pyproject.toml-pinned pypi_package {norm_name!r} "
                 f"(declared in UPSTREAM_MAP [pins.{key}])"
@@ -468,10 +501,15 @@ def run_online_checks(pins: dict[str, dict[str, Any]]) -> dict[str, Any]:
 
         if authoritative_latest is None:
             status = "lookup-failed"
-        elif authoritative_latest != norm_pinned:
-            status = "drift-available"
         else:
-            status = "current"
+            latest_key = _semver_key(authoritative_latest)
+            pinned_key = _semver_key(norm_pinned)
+            if latest_key > pinned_key:
+                status = "drift-available"
+            elif pinned_key > latest_key:
+                status = "ahead"
+            else:
+                status = "current"
 
         items.append(
             {
@@ -493,6 +531,7 @@ def run_online_checks(pins: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "schema": "mac.upstream-drift.v2",
         "checked_count": len(items),
         "current_count": sum(1 for r in items if r["status"] == "current"),
+        "ahead_count": sum(1 for r in items if r["status"] == "ahead"),
         "drift_count": sum(1 for r in items if r["status"] == "drift-available"),
         "lookup_failed_count": sum(1 for r in items if r["status"] == "lookup-failed"),
         "items": items,
