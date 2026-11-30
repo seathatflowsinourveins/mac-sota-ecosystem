@@ -1,0 +1,82 @@
+# Canonical Upstream Registry (M0–M7)
+
+As-of Date: `2026-11-30`
+Schema: `mac.upstream-map.v1`
+
+This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) and enforces 1:1 parity across `mise.toml`, `core/mise.config.toml`, `pyproject.toml`, `uv.lock`, `scripts/install-mac-foundation.sh`, `plugins/*/bin/*.sh`, and `.github/workflows/*.yml` via `scripts/check_upstream_drift.py --check-parity`.
+
+## Disjoint OSI Upstream Layer Registry (`M0`–`M7`)
+
+| Layer | Winner ID | Upstream | License (SPDX) | Pinned Version | Role |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **M0** | `mise` | [jdx/mise](https://github.com/jdx/mise) | MIT | `2026.11.14` | Deterministic CLI toolchain manager & shim runner |
+| **M0** | `uv` | [astral-sh/uv](https://github.com/astral-sh/uv) | Apache-2.0 | `0.13.10` | Python environment, lockfile & isolated tool manager |
+| **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
+| **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.50.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`) |
+| **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.3.2` | Modern file encryption backend for `fnox` |
+| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` |
+| **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon |
+| **M1** | `context7` | [upstash/context7](https://github.com/upstash/context7) | MIT | `4.9.1` | Live upstream library documentation MCP |
+| **M1** | `docling-mcp` | [docling-project/docling-mcp](https://github.com/docling-project/docling-mcp) | MIT | `3.5.1` | Local document parsing & RAG MCP server |
+| **M1** | `markitdown-mcp` | [microsoft/markitdown](https://github.com/microsoft/markitdown) | MIT | `0.0.1a8` | File-to-Markdown conversion MCP server |
+| **M1** | `mcp-server-fetch` | [modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers) | MIT | `2026.11.27` | Sandboxed web fetch MCP server |
+| **M2** | `ollama` | [ollama/ollama](https://github.com/ollama/ollama) | MIT | `0.40.19` | Local Apple Silicon model & embedding inference server |
+| **M2** | `mlx-lm` | [ml-explore/mlx-lm](https://github.com/ml-explore/mlx-lm) | MIT | `0.32.2` | Apple Silicon MLX local LLM inference runtime |
+| **M2** | `codex` | [openai/codex](https://github.com/openai/codex) | Apache-2.0 | `0.172.0` | Codex CLI agent runtime (`gpt-6.2-*` via Orca/OAuth) |
+| **M2** | `opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | MIT | `2.4.3` | OpenCode multi-provider CLI & ACP agent runtime |
+| **M2** | `pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | MIT | `1.7.0` | Native Pi CLI runtime (`codemode`, `tool_search`) |
+| **M2** | `gemini-cli` | [google-gemini/gemini-cli](https://github.com/google-gemini/gemini-cli) | Apache-2.0 | `0.71.1` | Gemini CLI runtime (Enterprise/API parity) |
+| **M2** | `omniroute` | [cheaper-inference/OmniRoute](https://github.com/cheaper-inference/OmniRoute) | MIT | `3.8.54` | Loopback multi-model router (`127.0.0.1:20128`) |
+| **M3** | `inspect-ai` | [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai) | MIT | `0.3.292` | Reproducible agent evaluation framework (`evals/`) |
+| **M3** | `dspy` | [stanfordnlp/dspy](https://github.com/stanfordnlp/dspy) | MIT | `3.5.0` | Declarative prompt/module optimization library |
+| **M3** | `mlflow` | [mlflow/mlflow](https://github.com/mlflow/mlflow) | Apache-2.0 | `3.18.0` | Local experiment & eval trace portal (`127.0.0.1:5200`) |
+| **M3** | `optuna` | [optuna/optuna](https://github.com/optuna/optuna) | MIT | `5.1.0` | Hyperparameter & convergence search optimizer |
+| **M3** | `optuna-dashboard` | [optuna/optuna-dashboard](https://github.com/optuna/optuna-dashboard) | MIT | `0.21.0` | Loopback Optuna study dashboard (`127.0.0.1:8280`) |
+| **M3** | `marimo` | [marimo-team/marimo](https://github.com/marimo-team/marimo) | Apache-2.0 | `0.26.0` | Reactive Python research notebooks (`127.0.0.1:2718`) |
+| **M3** | `polars` | [pola-rs/polars](https://github.com/pola-rs/polars) | MIT | `2.2.0` | High-throughput Arrow DataFrame engine |
+| **M3** | `duckdb` | [duckdb/duckdb](https://github.com/duckdb/duckdb) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
+| **M3** | `pydantic` | [pydantic/pydantic](https://github.com/pydantic/pydantic) | MIT | `2.14.4` | Typed schema & data validation |
+| **M3** | `skillevaluator` | [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | Apache-2.0 | `1.2.1` | Skill quality/security/similarity evaluator |
+| **M4** | `8beeeaaat/touchdesigner-mcp` | [8beeeaaat/touchdesigner-mcp](https://github.com/8beeeaaat/touchdesigner-mcp) | MIT | `2.3.0` | TouchDesigner loopback MCP bridge (`touchdesigner-mcp-server`) |
+| **M4** | `@bottobot/td-mcp` | [r-spring/touchdesigner-mcp-server](https://github.com/r-spring/touchdesigner-mcp-server) | MIT | `2.8.0` | TouchDesigner documentation & Python API MCP |
+| **M4** | `gokayfem/shader-skills` | [gokayfem/shader-skills](https://github.com/gokayfem/shader-skills) | MIT | `2026-11-28` | GLSL/shader authoring skill pack |
+| **M4** | `supercollider-mcp` | [Tok/SuperColliderMCP](https://github.com/Tok/SuperColliderMCP) | MIT | `0.2.1` | SuperCollider audio synthesis MCP |
+| **M4** | `threejs-devtools-mcp` | [DmitriyGolub/threejs-devtools-mcp](https://github.com/DmitriyGolub/threejs-devtools-mcp) | MIT | `0.5.0` | Three.js scene inspection & devtools MCP |
+| **M4** | `ffmpeg-mcp-lite` | [kevinwatt/ffmpeg-mcp-lite](https://github.com/kevinwatt/ffmpeg-mcp-lite) | MIT | `0.2.2` | Lightweight FFmpeg media processing MCP |
+| **M4** | `mcp-for-blender` | [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) | MIT | `2.3.4` | Blender 3D MCP bridge (`DISABLE_TELEMETRY=true`) |
+| **M4** | `ableton-mcp` | [ahujasid/ableton-mcp](https://github.com/ahujasid/ableton-mcp) | MIT | `1.5.0` | Ableton Live MCP bridge (`DISABLE_TELEMETRY=true`) |
+| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.281` | Heterogeneous worktree, terminal, mail & automation orchestrator |
+| **M6** | `prek` | [j178/prek](https://github.com/j178/prek) | MIT | `0.5.12` | Fast Rust pre-commit hook runner |
+| **M6** | `ruff` | [astral-sh/ruff](https://github.com/astral-sh/ruff) | MIT | `0.17.6` | Fast Python linter & formatter |
+| **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `0.0.113` | Fast Rust Python static type checker |
+| **M6** | `ast-grep` | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep) | MIT | `0.51.3` | Structural AST rule scanner (`sgconfig.yml`) |
+| **M6** | `gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | MIT | `8.30.1` | Secret leak detector (working tree & git history) |
+| **M6** | `trivy` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | Apache-2.0 | `0.76.2` | Filesystem CVE, misconfig, secret & SPDX license scanner |
+| **M6** | `zizmor` | [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor) | MIT | `1.33.1` | GitHub Actions static security auditor (`--persona=pedantic`) |
+| **M6** | `osv-scanner` | [google/osv-scanner](https://github.com/google/osv-scanner) | Apache-2.0 | `2.7.1` | OSV lockfile vulnerability scanner (`uv.lock`) |
+| **M6** | `syft` | [anchore/syft](https://github.com/anchore/syft) | Apache-2.0 | `1.57.2` | CycloneDX SBOM generator |
+| **M6** | `shellcheck` | [koalaman/shellcheck](https://github.com/koalaman/shellcheck) | GPL-3.0-or-later | `0.11.0` | Static shell script analyzer (`scripts/` & `plugins/*/bin/`) |
+| **M6** | `pytest` | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) | MIT | `9.2.0` | Python unit & contract test runner |
+| **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.170.23` | Property-based fuzz testing library |
+| **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.4` | Strict static documentation & MADR 4.0 ADR site builder |
+
+## Non-OSI Opt-In Boundaries
+
+| Name | Kind | Pinned Version | License Class | Boundary |
+| :--- | :--- | :--- | :--- | :--- |
+| **Antigravity** | `first-party-cli-and-app` | `App 2.36.0 / agy CLI 1.5.20` | First-Party Proprietary (SDK `google-antigravity` Apache-2.0) | Interactive macOS GUI & CLI host; ecosystem plugins live off-repo under `~/.gemini/config/plugins/` and never mutate `~/.gemini/config/config.json`. |
+| **Claude Code** | `first-party-cli` | `2.1.332` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`); zero global trading MCPs. |
+| **TouchDesigner/TDMCP** | `vendor-scoped-optional-mcp` | `1.1.58 (TDMCPSkills 1.4.3)` | Derivative Shared Use License + TDMCP Tool ToU (`NOASSERTION` — Non-OSI) | Explicit owner opt-in variant only (`plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json`, loopback `127.0.0.1:13316`); default bundle uses strict MIT `8beeeaaat/touchdesigner-mcp` + `@bottobot/td-mcp`. |
+
+## Pinned GitHub Actions
+
+| Action | Pinned Tag | 40-Char Commit SHA | Workflows |
+| :--- | :--- | :--- | :--- |
+| `step-security/harden-runner` | `v2.23.0` | `aebdcf6156ab6691adf63218240e476564a1ed4c` | `ci.yml`, `weekly-upstream-drift.yml` |
+| `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `ci.yml`, `weekly-upstream-drift.yml` |
+| `astral-sh/setup-uv` | `v10.4.0` | `1db35dd8eee11c5894872e0b383ae6c406cf738d` | `ci.yml` |
+| `jdx/mise-action` | `v5.3.0` | `924e7c586e33d7d4bae9c14e26c5d22e2beb6e78` | `ci.yml` |
+| `gitleaks/gitleaks-action` | `v3.0.0` | `e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e` | `ci.yml` |
+| `zizmorcore/zizmor-action` | `v0.9.2` | `1b4550e929643b8b26a62303c6bd64814271a4f1` | `ci.yml` |
+| `aquasecurity/trivy-action` | `v0.36.0` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` | `ci.yml` |
+| `actions/upload-artifact` | `v7.0.2` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | `weekly-upstream-drift.yml` |

@@ -276,6 +276,8 @@ def test_sync_mac_manifest_repo_check() -> None:
     assert "templates/ssh_config.noesis" in tracked_paths
     assert "justfile" in tracked_paths
     assert "uv.lock" in tracked_paths
+    assert "UPSTREAM.md" in tracked_paths
+    assert "scripts/check_upstream_drift.py" in tracked_paths
 
 
 def test_ast_grep_ruleset_valid_and_enforces_bans(tmp_path: Path) -> None:
@@ -386,6 +388,7 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     for required_cmd in (
         "ast-grep scan --config sgconfig.yml",
         "sync_mac_manifest.py --check",
+        "check_upstream_drift.py --check-parity",
         "verify_clean_install_layers.sh",
         "zensical build --clean --strict",
         "osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock",
@@ -401,7 +404,10 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     on_cfg = drift_data.get("on", drift_data.get(True, {}))
     assert on_cfg["schedule"] == [{"cron": "0 14 * * 1"}]
     assert "workflow_dispatch" in on_cfg
-    assert "sorted(pins.keys())" in drift_path.read_text(encoding="utf-8")
+    assert "check_upstream_drift.py" in drift_path.read_text(encoding="utf-8")
+    assert "sorted(pins.keys())" in (REPO_ROOT / "scripts" / "check_upstream_drift.py").read_text(
+        encoding="utf-8"
+    )
 
     dep_data: dict[str, Any] = yaml.safe_load(dependabot_path.read_text(encoding="utf-8"))
     assert dep_data["version"] == 2
@@ -426,3 +432,144 @@ def test_zero_personal_tailnet_ids_in_repo() -> None:
         if tailnet_re.search(text):
             offenders.append(rel.as_posix())
     assert offenders == [], f"Personal tailnet ID(s) found in repo: {offenders}"
+
+
+def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
+    from scripts import check_upstream_drift
+
+    # 1. Live repo parity passes cleanly
+    proc_ok = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "check_upstream_drift.py"), "--check-parity"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stderr + proc_ok.stdout
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=50" in proc_ok.stdout
+
+    # Copy minimal full parity tree into tmp_path for negative mutation tests
+    def _clone_parity_tree(dst: Path) -> None:
+        for rel in (
+            "UPSTREAM_MAP.toml",
+            "UPSTREAM.md",
+            "mise.toml",
+            "core/mise.config.toml",
+            "pyproject.toml",
+            "uv.lock",
+            "scripts/install-mac-foundation.sh",
+            ".github/workflows/ci.yml",
+            ".github/workflows/weekly-upstream-drift.yml",
+        ):
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        for sh_file in (REPO_ROOT / "plugins").glob("*/bin/*.sh"):
+            rel_sh = sh_file.relative_to(REPO_ROOT)
+            target = dst / rel_sh
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # 2. Version drift in UPSTREAM.md fails closed
+    t_ver = tmp_path / "ver_drift"
+    _clone_parity_tree(t_ver)
+    up_md = t_ver / "UPSTREAM.md"
+    up_md.write_text(
+        up_md.read_text(encoding="utf-8").replace("`2026.11.14`", "`2026.11.00`", 1),
+        encoding="utf-8",
+    )
+    errs, _ = check_upstream_drift.check_parity(t_ver)
+    assert any("UPSTREAM.md drift for 'mise'" in e for e in errs), errs
+
+    # 3. Missing winner in UPSTREAM.md fails closed
+    t_miss = tmp_path / "missing_winner"
+    _clone_parity_tree(t_miss)
+    up_md_miss = t_miss / "UPSTREAM.md"
+    lines = [
+        ln
+        for ln in up_md_miss.read_text(encoding="utf-8").splitlines()
+        if "| `zensical` |" not in ln
+    ]
+    up_md_miss.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    errs_miss, _ = check_upstream_drift.check_parity(t_miss)
+    assert any("UPSTREAM.md missing [pins.*] entries: ['zensical']" in e for e in errs_miss), (
+        errs_miss
+    )
+
+    # 4. mise.toml mismatch fails closed
+    t_mise = tmp_path / "mise_mismatch"
+    _clone_parity_tree(t_mise)
+    for mfile in (t_mise / "mise.toml", t_mise / "core" / "mise.config.toml"):
+        mfile.write_text(
+            mfile.read_text(encoding="utf-8").replace('ruff = "0.17.6"', 'ruff = "0.17.0"'),
+            encoding="utf-8",
+        )
+    errs_mise, _ = check_upstream_drift.check_parity(t_mise)
+    assert any("mise.toml ruff=" in e for e in errs_mise), errs_mise
+
+    # 5. uv.lock mismatch fails closed
+    t_lock = tmp_path / "lock_mismatch"
+    _clone_parity_tree(t_lock)
+    lock_p = t_lock / "uv.lock"
+    lock_p.write_text(
+        lock_p.read_text(encoding="utf-8").replace(
+            'name = "zensical"\nversion = "0.1.4"', 'name = "zensical"\nversion = "0.1.3"'
+        ),
+        encoding="utf-8",
+    )
+    errs_lock, _ = check_upstream_drift.check_parity(t_lock)
+    assert any("uv.lock zensical==0.1.3 != UPSTREAM_MAP [pins.zensical]" in e for e in errs_lock), (
+        errs_lock
+    )
+
+
+def test_check_upstream_drift_online_mocked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts import check_upstream_drift
+
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        assert url.startswith("https://")
+        if url.startswith("https://api.github.com/repos/"):
+            if "jdx/mise" in url:
+                return {"tag_name": "v2026.11.14", "published_at": "2026-11-24T00:00:00Z"}
+            return {"tag_name": "v9.9.9", "published_at": "2026-11-30T00:00:00Z"}
+        if url.startswith("https://pypi.org/pypi/"):
+            return {"info": {"version": "0.17.99"}}
+        if url.startswith("https://registry.npmjs.org/"):
+            return {"version": "0.5.1"}
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+
+    sample_pins = {
+        "mise": {"layer": "M0", "repo": "jdx/mise", "version": "2026.11.14"},
+        "ruff": {
+            "layer": "M6",
+            "repo": "astral-sh/ruff",
+            "pypi_package": "ruff",
+            "version": "0.17.6",
+        },
+        "threejs-devtools-mcp": {
+            "layer": "M4",
+            "repo": "DmitriyGolub/threejs-devtools-mcp",
+            "npm_package": "threejs-devtools-mcp",
+            "version": "0.5.0",
+        },
+    }
+    report = check_upstream_drift.run_online_checks(sample_pins)
+    assert report["checked_count"] == 3
+    assert report["current_count"] == 1
+    assert report["drift_count"] == 2
+    by_name = {item["name"]: item for item in report["items"]}
+    assert by_name["mise"]["status"] == "current"
+    assert by_name["ruff"]["latest_pypi"] == "0.17.99"
+    assert by_name["ruff"]["status"] == "drift-available"
+    assert by_name["threejs-devtools-mcp"]["latest_npm"] == "0.5.1"
+    assert by_name["threejs-devtools-mcp"]["status"] == "drift-available"
+    md = check_upstream_drift.render_markdown(report)
+    assert "0.17.99" in md and "0.5.1" in md
+    assert tmp_path.is_dir()

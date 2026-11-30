@@ -65,9 +65,10 @@ jobs:
           ast-grep --version
           ast-grep scan --config sgconfig.yml
 
-      - name: Verify deterministic convergence manifest, clean-install layers, and strict Zensical docs
+      - name: Verify deterministic convergence manifest, upstream parity, clean-install layers, and strict Zensical docs
         run: |
           uv run --no-sync python scripts/sync_mac_manifest.py --check
+          uv run --no-sync python scripts/check_upstream_drift.py --check-parity
           bash scripts/verify_clean_install_layers.sh
           uv run --no-sync zensical build --clean --strict
           rm -rf site
@@ -174,12 +175,13 @@ jobs:
       - name: Sync locked dev environment (darwin/arm64)
         run: uv sync --locked --group dev --no-progress
 
-      - name: Lint, format, type check, manifest, clean-install layers, and strict docs on macOS ARM64
+      - name: Lint, format, type check, manifest, upstream parity, clean-install layers, and strict docs on macOS ARM64
         run: |
           uv run --no-sync ruff format --check tests scripts evals
           uv run --no-sync ruff check tests scripts evals
           uv run --no-sync ty check tests scripts evals
           uv run --no-sync python scripts/sync_mac_manifest.py --check
+          uv run --no-sync python scripts/check_upstream_drift.py --check-parity
           /bin/bash scripts/verify_clean_install_layers.sh
           uv run --no-sync zensical build --clean --strict
           rm -rf site

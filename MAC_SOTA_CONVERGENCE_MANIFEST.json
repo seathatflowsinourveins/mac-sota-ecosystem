@@ -312,7 +312,7 @@
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "sha256": "6fe073fc92f982729f3bb169da05c72a601cc7a0ffcfd56082d8657343b1971b"
+      "sha256": "62b6fa086ff8ca4d0837074fdff31892ccf5898f17cf6055503807d1d3985492"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -377,7 +377,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 69,
+  "tracked_input_count": 71,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -396,13 +396,13 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 9191,
-      "sha256": "97b230690313b79564aaf1abca0d225cbb20ea5567f6096537984174f4de295c"
+      "bytes": 9387,
+      "sha256": "68bef49d5e068ba6389bc0c68f241c3553abab6e518ac4c2bdb2e8d3f8461eca"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
-      "bytes": 6261,
-      "sha256": "14e73e7bfacb5c0df32be7e00245dd9cd7d4bd780cf70c07a8754a4d2e5fc243"
+      "bytes": 1785,
+      "sha256": "6533d99812af3a3e47fcc2021ae1ba01652f450c9b375f5dc3a98c3d620b024a"
     },
     {
       "path": ".gitleaks.toml",
@@ -410,9 +410,14 @@
       "sha256": "2ded36281c1eb3de478af85acfc03f41ab50085b33438303d53a0e2513be2db9"
     },
     {
+      "path": "UPSTREAM.md",
+      "bytes": 10349,
+      "sha256": "6e76184af423a7981b14b9832944e67cd3e76a2e6cab5d49ededcf53728ac6e5"
+    },
+    {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 10825,
-      "sha256": "5aeed7a2665993f26bbfdbc7108aea0281bcbd09f1b079cb9de4fce7a63e287c"
+      "bytes": 11530,
+      "sha256": "128cd848d573bedddb6eb2b4cff8a37b3a4506e05255c972d49613fd473f4adf"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -456,8 +461,8 @@
     },
     {
       "path": "justfile",
-      "bytes": 3980,
-      "sha256": "baae5e350b8d60bfaf8e0666cd5b0c0df6728ba52cdd7ed71716a14a3cefcb34"
+      "bytes": 4225,
+      "sha256": "d03c67c8e4f8953f73e0c63814f30f086fdda5d54cd1e95dee2ea4774b5d3ae0"
     },
     {
       "path": "launchd/org.omniroute.local.plist.template",
@@ -640,6 +645,11 @@
       "sha256": "9e2a4d497f4a683c1ff388c9e6fd48c3de43fdfa321b6ac1b87ea41137398bfa"
     },
     {
+      "path": "scripts/check_upstream_drift.py",
+      "bytes": 21249,
+      "sha256": "cb162a28ef0c7044e4ba747132b443255c98d6e568a67b59352c9eb2b00d9166"
+    },
+    {
       "path": "scripts/doctor-mac-foundation.sh",
       "bytes": 15184,
       "sha256": "9486ad8f8157e60d5816237e30ccc5a7269efbb2456c657598a7db60547fa6c1"
@@ -661,8 +671,8 @@
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "bytes": 51636,
-      "sha256": "6fe073fc92f982729f3bb169da05c72a601cc7a0ffcfd56082d8657343b1971b"
+      "bytes": 51936,
+      "sha256": "62b6fa086ff8ca4d0837074fdff31892ccf5898f17cf6055503807d1d3985492"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -681,8 +691,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 21415,
-      "sha256": "01f65a5f3a6b4ea51a81823c3b069cf9c3d36afa6ddd340664975685c52902c8"
+      "bytes": 21481,
+      "sha256": "08307f4dc36c7dee2307fa05ab5486150a192a114e24436a0a94e0fb381f2906"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -725,5 +735,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "af963dc6fe77883c38ba4bbaa51c9c29483e8007ca0f79cd4a33534015f4a787"
+  "corpus_sha256": "9ffdb7acc612cbc937c31491cbaf0ffc70cf9a87977c098b0eac6f3c63fdc49f"
 }
