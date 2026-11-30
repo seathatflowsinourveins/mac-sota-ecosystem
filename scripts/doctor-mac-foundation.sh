@@ -215,13 +215,17 @@ check_charter_and_hygiene() {
   local target_real p
   target_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${charter}")"
   local missing_links=0
-  for p in \
-    "${HOME}/.gemini/GEMINI.md" \
-    "${HOME}/.claude/CLAUDE.md" \
-    "${HOME}/.codex/AGENTS.md" \
-    "${HOME}/.config/opencode/AGENTS.md" \
-    "${HOME}/.omp/agent/AGENTS.md" \
-    "${HOME}/.pi/agent/AGENTS.md"; do
+  local charter_links=(
+    "${HOME}/.gemini/GEMINI.md"
+    "${HOME}/.claude/CLAUDE.md"
+    "${HOME}/.codex/AGENTS.md"
+    "${HOME}/.config/opencode/AGENTS.md"
+    "${HOME}/.pi/agent/AGENTS.md"
+  )
+  if [[ -d "${HOME}/.omp" ]] || command -v omp >/dev/null 2>&1; then
+    charter_links+=("${HOME}/.omp/agent/AGENTS.md")
+  fi
+  for p in "${charter_links[@]}"; do
     if [[ -e "${p}" ]]; then
       local p_real
       p_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${p}")"
@@ -235,7 +239,7 @@ check_charter_and_hygiene() {
     fi
   done
   if [[ "${missing_links}" -eq 0 ]]; then
-    pass "6/6 runtime global charter symlinks match ~/.agents/CHARTER.md"
+    pass "${#charter_links[@]}/${#charter_links[@]} runtime global charter symlinks match ~/.agents/CHARTER.md"
   fi
 
   local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
@@ -333,12 +337,16 @@ PY
   else
     local skills_real missing_skill_links=0 sdir s_real
     skills_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${canonical_skills}")"
-    for sdir in \
-      "${HOME}/.claude/skills" \
-      "${HOME}/.codex/skills" \
-      "${HOME}/.config/opencode/skills" \
-      "${HOME}/.omp/skills" \
-      "${HOME}/.pi/agent/skills"; do
+    local skill_links=(
+      "${HOME}/.claude/skills"
+      "${HOME}/.codex/skills"
+      "${HOME}/.config/opencode/skills"
+      "${HOME}/.pi/agent/skills"
+    )
+    if [[ -d "${HOME}/.omp" ]]; then
+      skill_links+=("${HOME}/.omp/skills")
+    fi
+    for sdir in "${skill_links[@]}"; do
       if [[ -e "${sdir}" ]]; then
         s_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${sdir}")"
         if [[ "${s_real}" != "${skills_real}" ]]; then
@@ -351,7 +359,7 @@ PY
       fi
     done
     if [[ "${missing_skill_links}" -eq 0 ]]; then
-      pass "5/5 runtime skill symlinks match ~/.agents/skills (ADR-0004)"
+      pass "${#skill_links[@]}/${#skill_links[@]} runtime skill symlinks match ~/.agents/skills (ADR-0004)"
     fi
   fi
 }
@@ -395,7 +403,7 @@ check_core_bins() {
       fail "Required Layer-A CLI missing: ${bin}"
     fi
   done
-  for bin in agy qmd zensical skillevaluator; do
+  for bin in agy zensical skillevaluator; do
     if command -v "${bin}" >/dev/null 2>&1; then
       pass "Optional/harness CLI present: ${bin}"
     else

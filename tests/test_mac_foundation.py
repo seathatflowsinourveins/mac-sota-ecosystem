@@ -760,3 +760,88 @@ def test_doctor_accepts_codebase_memory_mcp_key_and_rejects_extra_servers(tmp_pa
     )
     failures_bad = "\n".join(json.loads(proc_bad.stdout)["failures"])
     assert "Global MCP config mismatch" in failures_bad
+
+
+def test_doctor_passes_cleanly_with_retired_omp_and_qmd_absent(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home = tmp_path / "home"
+    (fake_home / ".agents" / "skills").mkdir(parents=True)
+    charter = fake_home / ".agents" / "CHARTER.md"
+    charter.write_text((REPO_ROOT / "core" / "CHARTER.md").read_text(encoding="utf-8"))
+
+    for link_rel in (
+        ".gemini/GEMINI.md",
+        ".claude/CLAUDE.md",
+        ".codex/AGENTS.md",
+        ".config/opencode/AGENTS.md",
+        ".pi/agent/AGENTS.md",
+    ):
+        lp = fake_home / link_rel
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.symlink_to(charter)
+
+    for srel in (
+        ".claude/skills",
+        ".codex/skills",
+        ".config/opencode/skills",
+        ".pi/agent/skills",
+    ):
+        sp = fake_home / srel
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.symlink_to(fake_home / ".agents" / "skills")
+
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mcp_cfg.write_text(
+        json.dumps(
+            {"mcpServers": {"codebase-memory-mcp": {"command": "c"}, "xerj": {"command": "x"}}}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    (mock_bin / "lsof").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (mock_bin / "lsof").chmod(0o755)
+    (mock_bin / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (mock_bin / "curl").chmod(0o755)
+    for cli_name in (
+        "mise",
+        "uv",
+        "fnox",
+        "age",
+        "prek",
+        "ruff",
+        "ty",
+        "ast-grep",
+        "gitleaks",
+        "just",
+        "codebase-memory-mcp",
+        "xerj",
+        "agy",
+        "zensical",
+        "skillevaluator",
+    ):
+        cli_path = mock_bin / cli_name
+        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_path.chmod(0o755)
+
+    proc = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={
+            "HOME": str(fake_home),
+            "PATH": f"{mock_bin}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    data = json.loads(proc.stdout)
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["warn_count"] == 0
+    assert data["failures"] == []
+    assert data["warnings"] == []
