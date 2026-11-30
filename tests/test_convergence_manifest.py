@@ -522,6 +522,21 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
         errs_lock
     )
 
+    # 6. Missing pyproject.toml-pinned pypi_package from uv.lock fails closed
+    t_missing_lock = tmp_path / "missing_from_lock"
+    _clone_parity_tree(t_missing_lock)
+    missing_lock_p = t_missing_lock / "uv.lock"
+    missing_lock_p.write_text(
+        missing_lock_p.read_text(encoding="utf-8").replace(
+            'name = "ruff"', 'name = "ruff-removed"'
+        ),
+        encoding="utf-8",
+    )
+    errs_missing_lock, _ = check_upstream_drift.check_parity(t_missing_lock)
+    assert any(
+        "uv.lock missing pyproject.toml-pinned pypi_package 'ruff'" in e for e in errs_missing_lock
+    ), errs_missing_lock
+
 
 def test_check_upstream_drift_online_mocked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -573,3 +588,60 @@ def test_check_upstream_drift_online_mocked(
     md = check_upstream_drift.render_markdown(report)
     assert "0.17.99" in md and "0.5.1" in md
     assert tmp_path.is_dir()
+
+
+def test_check_upstream_drift_online_network_and_gh_failures_degrade_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import http.client
+
+    from scripts import check_upstream_drift
+
+    sample_pins = {
+        "mise": {"layer": "M0", "repo": "jdx/mise", "version": "2026.11.14"},
+        "ruff": {
+            "layer": "M6",
+            "repo": "astral-sh/ruff",
+            "pypi_package": "ruff",
+            "version": "0.17.6",
+        },
+        "threejs-devtools-mcp": {
+            "layer": "M4",
+            "repo": "DmitriyGolub/threejs-devtools-mcp",
+            "npm_package": "threejs-devtools-mcp",
+            "version": "0.5.0",
+        },
+    }
+
+    # 1. RemoteDisconnected / OSError across endpoints degrades to lookup-failed without crash
+    def _drop_conn(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
+        if "pypi.org" in url:
+            raise OSError("network unreachable")
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _drop_conn)
+    rep_drop = check_upstream_drift.run_online_checks(sample_pins)
+    assert rep_drop["checked_count"] == 3
+    assert rep_drop["lookup_failed_count"] == 3
+    assert all(item["status"] == "lookup-failed" for item in rep_drop["items"])
+
+    # 2. gh CLI non-zero exit & subprocess.TimeoutExpired are handled cleanly without crashing
+    def _fake_gh_fail(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert _kwargs.get("timeout") == 15
+        return subprocess.CompletedProcess(cmd, returncode=1, stdout="", stderr="gh auth error")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr(check_upstream_drift.subprocess, "run", _fake_gh_fail)
+    rep_gh_err = check_upstream_drift.run_online_checks({"mise": sample_pins["mise"]})
+    assert rep_gh_err["lookup_failed_count"] == 1
+    assert rep_gh_err["items"][0]["status"] == "lookup-failed"
+
+    def _fake_gh_timeout(cmd: list[str], **_kwargs: Any) -> Any:
+        assert _kwargs.get("timeout") == 15
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=15)
+
+    monkeypatch.setattr(check_upstream_drift.subprocess, "run", _fake_gh_timeout)
+    rep_gh_to = check_upstream_drift.run_online_checks({"mise": sample_pins["mise"]})
+    assert rep_gh_to["lookup_failed_count"] == 1
+    assert rep_gh_to["items"][0]["status"] == "lookup-failed"

@@ -15,6 +15,7 @@ Optionally queries live GitHub Releases/Tags, PyPI JSON API, and npm Registry (-
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -183,6 +184,11 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     errors.append(
                         f"uv.lock {norm_name}=={lock_ver} < pyproject.toml lower bound >={min_ver}"
                     )
+        elif norm_name in lower_bounds:
+            errors.append(
+                f"uv.lock missing pyproject.toml-pinned pypi_package {norm_name!r} "
+                f"(declared in UPSTREAM_MAP [pins.{key}])"
+            )
 
     # 4. install-mac-foundation.sh & plugins/*/bin/*.sh pins
     installer_text = installer_path.read_text(encoding="utf-8")
@@ -281,57 +287,63 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
 def _query_github(repo: str, pinned: str, gh_bin: str | None) -> tuple[str, str]:
     is_prerelease = bool(PRERELEASE_RE.search(pinned))
     if gh_bin:
-        endpoint = (
-            f"repos/{repo}/releases?per_page=1"
-            if is_prerelease
-            else f"repos/{repo}/releases/latest"
-        )
-        jq_expr = (
-            ".[0] | [.tag_name, .published_at] | @tsv"
-            if is_prerelease
-            else "[.tag_name, .published_at] | @tsv"
-        )
-        proc = subprocess.run(
-            [gh_bin, "api", endpoint, "--jq", jq_expr],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if (
-            proc.returncode == 0
-            and proc.stdout.strip()
-            and not proc.stdout.strip().startswith("null")
-        ):
-            parts = proc.stdout.strip().split("\t")
-            return parts[0], parts[1] if len(parts) > 1 else ""
-        if not is_prerelease:
-            pre_proc = subprocess.run(
-                [
-                    gh_bin,
-                    "api",
-                    f"repos/{repo}/releases?per_page=1",
-                    "--jq",
-                    ".[0] | [.tag_name, .published_at] | @tsv",
-                ],
+        try:
+            endpoint = (
+                f"repos/{repo}/releases?per_page=1"
+                if is_prerelease
+                else f"repos/{repo}/releases/latest"
+            )
+            jq_expr = (
+                ".[0] | [.tag_name, .published_at] | @tsv"
+                if is_prerelease
+                else "[.tag_name, .published_at] | @tsv"
+            )
+            proc = subprocess.run(
+                [gh_bin, "api", endpoint, "--jq", jq_expr],
                 capture_output=True,
                 text=True,
+                timeout=15,
                 check=False,
             )
             if (
-                pre_proc.returncode == 0
-                and pre_proc.stdout.strip()
-                and not pre_proc.stdout.strip().startswith("null")
+                proc.returncode == 0
+                and proc.stdout.strip()
+                and not proc.stdout.strip().startswith("null")
             ):
-                parts = pre_proc.stdout.strip().split("\t")
+                parts = proc.stdout.strip().split("\t")
                 return parts[0], parts[1] if len(parts) > 1 else ""
-        tag_proc = subprocess.run(
-            [gh_bin, "api", f"repos/{repo}/tags?per_page=1", "--jq", ".[0].name"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if tag_proc.returncode == 0 and tag_proc.stdout.strip():
-            return tag_proc.stdout.strip(), ""
+            if not is_prerelease:
+                pre_proc = subprocess.run(
+                    [
+                        gh_bin,
+                        "api",
+                        f"repos/{repo}/releases?per_page=1",
+                        "--jq",
+                        ".[0] | [.tag_name, .published_at] | @tsv",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if (
+                    pre_proc.returncode == 0
+                    and pre_proc.stdout.strip()
+                    and not pre_proc.stdout.strip().startswith("null")
+                ):
+                    parts = pre_proc.stdout.strip().split("\t")
+                    return parts[0], parts[1] if len(parts) > 1 else ""
+            tag_proc = subprocess.run(
+                [gh_bin, "api", f"repos/{repo}/tags?per_page=1", "--jq", ".[0].name"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if tag_proc.returncode == 0 and tag_proc.stdout.strip():
+                return tag_proc.stdout.strip(), ""
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -350,7 +362,13 @@ def _query_github(repo: str, pinned: str, gh_bin: str | None) -> tuple[str, str]
     for url in urls:
         try:
             data = _https_get_json(url, headers=headers)
-        except (urllib.error.URLError, TimeoutError, ValueError):
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            TimeoutError,
+            ValueError,
+        ):
             continue
         if isinstance(data, list) and data:
             item = data[0]
@@ -376,7 +394,13 @@ def _query_pypi(pkg: str) -> str:
                 ver = str(info.get("version", "")).strip()
                 if ver:
                     return ver
-    except (urllib.error.URLError, TimeoutError, ValueError):
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        OSError,
+        TimeoutError,
+        ValueError,
+    ):
         pass
     return "unknown"
 
@@ -389,7 +413,13 @@ def _query_npm(pkg: str) -> str:
             ver = str(data.get("version", "")).strip()
             if ver:
                 return ver
-    except (urllib.error.URLError, TimeoutError, ValueError):
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        OSError,
+        TimeoutError,
+        ValueError,
+    ):
         pass
     return "unknown"
 
