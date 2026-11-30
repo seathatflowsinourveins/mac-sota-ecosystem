@@ -4,6 +4,7 @@
 model = "gpt-6.2-astra"
 model_reasoning_effort = "xhigh"
 service_tier = "priority"
+approval_policy = "never"
 sandbox_mode = "workspace-write"
 project_doc_max_bytes = 65536
 

@@ -1,40 +1,24 @@
 # core/runtime-configs/local-models.example.toml
-# Hybrid Multi-Model Routing & Native Apple Silicon Offline Inference Configuration
-# Strictly post-2026-11-30 frontier & local models only (zero retiring model slugs).
+# Native Apple Silicon Local Inference & Direct First-Party OAuth Routing Configuration
+# Strictly post-2026-11-30 frontier & local models only (zero retiring model slugs, zero OAuth proxies).
 #
 # Failover cascade (inspected read-only by scripts/model_router_probe.sh):
-#   1. Primary (Tailnet Online): Remote Noesis OmniRoute over Tailscale HTTPS (:20128)
-#      - Centralizes OAuth/provider pools without duplicating credentials on the Mac.
-#   2. Secondary (Offline/Portable Fallback): Local Mac OmniRoute LaunchAgent (127.0.0.1:20128)
-#      - Supervised by launchd/com.mac-sota.omniroute-local.plist.template.
-#   3. Local On-Device Apple Silicon Inference (Zero-Network Air-Gapped):
-#      - Ollama (Metal GPU, 127.0.0.1:11434) for embeddings + local chat
+#   1. Local On-Device Apple Silicon Inference (Zero-Network Air-Gapped):
+#      - Ollama (Metal GPU, 127.0.0.1:11434) for local embeddings & offline inference
 #      - mlx-lm (Apple Silicon unified memory native) for offline reasoning/coding
-#   4. Interactive First-Party CLIs (Antigravity App/CLI, Claude Code, Codex):
-#      - ALWAYS preserve native OAuth sign-in; never force global third-party API-key overrides.
+#   2. Interactive First-Party CLIs (Antigravity App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi):
+#      - ALWAYS preserve native OAuth sign-in; zero local/consumer OAuth proxy daemons.
 
 [routing]
-priority = ["noesis_omniroute", "local_omniroute", "local_ollama", "native_oauth"]
+priority = ["local_ollama", "native_oauth"]
 probe_timeout_seconds = 1.5
 interactive_native_oauth_preserved = true
-
-[endpoints.noesis_omniroute]
-base_url_env = "NOESIS_OMNIROUTE_URL"
-default_base_url = "https://noesis.example.ts.net:20128/v1"
-health_path = "/api/health"
-auth_fnox_profile = "noesis-remote"
-auth_secret_key = "NOESIS_OMNIROUTE_API_KEY"
-
-[endpoints.local_omniroute]
-base_url = "http://127.0.0.1:20128/v1"
-health_url = "http://127.0.0.1:20128/api/health"
-loopback_only = true
 
 [endpoints.local_ollama]
 base_url = "http://127.0.0.1:11434"
 health_url = "http://127.0.0.1:11434/api/tags"
 loopback_only = true
-embedding_model = "qwen3-embedding:4b"
+embedding_model = "nemotron-3.5-embed:8b-q8_0"
 offline_chat_model = "gemma4:26b-a4b"
 
 [endpoints.mlx_lm]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Scheduled macOS LaunchAgent self-healing runner (com.mac-sota.sync-and-doctor).
+# On-demand / Orca-scheduled macOS self-healing sync & doctor runner (zero custom cron LaunchAgent).
 # 1. Runs `git pull --ff-only` ONLY if working tree is clean (never clobbers local edits).
 # 2. Runs doctor-mac-foundation.sh --json.
 # 3. Mirrors read-only Noesis manifests if Noesis is reachable within <=1.5s.

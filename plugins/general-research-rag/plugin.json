@@ -3,7 +3,7 @@
   "displayName": "General Research & Local RAG (OSI)",
   "version": "1.0.0",
   "disabled": false,
-  "description": "Domain-neutral Apple Silicon research and local RAG MCP bundle pairing QMD (Metal Markdown hybrid RAG), Context7 (live versioned library docs), Docling-MCP (local PDF/OCR/tables), MarkItDown-MCP (fast Office conversion), and SSRF-hardened Fetch.",
+  "description": "Domain-neutral Apple Silicon research and local RAG MCP bundle pairing native XERJ semantic indexing with Context7 (live versioned library docs), Docling-MCP (local PDF/OCR/tables), MarkItDown-MCP (fast Office conversion), and SSRF-hardened Fetch.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Dual-Machine SOTA Foundation",
@@ -12,7 +12,7 @@
   "homepage": "https://github.com/seathatflowsinourveins/agy-sota-convergence",
   "repository": "https://github.com/seathatflowsinourveins/agy-sota-convergence",
   "suggestedPrompts": [
-    "Index my local Markdown research vault in QMD and run a hybrid reranked query",
+    "Index my local Markdown research vault via native XERJ autoindex and run a hybrid query",
     "Convert a dense PDF paper with Docling-MCP into clean Markdown tables and notes",
     "Look up version-specific API docs via Context7 and fetch reference pages cleanly"
   ]

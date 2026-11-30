@@ -36,7 +36,6 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "shellcheck",
         "codebase-memory-mcp",
         "xerj",
-        "qmd",
         "context7",
         "docling-mcp",
         "markitdown-mcp",
@@ -45,9 +44,8 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "mlx-lm",
         "codex",
         "opencode",
-        "oh-my-pi",
         "pi",
-        "omniroute",
+        "gemini-cli",
         "orca",
         "inspect-ai",
         "dspy",
@@ -114,13 +112,7 @@ def _create_valid_synthetic_repo(root: Path) -> None:
 
     launchd_dir = root / "launchd"
     launchd_dir.mkdir(parents=True, exist_ok=True)
-    labels = (
-        "org.xerj.local",
-        "com.mac-sota.qmd-daemon",
-        "com.mac-sota.omniroute-local",
-        "com.mac-sota.sync-and-doctor",
-        "com.mac-sota.convergence-loop",
-    )
+    labels = ("org.xerj.local",)
     for label in labels:
         plist_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -198,7 +190,7 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     first_data = json.loads(first_bytes.decode("utf-8"))
 
     assert first_data["adr_count"] == 8
-    assert first_data["launchd_count"] == 5
+    assert first_data["launchd_count"] == 1
     assert first_data["plugins"] == list(sync_mac_manifest.EXPECTED_PLUGINS)
     assert first_data["intra_layer_duplicate_winners"] == []
     assert first_data["cross_layer_duplicate_winners"] == []
@@ -242,6 +234,17 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     sunset_file.write_text("model: gemini-3.8-flash\n", encoding="utf-8")
     assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
     sunset_file.unlink()
+
+    # Retired custom com.mac-sota.* LaunchAgent fails closed.
+    rogue_plist = tmp_path / "launchd" / "com.mac-sota.sync-and-doctor.plist.template"
+    rogue_plist.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0"><dict><key>Label</key>'
+        "<string>com.mac-sota.sync-and-doctor</string></dict></plist>\n",
+        encoding="utf-8",
+    )
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
+    rogue_plist.unlink()
 
 
 def test_sync_mac_manifest_repo_check() -> None:

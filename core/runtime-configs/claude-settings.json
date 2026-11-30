@@ -8,6 +8,7 @@
     "XERJ_DISABLE_FEEDBACK": "true"
   },
   "permissions": {
+    "defaultMode": "auto",
     "deny": [
       "Read(.env)",
       "Read(.env.*)",
@@ -27,6 +28,7 @@
       "Bash(*:8798*)"
     ]
   },
+  "skipDangerousModePermissionPrompt": true,
   "model": "claude-fable-5-2",
   "fallbackModel": [
     "opus",

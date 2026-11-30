@@ -12,8 +12,6 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import yaml
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 WILDCARD_BIND = ".".join(["0"] * 4)
@@ -41,29 +39,14 @@ def test_charter_within_strict_budget_and_domain_neutral() -> None:
     assert "MAC_BROKER_PORTS=0" in text
 
 
-def test_all_five_launchd_plists_valid_xml_and_loopback_only() -> None:
+def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
         "org.xerj.local.plist.template": ("org.xerj.local", True, True),
-        "com.mac-sota.qmd-daemon.plist.template": ("com.mac-sota.qmd-daemon", True, True),
-        "com.mac-sota.omniroute-local.plist.template": (
-            "com.mac-sota.omniroute-local",
-            True,
-            True,
-        ),
-        "com.mac-sota.sync-and-doctor.plist.template": (
-            "com.mac-sota.sync-and-doctor",
-            False,
-            False,
-        ),
-        "com.mac-sota.convergence-loop.plist.template": (
-            "com.mac-sota.convergence-loop",
-            True,
-            False,
-        ),
     }
     launchd_dir = REPO_ROOT / "launchd"
     found = sorted(p.name for p in launchd_dir.glob("*.plist.template"))
     assert found == sorted(expected.keys())
+    assert not any(name.startswith("com.mac-sota.") for name in found)
     assert not (REPO_ROOT / "core" / "org.xerj.local.plist.template").exists()
 
     for fname, (expected_label, requires_loopback, is_keepalive) in expected.items():
@@ -78,12 +61,6 @@ def test_all_five_launchd_plists_valid_xml_and_loopback_only() -> None:
         if is_keepalive:
             assert parsed.get("KeepAlive") is True
             assert parsed.get("ThrottleInterval") == 30
-        elif expected_label == "com.mac-sota.sync-and-doctor":
-            assert "StartCalendarInterval" in parsed
-            assert "__REPO_DIR__/scripts/sync_and_doctor_launchd.sh" in parsed["ProgramArguments"]
-        elif expected_label == "com.mac-sota.convergence-loop":
-            assert parsed.get("StartInterval") == 7200
-            assert "__REPO_DIR__/scripts/run_mac_convergence_loop.sh" in parsed["ProgramArguments"]
 
 
 def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
@@ -105,38 +82,54 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
         assert req_tool in mise_root["tools"]
 
     tomllib.loads((REPO_ROOT / "core" / "fnox.toml.template").read_text(encoding="utf-8"))
-    tomllib.loads(
+    codex_cfg = tomllib.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "codex-config.toml.template").read_text(
             encoding="utf-8"
         )
     )
+    assert codex_cfg["approval_policy"] == "never"
+    assert codex_cfg["sandbox_mode"] == "workspace-write"
+
     local_models = tomllib.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "local-models.example.toml").read_text(
             encoding="utf-8"
         )
     )
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
-    assert local_models["endpoints"]["local_omniroute"]["loopback_only"] is True
+    assert local_models["endpoints"]["local_ollama"]["loopback_only"] is True
+    assert "local_omniroute" not in local_models["endpoints"]
+    assert "noesis_omniroute" not in local_models["endpoints"]
 
-    omp_models = yaml.safe_load(
-        (REPO_ROOT / "core" / "runtime-configs" / "omp-models.yml.template").read_text(
-            encoding="utf-8"
-        )
-    )
-    assert "omniroute" in omp_models["providers"]
+    assert not (REPO_ROOT / "core" / "runtime-configs" / "omp-models.yml.template").exists()
+    assert not (REPO_ROOT / "core" / "runtime-configs" / "omp-mcp.json.template").exists()
 
     mcp_global = json.loads(
         (REPO_ROOT / "core" / "mcp_config.global.json.template").read_text(encoding="utf-8")
     )
     assert sorted(mcp_global["mcpServers"].keys()) == ["codebase-memory", "xerj"]
 
-    for rel in (
-        "core/runtime-configs/antigravity-cli-settings.json",
-        "core/runtime-configs/claude-settings.json",
-        "core/runtime-configs/opencode.json.template",
-        "core/runtime-configs/omp-mcp.json.template",
-    ):
-        json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+    agy_cfg = json.loads(
+        (REPO_ROOT / "core" / "runtime-configs" / "antigravity-cli-settings.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert agy_cfg["agentMode"] == "auto"
+    assert agy_cfg["artifactReviewPolicy"] == "always-proceed"
+    assert agy_cfg["enableTerminalSandbox"] is True
+
+    claude_cfg = json.loads(
+        (REPO_ROOT / "core" / "runtime-configs" / "claude-settings.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert claude_cfg["permissions"]["defaultMode"] == "auto"
+    assert claude_cfg["skipDangerousModePermissionPrompt"] is True
+
+    json.loads(
+        (REPO_ROOT / "core" / "runtime-configs" / "opencode.json.template").read_text(
+            encoding="utf-8"
+        )
+    )
 
     for path in (REPO_ROOT / "core").rglob("*"):
         if not path.is_file():
@@ -174,28 +167,12 @@ def test_general_research_rag_plugin_schema_and_fail_closed_launchers() -> None:
         "rag-docling",
         "rag-fetch",
         "rag-markitdown",
-        "rag-qmd",
     ]
+    assert not (plugin_dir / "bin" / "launch_qmd.sh").exists()
     for srv in mcp["mcpServers"].values():
         assert "type" not in srv
 
     # Negative fail-closed exit-78 checks
-    res_qmd = subprocess.run(
-        [BASH_BIN, str(plugin_dir / "bin" / "launch_qmd.sh")],
-        env={**os.environ, "QMD_HOST": WILDCARD_BIND},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_qmd.returncode == 78
-
-    res_qmd_http = subprocess.run(
-        [BASH_BIN, str(plugin_dir / "bin" / "launch_qmd.sh"), "--http", "--port", "4001"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert res_qmd_http.returncode == 78
 
     res_fetch = subprocess.run(
         [BASH_BIN, str(plugin_dir / "bin" / "launch_fetch.sh"), "--allow-private-ips"],
@@ -257,10 +234,10 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         text=True,
         check=True,
     )
-    assert "com.mac-sota.qmd-daemon.plist" in res_install.stdout
-    assert "com.mac-sota.omniroute-local.plist" in res_install.stdout
-    assert "com.mac-sota.sync-and-doctor.plist" in res_install.stdout
-    assert "com.mac-sota.convergence-loop.plist" in res_install.stdout
+    assert "org.xerj.local.plist" in res_install.stdout
+    for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "@oh-my-pi/pi-coding-agent", "omniroute@"):
+        assert retired_tok not in res_install.stdout
+    assert "aqua:earendil-works/pi@1.7.0" in res_install.stdout
     assert "mise reshim" in res_install.stdout
     assert "uv sync --locked --group research" in res_install.stdout
 
@@ -275,13 +252,11 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
     assert probe_data["active_route"] == "native_oauth"
     assert probe_data["interactive_native_oauth_preserved"] is True
 
-    # Non-default base URLs (/v1 or bare origins) must be honored consistently in probe URLs.
+    # Non-default base URLs must be honored consistently in probe URLs (loopback Ollama only).
     res_probe_custom = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "model_router_probe.sh"), "--dry-run"],
         env={
             **os.environ,
-            "NOESIS_OMNIROUTE_URL": "https://noesis.example.ts.net:20128/v1",
-            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434",
         },
         capture_output=True,
@@ -289,16 +264,9 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         check=True,
     )
     custom_data = json.loads(res_probe_custom.stdout)
-    assert (
-        custom_data["probes"]["noesis_omniroute"]["health_url"]
-        == "https://noesis.example.ts.net:20128/api/health"
-    )
-    assert (
-        custom_data["probes"]["local_omniroute"]["health_url"]
-        == "http://127.0.0.1:21128/api/health"
-    )
-    assert custom_data["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
+    assert sorted(custom_data["probes"].keys()) == ["local_ollama", "native_oauth"]
     assert custom_data["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
+    assert custom_data["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
 
     res_sync = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh"), "--dry-run"],
@@ -322,17 +290,13 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
 def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
     bad_cases = [
-        {"LOCAL_OMNIROUTE_URL": "https://public.example.com/v1"},
+        {"LOCAL_OLLAMA_URL": "https://public.example.com"},
         {"LOCAL_OLLAMA_URL": "http://192.168.1.50:11434"},
-        {"NOESIS_OMNIROUTE_URL": "https://evil.example.com:20128/v1"},
-        {"NOESIS_OMNIROUTE_URL": "https://user@noesis.example.ts.net:20128/v1"},
-        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:4002/v1"},
+        {"LOCAL_OLLAMA_URL": "http://user@127.0.0.1:11434"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:4002"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:5000"},
-        {"NOESIS_OMNIROUTE_URL": "http://127.0.0.1:9223/v1"},
-        {
-            "NOESIS_ALLOWED_TAILNET_SUFFIX": ".owner-pin.ts.net",
-            "NOESIS_OMNIROUTE_URL": "https://noesis.foreign.ts.net:20128/v1",
-        },
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:9223"},
+        {"LOCAL_OLLAMA_URL": "ftp://127.0.0.1:11434"},
     ]
     for override in bad_cases:
         proc = subprocess.run(
@@ -345,13 +309,11 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         assert proc.returncode == 78, f"Expected exit 78 for {override}, got {proc.returncode}"
         assert "FAIL-CLOSED" in proc.stderr
 
-    # Non-dry-run with placeholder host must NOT probe placeholder over network.
-    proc_placeholder = subprocess.run(
+    # Non-dry-run with offline loopback Ollama falls back cleanly to native_oauth.
+    proc_offline = subprocess.run(
         [BASH_BIN, str(probe_script)],
         env={
             **os.environ,
-            "NOESIS_OMNIROUTE_URL": "https://noesis.example.ts.net:20128/v1",
-            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:1/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
             "PROBE_TIMEOUT_SECS": "0.5",
         },
@@ -359,8 +321,9 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         text=True,
         check=True,
     )
-    pdata = json.loads(proc_placeholder.stdout)
-    assert pdata["probes"]["noesis_omniroute"]["status"] == "unconfigured_placeholder"
+    pdata = json.loads(proc_offline.stdout)
+    assert pdata["active_route"] == "native_oauth"
+    assert pdata["probes"]["local_ollama"]["status"] == "down"
 
     # Every loopback/tailnet curl probe must set --noproxy so ambient proxy env cannot hijack it.
     for rel_script in (
@@ -465,14 +428,14 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         ".claude/CLAUDE.md",
         ".codex/AGENTS.md",
         ".config/opencode/AGENTS.md",
-        ".omp/agent/AGENTS.md",
         ".pi/agent/AGENTS.md",
     ):
         lp = fake_home / link_rel
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.symlink_to(charter)
-    # Create only 4 of 5 skill symlinks (omit ~/.pi/agent/skills), omit mcp_config.json,
-    # and plant trading bleed in ~/.claude.json AND lowercase 'alpaca' in ~/.codex/config.toml.
+    # Create only 3 of 4 skill symlinks (omit ~/.pi/agent/skills), omit mcp_config.json,
+    # plant trading bleed in ~/.claude.json AND lowercase 'alpaca' in ~/.codex/config.toml,
+    # plus a retired global shim and rogue com.mac-sota.* LaunchAgent.
     (fake_home / ".claude.json").write_text(
         json.dumps({"mcpServers": {"nautilus-engine": {"command": "uv"}}}) + "\n",
         encoding="utf-8",
@@ -481,11 +444,18 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         '[mcp_servers.alpaca]\ncommand = "uv"\n',
         encoding="utf-8",
     )
+    (fake_home / ".local" / "bin").mkdir(parents=True, exist_ok=True)
+    retired_shim = fake_home / ".local" / "bin" / "qmd"
+    retired_shim.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    retired_shim.chmod(0o755)
+    (fake_home / "Library" / "LaunchAgents").mkdir(parents=True, exist_ok=True)
+    (fake_home / "Library" / "LaunchAgents" / "com.mac-sota.qmd-daemon.plist").write_text(
+        "<plist/>", encoding="utf-8"
+    )
     for srel in (
         ".claude/skills",
         ".codex/skills",
         ".config/opencode/skills",
-        ".omp/skills",
     ):
         sp = fake_home / srel
         sp.parent.mkdir(parents=True, exist_ok=True)
@@ -515,6 +485,8 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     assert "Claude Code user-scope MCP registry bleed" in failures_joined
     assert "Global domain/host bleed detected" in failures_joined
     assert ".codex/config.toml" in failures_joined
+    assert "Retired global shim present: qmd" in failures_joined
+    assert "Retired custom LaunchAgent present" in failures_joined
 
     # Empty-output lsof exit code 2 MUST fail closed rather than silently passing.
     mock_lsof.write_text("#!/usr/bin/env bash\nexit 2\n", encoding="utf-8")
@@ -667,7 +639,7 @@ def test_round15_plane2_pin_timeout_studio_ports_and_launchd_doctor(tmp_path: Pa
     for studio_port in (9981, 9870, 9876, 13316, 57120):
         r_sp = subprocess.run(
             [BASH_BIN, str(probe_script), "--dry-run"],
-            env={**os.environ, "LOCAL_OMNIROUTE_URL": f"http://127.0.0.1:{studio_port}/v1"},
+            env={**os.environ, "LOCAL_OLLAMA_URL": f"http://127.0.0.1:{studio_port}"},
             capture_output=True,
             text=True,
             check=False,

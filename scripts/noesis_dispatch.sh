@@ -344,7 +344,7 @@ if not is_allowed_host:
         "probe_timeout_secs": timeout,
         "ssh": {"port": ssh_port, "reachable": False},
         "orca_server": {"port": orca_port, "reachable": False},
-        "https_portals": {"caddy_8793": "000", "xerj_9200": "000", "omniroute_20128": "000"},
+        "https_portals": {"caddy_8793": "000", "xerj_9200": "000"},
         "offline_mirror_present": pathlib.Path(mirror_dir).is_dir(),
         "offline_mirror_dir": mirror_dir,
     }
@@ -390,18 +390,16 @@ def https_code(url: str) -> str:
     except Exception:
         return "000"
 
-with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
     f_ssh = pool.submit(tcp_check, ssh_port)
     f_orca = pool.submit(tcp_check, orca_port)
     f_caddy = pool.submit(https_code, f"https://{host}:8793/")
     f_xerj = pool.submit(https_code, f"https://{host}:9200/")
-    f_omni = pool.submit(https_code, f"https://{host}:20128/api/health")
 
     ssh_ok = f_ssh.result()
     orca_ok = f_orca.result()
     caddy = f_caddy.result()
     xerj = f_xerj.result()
-    omni = f_omni.result()
 
 online = ssh_ok or orca_ok or (caddy == "200")
 doc = {
@@ -414,7 +412,6 @@ doc = {
     "https_portals": {
         "caddy_8793": caddy,
         "xerj_9200": xerj,
-        "omniroute_20128": omni,
     },
     "offline_mirror_present": pathlib.Path(mirror_dir).is_dir(),
     "offline_mirror_dir": mirror_dir,

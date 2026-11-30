@@ -159,18 +159,10 @@
           "notes": "Independent offline-first Mac memory/RAG store; never shares DB files with Noesis."
         },
         {
-          "name": "qmd-daemon",
-          "version": "2.9.0",
-          "bind": "127.0.0.1:8181",
-          "manager": "LaunchAgent com.mac-sota.qmd-daemon",
-          "notes": "Shared Metal GGUF local markdown/notes RAG daemon."
-        },
-        {
-          "name": "omniroute-local",
-          "version": "3.8.54",
-          "bind": "127.0.0.1:20128",
-          "manager": "LaunchAgent com.mac-sota.omniroute-local",
-          "notes": "Offline-fallback multi-model router; interactive CLIs use native OAuth directly."
+          "name": "ollama-local",
+          "bind": "127.0.0.1:11434",
+          "manager": "LaunchAgent local.knowledge.ollama",
+          "notes": "Native Apple Silicon Metal local inference and embeddings (zero local OAuth proxy daemons)."
         }
       ],
       "checkouts": [],

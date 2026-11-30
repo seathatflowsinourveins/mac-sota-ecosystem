@@ -30,7 +30,7 @@ EXPECTED_PLUGINS: tuple[str, ...] = (
     "noesis-remote-bridge",
     "touchdesigner-sota-mcp",
 )
-EXPECTED_LAUNCHD_COUNT = 5
+EXPECTED_LAUNCHD_COUNT = 1
 
 _PRUNED_DIRS = frozenset(
     {
@@ -496,6 +496,8 @@ def validate_manifest_invariants(manifest: dict[str, Any]) -> list[str]:
     for tpl in manifest["launchd_templates"]:
         if tpl["wildcard_bind"]:
             errors.append(f"{tpl['path']}: wildcard non-loopback bind detected")
+        if str(tpl.get("label", "")).startswith("com.mac-sota."):
+            errors.append(f"{tpl['path']}: retired custom com.mac-sota.* LaunchAgent is forbidden")
 
     if manifest["mac_broker_ports"] != 0:
         errors.append(
