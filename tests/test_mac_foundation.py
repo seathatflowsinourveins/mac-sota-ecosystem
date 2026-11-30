@@ -42,6 +42,7 @@ def test_charter_within_strict_budget_and_domain_neutral() -> None:
 def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
         "org.xerj.local.plist.template": ("org.xerj.local", True, True),
+        "org.omniroute.local.plist.template": ("org.omniroute.local", True, True),
     }
     launchd_dir = REPO_ROOT / "launchd"
     found = sorted(p.name for p in launchd_dir.glob("*.plist.template"))
@@ -61,6 +62,17 @@ def test_launchd_plist_valid_xml_and_loopback_only() -> None:
         if is_keepalive:
             assert parsed.get("KeepAlive") is True
             assert parsed.get("ThrottleInterval") == 30
+        if expected_label == "org.omniroute.local":
+            env_vars = parsed.get("EnvironmentVariables", {})
+            assert env_vars.get("OMNIROUTE_SERVER_HOST") == "127.0.0.1"
+            assert env_vars.get("HOSTNAME") == "127.0.0.1"
+            assert env_vars.get("HOST") == "127.0.0.1"
+            assert env_vars.get("PORT") == "20128"
+            assert env_vars.get("OMNIROUTE_PORT") == "20128"
+            assert env_vars.get("OMNIROUTE_CLI_SKIP_REPO_ENV") == "1"
+            assert env_vars.get("INITIAL_PASSWORD") == ""
+            assert env_vars.get("REQUIRE_API_KEY") == "false"
+            assert env_vars.get("AUTH_COOKIE_SECURE") == "false"
 
 
 def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
@@ -96,8 +108,9 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
         )
     )
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
+    assert local_models["endpoints"]["local_omniroute"]["loopback_only"] is True
+    assert local_models["endpoints"]["local_omniroute"]["passwordless_loopback"] is True
     assert local_models["endpoints"]["local_ollama"]["loopback_only"] is True
-    assert "local_omniroute" not in local_models["endpoints"]
     assert "noesis_omniroute" not in local_models["endpoints"]
 
     assert not (REPO_ROOT / "core" / "runtime-configs" / "omp-models.yml.template").exists()
@@ -235,9 +248,11 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         check=True,
     )
     assert "org.xerj.local.plist" in res_install.stdout
-    for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "@oh-my-pi/pi-coding-agent", "omniroute@"):
+    assert "org.omniroute.local.plist" in res_install.stdout
+    for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "@oh-my-pi/pi-coding-agent"):
         assert retired_tok not in res_install.stdout
     assert "aqua:earendil-works/pi@1.7.0" in res_install.stdout
+    assert "omniroute@3.8.54" in res_install.stdout
     assert "mise reshim" in res_install.stdout
     assert "uv sync --locked --group research" in res_install.stdout
 
@@ -252,11 +267,12 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
     assert probe_data["active_route"] == "native_oauth"
     assert probe_data["interactive_native_oauth_preserved"] is True
 
-    # Non-default base URLs must be honored consistently in probe URLs (loopback Ollama only).
+    # Non-default base URLs must be honored consistently (loopback OmniRoute & Ollama).
     res_probe_custom = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "model_router_probe.sh"), "--dry-run"],
         env={
             **os.environ,
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434",
         },
         capture_output=True,
@@ -264,7 +280,16 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         check=True,
     )
     custom_data = json.loads(res_probe_custom.stdout)
-    assert sorted(custom_data["probes"].keys()) == ["local_ollama", "native_oauth"]
+    assert sorted(custom_data["probes"].keys()) == [
+        "local_ollama",
+        "local_omniroute",
+        "native_oauth",
+    ]
+    assert (
+        custom_data["probes"]["local_omniroute"]["health_url"]
+        == "http://127.0.0.1:21128/api/health"
+    )
+    assert custom_data["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
     assert custom_data["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
     assert custom_data["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
 
@@ -290,10 +315,10 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
 def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
     bad_cases = [
-        {"LOCAL_OLLAMA_URL": "https://public.example.com"},
+        {"LOCAL_OMNIROUTE_URL": "https://public.example.com/v1"},
         {"LOCAL_OLLAMA_URL": "http://192.168.1.50:11434"},
-        {"LOCAL_OLLAMA_URL": "http://user@127.0.0.1:11434"},
-        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:4002"},
+        {"LOCAL_OMNIROUTE_URL": "http://user@127.0.0.1:20128/v1"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:4002/v1"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:5000"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:9223"},
         {"LOCAL_OLLAMA_URL": "ftp://127.0.0.1:11434"},
@@ -309,11 +334,12 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         assert proc.returncode == 78, f"Expected exit 78 for {override}, got {proc.returncode}"
         assert "FAIL-CLOSED" in proc.stderr
 
-    # Non-dry-run with offline loopback Ollama falls back cleanly to native_oauth.
+    # Non-dry-run with offline loopback endpoints falls back cleanly to native_oauth.
     proc_offline = subprocess.run(
         [BASH_BIN, str(probe_script)],
         env={
             **os.environ,
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:1/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
             "PROBE_TIMEOUT_SECS": "0.5",
         },
@@ -323,6 +349,7 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     )
     pdata = json.loads(proc_offline.stdout)
     assert pdata["active_route"] == "native_oauth"
+    assert pdata["probes"]["local_omniroute"]["status"] == "down"
     assert pdata["probes"]["local_ollama"]["status"] == "down"
 
     # Every loopback/tailnet curl probe must set --noproxy so ambient proxy env cannot hijack it.
@@ -772,6 +799,15 @@ def test_doctor_passes_cleanly_with_retired_omp_and_qmd_absent(tmp_path: Path) -
         encoding="utf-8",
     )
     (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+    # Approved loopback omniroute shim and org.omniroute.local.plist must pass cleanly.
+    (fake_home / ".local" / "share" / "mise" / "shims").mkdir(parents=True, exist_ok=True)
+    (fake_home / ".local" / "share" / "mise" / "shims" / "omniroute").write_text(
+        "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+    )
+    (fake_home / "Library" / "LaunchAgents").mkdir(parents=True, exist_ok=True)
+    (fake_home / "Library" / "LaunchAgents" / "org.omniroute.local.plist").write_text(
+        "<plist/>", encoding="utf-8"
+    )
 
     mock_bin = tmp_path / "bin"
     mock_bin.mkdir()

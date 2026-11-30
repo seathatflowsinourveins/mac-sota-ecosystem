@@ -12,10 +12,10 @@ flowchart LR
         direction TB
         M0["M0: Toolchain & Policy (mise 16 CLIs · uv.lock · ast-grep · trivy · gitleaks · zizmor)"]
         M1["M1: Local Memory & Metal RAG (codebase-memory · XERJ :9200 · Docling · MarkItDown · Context7 · Fetch)"]
-        M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · Pi · Gemini CLI · Ollama/mlx-lm)"]
+        M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · Pi · Gemini CLI · OmniRoute :20128 · Ollama/mlx-lm)"]
         M3["M3: Research Convergence & Evals (Inspect AI :7775 · DSPy/GEPA · MLflow 3 :5250 · Optuna :8280 · marimo :2918 · SkillEvaluator)"]
         M4["M4: Creative Studio Plugins (touchdesigner-sota-mcp :9981 + docs · creative-av-sota-mcp SuperCollider/Three.js/FFmpeg)"]
-        M6["M6: Automation & Self-Healing (launchd org.xerj.local · Orca Automations · just bootstrap-full · macos-15 & ubuntu-latest CI)"]
+        M6["M6: Automation & Self-Healing (launchd org.xerj.local + org.omniroute.local · Orca Automations · just bootstrap-full · CI)"]
         M7["M7: Living MADR 4.0 Governance (ADR-0001..ADR-0008 · Zensical :8210 · Automated Drift Watch)"]
         M0 --> M1
         M1 --> M2
@@ -47,7 +47,7 @@ flowchart LR
 |---|---|---|---|
 | **M0** | Core Toolchain, Supply Chain & Zero-Self-Invention | `mise`, `uv` (`uv.lock`), `just`, `fnox`, `age`, `prek`, `ruff`, `ty`, `ast-grep`, `gitleaks`, `trivy`, `zizmor`, `osv-scanner`, `syft`, `shellcheck` | [ADR-0001](adr/ADR-0001.md), [ADR-0002](adr/ADR-0002.md) |
 | **M1** | Local Memory, Code Intelligence & Metal RAG | `codebase-memory-mcp`, `XERJ` (`127.0.0.1:9200`), `Docling-MCP`, `MarkItDown-MCP`, `Context7`, SSRF-hardened `mcp-server-fetch` | [ADR-0003](adr/ADR-0003.md) |
-| **M2** | Multi-Runtime Agent Parity & Native Model Routing | `AGY 2.36.0` (`agy-sota-practice`), `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`, `Ollama` / `mlx-lm` | [ADR-0004](adr/ADR-0004.md) |
+| **M2** | Multi-Runtime Agent Parity & Local Loopback Routing | `AGY 2.36.0` (`agy-sota-practice`), `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`, `OmniRoute` (`127.0.0.1:20128`, passwordless loopback), `Ollama` / `mlx-lm` | [ADR-0004](adr/ADR-0004.md) |
 | **M3** | Sovereign Mac Research Convergence & Eval Loops | `Inspect AI` (`:7775`), `DSPy`/`GEPA`, `MLflow 3` (`:5250`, AirPlay-safe), `Optuna` (`:8280`), `marimo` (`:2918`), `SkillEvaluator` | [ADR-0005](adr/ADR-0005.md) |
 | **M4** | Creative Studio & TouchDesigner Off-Repo Plugins | `touchdesigner-sota-mcp` (`8beeeaaat/touchdesigner-mcp@2.3.0` + `@bottobot/td-mcp@2.8.0` + `gokayfem/shader-skills`), `creative-av-sota-mcp` (`SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite`, opt-in zero-telemetry `mcp-for-blender` & `ableton-mcp`) | [ADR-0006](adr/ADR-0006.md) |
 | **M5** | Optional Dual-Machine Federation with `Noesis` | `noesis-remote-bridge` (`disabled: true`), `Orca v1.4.281` (`--on noesis`), Tailscale WireGuard (`:2222`, `:6768`, 15 HTTPS portals incl. Wave 0/3A `:1420`/`:9090`/`:9093`/`:8090` + Grafana `tier0-loki`), bounded `noesis_dispatch.sh sync-mirror` (`native_dashboard_manifest.json`, `H111`–`H113`, `persymbol_e2e`) | [ADR-0007](adr/ADR-0007.md) |

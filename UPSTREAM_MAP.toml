@@ -103,9 +103,9 @@ winners = [
 rejected_overlaps = ["retired-qmd-daemon", "unpinned-cloud-rag-wrappers", "docker-heavy-local-vector-db"]
 
 [layers.M2]
-name = "Multi-Runtime Agent Harness & Native Model Routing"
-winners = ["ollama", "mlx-lm", "codex", "opencode", "pi", "gemini-cli"]
-rejected_overlaps = ["retired-oh-my-pi-wrapper", "retired-local-oauth-proxy-daemons", "legacy-omx-omc-stop-hooks", "custom-llm-proxy-shims"]
+name = "Multi-Runtime Agent Harness & Local Loopback Model Routing"
+winners = ["ollama", "mlx-lm", "codex", "opencode", "pi", "gemini-cli", "omniroute"]
+rejected_overlaps = ["retired-oh-my-pi-wrapper", "legacy-omx-omc-stop-hooks", "custom-llm-proxy-shims"]
 
 [layers.M3]
 name = "Independent Research Convergence, Evals & Analytics"
@@ -273,6 +273,13 @@ layer = "M2"
 repo = "google-gemini/gemini-cli"
 version = "0.71.1"
 license = "Apache-2.0"
+
+[pins.omniroute]
+layer = "M2"
+repo = "cheaper-inference/OmniRoute"
+npm_package = "omniroute"
+version = "3.8.54"
+license = "MIT"
 
 [pins.inspect-ai]
 layer = "M3"

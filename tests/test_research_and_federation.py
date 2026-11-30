@@ -343,11 +343,11 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
         assert r_bp.returncode == 78, f"expected exit 78 for {env_var}={forbidden_port}"
         assert "FAIL-CLOSED" in r_bp.stderr
 
-    # marimo MUST enforce token auth (never --no-token) to prevent local DNS-rebinding RCE,
+    # marimo runs passwordless strictly on --host 127.0.0.1 per owner directive,
     # and launch commands must use ';' after cd (never '&&') so $! is the service PID.
     portals_src = script.read_text(encoding="utf-8")
-    assert "--no-token" not in portals_src
-    assert "--token-password-file" in portals_src
+    assert '--host 127.0.0.1 --port "${port}" --headless --no-token' in portals_src
+    assert "--token-password-file" not in portals_src
     assert "&& nohup " not in portals_src
 
     # stop_service must NOT kill an unrelated live PID recycled into a stale pidfile,
@@ -1631,16 +1631,21 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
         [BASH_BIN, str(probe_script), "--dry-run"],
         env={
             **os.environ,
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1?local_tok=secret2#f2",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434/api/tags?oll_tok=secret3#f3",
         },
         capture_output=True,
         text=True,
         check=True,
     )
-    for leaked in ("secret3", "oll_tok", "#f3"):
+    for leaked in ("secret2", "local_tok", "#f2", "secret3", "oll_tok", "#f3"):
         assert leaked not in r_strip.stdout
         assert leaked not in r_strip.stderr
     stripped = json.loads(r_strip.stdout)
+    assert (
+        stripped["probes"]["local_omniroute"]["health_url"] == "http://127.0.0.1:21128/api/health"
+    )
+    assert stripped["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
     assert stripped["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
     assert stripped["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
 
@@ -1697,6 +1702,7 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
                 "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
                 "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
                 "PYTHON_BIN": sys.executable,
+                "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:1/v1",
                 "LOCAL_OLLAMA_URL": expected_ep,
                 "PROBE_TIMEOUT_SECS": "0.5",
             },

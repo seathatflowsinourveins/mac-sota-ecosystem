@@ -114,7 +114,7 @@ if missing_research_lock:
 
 # Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon pins
 pins = upstream_cfg.get("pins", {})
-for retired_pin in ("qmd", "oh-my-pi", "omniroute"):
+for retired_pin in ("qmd", "oh-my-pi"):
     if retired_pin in pins:
         errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
 
@@ -135,12 +135,13 @@ expected_installer_tokens = [
     f'zensical=={pins["zensical"]["version"]}',
     f'skillevaluator=={pins["skillevaluator"]["version"]}',
     f'aqua:earendil-works/pi@{pins["pi"]["version"]}',
+    f'omniroute@{pins["omniroute"]["version"]}',
     "mise reshim",
 ]
 for token in expected_installer_tokens:
     if token not in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh missing expected pin/step: {token}")
-for banned_install in ("@tobilu/qmd", "@oh-my-pi/pi-coding-agent", "omniroute@", "com.mac-sota."):
+for banned_install in ("@tobilu/qmd", "@oh-my-pi/pi-coding-agent", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
 
@@ -191,13 +192,14 @@ for pname in expected_plugins:
             except Exception as exc:
                 errors.append(f"M4/M5: unparseable agy validate JSON for {pname}: {exc}")
 
-# 5. M6: 1 loopback-only native LaunchAgent (org.xerj.local), zero custom com.mac-sota.* cron plists
+# 5. M6: 2 loopback-only native LaunchAgents (org.omniroute.local, org.xerj.local), zero custom com.mac-sota.* cron plists
 if (repo_root / "core" / "org.xerj.local.plist.template").exists():
     errors.append("M6: orphan duplicate core/org.xerj.local.plist.template must not exist")
 
 plists = sorted((repo_root / "launchd").glob("*.plist.template"))
-if [p.name for p in plists] != ["org.xerj.local.plist.template"]:
-    errors.append(f"M6: expected strictly ['org.xerj.local.plist.template'], found {[p.name for p in plists]}")
+expected_plists = ["org.omniroute.local.plist.template", "org.xerj.local.plist.template"]
+if [p.name for p in plists] != expected_plists:
+    errors.append(f"M6: expected strictly {expected_plists}, found {[p.name for p in plists]}")
 for tpl in plists:
     rendered = (
         tpl.read_text(encoding="utf-8")

@@ -337,14 +337,19 @@ PY
 
 install_launchagents() {
   local failed=0
-  # Load only native local XERJ LaunchAgent (or prefer `xerj service install`).
+  # Load strictly native loopback LaunchAgents (org.xerj.local + org.omniroute.local).
   # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
   if [[ "${WITH_LAUNCHD}" == true ]]; then
-    log "Installing loopback-only local XERJ LaunchAgent (org.xerj.local)..."
+    log "Installing loopback-only LaunchAgents (org.xerj.local, org.omniroute.local)..."
   fi
-  if ! install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"; then
-    failed=$((failed + 1))
-  fi
+  local tpl
+  for tpl in \
+    "${LAUNCHD_DIR}/org.xerj.local.plist.template" \
+    "${LAUNCHD_DIR}/org.omniroute.local.plist.template"; do
+    if ! install_launchagent "${tpl}"; then
+      failed=$((failed + 1))
+    fi
+  done
   if [[ "${failed}" -ne 0 ]]; then
     warn "${failed} LaunchAgent(s) could not be bootstrapped (missing runtime binary); install runtimes and re-run"
     return 1
@@ -396,11 +401,21 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime via mise (aqua:earendil-works/pi@1.7.0; zero retired global npm daemons)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0) and pinned loopback OmniRoute (omniroute@3.8.54)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
   fi
+  if ! command -v omniroute >/dev/null 2>&1; then
+    run_cmd npm install -g --save-exact "omniroute@3.8.54"
+  fi
   run_cmd mise reshim
+  if [[ ! -f "${HOME}/.omniroute/storage.sqlite" ]]; then
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false omniroute setup --non-interactive\n'
+    elif command -v omniroute >/dev/null 2>&1; then
+      OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false omniroute setup --non-interactive
+    fi
+  fi
 }
 
 wire_charter_and_runtimes() {

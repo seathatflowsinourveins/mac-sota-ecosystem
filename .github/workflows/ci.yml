@@ -205,7 +205,7 @@ jobs:
           test "${#scripts[@]}" -gt 0
           shellcheck "${scripts[@]}"
 
-      - name: Render and plutil -lint native LaunchAgent plist template
+      - name: Render and plutil -lint native LaunchAgent plist templates
         shell: bash
         run: |
           set -euo pipefail
@@ -220,7 +220,7 @@ jobs:
             count=$((count + 1))
           done
           echo "Validated ${count} LaunchAgent plist(s) via plutil -lint"
-          test "$count" -eq 1
+          test "$count" -eq 2
 
       - name: Run unit & contract tests natively on darwin/arm64 under stock /bin/bash 3.2
         env:

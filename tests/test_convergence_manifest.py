@@ -46,6 +46,7 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "opencode",
         "pi",
         "gemini-cli",
+        "omniroute",
         "orca",
         "inspect-ai",
         "dspy",
@@ -112,7 +113,7 @@ def _create_valid_synthetic_repo(root: Path) -> None:
 
     launchd_dir = root / "launchd"
     launchd_dir.mkdir(parents=True, exist_ok=True)
-    labels = ("org.xerj.local",)
+    labels = ("org.xerj.local", "org.omniroute.local")
     for label in labels:
         plist_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -190,7 +191,7 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     first_data = json.loads(first_bytes.decode("utf-8"))
 
     assert first_data["adr_count"] == 8
-    assert first_data["launchd_count"] == 1
+    assert first_data["launchd_count"] == 2
     assert first_data["plugins"] == list(sync_mac_manifest.EXPECTED_PLUGINS)
     assert first_data["intra_layer_duplicate_winners"] == []
     assert first_data["cross_layer_duplicate_winners"] == []
