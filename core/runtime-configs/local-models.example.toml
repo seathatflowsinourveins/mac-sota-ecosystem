@@ -10,9 +10,16 @@
 #      - ALWAYS preserve native OAuth sign-in; zero local/consumer OAuth proxy daemons.
 
 [routing]
-priority = ["local_ollama", "native_oauth"]
+priority = ["local_omniroute", "local_ollama", "native_oauth"]
 probe_timeout_seconds = 1.5
 interactive_native_oauth_preserved = true
+
+[endpoints.local_omniroute]
+base_url = "http://127.0.0.1:20128/v1"
+health_url = "http://127.0.0.1:20128/api/health"
+dashboard_url = "http://127.0.0.1:20128/dashboard"
+loopback_only = true
+passwordless_loopback = true
 
 [endpoints.local_ollama]
 base_url = "http://127.0.0.1:11434"

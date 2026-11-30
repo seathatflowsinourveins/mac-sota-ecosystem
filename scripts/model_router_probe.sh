@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Read-only native local model route probe for macOS Apple Silicon (<=1.5s per probe, zero secrets).
-# Cascade: Local Ollama (127.0.0.1:11434) -> native_oauth (direct first-party OAuth CLIs; zero OAuth proxies).
+# Read-only loopback local model route probe for macOS Apple Silicon (<=1.5s per probe, zero secrets).
+# Cascade: Local OmniRoute (127.0.0.1:20128) -> Local Ollama (127.0.0.1:11434) -> native_oauth (first-party CLIs).
 # Accepts base URLs or bare origins via env overrides and strips path/query/fragment cleanly.
 set -euo pipefail
 
@@ -20,6 +20,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
+LOCAL_OMNIROUTE_RAW="${LOCAL_OMNIROUTE_URL:-http://127.0.0.1:20128/v1}"
 LOCAL_OLLAMA_RAW="${LOCAL_OLLAMA_URL:-http://127.0.0.1:11434}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT_SECS:-${NOESIS_PROBE_TIMEOUT_SECS:-1.5}}"
 
@@ -35,34 +36,34 @@ if [[ -z "${PYTHON_BIN}" ]] || ! [[ -x "${PYTHON_BIN}" ]] || ! "${PYTHON_BIN}" -
 fi
 [[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
 
-# Fail-closed URL & timeout policy: local Ollama endpoint MUST be loopback HTTP with no forbidden broker/AirPlay/studio port.
-LOCAL_OLLAMA_BASE=""
-if ! PROBE_CFG="$("${PYTHON_BIN}" - "${LOCAL_OLLAMA_RAW}" "${PROBE_TIMEOUT}" <<'PY'
+# Fail-closed URL & timeout policy: local endpoints MUST be loopback HTTP with no forbidden broker/AirPlay/studio port.
+if ! PROBE_CFG="$("${PYTHON_BIN}" - "${LOCAL_OMNIROUTE_RAW}" "${LOCAL_OLLAMA_RAW}" "${PROBE_TIMEOUT}" <<'PY'
 import math, sys
 from urllib.parse import urlsplit, urlunsplit
 
-local_ollama_u, timeout_raw = sys.argv[1:3]
+local_omni_u, local_ollama_u, timeout_raw = sys.argv[1:4]
 loopback_hosts = {"127.0.0.1", "localhost", "::1"}
 forbidden_loopback_ports = {
     4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223,
     9981, 9870, 9876, 13316, 9877, 57120, 57110,
 }
 
-def parse_checked(url: str):
+def parse_checked(label: str, url: str) -> str:
     if not url or any(ch.isspace() or ord(ch) < 32 for ch in url):
-        raise ValueError("empty_or_control_char_url")
+        raise ValueError(f"{label}: empty_or_control_char_url")
     parts = urlsplit(url)
     port = parts.port
     if parts.username is not None or parts.password is not None:
-        raise ValueError("userinfo_forbidden")
+        raise ValueError(f"{label}: userinfo_forbidden")
     scheme = (parts.scheme or "").lower()
     host = (parts.hostname or "").lower()
-    if not scheme or not host:
-        raise ValueError("missing_scheme_or_host")
+    if not (scheme == "http" and host in loopback_hosts):
+        raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost")
+    if port in forbidden_loopback_ports:
+        raise ValueError(f"{label} uses forbidden broker/CDP/AirPlay/studio port {port}")
     host_netloc = f"[{host}]" if ":" in host else host
     netloc = f"{host_netloc}:{port}" if port is not None else host_netloc
-    origin = urlunsplit((scheme, netloc, "", "", ""))
-    return scheme, host, port, origin
+    return urlunsplit((scheme, netloc, "", "", ""))
 
 try:
     try:
@@ -72,13 +73,10 @@ try:
     if not math.isfinite(timeout_val) or timeout_val <= 0.0 or timeout_val > 1.5:
         raise ValueError(f"PROBE_TIMEOUT_SECS must be in (0, 1.5] per ADR-0004: {timeout_raw!r}")
 
-    sc, ho, pt, origin = parse_checked(local_ollama_u)
-    if not (sc == "http" and ho in loopback_hosts):
-        raise ValueError("LOCAL_OLLAMA_URL must be loopback http://127.0.0.1|localhost")
-    if pt in forbidden_loopback_ports:
-        raise ValueError(f"LOCAL_OLLAMA_URL uses forbidden broker/CDP/AirPlay port {pt}")
-
-    print(origin)
+    omni_origin = parse_checked("LOCAL_OMNIROUTE_URL", local_omni_u)
+    ollama_origin = parse_checked("LOCAL_OLLAMA_URL", local_ollama_u)
+    print(omni_origin)
+    print(ollama_origin)
 except ValueError as exc:
     print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
     sys.exit(1)
@@ -88,7 +86,17 @@ then
   exit 78
 fi
 
-LOCAL_OLLAMA_BASE="${PROBE_CFG}"
+LOCAL_OMNIROUTE_ORIGIN=""
+LOCAL_OLLAMA_BASE=""
+{
+  IFS= read -r LOCAL_OMNIROUTE_ORIGIN
+  IFS= read -r LOCAL_OLLAMA_BASE
+} <<EOF
+${PROBE_CFG}
+EOF
+
+LOCAL_OMNIROUTE_BASE="${LOCAL_OMNIROUTE_ORIGIN}/v1"
+LOCAL_OMNIROUTE_HEALTH_URL="${LOCAL_OMNIROUTE_ORIGIN}/api/health"
 LOCAL_OLLAMA_HEALTH_URL="${LOCAL_OLLAMA_BASE}/api/tags"
 
 probe_http() {
@@ -106,11 +114,15 @@ probe_http() {
   fi
 }
 
+local_omni_state="$(probe_http "${LOCAL_OMNIROUTE_HEALTH_URL}")"
 local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}")"
 
 active_route="native_oauth"
 active_endpoint=""
-if [[ "${local_ollama_state}" == "up" ]]; then
+if [[ "${local_omni_state}" == "up" ]]; then
+  active_route="local_omniroute"
+  active_endpoint="${LOCAL_OMNIROUTE_BASE}"
+elif [[ "${local_ollama_state}" == "up" ]]; then
   active_route="local_ollama"
   active_endpoint="${LOCAL_OLLAMA_BASE}"
 fi
@@ -118,6 +130,9 @@ fi
 "${PYTHON_BIN}" - \
   "${active_route}" \
   "${active_endpoint}" \
+  "${local_omni_state}" \
+  "${LOCAL_OMNIROUTE_HEALTH_URL}" \
+  "${LOCAL_OMNIROUTE_BASE}" \
   "${local_ollama_state}" \
   "${LOCAL_OLLAMA_HEALTH_URL}" \
   "${LOCAL_OLLAMA_BASE}" \
@@ -127,12 +142,15 @@ import datetime, json, sys
 (
     active_route,
     active_endpoint,
+    local_omni_state,
+    local_omni_health,
+    local_omni_base,
     local_ollama_state,
     local_ollama_health,
     local_ollama_base,
     timeout_s,
     dry_run,
-) = sys.argv[1:8]
+) = sys.argv[1:11]
 print(json.dumps({
     "schema_version": "mac-sota.model-router-probe.v1",
     "probed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -142,6 +160,7 @@ print(json.dumps({
     "active_endpoint": active_endpoint or None,
     "interactive_native_oauth_preserved": True,
     "probes": {
+        "local_omniroute": {"status": local_omni_state, "health_url": local_omni_health, "base_url": local_omni_base},
         "local_ollama": {"status": local_ollama_state, "health_url": local_ollama_health, "base_url": local_ollama_base},
         "native_oauth": {"status": "available", "note": "AGY App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi interactive default"},
     },

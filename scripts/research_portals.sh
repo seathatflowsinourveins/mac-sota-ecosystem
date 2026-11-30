@@ -270,7 +270,6 @@ start_service() {
   mkdir -p "${PORTAL_STATE_DIR}" "${RESEARCH_DATA_DIR}/mlflow" "${RESEARCH_DATA_DIR}/inspect-logs" "${RESEARCH_DATA_DIR}/marimo"
 
   local marimo_app="${RESEARCH_DATA_DIR}/marimo/workbench.py"
-  local marimo_token_file="${RESEARCH_DATA_DIR}/marimo/.token"
   if [ "${svc}" = "marimo" ]; then
     if [ ! -f "${marimo_app}" ]; then
       cat > "${marimo_app}" <<'PY'
@@ -289,21 +288,6 @@ def _():
 if __name__ == "__main__":
     app.run()
 PY
-    fi
-    if [ ! -s "${marimo_token_file}" ]; then
-      local py_tok=""
-      for py_cand in "${REPO_ROOT}/.venv/bin/python3" /opt/homebrew/bin/python3 /usr/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
-        if [ -n "${py_cand}" ] && [ -x "${py_cand}" ] && "${py_cand}" -c 'import secrets' >/dev/null 2>&1 </dev/null; then
-          py_tok="${py_cand}"
-          break
-        fi
-      done
-      [ -n "${py_tok}" ] || { echo "FAIL: python3 required to generate marimo auth token" >&2; return 1; }
-      (
-        umask 077
-        "${py_tok}" -c 'import secrets; print(secrets.token_urlsafe(32))' > "${marimo_token_file}"
-      )
-      chmod 600 "${marimo_token_file}"
     fi
   fi
 
@@ -329,8 +313,9 @@ PY
         --log-dir "${RESEARCH_DATA_DIR}/inspect-logs" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
     marimo)
+      # Passwordless loopback-only workbench per owner directive (strictly --host 127.0.0.1).
       (cd "${REPO_ROOT}" || exit 1; nohup uv run --no-sync marimo -q run "${marimo_app}" \
-        --host 127.0.0.1 --port "${port}" --headless --token --token-password-file "${marimo_token_file}" >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
+        --host 127.0.0.1 --port "${port}" --headless --no-token >"${log_file}" 2>&1 </dev/null & echo $! >"${pid_file}")
       ;;
   esac
 

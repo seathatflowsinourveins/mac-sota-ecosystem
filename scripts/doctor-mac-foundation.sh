@@ -399,7 +399,7 @@ check_core_bins() {
     fi
   done
   local retired_bin
-  for retired_bin in qmd omp omniroute; do
+  for retired_bin in qmd omp; do
     if [[ -e "${HOME}/.local/share/mise/shims/${retired_bin}" || -e "${HOME}/.local/bin/${retired_bin}" ]]; then
       fail "Retired global shim present: ${retired_bin}"
     fi
