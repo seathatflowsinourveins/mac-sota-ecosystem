@@ -22,12 +22,13 @@
         "port": 6768,
         "host_name": "Mac-SOTA",
         "environment_name": "Mac-SOTA",
+        "service_manager": "native-orca-serve-service-install",
         "supervise": true,
         "refuse_public": true,
         "no_pairing_in_logs": true,
         "grant_desktop_control": false,
         "runtime_modes": ["electron", "orcad"],
-        "launchd_template": "templates/org.orca.serve.mac.plist.template",
+        "headless_ssh_command": "env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind <MAC_TAILSCALE_IP> --pairing-address <MAC_TAILSCALE_HOST>:6768 --refuse-public",
         "setup_helper": "scripts/orca_mac_remote_serve.sh"
       },
       "research_portals": {

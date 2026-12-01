@@ -175,8 +175,8 @@
           "name": "orca-serve-mac",
           "version": "1.4.281",
           "bind": "<MAC_TAILSCALE_IP>:6768",
-          "manager": "Native `orca serve service install --supervise --refuse-public` (or templates/org.orca.serve.mac.plist.template)",
-          "notes": "Opt-in bidirectional remote Orca server (`orca host name Mac-SOTA`, `--grant-desktop-control` OFF by default; Electron desktop login or `ORCA_SERVE_RUNTIME=orcad` over headless SSH)."
+          "manager": "Native `orca serve service install --port 6768 --bind <MAC_TAILSCALE_IP> --pairing-address <MAC_TAILSCALE_HOST>:6768 --refuse-public` (internally adds `--supervise --no-pairing`)",
+          "notes": "Opt-in bidirectional remote Orca server (`orca host name --name Mac-SOTA`, `--grant-desktop-control` OFF by default; GUI login domain via `orca serve service install` or foreground `ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH)."
         }
       ],
       "checkouts": [],

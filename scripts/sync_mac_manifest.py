@@ -369,7 +369,6 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         "plugins/*/bin/*.sh",
         "templates/*.json",
         "templates/*.hujson",
-        "templates/*.plist.template",
         "templates/ssh_config.noesis",
         "launchd/*.plist.template",
         "scripts/*.sh",

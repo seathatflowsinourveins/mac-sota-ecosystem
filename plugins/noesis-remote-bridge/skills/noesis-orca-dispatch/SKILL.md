@@ -43,7 +43,7 @@ On Noesis WSL2 (`ADR-0034`), the headless server runs as a loopback-only `system
 
 1. On Noesis WSL2 (over SSH `ssh noesis` — run interactively; **never** log or commit the printed pairing code):
    ```bash
-   ~/.local/bin/orca-ide host name Noesis-WSL-SOTA
+   ~/.local/bin/orca-ide host name --name Noesis-WSL-SOTA
    ~/.local/bin/orca-ide pair --address "${NOESIS_TAILSCALE_HOST}:6768"
    ```
 2. On Mac:
@@ -90,7 +90,7 @@ orca bot list
 orca orchestration send \
   --on-client Noesis-WSL-GUI \
   --to bot:<botId> \
-  --type ask \
+  --type question \
   --subject "Status check" \
   --body "Summarize active queue items" \
   --json
@@ -118,16 +118,20 @@ orca worktree create \
 
 Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MASTER` can dispatch supervised macOS/Apple Silicon tasks directly to Mac (`--on Mac-SOTA`):
 
-1. On Mac, inspect the hardened plan and install the native LaunchAgent (`--supervise --no-pairing --refuse-public`, least-privilege `--grant-desktop-control` OFF by default):
+1. On Mac (in a macOS GUI login session), inspect the hardened plan and install the 100% native LaunchAgent via `orca serve service install` (which adds `--supervise --no-pairing` and upstream `SuccessfulExit=false` crash-brake internally; least-privilege desktop control stays OFF by default):
    ```bash
-   export MAC_TAILSCALE_IP="<MAC_TAILSCALE_IP>"           # 100.64.0.0/10 from `tailscale ip -4`
+   export MAC_TAILSCALE_IP="$(tailscale ip -4)"            # verified 100.64.0.0/10 host Tailscale IPv4
    export MAC_TAILSCALE_HOST="<mac>.<tailnet>.ts.net"     # from `tailscale status`
    scripts/orca_mac_remote_serve.sh plan --dry-run
    scripts/orca_mac_remote_serve.sh install --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}"
    ```
-   - **Electron vs `orcad` on macOS:** Default `electron` runtime requires an active macOS desktop login and supports in-app updates. Over headless SSH with nobody logged in, pass `--runtime orcad` (sets `ORCA_SERVE_RUNTIME=orcad`; Node runtime without in-app updater).
-   - Equivalent pure-CLI install without the helper: `orca host name Mac-SOTA && orca serve service install --port 6768 --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}:6768" --refuse-public`.
-   - Reference plist template (for declarative inspection or `--mode plist`): `templates/org.orca.serve.mac.plist.template`.
+   - **Native LaunchAgent (GUI login) vs Headless SSH (`orcad`):** Native `orca serve service install` writes the profile-scoped LaunchAgent under `gui/<uid>` (persisting `PATH` + `ORCA_USER_DATA_PATH`) and runs Electron with in-app updates. Over headless SSH with nobody logged into the macOS desktop, do **not** run `serve service install`; instead generate/run the foreground Node runtime command via `scripts/orca_mac_remote_serve.sh headless-cmd --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}"` (`env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind ... --pairing-address ... --refuse-public`; no in-app updater).
+   - Equivalent pure-CLI install without the helper:
+     ```bash
+     orca host name --name Mac-SOTA
+     orca serve service install --port 6768 --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}:6768" --refuse-public
+     ```
+   - **Desktop Control Least-Privilege:** Never assumed by `serve service install`; grant only interactively per paired server via `orca pair --address "${MAC_TAILSCALE_HOST}:6768" --grant-desktop-control` if explicitly needed.
 2. On Mac (interactive — never log or commit the pairing code):
    ```bash
    orca pair --address "${MAC_TAILSCALE_HOST}:6768"

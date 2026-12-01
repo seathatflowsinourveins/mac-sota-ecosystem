@@ -173,8 +173,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 6251,
-      "sha256": "9a09fa17e675f05471b3ba1413129de4c5a313ba6a34b7d5b49d11df8529544e"
+      "bytes": 6480,
+      "sha256": "a67faebfe2d31698c338f459481dcd472476a1e0b7df9f2195c2cf4dcef107fb"
     },
     {
       "id": "ADR-0008",
@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "sha256": "2032d08874c2bfe3e4f82159a7b1332a81d262c93e5ef37a177eccad3d8f62b0"
+      "sha256": "8b4180357c8251fac4e3dbe327f8db839ccc8de8254aa063277a4d309a25600a"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -381,7 +381,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 73,
+  "tracked_input_count": 72,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -455,8 +455,8 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 6251,
-      "sha256": "9a09fa17e675f05471b3ba1413129de4c5a313ba6a34b7d5b49d11df8529544e"
+      "bytes": 6480,
+      "sha256": "a67faebfe2d31698c338f459481dcd472476a1e0b7df9f2195c2cf4dcef107fb"
     },
     {
       "path": "docs/adr/ADR-0008.md",
@@ -590,8 +590,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 11706,
-      "sha256": "9fbafeb0d9393c71ee719515c5464d9fa3bf27c342196951da72e723790f34b5"
+      "bytes": 12383,
+      "sha256": "d3cee6ef4d77835dccc909483d5eb1cc8f85885eeb43370431e84cf01e68208f"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -680,8 +680,8 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "bytes": 15010,
-      "sha256": "2032d08874c2bfe3e4f82159a7b1332a81d262c93e5ef37a177eccad3d8f62b0"
+      "bytes": 20059,
+      "sha256": "8b4180357c8251fac4e3dbe327f8db839ccc8de8254aa063277a4d309a25600a"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -700,8 +700,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 21519,
-      "sha256": "87498535768fbb3f4ea47664a8df0600182ebd4667ae9273c10e78d2a20700dc"
+      "bytes": 21481,
+      "sha256": "08307f4dc36c7dee2307fa05ab5486150a192a114e24436a0a94e0fb381f2906"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -715,18 +715,13 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 8227,
-      "sha256": "4286afa48f5b558f8bbd0894ded97490f2f8e220b6bfca2797d6b50b9ee4b4e7"
+      "bytes": 8349,
+      "sha256": "30948630fcef43bf838c461ba4997e40d7856bbdad86fee21968287655002203"
     },
     {
       "path": "templates/noesis_federation_contract.json",
-      "bytes": 5513,
-      "sha256": "c3480f1a4094c47c757dc0cd0dd1313ce75bdbb9b9338edf44809cd68647f9f7"
-    },
-    {
-      "path": "templates/org.orca.serve.mac.plist.template",
-      "bytes": 1263,
-      "sha256": "34798be7d698a5f8b1e552594490e2de31cfad9390b34dc3de4f1de027bceb00"
+      "bytes": 5700,
+      "sha256": "bf1f042966e29a64cf4b4d839c1337738012a10c977dcd1372ea832405f04563"
     },
     {
       "path": "templates/ssh_config.noesis",
@@ -749,5 +744,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "9c30df94e77f60ad563e7a735f4d3be3e76e6335f0dc21186ea6eb741efc2d6f"
+  "corpus_sha256": "bba6cf35ec364609ac7d4c2abff3af2c06c66fff103d656a342f5b2b15745027"
 }
