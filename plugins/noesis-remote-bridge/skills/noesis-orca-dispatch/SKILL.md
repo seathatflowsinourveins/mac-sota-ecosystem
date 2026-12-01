@@ -43,7 +43,7 @@ On Noesis WSL2 (`ADR-0034`), the headless server runs as a loopback-only `system
 
 1. On Noesis WSL2 (over SSH `ssh noesis` — run interactively; **never** log or commit the printed pairing code):
    ```bash
-   ~/.local/bin/orca-ide host name --name Noesis-WSL-SOTA
+   ~/.local/bin/orca-ide host name --environment local --name Noesis-WSL-SOTA
    ~/.local/bin/orca-ide pair --address "${NOESIS_TAILSCALE_HOST}:6768"
    ```
 2. On Mac:
@@ -63,24 +63,32 @@ Remember: `orca orchestration worker-start --on <server>` targets a **paired Orc
 orca project setups --environment Noesis-WSL-SOTA --json
 
 # 2. Create coordinator Run on Mac
-orca orchestration run-create --environment local --name "noesis-heavy-study" --json
+orca orchestration run-create --environment local --objective "noesis-heavy-study" --json
 
 # 3. Write task brief to a file (never heredocs) and start supervised worker on Noesis
 orca orchestration worker-start \
   --on Noesis-WSL-SOTA \
   --worktree new-top-level \
-  --repo id:<noesisRepoId> \
+  --repo 'id:<noesisRepoId>' \
   --name heavy-study-01 \
   --agent codex \
   --setup run \
   --spec-file /tmp/worker-brief.md \
   --json
 
-# 4. Message a running worker on Noesis (replies return to Mac inbox)
+# 4a. Message a running worker owned by your Run (no --on; your Run routes dispatch:<id>)
 orca orchestration send \
-  --on Noesis-WSL-SOTA \
   --to dispatch:<dispatchId> \
   --type dispatch \
+  --subject "Check validation gate" \
+  --body-file /tmp/msg.md \
+  --json
+
+# 4b. Or mail a remote agent session on a paired server directly (--on + session/terminal handle)
+orca orchestration send \
+  --on Noesis-WSL-SOTA \
+  --to orca_session_id:<sessionId> \
+  --type question \
   --subject "Check validation gate" \
   --body-file /tmp/msg.md \
   --json
@@ -106,7 +114,7 @@ orca orchestration worker-list --environment Noesis-WSL-SOTA --json
 ```bash
 orca worktree create \
   --environment Noesis-WSL-SOTA \
-  --repo id:<noesisRepoId> \
+  --repo 'id:<noesisRepoId>' \
   --name handoff-task \
   --no-parent \
   --agent claude \
@@ -118,7 +126,7 @@ orca worktree create \
 
 Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MASTER` can dispatch supervised macOS/Apple Silicon tasks directly to Mac (`--on Mac-SOTA`):
 
-1. On Mac (in a macOS GUI login session), inspect the hardened plan and install the 100% native LaunchAgent via `orca serve service install` (which adds `--supervise --no-pairing` and upstream `SuccessfulExit=false` crash-brake internally; least-privilege desktop control stays OFF by default):
+1. On Mac (in a macOS GUI login session), inspect the hardened plan and install the 100% native LaunchAgent via `orca serve service install` **first** (so cold profiles start cleanly before renaming), then set the distinct local hostname via `orca host name --environment local --name Mac-SOTA`:
    ```bash
    export MAC_TAILSCALE_IP="$(tailscale ip -4)"            # verified 100.64.0.0/10 host Tailscale IPv4
    export MAC_TAILSCALE_HOST="<mac>.<tailnet>.ts.net"     # from `tailscale status`
@@ -126,12 +134,12 @@ Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MAS
    scripts/orca_mac_remote_serve.sh install --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}"
    ```
    - **Native LaunchAgent (GUI login) vs Headless SSH (`orcad`):** Native `orca serve service install` writes the profile-scoped LaunchAgent under `gui/<uid>` (persisting `PATH` + `ORCA_USER_DATA_PATH`) and runs Electron with in-app updates. Over headless SSH with nobody logged into the macOS desktop, do **not** run `serve service install`; instead generate/run the foreground Node runtime command via `scripts/orca_mac_remote_serve.sh headless-cmd --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}"` (`env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind ... --pairing-address ... --refuse-public`; no in-app updater).
-   - Equivalent pure-CLI install without the helper:
+   - Equivalent pure-CLI install without the helper (cold-start safe order + `--environment local` pinned):
      ```bash
-     orca host name --name Mac-SOTA
      orca serve service install --port 6768 --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}:6768" --refuse-public
+     orca host name --environment local --name Mac-SOTA
      ```
-   - **Desktop Control Least-Privilege:** Never assumed by `serve service install`; grant only interactively per paired server via `orca pair --address "${MAC_TAILSCALE_HOST}:6768" --grant-desktop-control` if explicitly needed.
+   - **Desktop Control Least-Privilege:** `--grant-desktop-control` is rejected by both `orca serve service install` and `orca serve --no-pairing` and stays OFF by default; grant only interactively per paired client via `orca pair --address "${MAC_TAILSCALE_HOST}:6768" --grant-desktop-control` if explicitly needed.
 2. On Mac (interactive — never log or commit the pairing code):
    ```bash
    orca pair --address "${MAC_TAILSCALE_HOST}:6768"
@@ -142,7 +150,7 @@ Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MAS
    ~/.local/bin/orca-ide orchestration worker-start \
      --on Mac-SOTA \
      --worktree new-top-level \
-     --repo id:<macRepoId> \
+     --repo 'id:<macRepoId>' \
      --name mac-native-check \
      --agent claude \
      --setup run \

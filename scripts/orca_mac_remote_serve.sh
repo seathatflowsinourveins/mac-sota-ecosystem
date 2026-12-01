@@ -2,24 +2,32 @@
 # Hardened native macOS Orca v1.4.281 remote server helper (Direction 2: Noesis/MASTER -> Mac).
 # 100% upstream Orca primitives — zero custom plist templates or wrappers:
 #   - Persistent desktop-login service: native `orca serve service install` (writes profile LaunchAgent
-#     with internal `--supervise --no-pairing` and upstream SuccessfulExit=false crash-brake).
+#     with internal `--supervise --no-pairing` and upstream SuccessfulExit=false crash-brake),
+#     followed by `orca host name --environment local --name <NAME>` (cold-start safe).
 #   - Headless SSH (no macOS GUI login): native foreground `ORCA_SERVE_RUNTIME=orcad orca serve ...`.
-# Distinct host name (`orca host name --name Mac-SOTA`), least-privilege (no `--grant-desktop-control`
-# on service install), Bash 3.2+ and Linux portable, fail-closed (exit 78) on invalid/unsafe inputs.
+# Least-privilege (`--grant-desktop-control` refused in all helper modes; grant only via `orca pair`),
+# Bash 3.2+ and Linux portable, fail-closed (exit 78) on invalid/unsafe/ambiguous inputs.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 ACTION="plan"
-MODE="native-service"
+MODE=""
+MODE_EXPLICIT="false"
 HOST_NAME="${MAC_ORCA_HOST_NAME:-Mac-SOTA}"
 ORCA_PORT="${MAC_ORCA_PORT:-6768}"
 BIND_IP="${MAC_TAILSCALE_IP:-}"
 PAIRING_HOST="${MAC_TAILSCALE_HOST:-}"
-RUNTIME_MODE="${MAC_ORCA_SERVE_RUNTIME:-electron}"
+RUNTIME_MODE="${MAC_ORCA_SERVE_RUNTIME:-}"
+RUNTIME_EXPLICIT="false"
+if [ -n "${RUNTIME_MODE}" ]; then
+  RUNTIME_EXPLICIT="true"
+fi
 GRANT_DESKTOP_CONTROL="false"
 DRY_RUN="false"
+HOST_NAME_RETRIES="${MAC_ORCA_HOST_NAME_RETRIES:-5}"
+HOST_NAME_RETRY_SECS="${MAC_ORCA_HOST_NAME_RETRY_SECS:-1}"
 
 usage() {
   cat <<'EOF'
@@ -30,22 +38,22 @@ Noesis-WSL-SOTA / MASTER can dispatch supervised tasks to Mac (`--on Mac-SOTA`) 
 over private Tailscale WireGuard (`--refuse-public`, zero custom LaunchAgent plists).
 
 Actions:
-  plan          Print validated native `orca host name --name` + `orca serve service install` plan (default)
-  headless-cmd  Print validated foreground `ORCA_SERVE_RUNTIME=orcad orca serve ...` command for headless SSH
-  install       Apply distinct host name and run native `orca serve service install` (macOS GUI login required)
-  status        Read-only non-secret JSON status of host name, auth state, and serve service (fail-closed exit 1)
+  plan          Print illustrative validated native `orca serve service install` + `orca host name --environment local --name` plan (default)
+  headless-cmd  Print copyable foreground `env ORCA_SERVE_RUNTIME=orcad orca serve ...` command for headless SSH (requires real Tailscale IP/host)
+  install       Install native LaunchAgent first (`orca serve service install`), then set `orca host name --environment local --name` (macOS GUI login required)
+  status        Read-only non-secret JSON status of local host name, auth state, and serve service (fail-closed exit 1)
 
 Options:
-  --dry-run                         Side-effect-free preview (never mutates Orca, launchd, or disk)
+  --dry-run                         Side-effect-free preview (for `install`, uses live read-only `tailscale ip -4` + real `--pairing-address`, never mutates disk)
   --mode native-service|headless-ssh
-                                    native-service (default; macOS GUI LaunchAgent via `orca serve service install`)
+                                    native-service (default for plan/install; macOS GUI LaunchAgent)
                                     or headless-ssh (foreground `ORCA_SERVE_RUNTIME=orcad orca serve`)
   --host-name <name>                Distinct Orca host name (default: Mac-SOTA; reserves Noesis/Noesis-WSL-*)
   --port <port>                     Orca server TCP port (default: 6768)
-  --bind <ip>                       Tailscale IPv4 (100.64.0.0/10) or 127.0.0.1 (live install verifies `tailscale ip -4`)
+  --bind <ip>                       Tailscale IPv4 (100.64.0.0/10) or 127.0.0.1 (live/install --dry-run/headless-cmd verify `tailscale ip -4`)
   --pairing-address <host>          Tailscale MagicDNS host (*.ts.net) or Tailscale IP (no port/scheme/whitespace)
-  --runtime electron|orcad          electron (default; GUI login + in-app updater) or orcad (headless SSH only)
-  --grant-desktop-control           Refused on managed service install (grant only interactively via `orca pair --grant-desktop-control`)
+  --runtime electron|orcad          electron (default for native-service) or orcad (headless-ssh only)
+  --grant-desktop-control           Always refused (exit 78); grant desktop control only interactively via `orca pair --address "<HOST>:<PORT>" --grant-desktop-control`
   -h, --help                        Show this help message
 EOF
 }
@@ -104,6 +112,7 @@ while [ $# -gt 0 ]; do
     --mode)
       [ $# -ge 2 ] || fail_closed "--mode requires native-service|headless-ssh"
       MODE="$2"
+      MODE_EXPLICIT="true"
       shift 2
       ;;
     --host-name)
@@ -129,6 +138,7 @@ while [ $# -gt 0 ]; do
     --runtime)
       [ $# -ge 2 ] || fail_closed "--runtime requires electron|orcad"
       RUNTIME_MODE="$2"
+      RUNTIME_EXPLICIT="true"
       shift 2
       ;;
     --grant-desktop-control)
@@ -147,49 +157,130 @@ done
 
 PYTHON_BIN="$(resolve_python)"
 
-if [ "${ACTION}" = "headless-cmd" ]; then
-  MODE="headless-ssh"
-  RUNTIME_MODE="orcad"
+if [ "${GRANT_DESKTOP_CONTROL}" = "true" ]; then
+  fail_closed "--grant-desktop-control is rejected in all helper modes (unsupported by 'orca serve service install' and incompatible with 'orca serve --no-pairing'); grant desktop control only interactively per paired client via 'orca pair --address \"<HOST>:<PORT>\" --grant-desktop-control'"
 fi
 
+# Validate explicit --mode and --runtime BEFORE applying action defaults.
+if [ "${MODE_EXPLICIT}" = "true" ]; then
+  case "${MODE}" in
+    native-service|headless-ssh) ;;
+    *) fail_closed "unsupported --mode '${MODE}' (expected native-service or headless-ssh)" ;;
+  esac
+fi
+if [ "${RUNTIME_EXPLICIT}" = "true" ]; then
+  case "${RUNTIME_MODE}" in
+    electron|orcad) ;;
+    *) fail_closed "unsupported --runtime '${RUNTIME_MODE}' (expected electron or orcad)" ;;
+  esac
+fi
+
+# Resolve consistent action/mode/runtime defaults and reject contradictions.
+if [ "${ACTION}" = "headless-cmd" ]; then
+  if [ "${MODE_EXPLICIT}" = "true" ] && [ "${MODE}" != "headless-ssh" ]; then
+    fail_closed "'headless-cmd' requires --mode headless-ssh (got --mode '${MODE}')"
+  fi
+  if [ "${RUNTIME_EXPLICIT}" = "true" ] && [ "${RUNTIME_MODE}" != "orcad" ]; then
+    fail_closed "'headless-cmd' requires --runtime orcad (got --runtime '${RUNTIME_MODE}')"
+  fi
+  MODE="headless-ssh"
+  RUNTIME_MODE="orcad"
+else
+  if [ -z "${MODE}" ]; then
+    MODE="native-service"
+  fi
+  if [ "${MODE}" = "headless-ssh" ]; then
+    if [ "${RUNTIME_EXPLICIT}" = "true" ] && [ "${RUNTIME_MODE}" != "orcad" ]; then
+      fail_closed "--mode headless-ssh requires --runtime orcad (got --runtime '${RUNTIME_MODE}')"
+    fi
+    RUNTIME_MODE="orcad"
+  else
+    if [ -z "${RUNTIME_MODE}" ]; then
+      RUNTIME_MODE="electron"
+    fi
+  fi
+fi
+
+RESOLVED_LIVE_TS_IP=""
 resolve_live_tailscale_ipv4() {
-  local ts_bin ts_out
+  if [ -n "${RESOLVED_LIVE_TS_IP}" ]; then
+    printf '%s' "${RESOLVED_LIVE_TS_IP}"
+    return 0
+  fi
+  local ts_bin ts_out="" ts_rc=0
   ts_bin="$(command -v tailscale 2>/dev/null || true)"
   if [ -z "${ts_bin}" ]; then
-    fail_closed "tailscale CLI not found; live install requires 'tailscale ip -4' to verify a host-owned Tailscale IPv4 (or pass --bind 127.0.0.1)"
+    fail_closed "tailscale CLI not found; live discovery requires 'tailscale ip -4' (or pass --bind 127.0.0.1)"
   fi
-  ts_out="$("${ts_bin}" ip -4 2>/dev/null | head -n 1 | tr -d '\r' || true)"
-  if [ -z "${ts_out}" ]; then
-    fail_closed "'tailscale ip -4' returned no IPv4 address; bring Tailscale up before installing"
+  set +e
+  ts_out="$("${ts_bin}" ip -4 2>/dev/null)"
+  ts_rc=$?
+  set -e
+  if [ "${ts_rc}" -ne 0 ]; then
+    fail_closed "'tailscale ip -4' failed with exit ${ts_rc}; bring Tailscale up before proceeding"
   fi
-  printf '%s' "${ts_out}"
+  local validated=""
+  validated="$("${PYTHON_BIN}" - "${ts_out}" <<'PY'
+import ipaddress
+import sys
+
+raw = sys.argv[1]
+lines = [ln.rstrip("\r") for ln in raw.splitlines() if ln.strip()]
+if len(lines) != 1:
+    print(
+        f"FAIL-CLOSED: 'tailscale ip -4' must emit exactly 1 IPv4 address (got {len(lines)})",
+        file=sys.stderr,
+    )
+    sys.exit(78)
+cand = lines[0]
+if cand != cand.strip() or any(ch.isspace() or ord(ch) < 32 for ch in cand):
+    print(f"FAIL-CLOSED: 'tailscale ip -4' emitted invalid whitespace: {cand!r}", file=sys.stderr)
+    sys.exit(78)
+try:
+    ip_obj = ipaddress.ip_address(cand)
+except ValueError:
+    print(f"FAIL-CLOSED: 'tailscale ip -4' emitted non-IP output: {cand!r}", file=sys.stderr)
+    sys.exit(78)
+if not isinstance(ip_obj, ipaddress.IPv4Address) or ip_obj not in ipaddress.IPv4Network("100.64.0.0/10"):
+    print(f"FAIL-CLOSED: 'tailscale ip -4' emitted non-Tailscale CGNAT IPv4: {cand!r}", file=sys.stderr)
+    sys.exit(78)
+print(cand)
+PY
+)"
+  RESOLVED_LIVE_TS_IP="${validated}"
+  printf '%s' "${RESOLVED_LIVE_TS_IP}"
 }
 
 BIND_IS_SAMPLE="false"
 PAIRING_IS_SAMPLE="false"
+INPUTS_PREPARED="false"
+
+# Shared single-source-of-truth command arrays populated by prepare_and_validate_inputs.
+SERVICE_INSTALL_ARGV=()
+SERVICE_PREVIEW_ARGV=()
+HOST_NAME_ARGV=()
+HEADLESS_SERVE_ARGV=()
 
 prepare_and_validate_inputs() {
-  local is_preview="0"
-  if [ "${DRY_RUN}" = "true" ] || [ "${ACTION}" = "plan" ] || [ "${ACTION}" = "headless-cmd" ]; then
-    is_preview="1"
+  if [ "${INPUTS_PREPARED}" = "true" ]; then
+    return 0
+  fi
+
+  local allow_sample="0"
+  if [ "${ACTION}" = "plan" ]; then
+    allow_sample="1"
   fi
 
   if [ "${MODE}" = "native-service" ] && [ "${RUNTIME_MODE}" = "orcad" ]; then
-    fail_closed "native 'orca serve service install' persists only PATH and ORCA_USER_DATA_PATH and bootstraps macOS gui/<uid> (so --runtime orcad cannot persist into LaunchAgent); for headless SSH with no desktop login, run 'scripts/orca_mac_remote_serve.sh headless-cmd' to obtain the foreground 'ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing ...' command"
+    fail_closed "native 'orca serve service install' persists only PATH and ORCA_USER_DATA_PATH and bootstraps macOS gui/<uid> (so --runtime orcad cannot persist into LaunchAgent); for headless SSH with no desktop login, run 'scripts/orca_mac_remote_serve.sh headless-cmd --bind <TAILSCALE_IP> --pairing-address <MAC_MAGICDNS>'"
   fi
 
   if [ "${MODE}" = "headless-ssh" ] && [ "${ACTION}" = "install" ]; then
-    fail_closed "'install' provisions a native macOS GUI LaunchAgent and does not support --mode headless-ssh; use 'headless-cmd' to launch foreground 'ORCA_SERVE_RUNTIME=orcad orca serve ...' over SSH"
-  fi
-
-  if [ "${GRANT_DESKTOP_CONTROL}" = "true" ]; then
-    if [ "${MODE}" = "native-service" ] || [ "${ACTION}" = "install" ]; then
-      fail_closed "--grant-desktop-control is not supported by 'orca serve service install' and stays OFF by default; grant desktop control only interactively per paired client via 'orca pair --address <HOST>:<PORT> --grant-desktop-control' (or foreground 'headless-cmd --grant-desktop-control')"
-    fi
+    fail_closed "'install' provisions a native macOS GUI LaunchAgent and does not support --mode headless-ssh; use 'headless-cmd' to launch foreground 'env ORCA_SERVE_RUNTIME=orcad orca serve ...' over SSH"
   fi
 
   if [ -z "${BIND_IP}" ]; then
-    if [ "${is_preview}" = "1" ]; then
+    if [ "${allow_sample}" = "1" ]; then
       BIND_IP="100.64.0.10"
       BIND_IS_SAMPLE="true"
     else
@@ -198,22 +289,22 @@ prepare_and_validate_inputs() {
   fi
 
   if [ -z "${PAIRING_HOST}" ]; then
-    if [ "${is_preview}" = "1" ]; then
+    if [ "${allow_sample}" = "1" ]; then
       PAIRING_HOST="mac-sota.example.ts.net"
       PAIRING_IS_SAMPLE="true"
     else
-      fail_closed "live install requires --pairing-address <mac>.<tailnet>.ts.net (or MAC_TAILSCALE_HOST)"
+      fail_closed "${ACTION} requires real --pairing-address <mac>.<tailnet>.ts.net (or MAC_TAILSCALE_HOST); illustrative placeholders are allowed only in 'plan'"
     fi
   fi
 
   "${PYTHON_BIN}" - \
     "${MODE}" "${HOST_NAME}" "${ORCA_PORT}" "${BIND_IP}" "${PAIRING_HOST}" \
-    "${RUNTIME_MODE}" "${is_preview}" <<'PY'
+    "${RUNTIME_MODE}" "${allow_sample}" "${ACTION}" <<'PY'
 import ipaddress
 import re
 import sys
 
-mode, host_name, port_s, bind_ip, pairing_host, runtime_mode, is_preview = sys.argv[1:8]
+mode, host_name, port_s, bind_ip, pairing_host, runtime_mode, allow_sample, action = sys.argv[1:9]
 
 forbidden_ports = {
     4001, 4002, 7496, 7497, 8796, 8798, 9223,
@@ -286,9 +377,9 @@ except ValueError:
     hostname_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
     if hostname_re.match(norm_pair) and norm_pair.endswith(".ts.net") and len(norm_pair) > len(".ts.net"):
         is_placeholder = norm_pair.endswith(".example.ts.net")
-        if is_placeholder and is_preview != "1":
+        if is_placeholder and allow_sample != "1":
             fail_closed(
-                f"placeholder --pairing-address {pairing_host!r} refused for live install; set MAC_TAILSCALE_HOST=<mac>.<tailnet>.ts.net"
+                f"placeholder --pairing-address {pairing_host!r} refused for '{action}'; pass real --pairing-address <mac>.<tailnet>.ts.net"
             )
         pair_ok = True
 
@@ -298,21 +389,54 @@ if not pair_ok:
     )
 PY
 
-  # For live install with a Tailscale IP, verify the bind IP belongs to this host.
-  if [ "${is_preview}" = "0" ] && [ "${BIND_IP}" != "127.0.0.1" ]; then
+  # For `install` (live AND --dry-run) with a Tailscale IP, verify ownership against host `tailscale ip -4`.
+  if [ "${ACTION}" = "install" ] && [ "${BIND_IP}" != "127.0.0.1" ]; then
     local live_ts_ip
     live_ts_ip="$(resolve_live_tailscale_ipv4)"
     if [ "${BIND_IP}" != "${live_ts_ip}" ]; then
       fail_closed "--bind ${BIND_IP} does not match this host's live 'tailscale ip -4' (${live_ts_ip})"
     fi
   fi
+
+  local pair_endpoint="${PAIRING_HOST}:${ORCA_PORT}"
+  SERVICE_INSTALL_ARGV=(
+    orca serve service install
+    --port "${ORCA_PORT}"
+    --bind "${BIND_IP}"
+    --pairing-address "${pair_endpoint}"
+    --refuse-public
+  )
+  SERVICE_PREVIEW_ARGV=(
+    "${SERVICE_INSTALL_ARGV[@]}"
+    --dry-run
+  )
+  HOST_NAME_ARGV=(
+    orca host name
+    --environment local
+    --name "${HOST_NAME}"
+  )
+  HEADLESS_SERVE_ARGV=(
+    env ORCA_SERVE_RUNTIME=orcad
+    orca serve
+    --supervise
+    --no-pairing
+    --port "${ORCA_PORT}"
+    --bind "${BIND_IP}"
+    --pairing-address "${pair_endpoint}"
+    --refuse-public
+  )
+  INPUTS_PREPARED="true"
 }
 
-cmd_plan() {
+emit_plan_json() {
   prepare_and_validate_inputs
   "${PYTHON_BIN}" - \
     "${MODE}" "${HOST_NAME}" "${ORCA_PORT}" "${BIND_IP}" "${PAIRING_HOST}" \
-    "${RUNTIME_MODE}" "${GRANT_DESKTOP_CONTROL}" "${DRY_RUN}" "${BIND_IS_SAMPLE}" "${PAIRING_IS_SAMPLE}" <<'PY'
+    "${RUNTIME_MODE}" "${DRY_RUN}" "${BIND_IS_SAMPLE}" "${PAIRING_IS_SAMPLE}" \
+    --install-argv "${SERVICE_INSTALL_ARGV[@]}" \
+    --preview-argv "${SERVICE_PREVIEW_ARGV[@]}" \
+    --host-argv "${HOST_NAME_ARGV[@]}" \
+    --headless-argv "${HEADLESS_SERVE_ARGV[@]}" <<'PY'
 import json
 import shlex
 import sys
@@ -324,37 +448,33 @@ import sys
     bind_ip,
     pair_host,
     runtime_mode,
-    grant_dc,
     dry_run,
     bind_is_sample,
     pair_is_sample,
-) = sys.argv[1:11]
+) = sys.argv[1:10]
 
+rest = sys.argv[10:]
+buckets = {
+    "--install-argv": [],
+    "--preview-argv": [],
+    "--host-argv": [],
+    "--headless-argv": [],
+}
+cur = None
+for tok in rest:
+    if tok in buckets:
+        cur = tok
+    elif cur is not None:
+        buckets[cur].append(tok)
+
+install_argv = buckets["--install-argv"]
+preview_argv = buckets["--preview-argv"]
+host_argv = buckets["--host-argv"]
+headless_argv = buckets["--headless-argv"]
 pair_endpoint = f"{pair_host}:{port}"
-host_name_argv = ["orca", "host", "name", "--name", host_name]
-service_install_argv = [
-    "orca", "serve", "service", "install",
-    "--port", port,
-    "--bind", bind_ip,
-    "--pairing-address", pair_endpoint,
-    "--refuse-public",
-]
-service_dry_run_argv = [*service_install_argv, "--dry-run"]
-headless_serve_argv = [
-    "env", "ORCA_SERVE_RUNTIME=orcad",
-    "orca", "serve",
-    "--supervise",
-    "--no-pairing",
-    "--port", port,
-    "--bind", bind_ip,
-    "--pairing-address", pair_endpoint,
-    "--refuse-public",
-]
-if grant_dc == "true":
-    headless_serve_argv.append("--grant-desktop-control")
 
 doc = {
-    "schema_version": "mac.orca-remote-serve-plan.v2",
+    "schema_version": "mac.orca-remote-serve-plan.v3",
     "mode": mode,
     "dry_run": dry_run == "true",
     "host_name": host_name,
@@ -367,33 +487,42 @@ doc = {
     "refuse_public": True,
     "supervise": True,
     "no_pairing_in_logs": True,
-    "grant_desktop_control": grant_dc == "true",
+    "grant_desktop_control": False,
+    "execution_order": [
+        "install_native_launchagent",
+        "set_distinct_host_name",
+    ],
     "argv": {
-        "set_distinct_host_name": host_name_argv,
-        "preview_native_launchagent": service_dry_run_argv,
-        "install_native_launchagent": service_install_argv,
-        "headless_ssh_serve": headless_serve_argv,
+        "install_native_launchagent": install_argv,
+        "preview_native_launchagent": preview_argv,
+        "set_distinct_host_name": host_argv,
+        "headless_ssh_serve": headless_argv,
     },
     "commands": {
-        "set_distinct_host_name": shlex.join(host_name_argv),
-        "preview_native_launchagent": shlex.join(service_dry_run_argv),
-        "install_native_launchagent": shlex.join(service_install_argv),
-        "headless_ssh_serve": shlex.join(headless_serve_argv),
+        "install_native_launchagent": shlex.join(install_argv),
+        "preview_native_launchagent": shlex.join(preview_argv),
+        "set_distinct_host_name": shlex.join(host_argv),
+        "headless_ssh_serve": shlex.join(headless_argv),
         "manual_pair_for_noesis": f"orca pair --address {shlex.quote(pair_endpoint)}",
         "register_on_noesis_wsl": f"orca environment add --name {shlex.quote(host_name)} --pairing-code '<PASTE_ORCA_PAIR_CODE>'",
-        "dispatch_from_noesis": f"orca orchestration worker-start --on {shlex.quote(host_name)} --worktree new-top-level --repo id:<macRepoId> --agent claude --spec-file /tmp/task.md --json",
+        "dispatch_from_noesis": f"orca orchestration worker-start --on {shlex.quote(host_name)} --worktree new-top-level --repo 'id:<macRepoId>' --agent claude --spec-file /tmp/task.md --json",
     },
     "notes": {
+        "cold_start_order": (
+            "Install and start the native LaunchAgent FIRST (`orca serve service install`), then apply "
+            "`orca host name --environment local --name <NAME>` so cold profiles do not fail with runtime_unavailable."
+        ),
         "native_launchagent": (
             "Pure upstream `orca serve service install` writes the profile-scoped LaunchAgent with internal "
             "`--supervise --no-pairing` and SuccessfulExit=false crash-brake (requires macOS GUI login domain gui/<uid>)."
         ),
         "headless_ssh_orcad": (
-            "Over headless SSH with no desktop login, run the foreground `ORCA_SERVE_RUNTIME=orcad orca serve ...` command "
+            "Over headless SSH with no desktop login, run the foreground `env ORCA_SERVE_RUNTIME=orcad orca serve ...` command "
             "(Node runtime without in-app updater)."
         ),
         "desktop_control_least_privilege": (
-            "Desktop control is OFF by default; grant only interactively per client via `orca pair --address <HOST>:<PORT> --grant-desktop-control`."
+            "Desktop control is OFF by default and rejected in all helper modes; grant only interactively per paired client "
+            "via `orca pair --address \"<HOST>:<PORT>\" --grant-desktop-control`."
         ),
         "secret_hygiene": "Never run `orca pair` in CI or commit pairing URLs; pair interactively at cutover.",
     },
@@ -402,45 +531,52 @@ print(json.dumps(doc, indent=2))
 PY
 }
 
+cmd_plan() {
+  emit_plan_json
+}
+
 cmd_headless_cmd() {
   prepare_and_validate_inputs
-  "${PYTHON_BIN}" - \
-    "${ORCA_PORT}" "${BIND_IP}" "${PAIRING_HOST}" "${GRANT_DESKTOP_CONTROL}" <<'PY'
+  "${PYTHON_BIN}" - "${HEADLESS_SERVE_ARGV[@]}" <<'PY'
 import shlex
 import sys
 
-port, bind_ip, pair_host, grant_dc = sys.argv[1:5]
-argv = [
-    "env", "ORCA_SERVE_RUNTIME=orcad",
-    "orca", "serve",
-    "--supervise",
-    "--no-pairing",
-    "--port", port,
-    "--bind", bind_ip,
-    "--pairing-address", f"{pair_host}:{port}",
-    "--refuse-public",
-]
-if grant_dc == "true":
-    argv.append("--grant-desktop-control")
-print(shlex.join(argv))
+print(shlex.join(sys.argv[1:]))
 PY
 }
 
 cmd_install() {
   prepare_and_validate_inputs
   if [ "${DRY_RUN}" = "true" ]; then
-    cmd_plan
+    emit_plan_json
     return 0
   fi
-  [ "$(uname -s)" = "Darwin" ] || fail_closed "live install is macOS-only (requires macOS GUI LaunchAgent domain gui/<uid>; use --dry-run or headless-cmd on non-Darwin hosts)"
+  if [ "${MAC_ORCA_ALLOW_NON_DARWIN_TEST:-0}" != "1" ] && [ "$(uname -s)" != "Darwin" ]; then
+    fail_closed "live install is macOS-only (requires macOS GUI LaunchAgent domain gui/<uid>; use --dry-run or headless-cmd on non-Darwin hosts)"
+  fi
   command -v orca >/dev/null 2>&1 || fail_closed "orca CLI not found on PATH; install Orca v1.4.281 Desktop first"
 
-  orca host name --name "${HOST_NAME}"
-  orca serve service install \
-    --port "${ORCA_PORT}" \
-    --bind "${BIND_IP}" \
-    --pairing-address "${PAIRING_HOST}:${ORCA_PORT}" \
-    --refuse-public
+  # 1. Cold-start safe: install/start native LaunchAgent FIRST so local runtime answers.
+  "${SERVICE_INSTALL_ARGV[@]}"
+
+  # 2. Apply distinct local host name explicitly pinned to `--environment local` (never ambient ORCA_ENVIRONMENT).
+  local attempt=1 renamed="false"
+  while [ "${attempt}" -le "${HOST_NAME_RETRIES}" ]; do
+    if "${HOST_NAME_ARGV[@]}"; then
+      renamed="true"
+      break
+    fi
+    if [ "${attempt}" -lt "${HOST_NAME_RETRIES}" ] && [ "${HOST_NAME_RETRY_SECS}" != "0" ]; then
+      sleep "${HOST_NAME_RETRY_SECS}"
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  if [ "${renamed}" != "true" ]; then
+    printf 'WARN: native LaunchAgent installed, but local runtime did not yet answer host rename after %s attempt(s).\n' "${HOST_NAME_RETRIES}" >&2
+    printf 'Run once Orca finishes starting: orca host name --environment local --name %s\n' "${HOST_NAME}" >&2
+    return 1
+  fi
 
   printf 'Installed native Mac Orca LaunchAgent (host=%s, bind=%s:%s, --refuse-public; internal --supervise --no-pairing).\n' \
     "${HOST_NAME}" "${BIND_IP}" "${ORCA_PORT}"
@@ -457,9 +593,9 @@ cmd_status() {
   local host_rc=0 auth_rc=0 svc_rc=0
 
   set +e
-  host_raw="$(orca host name --json 2>/dev/null)"
+  host_raw="$(orca host name --environment local --json 2>/dev/null)"
   host_rc=$?
-  auth_raw="$(orca auth status --json 2>/dev/null)"
+  auth_raw="$(orca auth status --environment local --json 2>/dev/null)"
   auth_rc=$?
   svc_raw="$(orca serve service status --json 2>/dev/null)"
   svc_rc=$?
@@ -470,23 +606,46 @@ cmd_status() {
 import json
 import sys
 
-host_rc, host_raw, auth_rc, auth_raw, svc_rc, svc_raw = sys.argv[1:7]
+host_rc_s, host_raw, auth_rc_s, auth_raw, svc_rc_s, svc_raw = sys.argv[1:7]
 
-def parse_probe(rc_s: str, raw: str):
-    rc = int(rc_s)
-    if rc != 0 or not raw.strip():
-        return False, None
+def parse_json_envelope(raw: str):
+    if not raw.strip():
+        return None
     try:
         doc = json.loads(raw)
     except json.JSONDecodeError:
-        return False, None
-    if not isinstance(doc, dict) or doc.get("ok") is False:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    return doc
+
+def parse_strict_probe(rc_s: str, raw: str):
+    rc = int(rc_s)
+    doc = parse_json_envelope(raw)
+    if rc != 0 or doc is None or doc.get("ok") is not True:
         return False, doc
     return True, doc
 
-host_ok, host_doc = parse_probe(host_rc, host_raw)
-auth_ok, auth_doc = parse_probe(auth_rc, auth_raw)
-svc_ok, svc_doc = parse_probe(svc_rc, svc_raw)
+def parse_auth_probe(rc_s: str, raw: str):
+    # Per `orca auth status --help`: exits 0 when signed in and 1 otherwise,
+    # emitting a valid JSON envelope (`{"ok": true, "result": {"state": "signed-out", ...}}`).
+    rc = int(rc_s)
+    doc = parse_json_envelope(raw)
+    if doc is None or doc.get("ok") is not True:
+        return False, doc
+    res = doc.get("result")
+    state = res.get("state") if isinstance(res, dict) else None
+    if not isinstance(state, str) or not state:
+        return False, doc
+    if rc == 0:
+        return True, doc
+    if rc == 1 and state != "signed-in":
+        return True, doc
+    return False, doc
+
+host_ok, host_doc = parse_strict_probe(host_rc_s, host_raw)
+auth_ok, auth_doc = parse_auth_probe(auth_rc_s, auth_raw)
+svc_ok, svc_doc = parse_strict_probe(svc_rc_s, svc_raw)
 
 host_res = (host_doc or {}).get("result") if isinstance(host_doc, dict) else None
 auth_res = (auth_doc or {}).get("result") if isinstance(auth_doc, dict) else None
@@ -520,6 +679,7 @@ out = {
     "ok": ok,
     "host_name": machine_name if host_ok else "unavailable",
     "platform": platform if host_ok else "unavailable",
+    "signed_in": (auth_state == "signed-in") if auth_ok else None,
     "auth_state": auth_state if auth_ok else "unavailable",
     "auth_storage_kind": storage_kind if auth_ok else "unavailable",
     "serve_service": {
