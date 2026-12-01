@@ -112,11 +112,16 @@ missing_research_lock = sorted(expected_research_pkgs - set(locked_versions.keys
 if missing_research_lock:
     errors.append(f"M3: missing research packages in uv.lock: {missing_research_lock}")
 
-# Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon pins
+# Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon or excluded peer harness pins
 pins = upstream_cfg.get("pins", {})
-for retired_pin in ("qmd", "oh-my-pi"):
+for retired_pin in ("qmd",):
     if retired_pin in pins:
         errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
+for excluded_pin in ("oh-my-pi", "omp"):
+    if excluded_pin in pins:
+        errors.append(
+            f"M2: excluded standalone peer harness `{excluded_pin}` (see ADR-0004) must not appear in UPSTREAM_MAP.toml [pins.*]"
+        )
 
 for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "inspect-ai", "zensical"):
     pin_ver = str(pins.get(py_pin, {}).get("version", "")).lstrip("v")
@@ -141,9 +146,14 @@ expected_installer_tokens = [
 for token in expected_installer_tokens:
     if token not in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh missing expected pin/step: {token}")
-for banned_install in ("@tobilu/qmd", "@oh-my-pi/pi-coding-agent", "com.mac-sota."):
+for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
+for excluded_install in ("@oh-my-pi/pi-coding-agent",):
+    if excluded_install in installer_text:
+        errors.append(
+            f"M2: scripts/install-mac-foundation.sh must not install excluded standalone peer harness (see ADR-0004): {excluded_install}"
+        )
 
 # 4. M4/M5: All 4 off-repo AGY plugins have logos, executable launchers, and 0-finding strict agy validation
 expected_plugins = (

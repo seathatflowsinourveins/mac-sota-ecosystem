@@ -577,12 +577,12 @@ check_core_bins() {
       warn "Harness CLI not found in PATH: ${bin}"
     fi
   done
-  local retired_bin
-  for retired_bin in qmd omp; do
-    if [[ -e "${HOME}/.local/share/mise/shims/${retired_bin}" || -e "${HOME}/.local/bin/${retired_bin}" ]]; then
-      fail "Retired global shim present: ${retired_bin}"
-    fi
-  done
+  if [[ -e "${HOME}/.local/share/mise/shims/qmd" || -e "${HOME}/.local/bin/qmd" ]]; then
+    fail "Retired global shim present: qmd"
+  fi
+  if [[ -e "${HOME}/.local/share/mise/shims/omp" || -e "${HOME}/.local/bin/omp" || -e "${HOME}/.local/npm-global/bin/omp" ]]; then
+    fail "Excluded standalone peer harness present (see ADR-0004): omp"
+  fi
   local rogue_plist
   for rogue_plist in "${HOME}"/Library/LaunchAgents/com.mac-sota.*.plist; do
     if [[ -e "${rogue_plist}" ]]; then

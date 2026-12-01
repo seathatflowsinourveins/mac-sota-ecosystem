@@ -105,7 +105,7 @@ rejected_overlaps = ["retired-qmd-daemon", "unpinned-cloud-rag-wrappers", "docke
 [layers.M2]
 name = "Multi-Runtime Agent Harness & Local Loopback Model Routing"
 winners = ["ollama", "mlx-lm", "codex", "opencode", "pi", "gemini-cli", "omniroute"]
-rejected_overlaps = ["retired-oh-my-pi-wrapper", "legacy-omx-omc-stop-hooks", "custom-llm-proxy-shims"]
+rejected_overlaps = ["excluded-oh-my-pi-peer-harness", "legacy-omx-omc-stop-hooks", "custom-llm-proxy-shims"]
 
 [layers.M3]
 name = "Independent Research Convergence, Evals & Analytics"

@@ -85,6 +85,36 @@ def test_all_eight_adrs_exist_and_conform_to_mac_adr_v1() -> None:
         assert isinstance(checks, list) and len(checks) >= 2, f"{adr_id}: need >=2 fitness-checks"
 
 
+def test_adr_0004_independent_omp_and_pi_rationale_parity() -> None:
+    adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
+    assert "forked `oh-my-pi` wrappers" not in adr0004
+    assert "forked oh-my-pi wrapper" not in adr0004.lower()
+    for required_token in (
+        "can1357/oh-my-pi",
+        "v19.4.1",
+        "Unix domain socket",
+        "OMP_DAEMON_TCP",
+        "packages/utils/src/env.ts:290-293, 383-392",
+        "main.ts:1862-1865",
+        "predict/foreign-history.ts:17-38",
+        "catalog.stencil.so",
+        "docs/bash-tool-runtime.md:52",
+        "earendil-works/pi",
+        "v1.7.0",
+        "bounded conditional secondary peer",
+        "PI_OFFLINE=1",
+        "SECURITY.md:50",
+    ):
+        assert required_token in adr0004, (
+            f"ADR-0004.md missing verified rationale token: {required_token}"
+        )
+
+    upstream_map = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    m2_rejected = upstream_map["layers"]["M2"]["rejected_overlaps"]
+    assert "retired-oh-my-pi-wrapper" not in m2_rejected
+    assert "excluded-oh-my-pi-peer-harness" in m2_rejected
+
+
 def test_adr_catalog_and_zensical_nav_match_all_adrs() -> None:
     catalog_text = CATALOG_MD.read_text(encoding="utf-8")
     zensical = tomllib.loads(ZENSICAL_TOML.read_text(encoding="utf-8"))
