@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import plistlib
 import re
 import shutil
 import socket
@@ -2066,3 +2067,163 @@ def test_round18_tmux_job_quoting_and_readonly_worktree_enforcement(tmp_path: Pa
     for ro_p in (ws_root / "ro-test-01", ws_root / "tmux-q-01"):
         if ro_p.exists():
             subprocess.run([chmod_bin, "-R", "u+w", str(ro_p)], check=False)
+
+
+def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path: Path) -> None:
+    plist_tpl = TEMPLATES_DIR / "org.orca.serve.mac.plist.template"
+    helper = SCRIPTS_DIR / "orca_mac_remote_serve.sh"
+    assert plist_tpl.is_file()
+    assert helper.is_file()
+    assert os.access(helper, os.X_OK), "scripts/orca_mac_remote_serve.sh must be executable (+x)"
+
+    # 1. Raw plist template must parse cleanly as Apple XML with required hardening flags
+    #    and zero wildcard binds, hardcoded IPs/tailnets/homes, or desktop-control grant.
+    raw_tpl = plist_tpl.read_text(encoding="utf-8")
+    wildcard_ip = ".".join(["0"] * 4)
+    assert wildcard_ip not in raw_tpl
+    assert "--grant-desktop-control" not in raw_tpl
+    assert not re.search(r"tail[0-9a-f]{4,}\.ts\.net", raw_tpl, re.IGNORECASE)
+    assert not re.search(r"orca://pair\?", raw_tpl, re.IGNORECASE)
+    tpl_doc = plistlib.loads(raw_tpl.encode("utf-8"))
+    assert tpl_doc["Label"] == "org.orca.serve.mac"
+    prog = tpl_doc["ProgramArguments"]
+    assert "--supervise" in prog
+    assert "--no-pairing" in prog
+    assert "--refuse-public" in prog
+    assert tpl_doc.get("KeepAlive") is True
+    assert tpl_doc.get("ThrottleInterval") == 30
+
+    # 2. Plan dry-run prints deterministic JSON for Mac-SOTA bidirectional serve.
+    r_plan = subprocess.run(
+        [BASH_BIN, str(helper), "plan", "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_plan.returncode == 0, r_plan.stderr
+    plan_doc = json.loads(r_plan.stdout)
+    assert plan_doc["schema_version"] == "mac.orca-remote-serve-plan.v1"
+    assert plan_doc["host_name"] == "Mac-SOTA"
+    assert plan_doc["refuse_public"] is True
+    assert plan_doc["supervise"] is True
+    assert plan_doc["grant_desktop_control"] is False
+    assert "--refuse-public" in plan_doc["commands"]["install_native_launchagent"]
+    assert "--on Mac-SOTA" in plan_doc["commands"]["dispatch_from_noesis"]
+
+    # 3. Render both `electron` (default desktop login) and `orcad` (headless SSH) plists.
+    out_electron = tmp_path / "org.orca.serve.mac.electron.plist"
+    r_el = subprocess.run(
+        [
+            BASH_BIN,
+            str(helper),
+            "render",
+            "--output",
+            str(out_electron),
+            "--bind",
+            "100.64.1.25",
+            "--pairing-address",
+            "mac-sota.example.ts.net",
+            "--runtime",
+            "electron",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_el.returncode == 0, r_el.stderr
+    el_doc = plistlib.loads(out_electron.read_bytes())
+    assert "ORCA_SERVE_RUNTIME" not in el_doc["EnvironmentVariables"]
+    assert "--refuse-public" in el_doc["ProgramArguments"]
+    assert "--supervise" in el_doc["ProgramArguments"]
+    assert "--grant-desktop-control" not in el_doc["ProgramArguments"]
+    assert "100.64.1.25" in el_doc["ProgramArguments"]
+    assert "mac-sota.example.ts.net:6768" in el_doc["ProgramArguments"]
+
+    out_orcad = tmp_path / "org.orca.serve.mac.orcad.plist"
+    r_orcad = subprocess.run(
+        [
+            BASH_BIN,
+            str(helper),
+            "render",
+            "--output",
+            str(out_orcad),
+            "--bind",
+            "127.0.0.1",
+            "--pairing-address",
+            "mac-sota.example.ts.net",
+            "--runtime",
+            "orcad",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_orcad.returncode == 0, r_orcad.stderr
+    orcad_doc = plistlib.loads(out_orcad.read_bytes())
+    assert orcad_doc["EnvironmentVariables"]["ORCA_SERVE_RUNTIME"] == "orcad"
+
+    # 4. Fail-closed exit 78 on wildcard/public bind, public pairing host, broker/AirPlay/studio
+    #    ports, colliding 'Noesis' host name, and invalid runtime.
+    bad_invocations = [
+        ["--bind", wildcard_ip],
+        ["--bind", "8.8.8.8"],
+        ["--bind", "192.168.1.50"],
+        ["--pairing-address", "evil.example.com"],
+        ["--port", "4002"],
+        ["--port", "5000"],
+        ["--port", "9981"],
+        ["--host-name", "Noesis"],
+        ["--runtime", "invalid-rt"],
+    ]
+    for bad_args in bad_invocations:
+        r_bad = subprocess.run(
+            [BASH_BIN, str(helper), "plan", "--dry-run", *bad_args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_bad.returncode == 78, f"Expected exit 78 for {bad_args}, got {r_bad.returncode}"
+        assert "FAIL-CLOSED" in r_bad.stderr
+
+    # 5. Bidirectional federation contract, ACLs, skill, and noesis_dispatch hint invariants.
+    contract = json.loads(
+        (TEMPLATES_DIR / "noesis_federation_contract.json").read_text(encoding="utf-8")
+    )
+    mac_orca = contract["peers"]["mac"]["orca_server"]
+    assert mac_orca["version_pin"] == "1.4.281"
+    assert mac_orca["host_name"] == "Mac-SOTA"
+    assert mac_orca["refuse_public"] is True
+    assert mac_orca["supervise"] is True
+    assert mac_orca["grant_desktop_control"] is False
+    assert set(mac_orca["runtime_modes"]) == {"electron", "orcad"}
+
+    mob = contract["transport"]["mobile_portable_control"]
+    assert mob["primary_transport"] == "mobile.desktop-relay.v1"
+    assert mob["bots_mobile_capability"] == "bots.mobile.v1"
+    assert mob["push_capability"] == "notifications.remote-push.v1"
+    assert mob["delegated_mobile_capability"] == "pairing.delegated-mobile-devices.v1"
+    assert set(mob["delegated_hosts"]) >= {"Noesis-WSL-SOTA", "Mac-SOTA"}
+
+    acl = json.loads((TEMPLATES_DIR / "tailnet_acl_snippet.hujson").read_text(encoding="utf-8"))
+    noesis_to_mac = [
+        d for rule in acl["acls"] if "tag:noesis-workstation" in rule["src"] for d in rule["dst"]
+    ]
+    assert noesis_to_mac == ["tag:owner-mac:6768"]
+
+    skill_text = (PLUGIN_DIR / "skills" / "noesis-orca-dispatch" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    for required_tok in (
+        "--on Noesis-WSL-SOTA",
+        "--on Mac-SOTA",
+        "--on-client Noesis-WSL-GUI",
+        "ORCA_SERVE_RUNTIME=orcad",
+        "orca pair --mobile --relay",
+        "mobile.desktop-relay.v1",
+        "bots.mobile.v1",
+        "notifications.remote-push.v1",
+    ):
+        assert required_tok in skill_text, f"SKILL.md missing {required_tok!r}"
+
+    dispatch_text = (SCRIPTS_DIR / "noesis_dispatch.sh").read_text(encoding="utf-8")
+    assert "for paired Orca WS (:6770)" not in dispatch_text

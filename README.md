@@ -31,7 +31,7 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
   1. `general-research-rag` *(enabled)*: native `XERJ` (`127.0.0.1:9200`), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
   2. `touchdesigner-sota-mcp` *(creative)*: MIT `8beeeaaat/touchdesigner-mcp` (`2.3.0`, `127.0.0.1:9981`) + offline `@bottobot/td-mcp` (`2.8.0`) + GLSL shader skills (with opt-in `Embody` & Derivative Official `TDMCP` variants).
   3. `creative-av-sota-mcp` *(disabled by default)*: MIT `SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite` (+ opt-in telemetry-disabled Blender & Ableton launchers).
-  4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + Orca `v1.4.281` / `systemd-run` / `tmux` sleep-proof dispatch.
+  4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + bidirectional Orca `v1.4.281` (`Mac-SOTA` <-> `Noesis-WSL-SOTA` `:6768`, `--on-client` bot mail, Phone E2EE v2 Relay/Push) + `systemd-run` / `tmux` sleep-proof dispatch.
 - **Independent Research Convergence & Evals (`M3`, `pyproject.toml`, `scripts/research_portals.sh`, `evals/`):**
   - Pure-OSI `uv.lock` (`dev` + `research` groups: `inspect-ai`, `dspy`, `mlflow`, `optuna`, `optuna-dashboard`, `marimo`, `polars`, `duckdb`, `pydantic`; `skillevaluator` isolated via `uv tool install` so `uv.lock` has zero banned packages).
   - AirPlay-safe passwordless Mac loopback portals (`CONVERGENCE_PORT_OFFSET=200`: `Zensical :8210`, `MLflow :5250`, `Optuna :8280`, `Inspect :7775`, `marimo --no-token :2918`; hard fail-closed refusal of macOS AirPlay ports `5000`/`7000`).
@@ -49,4 +49,5 @@ just security          # Gitleaks, Zizmor (offline), and Trivy vuln/secret/misco
 just research-up       # Start AirPlay-safe Mac loopback research portals
 just converge          # Run multi-runtime read-only convergence loop in isolated /tmp worktree
 just noesis-probe      # Check hybrid model router + Noesis Tailscale reachability (<=1.5s)
+just orca-remote-plan  # Preview hardened native Mac Orca v1.4.281 remote serve plan (--refuse-public)
 ```

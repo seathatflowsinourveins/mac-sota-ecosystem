@@ -1,8 +1,8 @@
 {
   "$schema": "./registry.schema.json",
   "schema_version": 1,
-  "as_of": "2026-11-29",
-  "scope": "Dual-machine host registry (2026-11-29) superseding Sep-2026 velanext/legacy-vela entries with stationary Noesis-SOTA WSL2 workstation and mac-portable Apple Silicon coordinator. Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
+  "as_of": "2026-12-01",
+  "scope": "Bidirectional dual-machine host registry (2026-12-01) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
   "machines": {
     "threadripper-4090": {
       "status": "verified",
@@ -170,6 +170,13 @@
           "bind": "127.0.0.1:11434",
           "manager": "LaunchAgent local.knowledge.ollama",
           "notes": "Native Apple Silicon Metal local inference and embeddings."
+        },
+        {
+          "name": "orca-serve-mac",
+          "version": "1.4.281",
+          "bind": "<MAC_TAILSCALE_IP>:6768",
+          "manager": "Native `orca serve service install --supervise --refuse-public` (or templates/org.orca.serve.mac.plist.template)",
+          "notes": "Opt-in bidirectional remote Orca server (`orca host name Mac-SOTA`, `--grant-desktop-control` OFF by default; Electron desktop login or `ORCA_SERVE_RUNTIME=orcad` over headless SSH)."
         }
       ],
       "checkouts": [],
@@ -183,7 +190,7 @@
       ],
       "notes": [
         "Enforces MAC_BROKER_PORTS=0 and AirPlay port refusal (5000, 7000).",
-        "Connects to Noesis optionally via NOESIS_TAILSCALE_HOST, SSH alias noesis (:2222), paired Orca environment noesis (:6768), and off-repo noesis-remote-bridge plugin (disabled by default)."
+        "Connects bidirectionally with Noesis-WSL-SOTA (:6768, superseding retiring Windows :6770) via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST, SSH alias noesis (:2222), paired Orca environments (`Noesis-WSL-SOTA` <-> `Mac-SOTA`), and off-repo noesis-remote-bridge plugin (disabled by default)."
       ]
     }
   ]

@@ -352,7 +352,7 @@ if not is_allowed_host:
         doc["hint"] = (
             "Set NOESIS_TAILSCALE_HOST=noesis.<your-tailnet>.ts.net in your shell or fnox "
             "(never in git) to probe SSH :2222 / WSL2 Orca :6768 / XERJ :9200; "
-            "for paired Orca WS (:6770) run 'orca host list --json'."
+            "for paired WSL2 Orca (:6768, superseding legacy Windows :6770) run 'orca host list --json'."
         )
     print(json.dumps(doc, indent=2))
     sys.exit(0)

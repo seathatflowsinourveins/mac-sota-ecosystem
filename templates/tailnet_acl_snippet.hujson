@@ -1,6 +1,7 @@
 {
   "tagOwners": {
     "tag:owner-mac": ["autogroup:owner"],
+    "tag:owner-mobile": ["autogroup:owner"],
     "tag:noesis-workstation": ["autogroup:owner"]
   },
   "acls": [
@@ -26,12 +27,27 @@
         "tag:noesis-workstation:9093",
         "tag:noesis-workstation:8090"
       ]
+    },
+    {
+      "action": "accept",
+      "src": ["tag:noesis-workstation"],
+      "dst": [
+        "tag:owner-mac:6768"
+      ]
+    },
+    {
+      "action": "accept",
+      "src": ["tag:owner-mobile"],
+      "dst": [
+        "tag:noesis-workstation:6768",
+        "tag:owner-mac:6768"
+      ]
     }
   ],
   "ssh": [],
   "nodeAttrs": [
     {
-      "target": ["tag:noesis-workstation"],
+      "target": ["tag:noesis-workstation", "tag:owner-mac"],
       "attr": []
     }
   ]

@@ -21,37 +21,53 @@ scripts/noesis_dispatch.sh probe
 
 - If `online: false`: do **not** retry in a loop. Inspect read-only cached manifests in `~/.cache/noesis-offline-mirror/`, continue local Mac work, or record the intent with `scripts/noesis_dispatch.sh queue-add ...` for later operator-confirmed replay.
 
-## 2. Orca `v1.4.281` Remote Pairing & Multi-Runtime Orchestration
+## 2. Orca `v1.4.281` Bidirectional Remote Pairing, Bots & Phone Portable Control
 
-On Noesis WSL2 (`ADR-0034`), the headless server runs as a loopback-only `systemd --user` service (`orca-serve.service`, `--port 6768 --bind 127.0.0.1 --pairing-address "${NOESIS_TAILSCALE_HOST}:6768" --refuse-public`), exposed exclusively to the tailnet via Windows `tailscale serve --bg --tcp=6768 tcp://127.0.0.1:6768`.
+Orca `v1.4.281` provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
 
-### One-Time Pairing (Mac <-> Noesis)
+### Distinct Host Naming Hygiene (Required Before Pairing)
 
-1. On Noesis WSL2 (over SSH `ssh noesis`):
+Never leave two Orca profiles sharing the default `Noesis` hostname, or `--on-client` and mobile host switching become ambiguous:
+
+| Orca Profile | Recommended `orca host name` | Role |
+|---|---|---|
+| Noesis WSL2 headless server (`~/.config/orca`, `:6768`) | `Noesis-WSL-SOTA` | Heavy compute, isolated `/mnt/z/workspaces` worktrees, `--refuse-public` |
+| Noesis WSL2 desktop GUI (`~/.config/orca-wsl-gui`) | `Noesis-WSL-GUI` | Bot host (`MASTER`, `FABLE`, `SENTINEL-REVIEW`) + primary Phone Relay & Push |
+| MacBook Pro (`Mac-SOTA`, `:6768` opt-in) | `Mac-SOTA` | Portable coordinator + optional remote worker target (`--on Mac-SOTA`) |
+
+> **Legacy Windows Orca `:6770` Transition:** All new pairings target WSL2 `Noesis-WSL-SOTA` (`:6768`) over Tailscale Serve TCP `:6768` (`ADR-0034`). Legacy Windows Orca `:6770` is being retired cleanly under Phase B with zero mobile interruption because the phone pairs directly to `Noesis-WSL-GUI` + delegates to `Noesis-WSL-SOTA`.
+
+### Direction 1: `Mac -> Noesis-WSL-SOTA` (+ Bot Messaging)
+
+On Noesis WSL2 (`ADR-0034`), the headless server runs as a loopback-only `systemd --user` service (`orca-serve.service`, `--supervise --no-pairing --port 6768 --bind 127.0.0.1 --pairing-address "${NOESIS_TAILSCALE_HOST}:6768" --refuse-public`), exposed exclusively to the tailnet via Windows `tailscale serve --bg --tcp=6768 tcp://127.0.0.1:6768`.
+
+1. On Noesis WSL2 (over SSH `ssh noesis` — run interactively; **never** log or commit the printed pairing code):
    ```bash
+   ~/.local/bin/orca-ide host name Noesis-WSL-SOTA
    ~/.local/bin/orca-ide pair --address "${NOESIS_TAILSCALE_HOST}:6768"
    ```
 2. On Mac:
    ```bash
-   orca environment add --name noesis --pairing-code "orca://pair?code=..." --json
+   orca environment add --name Noesis-WSL-SOTA --pairing-code "<PASTE_ORCA_PAIR_CODE>" --json
    orca host list --json
-   orca project setups --environment noesis --json
+   orca worktree ps --environment Noesis-WSL-SOTA --json
+   orca project setups --environment Noesis-WSL-SOTA --json
    ```
 
-### Supervised Multi-Agent Orchestration (`--on noesis`)
+#### Supervised Multi-Agent Orchestration (`--on Noesis-WSL-SOTA`) & Bot Mail (`--on-client`)
 
 Remember: `orca orchestration worker-start --on <server>` targets a **paired Orca server (`kind: environment`)**, never a bare SSH target. The coordinator Run lives on Mac while workers execute inside isolated Git worktrees on Noesis and survive Mac sleep:
 
 ```bash
-# 1. Discover exact server-side repoId on Noesis
-orca project setups --environment noesis --json
+# 1. Discover exact server-side repoId on Noesis-WSL-SOTA
+orca project setups --environment Noesis-WSL-SOTA --json
 
 # 2. Create coordinator Run on Mac
 orca orchestration run-create --environment local --name "noesis-heavy-study" --json
 
 # 3. Write task brief to a file (never heredocs) and start supervised worker on Noesis
 orca orchestration worker-start \
-  --on noesis \
+  --on Noesis-WSL-SOTA \
   --worktree new-top-level \
   --repo id:<noesisRepoId> \
   --name heavy-study-01 \
@@ -62,24 +78,34 @@ orca orchestration worker-start \
 
 # 4. Message a running worker on Noesis (replies return to Mac inbox)
 orca orchestration send \
-  --on noesis \
+  --on Noesis-WSL-SOTA \
   --to dispatch:<dispatchId> \
   --type dispatch \
   --subject "Check validation gate" \
   --body-file /tmp/msg.md \
   --json
 
-# 5. Read-only monitoring from Mac
-orca worktree ps --environment noesis --json
-orca agent list --environment noesis --json
-orca orchestration worker-list --environment noesis --json
+# 5. Message a bot (MASTER / FABLE / SENTINEL-REVIEW) on a paired desktop client
+orca bot list
+orca orchestration send \
+  --on-client Noesis-WSL-GUI \
+  --to bot:<botId> \
+  --type ask \
+  --subject "Status check" \
+  --body "Summarize active queue items" \
+  --json
+
+# 6. Read-only monitoring from Mac
+orca worktree ps --environment Noesis-WSL-SOTA --json
+orca agent list --environment Noesis-WSL-SOTA --json
+orca orchestration worker-list --environment Noesis-WSL-SOTA --json
 ```
 
-### Unsupervised Worktree Handoff on Noesis
+#### Unsupervised Worktree Handoff on Noesis
 
 ```bash
 orca worktree create \
-  --environment noesis \
+  --environment Noesis-WSL-SOTA \
   --repo id:<noesisRepoId> \
   --name handoff-task \
   --no-parent \
@@ -87,6 +113,46 @@ orca worktree create \
   --prompt "<concise task brief>" \
   --json
 ```
+
+### Direction 2: `Noesis-WSL-SOTA / MASTER -> Mac` (True Bidirectional Dispatch)
+
+Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MASTER` can dispatch supervised macOS/Apple Silicon tasks directly to Mac (`--on Mac-SOTA`):
+
+1. On Mac, inspect the hardened plan and install the native LaunchAgent (`--supervise --no-pairing --refuse-public`, least-privilege `--grant-desktop-control` OFF by default):
+   ```bash
+   export MAC_TAILSCALE_IP="<MAC_TAILSCALE_IP>"           # 100.64.0.0/10 from `tailscale ip -4`
+   export MAC_TAILSCALE_HOST="<mac>.<tailnet>.ts.net"     # from `tailscale status`
+   scripts/orca_mac_remote_serve.sh plan --dry-run
+   scripts/orca_mac_remote_serve.sh install --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}"
+   ```
+   - **Electron vs `orcad` on macOS:** Default `electron` runtime requires an active macOS desktop login and supports in-app updates. Over headless SSH with nobody logged in, pass `--runtime orcad` (sets `ORCA_SERVE_RUNTIME=orcad`; Node runtime without in-app updater).
+   - Equivalent pure-CLI install without the helper: `orca host name Mac-SOTA && orca serve service install --port 6768 --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}:6768" --refuse-public`.
+   - Reference plist template (for declarative inspection or `--mode plist`): `templates/org.orca.serve.mac.plist.template`.
+2. On Mac (interactive — never log or commit the pairing code):
+   ```bash
+   orca pair --address "${MAC_TAILSCALE_HOST}:6768"
+   ```
+3. On Noesis WSL2 (`Noesis-WSL-SOTA` and/or `Noesis-WSL-GUI`), register `Mac-SOTA` and dispatch:
+   ```bash
+   ~/.local/bin/orca-ide environment add --name Mac-SOTA --pairing-code "<PASTE_ORCA_PAIR_CODE>" --json
+   ~/.local/bin/orca-ide orchestration worker-start \
+     --on Mac-SOTA \
+     --worktree new-top-level \
+     --repo id:<macRepoId> \
+     --name mac-native-check \
+     --agent claude \
+     --setup run \
+     --spec-file /tmp/mac-task.md \
+     --json
+   ```
+
+### Direction 3: Phone Portable Control (Zero-Interruption Relay + Push + Delegation)
+
+Keep mobile access resilient anywhere (cellular, away-from-home Wi-Fi, and across Phase B retirement of Windows `:6770`):
+
+- **Primary Path — Orca Cloud Mobile Relay (`mobile.desktop-relay.v1`, E2EE v2):** Sign each desktop/server into Orca Cloud (`orca auth status --json` -> `"state": "signed-in"`) and pair interactively with `orca pair --mobile --relay`. This unlocks `bots.mobile.v1` (`MASTER` / `FABLE` / `SENTINEL-REVIEW` chats & items) and `notifications.remote-push.v1` push alerts even when mobile Tailscale is off.
+- **Delegated Multi-Host Control (`pairing.delegated-mobile-devices.v1`):** Pairing the phone to `Noesis-WSL-GUI` (which already holds saved environments `Noesis-WSL-SOTA` and `Mac-SOTA`) automatically delegates mobile control across all paired servers from one phone session without exposing public ports.
+- **Optional Tailscale Direct Fallback:** Enabling Tailscale on iOS/Android allows direct WireGuard fallback to `<TAILSCALE_HOST>:6768` per `templates/tailnet_acl_snippet.hujson` (`tag:owner-mobile` -> `:6768` only; zero broker ports, zero Funnel).
 
 ## 3. Sleep-Proof Headless Job Runners (`systemd-run --user` & `tmux`)
 
