@@ -470,7 +470,8 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
         lp.symlink_to(charter)
     # Create only 3 of 4 skill symlinks (omit ~/.pi/agent/skills), omit mcp_config.json,
     # plant trading bleed in ~/.claude.json AND lowercase 'alpaca' in ~/.codex/config.toml,
-    # plus a retired global shim and rogue com.mac-sota.* LaunchAgent.
+    # plus a retired global shim, an excluded standalone peer harness, and a rogue
+    # com.mac-sota.* LaunchAgent.
     (fake_home / ".claude.json").write_text(
         json.dumps({"mcpServers": {"nautilus-engine": {"command": "uv"}}}) + "\n",
         encoding="utf-8",
@@ -483,6 +484,9 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     retired_shim = fake_home / ".local" / "bin" / "qmd"
     retired_shim.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     retired_shim.chmod(0o755)
+    excluded_harness = fake_home / ".local" / "bin" / "omp"
+    excluded_harness.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    excluded_harness.chmod(0o755)
     (fake_home / "Library" / "LaunchAgents").mkdir(parents=True, exist_ok=True)
     (fake_home / "Library" / "LaunchAgents" / "com.mac-sota.qmd-daemon.plist").write_text(
         "<plist/>", encoding="utf-8"
@@ -521,6 +525,7 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     assert "Global domain/host bleed detected" in failures_joined
     assert ".codex/config.toml" in failures_joined
     assert "Retired global shim present: qmd" in failures_joined
+    assert "Excluded standalone peer harness present (see ADR-0004): omp" in failures_joined
     assert "Retired custom LaunchAgent present" in failures_joined
 
     # Empty-output lsof exit code 2 MUST fail closed rather than silently passing.
