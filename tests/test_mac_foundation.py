@@ -1373,3 +1373,39 @@ def test_orca_yaml_and_gitignore_agent_state() -> None:
     gitignore_lines = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert ".omc/" in gitignore_lines
     assert ".omx/" in gitignore_lines
+
+
+def test_installer_provisions_omniroute_via_mise_npm_backend_even_with_stale_shim(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    installer_src = installer.read_text(encoding="utf-8")
+    assert 'mise use -g "npm:omniroute@3.8.54"' in installer_src
+    non_comment_lines = [ln for ln in installer_src.splitlines() if not ln.lstrip().startswith("#")]
+    assert not any("npm install -g" in ln for ln in non_comment_lines)
+
+    # Simulate a host where ~/.local/share/mise/shims/omniroute exists (from global node@26)
+    # so `command -v omniroute` succeeds, yet `mise which omniroute` fails under repo node@24.
+    fake_home = tmp_path / "home"
+    shims = fake_home / ".local" / "share" / "mise" / "shims"
+    shims.mkdir(parents=True)
+    (shims / "omniroute").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (shims / "omniroute").chmod(0o755)
+    mock_bin = fake_home / ".local" / "bin"
+    mock_bin.mkdir(parents=True)
+    (mock_bin / "mise").write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = "which" ] && [ "${2:-}" = "omniroute" ]; then\n'
+        "  exit 1\nfi\nexit 0\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "mise").chmod(0o755)
+
+    res = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        env={"HOME": str(fake_home), "PATH": f"{shims}:{mock_bin}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[dry-run] mise use -g npm:omniroute@3.8.54" in res.stdout
+    assert "[dry-run] mise reshim" in res.stdout

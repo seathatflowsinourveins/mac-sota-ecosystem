@@ -75,7 +75,7 @@ noesis-probe:
 noesis-tunnel action="start":
     bash scripts/noesis_dispatch.sh portal-tunnel "{{action}}"
 
-# Preview hardened native Mac Orca v1.4.281 bidirectional remote serve LaunchAgent plan
+# Preview hardened native Mac Orca v1.4.285 bidirectional remote serve LaunchAgent plan
 orca-remote-plan:
     bash scripts/orca_mac_remote_serve.sh plan --dry-run
 

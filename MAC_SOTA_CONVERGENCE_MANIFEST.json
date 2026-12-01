@@ -140,8 +140,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 3294,
-      "sha256": "ad3ddc80959d287b7a00e3d2e698b3d6937b29984fabd528d5bc6ad78f8b6be2"
+      "bytes": 3724,
+      "sha256": "18c2a4b5b7d3a18e2fd5b41206728531266d808443fda8abd780bafc60c23afb"
     },
     {
       "id": "ADR-0005",
@@ -173,8 +173,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 6622,
-      "sha256": "929e3b2aa9df630ef75a8eec60789e532579ddae6331074f5b2c09d987ccef5c"
+      "bytes": 7391,
+      "sha256": "1e01137c4bfa3745d4811f32f4eed88829e2207ad845b77bade5182400ae8430"
     },
     {
       "id": "ADR-0008",
@@ -184,8 +184,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 4702,
-      "sha256": "23e90cbc738c030836562e67cd8038a7bd16afc9a6a04dfbb7ab37bf01d9a965"
+      "bytes": 4896,
+      "sha256": "159e6c6d1e70025fbbfafddf355af070e809be4a309b3dddce24a73a7c1a60c0"
     }
   ],
   "plugins": [
@@ -220,7 +220,7 @@
       "disabled": true,
       "path": "plugins/noesis-remote-bridge/plugin.json",
       "bytes": 979,
-      "sha256": "ae9b7471f7357f1dd0f4f8d75b0ffca80cc458a29f94e6a5d85e2a1a6f6df2d5"
+      "sha256": "6daab05f82a73cb58fa02ee284b7a9f623ae2bb1382260cad818f60ef03d59d8"
     },
     {
       "dir": "touchdesigner-sota-mcp",
@@ -304,7 +304,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "b6a20c4d31b81f30bfad9845754c15e636a3259a518fd314b7ac14866e426fa8"
+      "sha256": "7ab9ef404de5f7b0cde2dc90dd9bd874da9b8ca5fca0eec830bb9e4b5409bee9"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "sha256": "6abfbe926f5b69ecc4a4f8e0f069d299a06e9940ac6f50a4a4d570f87a9044b0"
+      "sha256": "f4e9200d7af69105c47b070c54a3471009838b94eb0f936e81302fb5a2f53d92"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -416,12 +416,12 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 10349,
-      "sha256": "6e76184af423a7981b14b9832944e67cd3e76a2e6cab5d49ededcf53728ac6e5"
+      "sha256": "5f6ce0290fc0859d8c03e90ddabfd81a73f76ed8ffdfc232455def792750e041"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 11530,
-      "sha256": "128cd848d573bedddb6eb2b4cff8a37b3a4506e05255c972d49613fd473f4adf"
+      "sha256": "d11d8a1a25de952595988c03cc1e614f5a1248133dd8562f0b4b4ff6085227d0"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -440,8 +440,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 3294,
-      "sha256": "ad3ddc80959d287b7a00e3d2e698b3d6937b29984fabd528d5bc6ad78f8b6be2"
+      "bytes": 3724,
+      "sha256": "18c2a4b5b7d3a18e2fd5b41206728531266d808443fda8abd780bafc60c23afb"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -455,18 +455,18 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 6622,
-      "sha256": "929e3b2aa9df630ef75a8eec60789e532579ddae6331074f5b2c09d987ccef5c"
+      "bytes": 7391,
+      "sha256": "1e01137c4bfa3745d4811f32f4eed88829e2207ad845b77bade5182400ae8430"
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 4702,
-      "sha256": "23e90cbc738c030836562e67cd8038a7bd16afc9a6a04dfbb7ab37bf01d9a965"
+      "bytes": 4896,
+      "sha256": "159e6c6d1e70025fbbfafddf355af070e809be4a309b3dddce24a73a7c1a60c0"
     },
     {
       "path": "justfile",
       "bytes": 4389,
-      "sha256": "3c6afe9058e60d9863c7722020a7ad3da24c2c3444f58562717718728977363f"
+      "sha256": "ed8a2d75264aab0f9aae42d993a22cdeead6fbc94cf67fae670bbf97375d73e9"
     },
     {
       "path": "launchd/org.omniroute.local.plist.template",
@@ -581,17 +581,17 @@
     {
       "path": "plugins/noesis-remote-bridge/plugin.json",
       "bytes": 979,
-      "sha256": "ae9b7471f7357f1dd0f4f8d75b0ffca80cc458a29f94e6a5d85e2a1a6f6df2d5"
+      "sha256": "6daab05f82a73cb58fa02ee284b7a9f623ae2bb1382260cad818f60ef03d59d8"
     },
     {
       "path": "plugins/noesis-remote-bridge/rules/AGENTS.md",
-      "bytes": 2884,
-      "sha256": "d50a2fbd63788303e1fcf63d2573b1146182b98d8cbc2a19fea58a6ad3483d21"
+      "bytes": 3291,
+      "sha256": "963da54d0747ea50439550b78d2a6408b080b1d277e2c169833a2f738b29c0e5"
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 12884,
-      "sha256": "ed6d5c79ac19da34df25119ee42d164df77020bfe524b08bb8176f22fa38d883"
+      "bytes": 14325,
+      "sha256": "cc7a769c577cfa444890689ce8bcd075f9ec46c71c1ecce447d260f345e97f8b"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -665,8 +665,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 19758,
-      "sha256": "b6a20c4d31b81f30bfad9845754c15e636a3259a518fd314b7ac14866e426fa8"
+      "bytes": 19989,
+      "sha256": "7ab9ef404de5f7b0cde2dc90dd9bd874da9b8ca5fca0eec830bb9e4b5409bee9"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -680,8 +680,8 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "bytes": 28619,
-      "sha256": "6abfbe926f5b69ecc4a4f8e0f069d299a06e9940ac6f50a4a4d570f87a9044b0"
+      "bytes": 29461,
+      "sha256": "f4e9200d7af69105c47b070c54a3471009838b94eb0f936e81302fb5a2f53d92"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -715,13 +715,13 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 8422,
-      "sha256": "071395704e443c20c1e46510ef5adc8b90adc4c662176237ac826d79b2a52326"
+      "bytes": 9723,
+      "sha256": "a50d94a7c1e91d335a43eb47a9baac4ff92c4a123ccf88a484ae51b6e7e78eef"
     },
     {
       "path": "templates/noesis_federation_contract.json",
-      "bytes": 5706,
-      "sha256": "5fed21f802c16bb59423e0211b32cd195ca23932436692f76f33e941a4bb4125"
+      "bytes": 6252,
+      "sha256": "b84e336bc967feac17852db21aa08d3c79a7aec21b60aae83912fd54d2046d4f"
     },
     {
       "path": "templates/ssh_config.noesis",
@@ -744,5 +744,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "a048c58cda764d95f322c9d5b531e856be11a90e173c7dd4ec938a3b8bc8f213"
+  "corpus_sha256": "c28c7b8b2d4f7968d97c29b91b654ebff2060c509d8708648b5ea379e22cdaa4"
 }

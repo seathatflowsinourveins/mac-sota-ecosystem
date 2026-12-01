@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hardened native macOS Orca v1.4.281 remote server helper (Direction 2: Noesis/MASTER -> Mac).
+# Hardened native macOS Orca v1.4.285 remote server helper (Direction 2: Noesis/MASTER -> Mac).
 # 100% upstream Orca primitives — zero custom plist templates or wrappers:
 #   - Persistent desktop-login service: native `orca serve service install` (writes profile LaunchAgent
 #     with internal `--supervise --no-pairing` and upstream SuccessfulExit=false crash-brake),
@@ -33,13 +33,13 @@ usage() {
   cat <<'EOF'
 Usage: scripts/orca_mac_remote_serve.sh [plan|headless-cmd|install|status] [options]
 
-Configure or inspect the hardened native macOS Orca v1.4.281 remote server so stationary
+Configure or inspect the hardened native macOS Orca v1.4.285 remote server so stationary
 Noesis-WSL-SOTA / MASTER can dispatch supervised tasks to Mac (`--on Mac-SOTA`) strictly
 over private Tailscale WireGuard (`--refuse-public`, zero custom LaunchAgent plists).
 
 Actions:
   plan          Print illustrative validated native `orca serve service install` + `orca host name --environment local --name` plan (default)
-  headless-cmd  Print copyable foreground `env ORCA_SERVE_RUNTIME=orcad orca serve ...` command for headless SSH (supports offline generation with explicit `--bind`, or auto-discovers via `tailscale ip -4` when `--bind` is omitted)
+  headless-cmd  Print copyable foreground `env ORCA_SERVE_RUNTIME=orcad orca serve ...` command for headless SSH (supports offline generation with explicit `--bind`, or auto-discovers via `tailscale ip -4` / `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4` when `--bind` is omitted)
   install       Install native LaunchAgent first (`orca serve service install`), then set `orca host name --environment local --name` (macOS GUI login required)
   status        Read-only non-secret JSON status of local host name, auth state, and live serve service (fail-closed exit 1)
 
@@ -50,7 +50,7 @@ Options:
                                     or headless-ssh (foreground `ORCA_SERVE_RUNTIME=orcad orca serve`)
   --host-name <name>                Distinct Orca host name (default: Mac-SOTA; reserves Noesis/Noesis-WSL-*)
   --port <port>                     Orca server TCP port (default: 6768)
-  --bind <ip>                       Tailscale IPv4 (100.64.0.0/10) or 127.0.0.1 (`install` [live & --dry-run] verifies ownership via local `tailscale ip -4`; `headless-cmd` auto-discovers when omitted and supports offline generation when an explicit valid `--bind` is passed)
+  --bind <ip>                       Tailscale IPv4 (100.64.0.0/10) or 127.0.0.1 (`install` [live & --dry-run] verifies ownership via local `tailscale ip -4` or `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4`; `headless-cmd` auto-discovers when omitted and supports offline generation when an explicit valid `--bind` is passed)
   --pairing-address <host>          Tailscale MagicDNS host (*.ts.net) or Tailscale IP (no port/scheme/whitespace)
   --runtime electron|orcad          electron (default for native-service) or orcad (headless-ssh only)
   --grant-desktop-control           Always refused (exit 78); grant desktop control only interactively via `orca pair --address "<HOST>:<PORT>" --grant-desktop-control`
@@ -150,7 +150,7 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     *)
-      fail_closed "unsupported option '$1' (run with --help for native Orca v1.4.281 options)"
+      fail_closed "unsupported option '$1' (run with --help for native Orca v1.4.285 options)"
       ;;
   esac
 done
@@ -202,16 +202,22 @@ else
 fi
 
 # Single-call Tailscale IPv4 discovery populated directly in caller scope (NEVER inside $(...)).
+# Falls back to invoking the macOS .app bundle binary directly when `tailscale` is not on PATH
+# (symlinking the .app binary into ~/.local/bin/tailscale crashes Swift BundleIdentifiers.swift:49).
 DISCOVERED_TAILSCALE_IPV4=""
 TAILSCALE_IPV4_DISCOVERED="false"
 discover_tailscale_ipv4() {
   if [ "${TAILSCALE_IPV4_DISCOVERED}" = "true" ]; then
     return 0
   fi
-  local ts_bin validated=""
+  local ts_bin ts_app_bin validated=""
+  ts_app_bin="${MAC_TAILSCALE_APP_BIN-/Applications/Tailscale.app/Contents/MacOS/Tailscale}"
   ts_bin="$(command -v tailscale 2>/dev/null || true)"
+  if [ -z "${ts_bin}" ] && [ -n "${ts_app_bin}" ] && [ -f "${ts_app_bin}" ] && [ -x "${ts_app_bin}" ]; then
+    ts_bin="${ts_app_bin}"
+  fi
   if [ -z "${ts_bin}" ]; then
-    fail_closed "tailscale CLI not found; live discovery requires 'tailscale ip -4' (or pass --bind 127.0.0.1)"
+    fail_closed "tailscale CLI not found on PATH or at ${ts_app_bin:-/Applications/Tailscale.app/Contents/MacOS/Tailscale}; live discovery requires 'tailscale ip -4' (or pass --bind 127.0.0.1)"
   fi
   validated="$("${PYTHON_BIN}" - "${ts_bin}" <<'PY'
 import ipaddress
@@ -618,7 +624,7 @@ cmd_install() {
   if [ "${MAC_ORCA_ALLOW_NON_DARWIN_TEST:-0}" != "1" ] && [ "$(uname -s)" != "Darwin" ]; then
     fail_closed "live install is macOS-only (requires macOS GUI LaunchAgent domain gui/<uid>; use --dry-run or headless-cmd on non-Darwin hosts)"
   fi
-  command -v orca >/dev/null 2>&1 || fail_closed "orca CLI not found on PATH; install Orca v1.4.281 Desktop first"
+  command -v orca >/dev/null 2>&1 || fail_closed "orca CLI not found on PATH; install Orca v1.4.285 Desktop first"
 
   # 1. Cold-start safe: install/start native LaunchAgent FIRST so local runtime answers.
   "${SERVICE_INSTALL_ARGV[@]}"
@@ -659,7 +665,9 @@ cmd_status() {
   set +e
   host_raw="$(orca host name --environment local --json 2>/dev/null)"
   host_rc=$?
-  auth_raw="$(orca auth status --environment local --json 2>/dev/null)"
+  # Orca v1.4.285 rejects `--environment` on `orca auth status` (strictly local host);
+  # clear ambient ORCA_ENVIRONMENT / ORCA_PAIRING_CODE inside the subshell instead.
+  auth_raw="$(unset ORCA_ENVIRONMENT ORCA_PAIRING_CODE; orca auth status --json 2>/dev/null)"
   auth_rc=$?
   svc_raw="$(orca serve service status --json 2>/dev/null)"
   svc_rc=$?
@@ -672,7 +680,7 @@ import sys
 
 host_rc_s, host_raw, auth_rc_s, auth_raw, svc_rc_s, svc_raw = sys.argv[1:7]
 
-# Recognized non-signed-in states in pinned Orca v1.4.281 (`orcaAccount.status` / `auth status`).
+# Recognized non-signed-in states in pinned Orca v1.4.285 (`orcaAccount.status` / `auth status`).
 KNOWN_NON_SIGNED_IN_STATES = {"signed-out", "reconnect-required", "unconfigured"}
 
 def parse_json_envelope(raw: str):
@@ -694,7 +702,7 @@ def parse_strict_probe(rc_s: str, raw: str):
     return True, doc
 
 def parse_auth_probe(rc_s: str, raw: str):
-    # Native Orca v1.4.281 contract:
+    # Native Orca v1.4.285 contract:
     #   - exit 0 ONLY when result.state == "signed-in"
     #   - exit 1 ONLY for recognized non-signed-in states (signed-out, reconnect-required, unconfigured)
     rc = int(rc_s)

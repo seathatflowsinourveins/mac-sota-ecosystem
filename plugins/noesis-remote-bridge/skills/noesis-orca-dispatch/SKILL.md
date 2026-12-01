@@ -3,17 +3,18 @@ name: noesis-orca-dispatch
 description: >-
   Pair, dispatch, monitor, and coordinate heavy multi-runtime workflows (sim, backtest,
   ML, Optuna, Codex, Claude, Pi) from macOS onto the Noesis WSL2 workstation over
-  Tailscale using Orca v1.4.281 remote orchestration, sleep-proof systemd-run/tmux jobs,
+  Tailscale using Orca v1.4.285 remote orchestration, sleep-proof systemd-run/tmux jobs,
   Tailscale Serve HTTPS portals, SSH loopback tunnels, and offline queue fallback.
 ---
 
 # Noesis Remote Orca & Job Dispatch
 
-Use this skill on the Mac coordinator to assign, monitor, and supervise heavy workloads on the stationary `Noesis-SOTA` WSL2 workstation (`NOESIS_TAILSCALE_HOST`, e.g., `noesis.<tailnet>.ts.net`) without blocking local Mac work or losing jobs when the Mac sleeps.
+Use this skill on the Mac coordinator to assign, monitor, and supervise heavy workloads on the stationary `Noesis-SOTA` WSL2 workstation without blocking local Mac work or losing jobs when the Mac sleeps.
 
-## 1. Fast Reachability Check (Always First, `<=1.5s`)
+## 1. Fast Reachability Check (Paired Orca First; Optional SSH/Dispatch Probe `<=1.5s`)
 
-Export your private tailnet FQDN once in your shell or `fnox` `noesis-remote` profile (`export NOESIS_TAILSCALE_HOST="noesis.<tailnet>.ts.net"`), then probe Noesis so a sleeping host fails fast instead of hanging:
+- **Native Paired Orca (Zero SSH/Env Prerequisite on Mac):** Once `Noesis-WSL-SOTA` and `Mac-SOTA` are paired, `orca host list --json`, `orca orchestration worker-start --on Noesis-WSL-SOTA`, and `--on Mac-SOTA` work directly on Mac without requiring `NOESIS_TAILSCALE_HOST` or `~/.ssh/config.d/noesis` (`ssh noesis`).
+- **Optional SSH / `noesis_dispatch.sh` / Remote XERJ Probe:** Only if you need `scripts/noesis_dispatch.sh` (`run-job`, `tmux-job`, `portal-tunnel`, `sync-mirror`) or the remote XERJ MCP, install `templates/ssh_config.noesis` -> `~/.ssh/config.d/noesis`, export your private tailnet FQDN once in your shell or `fnox` `noesis-remote` profile (`export NOESIS_TAILSCALE_HOST="noesis.<tailnet>.ts.net"`), and probe Noesis first so a sleeping host fails fast instead of hanging:
 
 ```bash
 scripts/noesis_dispatch.sh probe
@@ -21,9 +22,9 @@ scripts/noesis_dispatch.sh probe
 
 - If `online: false`: do **not** retry in a loop. Inspect read-only cached manifests in `~/.cache/noesis-offline-mirror/`, continue local Mac work, or record the intent with `scripts/noesis_dispatch.sh queue-add ...` for later operator-confirmed replay.
 
-## 2. Orca `v1.4.281` Bidirectional Remote Pairing, Bots & Phone Portable Control
+## 2. Orca `v1.4.285` Bidirectional Remote Pairing, Bots & Phone Portable Control
 
-Orca `v1.4.281` provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
+Orca `v1.4.285` (live on `Mac-SOTA`; `Noesis-WSL-SOTA` aligns to `1.4.285` post-close) provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
 
 ### Distinct Host Naming Hygiene (Required Before Pairing)
 
@@ -41,7 +42,7 @@ Never leave two Orca profiles sharing the default `Noesis` hostname, or `--on-cl
 
 On Noesis WSL2 (`ADR-0034`), the headless server runs as a loopback-only `systemd --user` service (`orca-serve.service`, `--supervise --no-pairing --port 6768 --bind 127.0.0.1 --pairing-address "${NOESIS_TAILSCALE_HOST}:6768" --refuse-public`), exposed exclusively to the tailnet via Windows `tailscale serve --bg --tcp=6768 tcp://127.0.0.1:6768`.
 
-1. On Noesis WSL2 (over SSH `ssh noesis` — run interactively; **never** log or commit the printed pairing code):
+1. On Noesis WSL2 (directly on Noesis, or via optional `ssh noesis` if `~/.ssh/config.d/noesis` is configured — run interactively; **never** log or commit the printed pairing code):
    ```bash
    ~/.local/bin/orca-ide host name --environment local --name Noesis-WSL-SOTA
    ~/.local/bin/orca-ide pair --address "${NOESIS_TAILSCALE_HOST}:6768"
@@ -126,16 +127,19 @@ orca worktree create \
 
 Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MASTER` can dispatch supervised macOS/Apple Silicon tasks directly to Mac (`--on Mac-SOTA`):
 
-1. On Mac (in a macOS GUI login session), inspect the hardened plan and install the 100% native LaunchAgent via `orca serve service install` **first** (so cold profiles start cleanly before renaming), then set the distinct local hostname via `orca host name --environment local --name Mac-SOTA`:
+1. On Mac (in a macOS GUI login session), inspect the hardened plan and install the 100% native LaunchAgent (`com.stablyai.orca.serve`) via `orca serve service install` **first** (so cold profiles start cleanly before renaming), then set the distinct local hostname via `orca host name --environment local --name Mac-SOTA`:
    ```bash
-   export MAC_TAILSCALE_IP="$(tailscale ip -4)"            # verified 100.64.0.0/10 host Tailscale IPv4
-   export MAC_TAILSCALE_HOST="<mac>.<tailnet>.ts.net"     # from `tailscale status`
+   # Auto-discovers Mac Tailscale IPv4 via `tailscale ip -4` or direct
+   # `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4` fallback
+   # (never symlink the .app binary into ~/.local/bin/tailscale — crashes macOS Swift BundleIdentifiers.swift:49):
+   export MAC_TAILSCALE_HOST="<mac>.<tailnet>.ts.net"     # from Tailscale status
    scripts/orca_mac_remote_serve.sh plan --dry-run
-   scripts/orca_mac_remote_serve.sh install --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}"
+   scripts/orca_mac_remote_serve.sh install --pairing-address "${MAC_TAILSCALE_HOST}"
    ```
-   - **Native LaunchAgent (GUI login) vs Headless SSH (`orcad`):** Native `orca serve service install` writes the profile-scoped LaunchAgent under `gui/<uid>` (persisting `PATH` + `ORCA_USER_DATA_PATH`) and runs Electron with in-app updates. Over headless SSH with nobody logged into the macOS desktop, do **not** run `serve service install`; instead generate/run the foreground Node runtime command via `scripts/orca_mac_remote_serve.sh headless-cmd --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}"` (`env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind ... --pairing-address ... --refuse-public`; no in-app updater).
+   - **Native LaunchAgent (`com.stablyai.orca.serve`) vs Orca Desktop Failover & Headless SSH (`orcad`):** Native `orca serve service install` writes the profile-scoped LaunchAgent `com.stablyai.orca.serve` under `gui/<uid>` (persisting `PATH` + `ORCA_USER_DATA_PATH`) and runs Electron with in-app updates. Local foundation/research/creative services remain strictly loopback-only (`127.0.0.1`, zero wildcard binds), while interactive Orca Desktop coordinates failover with persistent Tailscale-bound `com.stablyai.orca.serve` (`<MAC_TAILSCALE_IP>:6768`, `--refuse-public`) so remote dispatch stays reachable when Desktop is closed. Over headless SSH with nobody logged into the macOS desktop, do **not** run `serve service install`; instead generate/run the foreground Node runtime command via `scripts/orca_mac_remote_serve.sh headless-cmd --pairing-address "${MAC_TAILSCALE_HOST}"` (`env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind ... --pairing-address ... --refuse-public`; no in-app updater).
    - Equivalent pure-CLI install without the helper (cold-start safe order + `--environment local` pinned):
      ```bash
+     export MAC_TAILSCALE_IP="$(/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4)"  # or `tailscale ip -4` if CLI is on PATH
      orca serve service install --port 6768 --bind "${MAC_TAILSCALE_IP}" --pairing-address "${MAC_TAILSCALE_HOST}:6768" --refuse-public
      orca host name --environment local --name Mac-SOTA
      ```
@@ -162,7 +166,7 @@ Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MAS
 
 Keep mobile access resilient anywhere (cellular, away-from-home Wi-Fi, and across Phase B retirement of Windows `:6770`):
 
-- **Primary Path — Orca Cloud Mobile Relay (`mobile.desktop-relay.v1`, E2EE v2):** Sign each desktop/server into Orca Cloud (`orca auth status --environment local --json` -> `"state": "signed-in"`) and pair interactively with `orca pair --mobile --relay`. This unlocks `bots.mobile.v1` (`MASTER` / `FABLE` / `SENTINEL-REVIEW` chats & items) and `notifications.remote-push.v1` push alerts even when mobile Tailscale is off.
+- **Primary Path — Orca Cloud Mobile Relay (`mobile.desktop-relay.v1`, E2EE v2):** Sign each desktop/server into Orca Cloud (`orca auth status --json` -> `"state": "signed-in"`; note that Orca `1.4.285` rejects `--environment` on `orca auth status` because auth status is always local-host) and pair interactively with `orca pair --mobile --relay`. This unlocks `bots.mobile.v1` (`MASTER` / `FABLE` / `SENTINEL-REVIEW` chats & items) and `notifications.remote-push.v1` push alerts even when mobile Tailscale is off.
 - **Delegated Multi-Host Control (`pairing.delegated-mobile-devices.v1`):** Pairing the phone to `Noesis-WSL-GUI` (which already holds saved environments `Noesis-WSL-SOTA` and `Mac-SOTA`) automatically delegates mobile control across all paired servers from one phone session without exposing public ports.
 - **Optional Tailscale Direct Fallback:** Enabling Tailscale on iOS/Android allows direct WireGuard fallback to `<TAILSCALE_HOST>:6768` per `templates/tailnet_acl_snippet.hujson` (`tag:owner-mobile` -> `:6768` only; zero broker ports, zero Funnel).
 
