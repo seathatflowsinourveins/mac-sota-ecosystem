@@ -25,6 +25,10 @@ optuna.db
 *.sqlite-shm
 *.sqlite-wal
 
+# Agent runtime state (never committed)
+.omc/
+.omx/
+
 # Secrets & OS noise
 .env
 .env.*
