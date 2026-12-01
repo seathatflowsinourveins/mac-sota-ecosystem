@@ -75,6 +75,10 @@ noesis-probe:
 noesis-tunnel action="start":
     bash scripts/noesis_dispatch.sh portal-tunnel "{{action}}"
 
+# Preview hardened native Mac Orca v1.4.281 bidirectional remote serve LaunchAgent plan
+orca-remote-plan:
+    bash scripts/orca_mac_remote_serve.sh plan --dry-run
+
 # Check offline upstream parity and query live GitHub/PyPI/npm drift
 upstream-drift:
     uv run --no-sync python scripts/check_upstream_drift.py --check-parity --online

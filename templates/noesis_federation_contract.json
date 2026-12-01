@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-11-29",
+  "as_of": "2026-12-01",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -16,6 +16,20 @@
         "per_host_memory_isolation": true,
         "offline_first_capable": true,
         "bridge_plugin_default_disabled": true
+      },
+      "orca_server": {
+        "version_pin": "1.4.281",
+        "port": 6768,
+        "host_name": "Mac-SOTA",
+        "environment_name": "Mac-SOTA",
+        "service_manager": "native-orca-serve-service-install",
+        "supervise": true,
+        "refuse_public": true,
+        "no_pairing_in_logs": true,
+        "grant_desktop_control": false,
+        "runtime_modes": ["electron", "orcad"],
+        "headless_ssh_command": "env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind '<MAC_TAILSCALE_IP>' --pairing-address '<MAC_TAILSCALE_HOST>:6768' --refuse-public",
+        "setup_helper": "scripts/orca_mac_remote_serve.sh"
       },
       "research_portals": {
         "bind_host": "127.0.0.1",
@@ -78,8 +92,23 @@
     "orca_server": {
       "version_pin": "1.4.281",
       "port": 6768,
-      "environment_name": "noesis",
-      "refuse_public": true
+      "environment_name": "Noesis-WSL-SOTA",
+      "legacy_environment_alias": "noesis",
+      "desktop_bot_host_name": "Noesis-WSL-GUI",
+      "legacy_windows_port_retiring": 6770,
+      "supervise": true,
+      "refuse_public": true,
+      "grant_desktop_control": false
+    },
+    "mobile_portable_control": {
+      "primary_transport": "mobile.desktop-relay.v1",
+      "e2ee_protocol": "e2ee-v2",
+      "tailscale_direct_fallback": true,
+      "bots_mobile_capability": "bots.mobile.v1",
+      "push_capability": "notifications.remote-push.v1",
+      "delegated_mobile_capability": "pairing.delegated-mobile-devices.v1",
+      "primary_host": "Noesis-WSL-GUI",
+      "delegated_hosts": ["Noesis-WSL-SOTA", "Mac-SOTA"]
     },
     "portal_tunnel": {
       "alias": "noesis-portals",
@@ -105,7 +134,9 @@
       "cross_perspective_audit_enabled": true
     },
     "sleep_proof_dispatch": {
-      "primary": "orca orchestration worker-start --on noesis",
+      "primary": "orca orchestration worker-start --on Noesis-WSL-SOTA",
+      "reverse_to_mac": "orca orchestration worker-start --on Mac-SOTA",
+      "bot_peer_mail": "orca orchestration send --on-client Noesis-WSL-GUI --to 'bot:<botId>'",
       "headless_systemd": "scripts/noesis_dispatch.sh run-job",
       "interactive_tmux": "scripts/noesis_dispatch.sh tmux-job"
     },
