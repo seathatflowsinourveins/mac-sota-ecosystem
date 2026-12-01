@@ -1,4 +1,4 @@
 # Official Stably AI Orca workspace configuration for mac-sota-ecosystem
 setupAgentStartupPolicy: wait-for-setup
 scripts:
-  setup: uv sync --locked --group dev
+  setup: uv sync --locked --inexact --group dev
