@@ -900,7 +900,11 @@ def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> N
     assert "org.omniroute.local.plist" in res_launchd.stdout
     assert "org.xerj.local.plist" in res_launchd.stdout
 
-    # Post-install doctor invocation matches the selected LaunchAgent expectation.
+    doctor_path = str(REPO_ROOT / "scripts" / "doctor-mac-foundation.sh")
+    skip_dry_lines = [ln for ln in res_default.stdout.splitlines() if ln.startswith("[dry-run] ")]
+    assert not any("doctor-mac-foundation.sh" in ln for ln in skip_dry_lines)
+
+    # Post-install [dry-run] doctor command matches the selected LaunchAgent expectation.
     res_default_doc = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run"],
         env=env,
@@ -908,7 +912,10 @@ def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> N
         text=True,
         check=True,
     )
-    assert "doctor-mac-foundation.sh --without-launchd" in res_default_doc.stdout
+    default_dry_lines = [
+        ln for ln in res_default_doc.stdout.splitlines() if ln.startswith("[dry-run] ")
+    ]
+    assert f"[dry-run] {doctor_path} --without-launchd" in default_dry_lines
 
     res_launchd_doc = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--with-launchd"],
@@ -917,8 +924,11 @@ def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> N
         text=True,
         check=True,
     )
-    assert "doctor-mac-foundation.sh --without-launchd" not in res_launchd_doc.stdout
-    assert "doctor-mac-foundation.sh" in res_launchd_doc.stdout
+    launchd_dry_lines = [
+        ln for ln in res_launchd_doc.stdout.splitlines() if ln.startswith("[dry-run] ")
+    ]
+    assert f"[dry-run] {doctor_path}" in launchd_dry_lines
+    assert f"[dry-run] {doctor_path} --without-launchd" not in launchd_dry_lines
 
 
 def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tuple[Path, Path]:
@@ -1013,7 +1023,7 @@ def test_doctor_without_launchd_vs_live_xerj_health(tmp_path: Path) -> None:
     assert optout_data["fail_count"] == 0
     assert optout_data["failures"] == []
 
-    # Standalone or --with-launchd doctor still requires live 127.0.0.1:9200 HTTP 200.
+    # Standalone or --with-launchd doctor requires live HTTP 200 (000 and 401 both fail closed).
     proc_live = subprocess.run(
         [BASH_BIN, str(doctor_script), "--json"],
         env=env,
@@ -1027,6 +1037,53 @@ def test_doctor_without_launchd_vs_live_xerj_health(tmp_path: Path) -> None:
     assert any("Local Mac XERJ unreachable" in f for f in live_data["failures"]), live_data[
         "failures"
     ]
+
+    (mock_bin / "curl").write_text("#!/usr/bin/env bash\nprintf '401'\n", encoding="utf-8")
+    (mock_bin / "curl").chmod(0o755)
+    proc_401 = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_401.returncode != 0
+    data_401 = json.loads(proc_401.stdout)
+    assert data_401["verdict"] == "FAIL"
+    assert any("HTTP 401" in f for f in data_401["failures"]), data_401["failures"]
+
+    (mock_bin / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (mock_bin / "curl").chmod(0o755)
+    proc_200 = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_200.returncode == 0, f"stdout={proc_200.stdout}\nstderr={proc_200.stderr}"
+    data_200 = json.loads(proc_200.stdout)
+    assert data_200["verdict"] == "PASS"
+    assert data_200["fail_count"] == 0
+
+    # Non-executable 0644 xerj file must fail both --without-launchd and core CLI checks.
+    (mock_bin / "xerj").chmod(0o644)
+    proc_nonexec = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json", "--without-launchd"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_nonexec.returncode != 0
+    nonexec_data = json.loads(proc_nonexec.stdout)
+    assert nonexec_data["verdict"] == "FAIL"
+    assert any("Local Mac XERJ binary missing" in f for f in nonexec_data["failures"]), (
+        nonexec_data["failures"]
+    )
+    assert any("Required Layer-A CLI missing: xerj" in f for f in nonexec_data["failures"]), (
+        nonexec_data["failures"]
+    )
 
     # Even with --without-launchd, a missing xerj binary fails closed.
     (mock_bin / "xerj").unlink()
@@ -1043,6 +1100,107 @@ def test_doctor_without_launchd_vs_live_xerj_health(tmp_path: Path) -> None:
     assert any("Local Mac XERJ binary missing" in f for f in no_bin_data["failures"]), no_bin_data[
         "failures"
     ]
+
+
+def test_doctor_python_resolution_isolation_and_json_escaping(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    py_dir = str(Path(sys.executable).parent)
+    base_env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin",
+    }
+
+    # Bare PYTHON_BIN=python3 resolves via external command lookup (type -P) and passes.
+    proc_bare = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={**base_env, "PYTHON_BIN": "python3"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_bare.returncode == 0, f"stdout={proc_bare.stdout}\nstderr={proc_bare.stderr}"
+    bare_data = json.loads(proc_bare.stdout)
+    assert bare_data["verdict"] == "PASS"
+    assert bare_data["fail_count"] == 0
+
+    # CWD containing empty datetime.py and json.py must not break isolated Python JSON output.
+    shadow_cwd = tmp_path / "shadow_cwd"
+    shadow_cwd.mkdir()
+    (shadow_cwd / "datetime.py").write_text("", encoding="utf-8")
+    (shadow_cwd / "json.py").write_text("", encoding="utf-8")
+    proc_cwd = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        cwd=shadow_cwd,
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_cwd.returncode == 0, f"stdout={proc_cwd.stdout}\nstderr={proc_cwd.stderr}"
+    cwd_data = json.loads(proc_cwd.stdout)
+    assert cwd_data["verdict"] == "PASS"
+    assert cwd_data["fail_count"] == 0
+
+    # Failing Python serializer falls back to valid JSON output instead of leaving 0 bytes.
+    flaky_py = tmp_path / "flaky_python"
+    flaky_py.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "-I" ] && [ "${2:-}" = "-c" ] && [ "${3:-}" = "" ]; then exit 0; fi\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    flaky_py.chmod(0o755)
+    proc_flaky = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={**base_env, "PYTHON_BIN": str(flaky_py)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_flaky.returncode != 0
+    flaky_data = json.loads(proc_flaky.stdout)
+    assert flaky_data["verdict"] == "FAIL"
+    assert flaky_data["fail_count"] == len(flaky_data["failures"])
+    assert any("Doctor JSON serializer failed" in f for f in flaky_data["failures"]), flaky_data[
+        "failures"
+    ]
+
+    # Pure-bash fallback escapes C0 control bytes (backspace & form feed) and round-trips cleanly.
+    ctrl_home = tmp_path / "ctrl\x08\x0chome"
+    ctrl_home.mkdir()
+    proc_ctrl = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={
+            "HOME": str(ctrl_home),
+            "PATH": f"{mock_bin}:/usr/bin:/bin",
+            "PYTHON_BIN": str(tmp_path / "missing-python"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ctrl.returncode != 0
+    ctrl_data = json.loads(proc_ctrl.stdout)
+    assert ctrl_data["verdict"] == "FAIL"
+    assert ctrl_data["fail_count"] == len(ctrl_data["failures"])
+    assert any("\x08\x0c" in f for f in ctrl_data["failures"]), ctrl_data["failures"]
+
+    # Python emitter passes separate argv items so a newline in HOME preserves message boundaries.
+    nl_home = tmp_path / "line1\nline2"
+    nl_home.mkdir()
+    proc_nl = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={**base_env, "HOME": str(nl_home)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_nl.returncode != 0
+    nl_data = json.loads(proc_nl.stdout)
+    assert nl_data["verdict"] == "FAIL"
+    assert nl_data["fail_count"] == len(nl_data["failures"])
+    assert any("line1\nline2" in f for f in nl_data["failures"]), nl_data["failures"]
 
 
 def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path) -> None:
