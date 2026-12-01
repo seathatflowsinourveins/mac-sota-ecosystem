@@ -38,7 +38,7 @@ and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
   --with-research          Run `uv sync --locked --group research` in repo root
-  --with-launchd           Install & bootstrap loopback-only native local XERJ LaunchAgent (org.xerj.local; zero custom cron daemons)
+  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (org.xerj.local, org.omniroute.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
@@ -336,12 +336,14 @@ PY
 }
 
 install_launchagents() {
+  if [[ "${WITH_LAUNCHD}" != true ]]; then
+    log "Skipping LaunchAgent installation (pass --with-launchd to install org.xerj.local and org.omniroute.local)"
+    return 0
+  fi
   local failed=0
   # Load strictly native loopback LaunchAgents (org.xerj.local + org.omniroute.local).
   # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
-  if [[ "${WITH_LAUNCHD}" == true ]]; then
-    log "Installing loopback-only LaunchAgents (org.xerj.local, org.omniroute.local)..."
-  fi
+  log "Installing loopback-only LaunchAgents (org.xerj.local, org.omniroute.local)..."
   local tpl
   for tpl in \
     "${LAUNCHD_DIR}/org.xerj.local.plist.template" \

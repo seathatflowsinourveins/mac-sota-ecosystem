@@ -12,6 +12,8 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import yaml
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 WILDCARD_BIND = ".".join(["0"] * 4)
@@ -101,6 +103,11 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     )
     assert codex_cfg["approval_policy"] == "never"
     assert codex_cfg["sandbox_mode"] == "workspace-write"
+    assert codex_cfg.get("service_tier") not in {"priority", "fast", "ultrafast"}
+    features = codex_cfg.get("features", {})
+    assert "hooks" not in features
+    assert features.get("fast_mode") is not True
+    assert features.get("ultrafast_mode") is not True
 
     local_models = tomllib.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "local-models.example.toml").read_text(
@@ -853,3 +860,166 @@ def test_doctor_passes_cleanly_with_retired_omp_and_qmd_absent(tmp_path: Path) -
     assert data["warn_count"] == 0
     assert data["failures"] == []
     assert data["warnings"] == []
+
+
+def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    }
+
+    res_help = subprocess.run(
+        [BASH_BIN, str(installer), "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "org.xerj.local" in res_help.stdout
+    assert "org.omniroute.local" in res_help.stdout
+
+    res_default = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "org.omniroute.local.plist" not in res_default.stdout
+    assert "org.xerj.local.plist" not in res_default.stdout
+
+    res_launchd = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor", "--with-launchd"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "org.omniroute.local.plist" in res_launchd.stdout
+    assert "org.xerj.local.plist" in res_launchd.stdout
+
+
+def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home = tmp_path / "home"
+    (fake_home / ".agents" / "skills").mkdir(parents=True)
+    charter = fake_home / ".agents" / "CHARTER.md"
+    charter.write_text((REPO_ROOT / "core" / "CHARTER.md").read_text(encoding="utf-8"))
+
+    for link_rel in (
+        ".gemini/GEMINI.md",
+        ".claude/CLAUDE.md",
+        ".codex/AGENTS.md",
+        ".config/opencode/AGENTS.md",
+        ".pi/agent/AGENTS.md",
+    ):
+        lp = fake_home / link_rel
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.symlink_to(charter)
+
+    for srel in (
+        ".claude/skills",
+        ".codex/skills",
+        ".config/opencode/skills",
+        ".pi/agent/skills",
+    ):
+        sp = fake_home / srel
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.symlink_to(fake_home / ".agents" / "skills")
+
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mcp_cfg.write_text(
+        json.dumps(
+            {"mcpServers": {"codebase-memory-mcp": {"command": "c"}, "xerj": {"command": "x"}}}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    (mock_bin / "lsof").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (mock_bin / "lsof").chmod(0o755)
+    (mock_bin / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (mock_bin / "curl").chmod(0o755)
+    for cli_name in (
+        "mise",
+        "uv",
+        "fnox",
+        "age",
+        "prek",
+        "ruff",
+        "ty",
+        "ast-grep",
+        "gitleaks",
+        "just",
+        "codebase-memory-mcp",
+        "xerj",
+        "agy",
+        "zensical",
+        "skillevaluator",
+    ):
+        cli_path = mock_bin / cli_name
+        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_path.chmod(0o755)
+
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+    codex_cfg = fake_home / ".codex" / "config.toml"
+
+    # Both table-style and dotted-key features.hooks = false must fail readiness check.
+    for bad_toml in (
+        "[features]\nmulti_agent_v2 = true\nhooks = false\n",
+        "features.hooks = false\n",
+    ):
+        codex_cfg.write_text(bad_toml, encoding="utf-8")
+        proc_bad = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode != 0
+        bad_data = json.loads(proc_bad.stdout)
+        assert bad_data["verdict"] == "FAIL"
+        assert any("features.hooks = false" in f for f in bad_data["failures"]), bad_data[
+            "failures"
+        ]
+
+    # Clean rendered template (hooks unset) must pass cleanly.
+    rendered_tpl = (
+        (REPO_ROOT / "core" / "runtime-configs" / "codex-config.toml.template")
+        .read_text(encoding="utf-8")
+        .replace("__HOME__", "/Users/mac-sota-test")
+    )
+    codex_cfg.write_text(rendered_tpl, encoding="utf-8")
+    proc_ok = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, f"stdout={proc_ok.stdout}\nstderr={proc_ok.stderr}"
+    ok_data = json.loads(proc_ok.stdout)
+    assert ok_data["verdict"] == "PASS"
+    assert ok_data["fail_count"] == 0
+    assert ok_data["failures"] == []
+
+
+def test_orca_yaml_and_gitignore_agent_state() -> None:
+    orca_path = REPO_ROOT / "orca.yaml"
+    assert orca_path.is_file()
+    orca_cfg = yaml.safe_load(orca_path.read_text(encoding="utf-8"))
+    assert orca_cfg["setupAgentStartupPolicy"] == "wait-for-setup"
+    assert orca_cfg["scripts"]["setup"] == "uv sync --locked --group dev"
+
+    gitignore_lines = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".omc/" in gitignore_lines
+    assert ".omx/" in gitignore_lines

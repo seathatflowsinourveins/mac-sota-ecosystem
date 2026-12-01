@@ -318,6 +318,55 @@ PY
     pass "Zero retiring 2026-11-30 model slugs across global runtime configs"
   fi
 
+  local codex_cfg="${HOME}/.codex/config.toml"
+  if [[ -f "${codex_cfg}" ]]; then
+    local codex_hooks_check
+    codex_hooks_check="$("${PYTHON_BIN}" - "${codex_cfg}" <<'PY'
+import re, sys
+path = sys.argv[1]
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+try:
+    text = open(path, encoding="utf-8").read()
+    if tomllib is not None:
+        doc = tomllib.loads(text)
+        features = doc.get("features")
+        if isinstance(features, dict) and features.get("hooks") is False:
+            print("DISABLED")
+        else:
+            print("OK")
+    else:
+        in_features = False
+        disabled = False
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_features = line[1:-1].strip() == "features"
+                continue
+            if in_features and re.match(r"^hooks\s*=\s*false$", line):
+                disabled = True
+                break
+            if not in_features and re.match(r"^features\.hooks\s*=\s*false$", line):
+                disabled = True
+                break
+        print("DISABLED" if disabled else "OK")
+except Exception as exc:
+    print(f"ERR:{exc}")
+PY
+)"
+    if [[ "${codex_hooks_check}" == "OK" ]]; then
+      pass "Codex config (~/.codex/config.toml) preserves Orca-managed hooks (features.hooks not disabled)"
+    elif [[ "${codex_hooks_check}" == "DISABLED" ]]; then
+      fail "Codex config (${codex_cfg}) sets features.hooks = false, disabling Orca-managed Codex hooks"
+    else
+      fail "Codex config (${codex_cfg}) parse error while checking features.hooks: ${codex_hooks_check}"
+    fi
+  fi
+
   if [[ -d "${HOME}/.gemini/skills" ]] && [[ -n "$(ls -A "${HOME}/.gemini/skills" 2>/dev/null || true)" ]]; then
     warn "${HOME}/.gemini/skills is non-empty and shadows ~/.agents/skills"
   else
