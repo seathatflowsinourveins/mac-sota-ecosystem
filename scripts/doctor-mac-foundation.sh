@@ -4,11 +4,13 @@
 set -euo pipefail
 
 JSON_MODE=false
+REQUIRE_XERJ_LIVE=true
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --json) JSON_MODE=true ;;
+    --without-launchd) REQUIRE_XERJ_LIVE=false ;;
     -h|--help)
-      printf 'Usage: doctor-mac-foundation.sh [--json]\n'
+      printf 'Usage: doctor-mac-foundation.sh [--json] [--without-launchd]\n'
       exit 0
       ;;
     *)
@@ -18,6 +20,9 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 PASS_COUNT=0
 WARN_COUNT=0
@@ -50,14 +55,54 @@ fail() {
 
 export PATH="${PATH}:${HOME}/.local/share/mise/shims:${HOME}/.local/bin:/opt/homebrew/bin:/usr/sbin:/sbin"
 
-PYTHON_BIN=""
-for _py in "$(command -v python3 2>/dev/null || true)" "/usr/bin/python3"; do
-  if [[ -n "${_py}" && -x "${_py}" ]] && "${_py}" -c '' >/dev/null 2>&1; then
-    PYTHON_BIN="${_py}"
-    break
+resolve_python() {
+  local cand=""
+  if [[ -n "${PYTHON_BIN:-}" ]]; then
+    if [[ -x "${PYTHON_BIN}" ]] && "${PYTHON_BIN}" -c '' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${PYTHON_BIN}"
+      return 0
+    fi
+    return 1
   fi
-done
-[[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
+
+  local cmd_py=""
+  cmd_py="$(command -v python3 2>/dev/null || true)"
+  # Pass 1: prefer a pinned/system Python interpreter with stdlib tomllib (3.11+) or tomli.
+  for cand in \
+    "${HOME}/.local/share/mise/shims/python3" \
+    "${REPO_ROOT}/.venv/bin/python3" \
+    "${REPO_ROOT}/.venv/bin/python" \
+    "${cmd_py}" \
+    "/opt/homebrew/bin/python3" \
+    "/usr/bin/python3"; do
+    if [[ -n "${cand}" && -x "${cand}" ]] && "${cand}" -c '
+try:
+    import tomllib
+except ImportError:
+    import tomli
+' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+
+  # Pass 2: accept any runnable Python so non-TOML checks still run and TOML emits a clean dependency failure.
+  for cand in \
+    "${HOME}/.local/share/mise/shims/python3" \
+    "${REPO_ROOT}/.venv/bin/python3" \
+    "${REPO_ROOT}/.venv/bin/python" \
+    "${cmd_py}" \
+    "/opt/homebrew/bin/python3" \
+    "/usr/bin/python3"; do
+    if [[ -n "${cand}" && -x "${cand}" ]] && "${cand}" -c '' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PYTHON_BIN="$(resolve_python || true)"
 
 # 1. Hard invariant: MAC_BROKER_PORTS=0 & strictly loopback-only binds on local foundation ports
 check_broker_ports() {
@@ -90,7 +135,14 @@ check_broker_ports() {
     return 0
   fi
 
-  local check_out
+  if [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot verify MAC_BROKER_PORTS=0 or loopback binds"
+    return 0
+  fi
+
+  local check_out=""
+  local py_rc=0
+  set +e
   check_out="$("${PYTHON_BIN}" - "${probe_tool}" "${raw_listeners}" <<'PY'
 import json, re, sys
 
@@ -146,10 +198,20 @@ for line in raw.splitlines():
 print(json.dumps({"broker_hits": sorted(set(broker_hits)), "non_loopback_hits": sorted(set(non_loopback_hits))}))
 PY
 )"
+  py_rc=$?
+  set -e
+  if [[ "${py_rc}" -ne 0 || -z "${check_out}" ]]; then
+    fail "Listener output parser failed (python exit=${py_rc}); refusing to assume MAC_BROKER_PORTS=0"
+    return 0
+  fi
 
   local broker_count non_loopback_count
-  broker_count="$("${PYTHON_BIN}" -c 'import json,sys; print(len(json.loads(sys.argv[1])["broker_hits"]))' "${check_out}")"
-  non_loopback_count="$("${PYTHON_BIN}" -c 'import json,sys; print(len(json.loads(sys.argv[1])["non_loopback_hits"]))' "${check_out}")"
+  broker_count="$("${PYTHON_BIN}" -c 'import json,sys; print(len(json.loads(sys.argv[1])["broker_hits"]))' "${check_out}" 2>/dev/null || echo "")"
+  non_loopback_count="$("${PYTHON_BIN}" -c 'import json,sys; print(len(json.loads(sys.argv[1])["non_loopback_hits"]))' "${check_out}" 2>/dev/null || echo "")"
+  if [[ -z "${broker_count}" || -z "${non_loopback_count}" ]]; then
+    fail "Listener summary parser failed; refusing to assume MAC_BROKER_PORTS=0"
+    return 0
+  fi
 
   if [[ "${broker_count}" -gt 0 ]]; then
     fail "MAC_BROKER_PORTS=0 violated: forbidden port listening (${check_out})"
@@ -166,10 +228,23 @@ PY
 
 # 2. Local Mac XERJ loopback health (127.0.0.1:9200) — never echoes admin.key
 check_xerj_health() {
+  if [[ "${REQUIRE_XERJ_LIVE}" != true ]]; then
+    if command -v xerj >/dev/null 2>&1 || [[ -x "${HOME}/.local/bin/xerj" ]]; then
+      pass "Local Mac XERJ binary installed (live 127.0.0.1:9200 daemon probe skipped via --without-launchd)"
+    else
+      fail "Local Mac XERJ binary missing or not executable (${HOME}/.local/bin/xerj)"
+    fi
+    return 0
+  fi
+
   local admin_key="${HOME}/.local/share/xerj/data/admin.key"
   local http_code="000"
   if [[ -r "${admin_key}" ]]; then
-    http_code="$("${PYTHON_BIN}" - "${admin_key}" <<'PY'
+    if [[ -z "${PYTHON_BIN}" ]]; then
+      fail "Python 3 interpreter missing; cannot run authenticated XERJ probe at http://127.0.0.1:9200/"
+      return 0
+    fi
+    http_code="$("${PYTHON_BIN}" - "${admin_key}" <<'PY' || echo "000"
 import pathlib, sys, urllib.error, urllib.request
 key = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
 req = urllib.request.Request("http://127.0.0.1:9200/", headers={"Authorization": f"ApiKey {key}"})
@@ -212,29 +287,33 @@ check_charter_and_hygiene() {
     fail "Global charter exceeds budget (${lines}L / ${chars}c > 30L / 1200c)"
   fi
 
-  local target_real p
-  target_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${charter}")"
-  local missing_links=0
-  for p in \
-    "${HOME}/.gemini/GEMINI.md" \
-    "${HOME}/.claude/CLAUDE.md" \
-    "${HOME}/.codex/AGENTS.md" \
-    "${HOME}/.config/opencode/AGENTS.md" \
-    "${HOME}/.pi/agent/AGENTS.md"; do
-    if [[ -e "${p}" ]]; then
-      local p_real
-      p_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${p}")"
-      if [[ "${p_real}" != "${target_real}" ]]; then
-        fail "Charter drift: ${p} does not resolve to ${charter}"
+  if [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot verify runtime charter symlinks"
+  else
+    local target_real p
+    target_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${charter}" 2>/dev/null || true)"
+    local missing_links=0
+    for p in \
+      "${HOME}/.gemini/GEMINI.md" \
+      "${HOME}/.claude/CLAUDE.md" \
+      "${HOME}/.codex/AGENTS.md" \
+      "${HOME}/.config/opencode/AGENTS.md" \
+      "${HOME}/.pi/agent/AGENTS.md"; do
+      if [[ -e "${p}" ]]; then
+        local p_real
+        p_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${p}" 2>/dev/null || true)"
+        if [[ -z "${target_real}" || "${p_real}" != "${target_real}" ]]; then
+          fail "Charter drift: ${p} does not resolve to ${charter}"
+          missing_links=$((missing_links + 1))
+        fi
+      else
+        fail "Missing runtime charter link: ${p}"
         missing_links=$((missing_links + 1))
       fi
-    else
-      fail "Missing runtime charter link: ${p}"
-      missing_links=$((missing_links + 1))
+    done
+    if [[ "${missing_links}" -eq 0 ]]; then
+      pass "5/5 runtime global charter symlinks match ~/.agents/CHARTER.md"
     fi
-  done
-  if [[ "${missing_links}" -eq 0 ]]; then
-    pass "5/5 runtime global charter symlinks match ~/.agents/CHARTER.md"
   fi
 
   local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
@@ -243,9 +322,11 @@ check_charter_and_hygiene() {
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
   if [[ ! -f "${global_mcp}" ]]; then
     fail "Required Layer-A global MCP config missing: ${global_mcp}"
+  elif [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot validate global MCP config (${global_mcp})"
   else
-    local mcp_check
-    mcp_check="$("${PYTHON_BIN}" - "${global_mcp}" <<'PY'
+    local mcp_check=""
+    mcp_check="$("${PYTHON_BIN}" - "${global_mcp}" <<'PY' || echo "ERR:python_failed"
 import json, sys
 try:
     doc = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -267,8 +348,11 @@ PY
 
   local claude_user_cfg="${HOME}/.claude.json"
   if [[ -f "${claude_user_cfg}" ]]; then
-    local claude_mcp_check
-    claude_mcp_check="$("${PYTHON_BIN}" - "${claude_user_cfg}" <<'PY'
+    if [[ -z "${PYTHON_BIN}" ]]; then
+      fail "Python 3 interpreter missing; cannot validate Claude Code user-scope MCP registry (${claude_user_cfg})"
+    else
+      local claude_mcp_check=""
+      claude_mcp_check="$("${PYTHON_BIN}" - "${claude_user_cfg}" <<'PY' || echo "ERR:python_failed"
 import json, re, sys
 bleed_re = re.compile(r"nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0", re.I)
 try:
@@ -284,10 +368,11 @@ except Exception as exc:
     print(f"ERR:{exc}")
 PY
 )"
-    if [[ "${claude_mcp_check}" == "OK" ]]; then
-      pass "Claude Code user-scope MCP registry (~/.claude.json) has zero trading bleed"
-    else
-      fail "Claude Code user-scope MCP registry bleed (${claude_user_cfg}): ${claude_mcp_check}"
+      if [[ "${claude_mcp_check}" == "OK" ]]; then
+        pass "Claude Code user-scope MCP registry (~/.claude.json) has zero trading bleed"
+      else
+        fail "Claude Code user-scope MCP registry bleed (${claude_user_cfg}): ${claude_mcp_check}"
+      fi
     fi
   fi
 
@@ -320,50 +405,78 @@ PY
 
   local codex_cfg="${HOME}/.codex/config.toml"
   if [[ -f "${codex_cfg}" ]]; then
-    local codex_hooks_check
-    codex_hooks_check="$("${PYTHON_BIN}" - "${codex_cfg}" <<'PY'
-import re, sys
-path = sys.argv[1]
+    if [[ -z "${PYTHON_BIN}" ]]; then
+      fail "Codex config (${codex_cfg}) cannot be validated: Python 3 interpreter unavailable"
+    else
+      local codex_hooks_check=""
+      local codex_py_rc=0
+      set +e
+      codex_hooks_check="$("${PYTHON_BIN}" - "${codex_cfg}" <<'PY'
+import sys
+
 try:
     import tomllib
 except ImportError:
-    tomllib = None
+    try:
+        import tomli as tomllib
+    except ImportError:
+        print("MISSING_TOML_PARSER")
+        sys.exit(0)
+
+path = sys.argv[1]
 try:
-    text = open(path, encoding="utf-8").read()
-    if tomllib is not None:
-        doc = tomllib.loads(text)
-        features = doc.get("features")
-        if isinstance(features, dict) and features.get("hooks") is False:
-            print("DISABLED")
-        else:
-            print("OK")
-    else:
-        in_features = False
-        disabled = False
-        for raw in text.splitlines():
-            line = raw.split("#", 1)[0].strip()
-            if not line:
-                continue
-            if line.startswith("[") and line.endswith("]"):
-                in_features = line[1:-1].strip() == "features"
-                continue
-            if in_features and re.match(r"^hooks\s*=\s*false$", line):
-                disabled = True
-                break
-            if not in_features and re.match(r"^features\.hooks\s*=\s*false$", line):
-                disabled = True
-                break
-        print("DISABLED" if disabled else "OK")
+    with open(path, "rb") as fh:
+        doc = tomllib.load(fh)
 except Exception as exc:
     print(f"ERR:{exc}")
+    sys.exit(0)
+
+if "features" not in doc:
+    print("OK")
+    sys.exit(0)
+
+features = doc["features"]
+if not isinstance(features, dict):
+    print(f"INVALID_TYPE:features expected table/dict, got {type(features).__name__}")
+    sys.exit(0)
+
+for key in ("hooks", "codex_hooks"):
+    if key in features and not isinstance(features[key], bool):
+        print(f"INVALID_TYPE:features.{key} expected bool, got {type(features[key]).__name__}")
+        sys.exit(0)
+
+# Upstream Codex 0.172.0 precedence: canonical `hooks` overrides legacy `codex_hooks` alias.
+if "hooks" in features:
+    if features["hooks"] is False:
+        print("DISABLED:features.hooks")
+    else:
+        print("OK")
+elif "codex_hooks" in features:
+    if features["codex_hooks"] is False:
+        print("DISABLED:features.codex_hooks")
+    else:
+        print("OK")
+else:
+    print("OK")
 PY
 )"
-    if [[ "${codex_hooks_check}" == "OK" ]]; then
-      pass "Codex config (~/.codex/config.toml) preserves Orca-managed hooks (features.hooks not disabled)"
-    elif [[ "${codex_hooks_check}" == "DISABLED" ]]; then
-      fail "Codex config (${codex_cfg}) sets features.hooks = false, disabling Orca-managed Codex hooks"
-    else
-      fail "Codex config (${codex_cfg}) parse error while checking features.hooks: ${codex_hooks_check}"
+      codex_py_rc=$?
+      set -e
+      if [[ "${codex_py_rc}" -ne 0 ]]; then
+        fail "Codex config (${codex_cfg}) check failed (python exit=${codex_py_rc})"
+      elif [[ "${codex_hooks_check}" == "OK" ]]; then
+        pass "Codex config (~/.codex/config.toml) preserves Orca-managed hooks (features.hooks not disabled)"
+      elif [[ "${codex_hooks_check}" == "DISABLED:features.hooks" ]]; then
+        fail "Codex config (${codex_cfg}) sets features.hooks = false, disabling Orca-managed Codex hooks"
+      elif [[ "${codex_hooks_check}" == "DISABLED:features.codex_hooks" ]]; then
+        fail "Codex config (${codex_cfg}) sets legacy features.codex_hooks = false, disabling Orca-managed Codex hooks"
+      elif [[ "${codex_hooks_check}" == "MISSING_TOML_PARSER" ]]; then
+        fail "Codex config (${codex_cfg}) cannot be validated: Python TOML parser missing (require Python 3.11+ tomllib or tomli)"
+      elif [[ "${codex_hooks_check}" == INVALID_TYPE:* ]]; then
+        fail "Codex config (${codex_cfg}) has schema-invalid hooks setting (${codex_hooks_check#INVALID_TYPE:})"
+      else
+        fail "Codex config (${codex_cfg}) parse error while checking features.hooks: ${codex_hooks_check}"
+      fi
     fi
   fi
 
@@ -376,17 +489,19 @@ PY
   local canonical_skills="${HOME}/.agents/skills"
   if [[ ! -d "${canonical_skills}" ]]; then
     fail "Canonical skill root missing: ${canonical_skills}"
+  elif [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot verify runtime skill symlinks"
   else
     local skills_real missing_skill_links=0 sdir s_real
-    skills_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${canonical_skills}")"
+    skills_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${canonical_skills}" 2>/dev/null || true)"
     for sdir in \
       "${HOME}/.claude/skills" \
       "${HOME}/.codex/skills" \
       "${HOME}/.config/opencode/skills" \
       "${HOME}/.pi/agent/skills"; do
       if [[ -e "${sdir}" ]]; then
-        s_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${sdir}")"
-        if [[ "${s_real}" != "${skills_real}" ]]; then
+        s_real="$("${PYTHON_BIN}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${sdir}" 2>/dev/null || true)"
+        if [[ -z "${skills_real}" || "${s_real}" != "${skills_real}" ]]; then
           fail "Skill root drift: ${sdir} does not resolve to ${canonical_skills}"
           missing_skill_links=$((missing_skill_links + 1))
         fi
@@ -461,11 +576,22 @@ check_core_bins() {
   done
 }
 
+json_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  printf '%s' "${s}"
+}
+
 emit_json() {
-  local fail_joined warn_joined
-  fail_joined="$(printf '%s\n' "${FAILURES[@]:-}")"
-  warn_joined="$(printf '%s\n' "${WARNINGS[@]:-}")"
-  "${PYTHON_BIN}" - "${PASS_COUNT}" "${WARN_COUNT}" "${FAIL_COUNT}" "${fail_joined}" "${warn_joined}" <<'PY'
+  if [[ -n "${PYTHON_BIN}" ]]; then
+    local fail_joined warn_joined
+    fail_joined="$(printf '%s\n' "${FAILURES[@]:-}")"
+    warn_joined="$(printf '%s\n' "${WARNINGS[@]:-}")"
+    "${PYTHON_BIN}" - "${PASS_COUNT}" "${WARN_COUNT}" "${FAIL_COUNT}" "${fail_joined}" "${warn_joined}" <<'PY'
 import datetime, json, sys
 p, w, f = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 fails = [x for x in sys.argv[4].splitlines() if x]
@@ -482,6 +608,44 @@ print(json.dumps({
     "failures": fails,
 }, indent=2))
 PY
+    return 0
+  fi
+
+  local checked_at verdict passed_json first item
+  checked_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+  if [[ "${FAIL_COUNT}" -eq 0 ]]; then
+    verdict="PASS"
+    passed_json="true"
+  else
+    verdict="FAIL"
+    passed_json="false"
+  fi
+  printf '{\n'
+  printf '  "schema_version": "mac-sota.doctor.v1",\n'
+  printf '  "checked_at": "%s",\n' "${checked_at}"
+  printf '  "verdict": "%s",\n' "${verdict}"
+  printf '  "passed": %s,\n' "${passed_json}"
+  printf '  "pass_count": %d,\n' "${PASS_COUNT}"
+  printf '  "warn_count": %d,\n' "${WARN_COUNT}"
+  printf '  "fail_count": %d,\n' "${FAIL_COUNT}"
+  printf '  "warnings": ['
+  first=true
+  if [[ "${WARN_COUNT}" -gt 0 ]]; then
+    for item in "${WARNINGS[@]}"; do
+      if [[ "${first}" == true ]]; then first=false; else printf ', '; fi
+      printf '"%s"' "$(json_escape "${item}")"
+    done
+  fi
+  printf '],\n'
+  printf '  "failures": ['
+  first=true
+  if [[ "${FAIL_COUNT}" -gt 0 ]]; then
+    for item in "${FAILURES[@]}"; do
+      if [[ "${first}" == true ]]; then first=false; else printf ', '; fi
+      printf '"%s"' "$(json_escape "${item}")"
+    done
+  fi
+  printf ']\n}\n'
 }
 
 main() {

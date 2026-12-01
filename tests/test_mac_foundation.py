@@ -8,6 +8,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -899,9 +900,28 @@ def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> N
     assert "org.omniroute.local.plist" in res_launchd.stdout
     assert "org.xerj.local.plist" in res_launchd.stdout
 
+    # Post-install doctor invocation matches the selected LaunchAgent expectation.
+    res_default_doc = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "doctor-mac-foundation.sh --without-launchd" in res_default_doc.stdout
 
-def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path) -> None:
-    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    res_launchd_doc = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--with-launchd"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "doctor-mac-foundation.sh --without-launchd" not in res_launchd_doc.stdout
+    assert "doctor-mac-foundation.sh" in res_launchd_doc.stdout
+
+
+def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tuple[Path, Path]:
     fake_home = tmp_path / "home"
     (fake_home / ".agents" / "skills").mkdir(parents=True)
     charter = fake_home / ".agents" / "CHARTER.md"
@@ -943,7 +963,10 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
     mock_bin.mkdir()
     (mock_bin / "lsof").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
     (mock_bin / "lsof").chmod(0o755)
-    (mock_bin / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (mock_bin / "curl").write_text(
+        f"#!/usr/bin/env bash\nprintf '{curl_code}'\n",
+        encoding="utf-8",
+    )
     (mock_bin / "curl").chmod(0o755)
     for cli_name in (
         "mise",
@@ -965,17 +988,78 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
         cli_path = mock_bin / cli_name
         cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
+    return fake_home, mock_bin
 
+
+def test_doctor_without_launchd_vs_live_xerj_health(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="000")
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+
+    # Default bootstrap (--without-launchd) passes when XERJ binary is installed & daemon stopped.
+    proc_optout = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json", "--without-launchd"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_optout.returncode == 0, f"stdout={proc_optout.stdout}\nstderr={proc_optout.stderr}"
+    optout_data = json.loads(proc_optout.stdout)
+    assert optout_data["verdict"] == "PASS"
+    assert optout_data["fail_count"] == 0
+    assert optout_data["failures"] == []
+
+    # Standalone or --with-launchd doctor still requires live 127.0.0.1:9200 HTTP 200.
+    proc_live = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_live.returncode != 0
+    live_data = json.loads(proc_live.stdout)
+    assert live_data["verdict"] == "FAIL"
+    assert any("Local Mac XERJ unreachable" in f for f in live_data["failures"]), live_data[
+        "failures"
+    ]
+
+    # Even with --without-launchd, a missing xerj binary fails closed.
+    (mock_bin / "xerj").unlink()
+    proc_no_bin = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json", "--without-launchd"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_no_bin.returncode != 0
+    no_bin_data = json.loads(proc_no_bin.stdout)
+    assert no_bin_data["verdict"] == "FAIL"
+    assert any("Local Mac XERJ binary missing" in f for f in no_bin_data["failures"]), no_bin_data[
+        "failures"
+    ]
+
+
+def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
     env = {
         "HOME": str(fake_home),
         "PATH": f"{mock_bin}:/usr/bin:/bin",
     }
     codex_cfg = fake_home / ".codex" / "config.toml"
 
-    # Both table-style and dotted-key features.hooks = false must fail readiness check.
+    # Table, dotted, inline-table, and mixed (hooks=false overrides codex_hooks=true) must fail.
     for bad_toml in (
         "[features]\nmulti_agent_v2 = true\nhooks = false\n",
         "features.hooks = false\n",
+        "features = { hooks = false }\n",
+        "[features]\nhooks = false\ncodex_hooks = true\n",
     ):
         codex_cfg.write_text(bad_toml, encoding="utf-8")
         proc_bad = subprocess.run(
@@ -991,6 +1075,75 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
         assert any("features.hooks = false" in f for f in bad_data["failures"]), bad_data[
             "failures"
         ]
+
+    # Legacy-only codex_hooks = false must also fail.
+    codex_cfg.write_text("[features]\ncodex_hooks = false\n", encoding="utf-8")
+    proc_legacy = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_legacy.returncode != 0
+    legacy_data = json.loads(proc_legacy.stdout)
+    assert legacy_data["verdict"] == "FAIL"
+    assert any("features.codex_hooks = false" in f for f in legacy_data["failures"]), legacy_data[
+        "failures"
+    ]
+
+    # Mixed (hooks=true overrides legacy codex_hooks=false) passes per Codex 0.172.0 precedence.
+    codex_cfg.write_text("[features]\nhooks = true\ncodex_hooks = false\n", encoding="utf-8")
+    proc_mixed_ok = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_mixed_ok.returncode == 0, (
+        f"stdout={proc_mixed_ok.stdout}\nstderr={proc_mixed_ok.stderr}"
+    )
+    mixed_ok_data = json.loads(proc_mixed_ok.stdout)
+    assert mixed_ok_data["verdict"] == "PASS"
+    assert mixed_ok_data["fail_count"] == 0
+
+    # Schema-invalid quoted booleans, integers, and non-table features must fail closed.
+    for invalid_type_toml in (
+        '[features]\nhooks = "false"\n',
+        '[features]\ncodex_hooks = "false"\n',
+        '[features]\nhooks = true\ncodex_hooks = "false"\n',
+        "[features]\nhooks = 0\n",
+        'features = "bad"\n',
+    ):
+        codex_cfg.write_text(invalid_type_toml, encoding="utf-8")
+        proc_inv = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_inv.returncode != 0
+        inv_data = json.loads(proc_inv.stdout)
+        assert inv_data["verdict"] == "FAIL"
+        assert any("schema-invalid hooks setting" in f for f in inv_data["failures"]), inv_data[
+            "failures"
+        ]
+
+    # Malformed TOML must fail closed.
+    codex_cfg.write_text("[features\nhooks = true\n", encoding="utf-8")
+    proc_malformed = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_malformed.returncode != 0
+    malformed_data = json.loads(proc_malformed.stdout)
+    assert malformed_data["verdict"] == "FAIL"
+    assert any("parse error" in f for f in malformed_data["failures"]), malformed_data["failures"]
 
     # Clean rendered template (hooks unset) must pass cleanly.
     rendered_tpl = (
@@ -1012,13 +1165,52 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
     assert ok_data["fail_count"] == 0
     assert ok_data["failures"] == []
 
+    # Missing tomllib + tomli emits an explicit dependency failure (zero regex fallback).
+    no_toml_mods = tmp_path / "no_toml_mods"
+    no_toml_mods.mkdir()
+    (no_toml_mods / "tomllib.py").write_text('raise ImportError("no tomllib")\n', encoding="utf-8")
+    (no_toml_mods / "tomli.py").write_text('raise ImportError("no tomli")\n', encoding="utf-8")
+    proc_no_toml = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={
+            **env,
+            "PYTHON_BIN": sys.executable,
+            "PYTHONPATH": str(no_toml_mods),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_no_toml.returncode != 0
+    no_toml_data = json.loads(proc_no_toml.stdout)
+    assert no_toml_data["verdict"] == "FAIL"
+    assert any("Python TOML parser missing" in f for f in no_toml_data["failures"]), no_toml_data[
+        "failures"
+    ]
+
+    # No runnable Python still emits valid JSON and fails closed instead of aborting on set -e.
+    proc_no_py = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={
+            **env,
+            "PYTHON_BIN": str(tmp_path / "nonexistent-python"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_no_py.returncode != 0
+    no_py_data = json.loads(proc_no_py.stdout)
+    assert no_py_data["verdict"] == "FAIL"
+    assert any("Python 3 interpreter" in f for f in no_py_data["failures"]), no_py_data["failures"]
+
 
 def test_orca_yaml_and_gitignore_agent_state() -> None:
     orca_path = REPO_ROOT / "orca.yaml"
     assert orca_path.is_file()
     orca_cfg = yaml.safe_load(orca_path.read_text(encoding="utf-8"))
     assert orca_cfg["setupAgentStartupPolicy"] == "wait-for-setup"
-    assert orca_cfg["scripts"]["setup"] == "uv sync --locked --group dev"
+    assert orca_cfg["scripts"]["setup"] == "uv sync --locked --inexact --group dev"
 
     gitignore_lines = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert ".omc/" in gitignore_lines

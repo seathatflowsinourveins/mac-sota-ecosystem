@@ -517,9 +517,14 @@ main() {
   install_launchagents
   install_optional_bundles
 
-  if [[ "${SKIP_DOCTOR}" != true && "${DRY_RUN}" != true ]]; then
-    log "Running post-install verification (doctor-mac-foundation.sh)..."
-    "${SCRIPT_DIR}/doctor-mac-foundation.sh"
+  if [[ "${SKIP_DOCTOR}" != true ]]; then
+    if [[ "${WITH_LAUNCHD}" == true ]]; then
+      log "Running post-install verification (doctor-mac-foundation.sh)..."
+      run_cmd "${SCRIPT_DIR}/doctor-mac-foundation.sh"
+    else
+      log "Running post-install verification (doctor-mac-foundation.sh --without-launchd)..."
+      run_cmd "${SCRIPT_DIR}/doctor-mac-foundation.sh" --without-launchd
+    fi
   fi
   log "Foundation bootstrap complete."
   log "For interactive shells, add to ~/.zshrc: eval \"\$(~/.local/bin/mise activate zsh)\""
