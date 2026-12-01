@@ -56,7 +56,7 @@ On Noesis WSL2 (`ADR-0034`), the headless server runs as a loopback-only `system
 
 #### Supervised Multi-Agent Orchestration (`--on Noesis-WSL-SOTA`) & Bot Mail (`--on-client`)
 
-Remember: `orca orchestration worker-start --on <server>` targets a **paired Orca server (`kind: environment`)**, never a bare SSH target. The coordinator Run lives on Mac while workers execute inside isolated Git worktrees on Noesis and survive Mac sleep:
+Remember: `orca orchestration worker-start --on "<server>"` targets a **paired Orca server (`kind: environment`)**, never a bare SSH target. The coordinator Run lives on Mac while workers execute inside isolated Git worktrees on Noesis and survive Mac sleep:
 
 ```bash
 # 1. Discover exact server-side repoId on Noesis-WSL-SOTA
@@ -78,7 +78,7 @@ orca orchestration worker-start \
 
 # 4a. Message a running worker owned by your Run (no --on; your Run routes dispatch:<id>)
 orca orchestration send \
-  --to dispatch:<dispatchId> \
+  --to "dispatch:<dispatchId>" \
   --type dispatch \
   --subject "Check validation gate" \
   --body-file /tmp/msg.md \
@@ -87,7 +87,7 @@ orca orchestration send \
 # 4b. Or mail a remote agent session on a paired server directly (--on + session/terminal handle)
 orca orchestration send \
   --on Noesis-WSL-SOTA \
-  --to orca_session_id:<sessionId> \
+  --to "orca_session_id:<sessionId>" \
   --type question \
   --subject "Check validation gate" \
   --body-file /tmp/msg.md \
@@ -97,7 +97,7 @@ orca orchestration send \
 orca bot list
 orca orchestration send \
   --on-client Noesis-WSL-GUI \
-  --to bot:<botId> \
+  --to "bot:<botId>" \
   --type question \
   --subject "Status check" \
   --body "Summarize active queue items" \
@@ -162,7 +162,7 @@ Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MAS
 
 Keep mobile access resilient anywhere (cellular, away-from-home Wi-Fi, and across Phase B retirement of Windows `:6770`):
 
-- **Primary Path — Orca Cloud Mobile Relay (`mobile.desktop-relay.v1`, E2EE v2):** Sign each desktop/server into Orca Cloud (`orca auth status --json` -> `"state": "signed-in"`) and pair interactively with `orca pair --mobile --relay`. This unlocks `bots.mobile.v1` (`MASTER` / `FABLE` / `SENTINEL-REVIEW` chats & items) and `notifications.remote-push.v1` push alerts even when mobile Tailscale is off.
+- **Primary Path — Orca Cloud Mobile Relay (`mobile.desktop-relay.v1`, E2EE v2):** Sign each desktop/server into Orca Cloud (`orca auth status --environment local --json` -> `"state": "signed-in"`) and pair interactively with `orca pair --mobile --relay`. This unlocks `bots.mobile.v1` (`MASTER` / `FABLE` / `SENTINEL-REVIEW` chats & items) and `notifications.remote-push.v1` push alerts even when mobile Tailscale is off.
 - **Delegated Multi-Host Control (`pairing.delegated-mobile-devices.v1`):** Pairing the phone to `Noesis-WSL-GUI` (which already holds saved environments `Noesis-WSL-SOTA` and `Mac-SOTA`) automatically delegates mobile control across all paired servers from one phone session without exposing public ports.
 - **Optional Tailscale Direct Fallback:** Enabling Tailscale on iOS/Android allows direct WireGuard fallback to `<TAILSCALE_HOST>:6768` per `templates/tailnet_acl_snippet.hujson` (`tag:owner-mobile` -> `:6768` only; zero broker ports, zero Funnel).
 

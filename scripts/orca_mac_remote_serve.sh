@@ -3,8 +3,8 @@
 # 100% upstream Orca primitives — zero custom plist templates or wrappers:
 #   - Persistent desktop-login service: native `orca serve service install` (writes profile LaunchAgent
 #     with internal `--supervise --no-pairing` and upstream SuccessfulExit=false crash-brake),
-#     followed by `orca host name --environment local --name <NAME>` (cold-start safe).
-#   - Headless SSH (no macOS GUI login): native foreground `ORCA_SERVE_RUNTIME=orcad orca serve ...`.
+#     followed by `orca host name --environment local --name "<NAME>"` (cold-start safe).
+#   - Headless SSH (no macOS GUI login): native foreground `env ORCA_SERVE_RUNTIME=orcad orca serve ...`.
 # Least-privilege (`--grant-desktop-control` refused in all helper modes; grant only via `orca pair`),
 # Bash 3.2+ and Linux portable, fail-closed (exit 78) on invalid/unsafe/ambiguous inputs.
 set -euo pipefail
@@ -26,8 +26,8 @@ if [ -n "${RUNTIME_MODE}" ]; then
 fi
 GRANT_DESKTOP_CONTROL="false"
 DRY_RUN="false"
-HOST_NAME_RETRIES="${MAC_ORCA_HOST_NAME_RETRIES:-5}"
-HOST_NAME_RETRY_SECS="${MAC_ORCA_HOST_NAME_RETRY_SECS:-1}"
+HOST_NAME_RETRIES="${ORCA_HOST_NAME_RETRIES:-${MAC_ORCA_HOST_NAME_RETRIES:-5}}"
+HOST_NAME_RETRY_DELAY="${ORCA_HOST_NAME_RETRY_DELAY:-${MAC_ORCA_HOST_NAME_RETRY_SECS:-1}}"
 
 usage() {
   cat <<'EOF'
@@ -39,18 +39,18 @@ over private Tailscale WireGuard (`--refuse-public`, zero custom LaunchAgent pli
 
 Actions:
   plan          Print illustrative validated native `orca serve service install` + `orca host name --environment local --name` plan (default)
-  headless-cmd  Print copyable foreground `env ORCA_SERVE_RUNTIME=orcad orca serve ...` command for headless SSH (requires real Tailscale IP/host)
+  headless-cmd  Print copyable foreground `env ORCA_SERVE_RUNTIME=orcad orca serve ...` command for headless SSH (supports offline generation with explicit `--bind`, or auto-discovers via `tailscale ip -4` when `--bind` is omitted)
   install       Install native LaunchAgent first (`orca serve service install`), then set `orca host name --environment local --name` (macOS GUI login required)
-  status        Read-only non-secret JSON status of local host name, auth state, and serve service (fail-closed exit 1)
+  status        Read-only non-secret JSON status of local host name, auth state, and live serve service (fail-closed exit 1)
 
 Options:
-  --dry-run                         Side-effect-free preview (for `install`, uses live read-only `tailscale ip -4` + real `--pairing-address`, never mutates disk)
+  --dry-run                         Side-effect-free preview (for `install`, verifies live read-only `tailscale ip -4` + real `--pairing-address`, never mutates disk)
   --mode native-service|headless-ssh
                                     native-service (default for plan/install; macOS GUI LaunchAgent)
                                     or headless-ssh (foreground `ORCA_SERVE_RUNTIME=orcad orca serve`)
   --host-name <name>                Distinct Orca host name (default: Mac-SOTA; reserves Noesis/Noesis-WSL-*)
   --port <port>                     Orca server TCP port (default: 6768)
-  --bind <ip>                       Tailscale IPv4 (100.64.0.0/10) or 127.0.0.1 (live/install --dry-run/headless-cmd verify `tailscale ip -4`)
+  --bind <ip>                       Tailscale IPv4 (100.64.0.0/10) or 127.0.0.1 (`install` [live & --dry-run] verifies ownership via local `tailscale ip -4`; `headless-cmd` auto-discovers when omitted and supports offline generation when an explicit valid `--bind` is passed)
   --pairing-address <host>          Tailscale MagicDNS host (*.ts.net) or Tailscale IP (no port/scheme/whitespace)
   --runtime electron|orcad          electron (default for native-service) or orcad (headless-ssh only)
   --grant-desktop-control           Always refused (exit 78); grant desktop control only interactively via `orca pair --address "<HOST>:<PORT>" --grant-desktop-control`
@@ -77,12 +77,12 @@ resolve_python() {
     /opt/homebrew/bin/python3 \
     /usr/bin/python3 \
     "$(command -v python3 2>/dev/null || true)"; do
-    if [ -n "${cand}" ] && [ -x "${cand}" ] && "${cand}" -c 'import ipaddress, json' >/dev/null 2>&1 </dev/null; then
+    if [ -n "${cand}" ] && [ -x "${cand}" ] && "${cand}" -c 'import ipaddress, json, subprocess' >/dev/null 2>&1 </dev/null; then
       printf '%s' "${cand}"
       return 0
     fi
   done
-  die "Python 3.11+ with stdlib ipaddress/json required"
+  die "Python 3.11+ with stdlib ipaddress/json/subprocess required"
 }
 
 if [ $# -gt 0 ]; then
@@ -201,54 +201,81 @@ else
   fi
 fi
 
-RESOLVED_LIVE_TS_IP=""
-resolve_live_tailscale_ipv4() {
-  if [ -n "${RESOLVED_LIVE_TS_IP}" ]; then
-    printf '%s' "${RESOLVED_LIVE_TS_IP}"
+# Single-call Tailscale IPv4 discovery populated directly in caller scope (NEVER inside $(...)).
+DISCOVERED_TAILSCALE_IPV4=""
+TAILSCALE_IPV4_DISCOVERED="false"
+discover_tailscale_ipv4() {
+  if [ "${TAILSCALE_IPV4_DISCOVERED}" = "true" ]; then
     return 0
   fi
-  local ts_bin ts_out="" ts_rc=0
+  local ts_bin validated=""
   ts_bin="$(command -v tailscale 2>/dev/null || true)"
   if [ -z "${ts_bin}" ]; then
     fail_closed "tailscale CLI not found; live discovery requires 'tailscale ip -4' (or pass --bind 127.0.0.1)"
   fi
-  set +e
-  ts_out="$("${ts_bin}" ip -4 2>/dev/null)"
-  ts_rc=$?
-  set -e
-  if [ "${ts_rc}" -ne 0 ]; then
-    fail_closed "'tailscale ip -4' failed with exit ${ts_rc}; bring Tailscale up before proceeding"
-  fi
-  local validated=""
-  validated="$("${PYTHON_BIN}" - "${ts_out}" <<'PY'
+  validated="$("${PYTHON_BIN}" - "${ts_bin}" <<'PY'
 import ipaddress
+import subprocess
 import sys
 
-raw = sys.argv[1]
-lines = [ln.rstrip("\r") for ln in raw.splitlines() if ln.strip()]
-if len(lines) != 1:
+proc = subprocess.run([sys.argv[1], "ip", "-4"], capture_output=True, text=True, check=False)
+if proc.returncode != 0:
     print(
-        f"FAIL-CLOSED: 'tailscale ip -4' must emit exactly 1 IPv4 address (got {len(lines)})",
+        f"FAIL-CLOSED: 'tailscale ip -4' failed with exit {proc.returncode}; bring Tailscale up before proceeding",
         file=sys.stderr,
     )
     sys.exit(78)
-cand = lines[0]
-if cand != cand.strip() or any(ch.isspace() or ord(ch) < 32 for ch in cand):
-    print(f"FAIL-CLOSED: 'tailscale ip -4' emitted invalid whitespace: {cand!r}", file=sys.stderr)
+
+raw = proc.stdout
+if not raw:
+    print("FAIL-CLOSED: 'tailscale ip -4' emitted empty output", file=sys.stderr)
     sys.exit(78)
+
+# Strip at most one standard trailing newline; preserve leading/trailing blank lines to reject them.
+if raw.endswith("\r\n"):
+    body = raw[:-2]
+elif raw.endswith("\n"):
+    body = raw[:-1]
+else:
+    body = raw
+
+lines = body.split("\n")
+if len(lines) != 1:
+    print(
+        f"FAIL-CLOSED: 'tailscale ip -4' must emit exactly 1 raw IPv4 line with zero blank lines (got {len(lines)} lines)",
+        file=sys.stderr,
+    )
+    sys.exit(78)
+
+cand = lines[0]
+if cand.endswith("\r"):
+    cand = cand[:-1]
+
+if not cand or cand != cand.strip() or any(ch.isspace() or ord(ch) < 32 for ch in cand):
+    print(
+        f"FAIL-CLOSED: 'tailscale ip -4' emitted blank or whitespace-padded output: {raw!r}",
+        file=sys.stderr,
+    )
+    sys.exit(78)
+
 try:
     ip_obj = ipaddress.ip_address(cand)
 except ValueError:
     print(f"FAIL-CLOSED: 'tailscale ip -4' emitted non-IP output: {cand!r}", file=sys.stderr)
     sys.exit(78)
+
 if not isinstance(ip_obj, ipaddress.IPv4Address) or ip_obj not in ipaddress.IPv4Network("100.64.0.0/10"):
-    print(f"FAIL-CLOSED: 'tailscale ip -4' emitted non-Tailscale CGNAT IPv4: {cand!r}", file=sys.stderr)
+    print(
+        f"FAIL-CLOSED: 'tailscale ip -4' emitted non-Tailscale CGNAT IPv4: {cand!r}",
+        file=sys.stderr,
+    )
     sys.exit(78)
+
 print(cand)
 PY
 )"
-  RESOLVED_LIVE_TS_IP="${validated}"
-  printf '%s' "${RESOLVED_LIVE_TS_IP}"
+  DISCOVERED_TAILSCALE_IPV4="${validated}"
+  TAILSCALE_IPV4_DISCOVERED="true"
 }
 
 BIND_IS_SAMPLE="false"
@@ -261,10 +288,43 @@ SERVICE_PREVIEW_ARGV=()
 HOST_NAME_ARGV=()
 HEADLESS_SERVE_ARGV=()
 
+validate_retry_config() {
+  "${PYTHON_BIN}" - "${HOST_NAME_RETRIES}" "${HOST_NAME_RETRY_DELAY}" <<'PY'
+import re
+import sys
+
+retries_s, delay_s = sys.argv[1:3]
+
+def fail_closed(msg: str) -> None:
+    print(f"FAIL-CLOSED: {msg}", file=sys.stderr)
+    sys.exit(78)
+
+for label, raw in (
+    ("ORCA_HOST_NAME_RETRIES", retries_s),
+    ("ORCA_HOST_NAME_RETRY_DELAY", delay_s),
+):
+    if raw != raw.strip() or any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        fail_closed(f"{label} must not contain whitespace: {raw!r}")
+
+if not re.fullmatch(r"[1-9][0-9]*", retries_s):
+    fail_closed(
+        f"ORCA_HOST_NAME_RETRIES must be a positive integer >= 1 (got {retries_s!r})"
+    )
+
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", delay_s):
+    fail_closed(
+        f"ORCA_HOST_NAME_RETRY_DELAY must be a non-negative integer or decimal seconds (got {delay_s!r})"
+    )
+PY
+}
+
 prepare_and_validate_inputs() {
   if [ "${INPUTS_PREPARED}" = "true" ]; then
     return 0
   fi
+
+  # Validate retry configuration BEFORE any Tailscale or Orca invocation.
+  validate_retry_config
 
   local allow_sample="0"
   if [ "${ACTION}" = "plan" ]; then
@@ -272,7 +332,7 @@ prepare_and_validate_inputs() {
   fi
 
   if [ "${MODE}" = "native-service" ] && [ "${RUNTIME_MODE}" = "orcad" ]; then
-    fail_closed "native 'orca serve service install' persists only PATH and ORCA_USER_DATA_PATH and bootstraps macOS gui/<uid> (so --runtime orcad cannot persist into LaunchAgent); for headless SSH with no desktop login, run 'scripts/orca_mac_remote_serve.sh headless-cmd --bind <TAILSCALE_IP> --pairing-address <MAC_MAGICDNS>'"
+    fail_closed "native 'orca serve service install' persists only PATH and ORCA_USER_DATA_PATH and bootstraps macOS gui/<uid> (so --runtime orcad cannot persist into LaunchAgent); for headless SSH with no desktop login, run 'scripts/orca_mac_remote_serve.sh headless-cmd --bind \"<TAILSCALE_IP>\" --pairing-address \"<MAC_MAGICDNS>\"'"
   fi
 
   if [ "${MODE}" = "headless-ssh" ] && [ "${ACTION}" = "install" ]; then
@@ -284,7 +344,8 @@ prepare_and_validate_inputs() {
       BIND_IP="100.64.0.10"
       BIND_IS_SAMPLE="true"
     else
-      BIND_IP="$(resolve_live_tailscale_ipv4)"
+      discover_tailscale_ipv4
+      BIND_IP="${DISCOVERED_TAILSCALE_IPV4}"
     fi
   fi
 
@@ -293,7 +354,7 @@ prepare_and_validate_inputs() {
       PAIRING_HOST="mac-sota.example.ts.net"
       PAIRING_IS_SAMPLE="true"
     else
-      fail_closed "${ACTION} requires real --pairing-address <mac>.<tailnet>.ts.net (or MAC_TAILSCALE_HOST); illustrative placeholders are allowed only in 'plan'"
+      fail_closed "${ACTION} requires real --pairing-address \"<mac>.<tailnet>.ts.net\" (or MAC_TAILSCALE_HOST); illustrative placeholders are allowed only in 'plan'"
     fi
   fi
 
@@ -379,7 +440,7 @@ except ValueError:
         is_placeholder = norm_pair.endswith(".example.ts.net")
         if is_placeholder and allow_sample != "1":
             fail_closed(
-                f"placeholder --pairing-address {pairing_host!r} refused for '{action}'; pass real --pairing-address <mac>.<tailnet>.ts.net"
+                f"placeholder --pairing-address {pairing_host!r} refused for '{action}'; pass real --pairing-address \"<mac>.<tailnet>.ts.net\""
             )
         pair_ok = True
 
@@ -389,12 +450,12 @@ if not pair_ok:
     )
 PY
 
-  # For `install` (live AND --dry-run) with a Tailscale IP, verify ownership against host `tailscale ip -4`.
+  # For `install` (live AND --dry-run) with a Tailscale IP, verify ownership against host `tailscale ip -4`
+  # reusing the single cached discovery result from caller scope (zero duplicate `tailscale` calls).
   if [ "${ACTION}" = "install" ] && [ "${BIND_IP}" != "127.0.0.1" ]; then
-    local live_ts_ip
-    live_ts_ip="$(resolve_live_tailscale_ipv4)"
-    if [ "${BIND_IP}" != "${live_ts_ip}" ]; then
-      fail_closed "--bind ${BIND_IP} does not match this host's live 'tailscale ip -4' (${live_ts_ip})"
+    discover_tailscale_ipv4
+    if [ "${BIND_IP}" != "${DISCOVERED_TAILSCALE_IPV4}" ]; then
+      fail_closed "--bind ${BIND_IP} does not match this host's live 'tailscale ip -4' (${DISCOVERED_TAILSCALE_IPV4})"
     fi
   fi
 
@@ -473,6 +534,12 @@ host_argv = buckets["--host-argv"]
 headless_argv = buckets["--headless-argv"]
 pair_endpoint = f"{pair_host}:{port}"
 
+execution_order = (
+    ["headless_ssh_serve"]
+    if mode == "headless-ssh"
+    else ["install_native_launchagent", "set_distinct_host_name"]
+)
+
 doc = {
     "schema_version": "mac.orca-remote-serve-plan.v3",
     "mode": mode,
@@ -488,10 +555,7 @@ doc = {
     "supervise": True,
     "no_pairing_in_logs": True,
     "grant_desktop_control": False,
-    "execution_order": [
-        "install_native_launchagent",
-        "set_distinct_host_name",
-    ],
+    "execution_order": execution_order,
     "argv": {
         "install_native_launchagent": install_argv,
         "preview_native_launchagent": preview_argv,
@@ -510,7 +574,7 @@ doc = {
     "notes": {
         "cold_start_order": (
             "Install and start the native LaunchAgent FIRST (`orca serve service install`), then apply "
-            "`orca host name --environment local --name <NAME>` so cold profiles do not fail with runtime_unavailable."
+            "`orca host name --environment local --name \"<NAME>\"` so cold profiles do not fail with runtime_unavailable."
         ),
         "native_launchagent": (
             "Pure upstream `orca serve service install` writes the profile-scoped LaunchAgent with internal "
@@ -566,8 +630,8 @@ cmd_install() {
       renamed="true"
       break
     fi
-    if [ "${attempt}" -lt "${HOST_NAME_RETRIES}" ] && [ "${HOST_NAME_RETRY_SECS}" != "0" ]; then
-      sleep "${HOST_NAME_RETRY_SECS}"
+    if [ "${attempt}" -lt "${HOST_NAME_RETRIES}" ] && [ "${HOST_NAME_RETRY_DELAY}" != "0" ] && [ "${HOST_NAME_RETRY_DELAY}" != "0.0" ]; then
+      sleep "${HOST_NAME_RETRY_DELAY}"
     fi
     attempt=$((attempt + 1))
   done
@@ -608,6 +672,9 @@ import sys
 
 host_rc_s, host_raw, auth_rc_s, auth_raw, svc_rc_s, svc_raw = sys.argv[1:7]
 
+# Recognized non-signed-in states in pinned Orca v1.4.281 (`orcaAccount.status` / `auth status`).
+KNOWN_NON_SIGNED_IN_STATES = {"signed-out", "reconnect-required", "unconfigured"}
+
 def parse_json_envelope(raw: str):
     if not raw.strip():
         return None
@@ -627,24 +694,29 @@ def parse_strict_probe(rc_s: str, raw: str):
     return True, doc
 
 def parse_auth_probe(rc_s: str, raw: str):
-    # Per `orca auth status --help`: exits 0 when signed in and 1 otherwise,
-    # emitting a valid JSON envelope (`{"ok": true, "result": {"state": "signed-out", ...}}`).
+    # Native Orca v1.4.281 contract:
+    #   - exit 0 ONLY when result.state == "signed-in"
+    #   - exit 1 ONLY for recognized non-signed-in states (signed-out, reconnect-required, unconfigured)
     rc = int(rc_s)
     doc = parse_json_envelope(raw)
     if doc is None or doc.get("ok") is not True:
-        return False, doc
+        return False, "auth_status_probe_failed", doc
     res = doc.get("result")
     state = res.get("state") if isinstance(res, dict) else None
     if not isinstance(state, str) or not state:
-        return False, doc
+        return False, "auth_status_probe_failed", doc
     if rc == 0:
-        return True, doc
-    if rc == 1 and state != "signed-in":
-        return True, doc
-    return False, doc
+        if state == "signed-in":
+            return True, None, doc
+        return False, "auth_status_contract_mismatch", doc
+    if rc == 1:
+        if state in KNOWN_NON_SIGNED_IN_STATES:
+            return True, None, doc
+        return False, "auth_status_contract_mismatch", doc
+    return False, "auth_status_probe_failed", doc
 
 host_ok, host_doc = parse_strict_probe(host_rc_s, host_raw)
-auth_ok, auth_doc = parse_auth_probe(auth_rc_s, auth_raw)
+auth_ok, auth_err, auth_doc = parse_auth_probe(auth_rc_s, auth_raw)
 svc_ok, svc_doc = parse_strict_probe(svc_rc_s, svc_raw)
 
 host_res = (host_doc or {}).get("result") if isinstance(host_doc, dict) else None
@@ -662,16 +734,24 @@ svc_verdict = svc_res.get("verdict") if isinstance(svc_res, dict) else None
 svc_installed = svc_res.get("installed") if isinstance(svc_res, dict) else None
 svc_manager = svc_res.get("manager") if isinstance(svc_res, dict) else None
 svc_name = svc_res.get("name") if isinstance(svc_res, dict) else None
+svc_detail = svc_res.get("detail") if isinstance(svc_res, dict) else None
 
 failures = []
 if not host_ok or not isinstance(machine_name, str) or not machine_name:
     failures.append("host_name_probe_failed")
-if not auth_ok or not isinstance(auth_state, str) or not auth_state:
-    failures.append("auth_status_probe_failed")
+if not auth_ok:
+    failures.append(auth_err or "auth_status_probe_failed")
 if not svc_ok or not isinstance(svc_verdict, str) or not svc_verdict:
     failures.append("serve_service_status_probe_failed")
-elif svc_verdict == "unverifiable":
-    failures.append("serve_service_status_unverifiable")
+else:
+    if svc_installed is not True:
+        failures.append("serve_service_not_installed")
+    if svc_verdict == "unverifiable":
+        failures.append("serve_service_status_unverifiable")
+    elif svc_verdict != "live":
+        failures.append("serve_service_not_running")
+    elif isinstance(svc_detail, str) and svc_detail.strip().lower() == "not loaded":
+        failures.append("serve_service_not_loaded")
 
 ok = len(failures) == 0
 out = {
@@ -687,6 +767,7 @@ out = {
         "manager": svc_manager if svc_ok else None,
         "name": svc_name if svc_ok else None,
         "verdict": svc_verdict if svc_ok else "unavailable",
+        "detail": svc_detail if svc_ok else "unavailable",
     },
     "failures": failures,
 }

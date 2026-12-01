@@ -28,7 +28,7 @@
         "no_pairing_in_logs": true,
         "grant_desktop_control": false,
         "runtime_modes": ["electron", "orcad"],
-        "headless_ssh_command": "env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind <MAC_TAILSCALE_IP> --pairing-address <MAC_TAILSCALE_HOST>:6768 --refuse-public",
+        "headless_ssh_command": "env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind '<MAC_TAILSCALE_IP>' --pairing-address '<MAC_TAILSCALE_HOST>:6768' --refuse-public",
         "setup_helper": "scripts/orca_mac_remote_serve.sh"
       },
       "research_portals": {
@@ -136,7 +136,7 @@
     "sleep_proof_dispatch": {
       "primary": "orca orchestration worker-start --on Noesis-WSL-SOTA",
       "reverse_to_mac": "orca orchestration worker-start --on Mac-SOTA",
-      "bot_peer_mail": "orca orchestration send --on-client Noesis-WSL-GUI --to bot:<botId>",
+      "bot_peer_mail": "orca orchestration send --on-client Noesis-WSL-GUI --to 'bot:<botId>'",
       "headless_systemd": "scripts/noesis_dispatch.sh run-job",
       "interactive_tmux": "scripts/noesis_dispatch.sh tmux-job"
     },
