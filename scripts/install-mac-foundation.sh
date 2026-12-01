@@ -403,12 +403,14 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0) and pinned loopback OmniRoute (omniroute@3.8.54)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0) and pinned loopback OmniRoute (npm:omniroute@3.8.54)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
   fi
-  if ! command -v omniroute >/dev/null 2>&1; then
-    run_cmd npm install -g --save-exact "omniroute@3.8.54"
+  # Install OmniRoute via mise's Node-version-independent `npm:` backend (not `npm install -g`),
+  # so repo `mise.toml` (`node = "24"`) never breaks a global shim installed under `node@26`.
+  if ! command -v mise >/dev/null 2>&1 || ! mise which omniroute >/dev/null 2>&1 </dev/null; then
+    run_cmd mise use -g "npm:omniroute@3.8.54"
   fi
   run_cmd mise reshim
   if [[ ! -f "${HOME}/.omniroute/storage.sqlite" ]]; then

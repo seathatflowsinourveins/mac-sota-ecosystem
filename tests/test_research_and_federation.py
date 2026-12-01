@@ -2089,11 +2089,12 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
             "BASH_ENV": "/dev/null",
             "PYTHON_BIN": sys.executable,
             "ORCA_ENVIRONMENT": "Noesis-WSL-SOTA",
+            "MAC_TAILSCALE_APP_BIN": str(tmp_path / "missing_tailscale_app"),
         }
         env.update(extra)
         return env
 
-    # 1. Illustrative `plan --dry-run` emits exact native Orca v1.4.281 argv with
+    # 1. Illustrative `plan --dry-run` emits exact native Orca v1.4.285 argv with
     #    `--environment local` pinned, cold-start execution order, quoted repo ID, and
     #    explicit sample-placeholder flags when omitted.
     r_plan = subprocess.run(
@@ -2356,6 +2357,146 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         assert "FAIL-CLOSED" in r_ts_bad.stderr
         assert not orca_call_log.exists(), f"{bad_ts_name}: orca must not be invoked on fail-closed"
 
+    # 5a. Tailscale macOS .app bundle fallback: when `tailscale` is absent from PATH,
+    #     invoke `/Applications/Tailscale.app/Contents/MacOS/Tailscale` directly (default of
+    #     MAC_TAILSCALE_APP_BIN), keeping PATH precedence when `tailscale` is present and failing
+    #     closed (exit 78, 0 orca calls) when neither exists or the .app binary fails/is invalid.
+    helper_src = helper.read_text(encoding="utf-8")
+    assert "/Applications/Tailscale.app/Contents/MacOS/Tailscale" in helper_src
+
+    ts_app_dir = tmp_path / "Tailscale.app" / "Contents" / "MacOS"
+    ts_app_dir.mkdir(parents=True)
+    ts_app_bin = ts_app_dir / "Tailscale"
+    ts_app_count_file = tmp_path / "ts_app_call_count.txt"
+    ts_app_bin.write_text(
+        "#!/usr/bin/env bash\n"
+        f'c=0; [ -f "{ts_app_count_file}" ] && c="$(cat "{ts_app_count_file}")"\n'
+        "c=$((c + 1))\n"
+        f'printf "%s" "$c" > "{ts_app_count_file}"\n'
+        'if [ "$c" -gt 1 ]; then echo "100.64.99.98"; exit 99; fi\n'
+        'if [ "${1:-}" = "ip" ] && [ "${2:-}" = "-4" ]; then echo "100.64.7.8"; exit 0; fi\n'
+        "exit 2\n",
+        encoding="utf-8",
+    )
+    ts_app_bin.chmod(0o755)
+
+    orca_only_bin = tmp_path / "orca_only_bin"
+    orca_only_bin.mkdir()
+    (orca_only_bin / "orca").write_text(
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{orca_call_log}"\nexit 0\n',
+        encoding="utf-8",
+    )
+    (orca_only_bin / "orca").chmod(0o755)
+
+    r_app_dry = subprocess.run(
+        [
+            BASH_BIN,
+            str(helper),
+            "install",
+            "--dry-run",
+            "--pairing-address",
+            "mac.tailnet.ts.net",
+        ],
+        env=_iso_env(orca_only_bin, MAC_TAILSCALE_APP_BIN=str(ts_app_bin)),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_app_dry.returncode == 0, r_app_dry.stderr
+    app_dry_doc = json.loads(r_app_dry.stdout)
+    assert app_dry_doc["bind"] == "100.64.7.8"
+    assert app_dry_doc["bind_is_sample_placeholder"] is False
+    assert ts_app_count_file.read_text(encoding="utf-8") == "1"
+    assert not orca_call_log.exists()
+
+    ts_app_count_file.unlink()
+    r_app_headless = subprocess.run(
+        [BASH_BIN, str(helper), "headless-cmd", "--pairing-address", "mac.tailnet.ts.net"],
+        env=_iso_env(empty_bin, MAC_TAILSCALE_APP_BIN=str(ts_app_bin)),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_app_headless.returncode == 0, r_app_headless.stderr
+    assert "--bind 100.64.7.8" in r_app_headless.stdout
+    assert ts_app_count_file.read_text(encoding="utf-8") == "1"
+
+    ts_app_count_file.unlink()
+    r_app_live = subprocess.run(
+        [BASH_BIN, str(helper), "install", "--pairing-address", "mac.tailnet.ts.net"],
+        env=_iso_env(
+            orca_only_bin,
+            MAC_TAILSCALE_APP_BIN=str(ts_app_bin),
+            MAC_ORCA_ALLOW_NON_DARWIN_TEST="1",
+            ORCA_HOST_NAME_RETRY_DELAY="0",
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_app_live.returncode == 0, r_app_live.stderr
+    assert ts_app_count_file.read_text(encoding="utf-8") == "1"
+    assert orca_call_log.read_text(encoding="utf-8").splitlines() == [
+        "serve service install --port 6768 --bind 100.64.7.8 "
+        "--pairing-address mac.tailnet.ts.net:6768 --refuse-public",
+        "host name --environment local --name Mac-SOTA",
+    ]
+    orca_call_log.unlink()
+
+    # When `tailscale` IS on PATH, PATH takes precedence and the .app binary is NOT called.
+    ts_count_file.unlink(missing_ok=True)
+    ts_app_count_file.unlink(missing_ok=True)
+    r_path_wins = subprocess.run(
+        [
+            BASH_BIN,
+            str(helper),
+            "install",
+            "--dry-run",
+            "--pairing-address",
+            "mac.tailnet.ts.net",
+        ],
+        env=_iso_env(stub_bin, MAC_TAILSCALE_APP_BIN=str(ts_app_bin)),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_path_wins.returncode == 0, r_path_wins.stderr
+    assert json.loads(r_path_wins.stdout)["bind"] == "100.64.8.9"
+    assert ts_count_file.read_text(encoding="utf-8") == "1"
+    assert not ts_app_count_file.exists(), "PATH tailscale must take precedence over .app fallback"
+
+    # Non-executable or failing .app fallback must still fail closed (exit 78, 0 orca calls).
+    ts_app_nonexec = tmp_path / "Tailscale_nonexec"
+    ts_app_nonexec.write_text("#!/usr/bin/env bash\necho 100.64.7.8\n", encoding="utf-8")
+    ts_app_nonexec.chmod(0o644)
+    ts_app_inactive = tmp_path / "Tailscale_inactive"
+    ts_app_inactive.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    ts_app_inactive.chmod(0o755)
+    for bad_app_label, bad_app_path in (
+        ("non_executable", ts_app_nonexec),
+        ("inactive_exit1", ts_app_inactive),
+        ("empty_override", ""),
+    ):
+        r_bad_app = subprocess.run(
+            [
+                BASH_BIN,
+                str(helper),
+                "install",
+                "--dry-run",
+                "--pairing-address",
+                "mac.tailnet.ts.net",
+            ],
+            env=_iso_env(orca_only_bin, MAC_TAILSCALE_APP_BIN=str(bad_app_path)),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_bad_app.returncode == 78, (
+            f"{bad_app_label}: expected 78, got {r_bad_app.returncode}"
+        )
+        assert "FAIL-CLOSED" in r_bad_app.stderr
+        assert not orca_call_log.exists(), f"{bad_app_label}: orca must not run on fail-closed"
+
     # 6. Comprehensive fail-closed exit 78 matrix across all actions/options.
     wildcard_ip = ".".join(["0"] * 4)
     bad_invocations = [
@@ -2408,12 +2549,14 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         assert r_bad.returncode == 78, f"Expected exit 78 for {bad_args}, got {r_bad.returncode}"
         assert "FAIL-CLOSED" in r_bad.stderr
 
-    # 7. `status` pins `--environment local`, queries each native command strictly ONCE,
-    #    preserves authentic Orca v1.4.281 signed-out exit-1 JSON, and fails closed (exit 1)
-    #    on failed or unverifiable probes.
+    # 7. `status` pins `--environment local` for host name, clears ambient ORCA_ENVIRONMENT for
+    #    local-only `orca auth status --json` (Orca v1.4.285 rejects `--environment` on auth
+    #    status), queries each native command strictly ONCE, preserves authentic Orca v1.4.285
+    #    signed-out exit-1 JSON, and fails closed (exit 1) on failed or unverifiable probes.
     orca_mock_dir = tmp_path / "orca_mock"
     orca_mock_dir.mkdir()
     call_log = tmp_path / "orca_calls.log"
+    auth_env_log = tmp_path / "orca_auth_env.log"
     mock_orca = orca_mock_dir / "orca"
     mock_orca.write_text(
         f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{call_log}"\nexit 1\n',
@@ -2437,17 +2580,18 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     }
     assert call_log.read_text(encoding="utf-8").splitlines() == [
         "host name --environment local --json",
-        "auth status --environment local --json",
+        "auth status --json",
         "serve service status --json",
     ]
 
-    # Authentic Orca v1.4.281 status contracts:
+    # Authentic Orca v1.4.285 status contracts:
     # (a) installed=true + verdict="live" + signed-out (exit 1) -> exit 0, ok=true, failures=[]
     # (b) missing/not-loaded (installed=false, verdict="exited", detail="not loaded") -> exit 1
     # (c) installed-but-stopped service (installed=true, verdict="exited") -> exit 1
     # (d) auth contract mismatch: (exit 0, state="signed-out") or (exit 1, state="typo") -> exit 1
     def _write_status_mock(auth_rc: int, auth_state: str, svc_json: str) -> None:
         call_log.unlink(missing_ok=True)
+        auth_env_log.unlink(missing_ok=True)
         auth_json = json.dumps(
             {"ok": True, "result": {"state": auth_state, "storage": {"kind": "keychain"}}}
         )
@@ -2459,7 +2603,9 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
             '    echo \'{"ok":true,"result":{"machineName":"Mac-SOTA","platform":"darwin"}}\'\n'
             "    exit 0\n"
             "    ;;\n"
-            '  "auth status --environment local --json")\n'
+            '  "auth status --json")\n'
+            '    printf "ORCA_ENVIRONMENT=%s\\n" "${ORCA_ENVIRONMENT-__UNSET__}" '
+            f'> "{auth_env_log}"\n'
             f"    echo '{auth_json}'\n"
             f"    exit {auth_rc}\n"
             "    ;;\n"
@@ -2475,15 +2621,15 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
 
     live_svc_json = (
         '{"ok":true,"result":{"installed":true,"manager":"launchd",'
-        '"name":"ai.stably.orca","verdict":"live","detail":"running"}}'
+        '"name":"com.stablyai.orca.serve","verdict":"live","detail":"running"}}'
     )
     missing_svc_json = (
         '{"ok":true,"result":{"installed":false,"manager":"launchd",'
-        '"name":"ai.stably.orca","verdict":"exited","detail":"not loaded"}}'
+        '"name":"com.stablyai.orca.serve","verdict":"exited","detail":"not loaded"}}'
     )
     stopped_svc_json = (
         '{"ok":true,"result":{"installed":true,"manager":"launchd",'
-        '"name":"ai.stably.orca","verdict":"exited","detail":"not running"}}'
+        '"name":"com.stablyai.orca.serve","verdict":"exited","detail":"not running"}}'
     )
 
     _write_status_mock(1, "signed-out", live_svc_json)
@@ -2501,7 +2647,9 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert stat_ok_doc["signed_in"] is False
     assert stat_ok_doc["auth_state"] == "signed-out"
     assert stat_ok_doc["failures"] == []
+    assert stat_ok_doc["serve_service"]["name"] == "com.stablyai.orca.serve"
     assert stat_ok_doc["serve_service"]["verdict"] == "live"
+    assert auth_env_log.read_text(encoding="utf-8").strip() == "ORCA_ENVIRONMENT=__UNSET__"
     assert len(call_log.read_text(encoding="utf-8").splitlines()) == 3
 
     _write_status_mock(0, "signed-in", missing_svc_json)
@@ -2549,8 +2697,13 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     contract_text = (TEMPLATES_DIR / "noesis_federation_contract.json").read_text(encoding="utf-8")
     contract = json.loads(contract_text)
     mac_orca = contract["peers"]["mac"]["orca_server"]
-    assert mac_orca["version_pin"] == "1.4.281"
+    assert mac_orca["version_pin"] == "1.4.285"
+    assert contract["transport"]["orca_server"]["version_pin"] == "1.4.285"
     assert mac_orca["host_name"] == "Mac-SOTA"
+    assert mac_orca["launchd_service_label"] == "com.stablyai.orca.serve"
+    assert (
+        mac_orca["tailscale_app_fallback"] == "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+    )
     assert mac_orca["service_manager"] == "native-orca-serve-service-install"
     assert "launchd_template" not in mac_orca
     assert mac_orca["refuse_public"] is True
@@ -2566,6 +2719,11 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert set(mob["delegated_hosts"]) >= {"Noesis-WSL-SOTA", "Mac-SOTA"}
 
     registry_text = (TEMPLATES_DIR / "host_registry.dual_machine.json").read_text(encoding="utf-8")
+    registry_doc = json.loads(registry_text)
+    mac_host = next(h for h in registry_doc["hosts"] if h["id"] == "mac-portable")
+    assert mac_host["status"] == "active"
+    assert "unenrolled" not in registry_text
+    assert "com.stablyai.orca.serve" in registry_text
     assert "orca serve service install --supervise" not in registry_text
     assert "orca host name --environment local --name Mac-SOTA" in registry_text
     assert "org.orca.serve.mac.plist.template" not in registry_text
@@ -2583,7 +2741,9 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         "host name --environment local --name Noesis-WSL-SOTA",
         "host name --environment local --name Mac-SOTA",
         "orchestration run-create --environment local --objective",
-        "orca auth status --environment local --json",
+        "orca auth status --json",
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "com.stablyai.orca.serve",
         "--on Noesis-WSL-SOTA",
         "--on Mac-SOTA",
         "--on-client Noesis-WSL-GUI",
@@ -2595,7 +2755,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         "notifications.remote-push.v1",
     ):
         assert required_tok in skill_text, f"SKILL.md missing {required_tok!r}"
-    assert "orca auth status --json" not in skill_text
+    assert "orca auth status --environment local --json" not in skill_text
     assert "--type ask" not in skill_text
     assert "orchestration run-create --environment local --name" not in skill_text
     assert not re.search(r"--on\s+\S+[\s\\]+--to\s+\"?dispatch:", skill_text), (

@@ -18,11 +18,14 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.281",
+        "version_pin": "1.4.285",
         "port": 6768,
         "host_name": "Mac-SOTA",
         "environment_name": "Mac-SOTA",
         "service_manager": "native-orca-serve-service-install",
+        "launchd_service_label": "com.stablyai.orca.serve",
+        "tailscale_app_fallback": "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "desktop_failover_note": "Local foundation/research/creative ports remain strictly loopback-only (zero wildcard binds); native com.stablyai.orca.serve binds strictly to <MAC_TAILSCALE_IP>:6768 (--refuse-public) and provides persistent failover alongside interactive Orca Desktop.",
         "supervise": true,
         "refuse_public": true,
         "no_pairing_in_logs": true,
@@ -90,7 +93,8 @@
       "strict_host_key_checking": true
     },
     "orca_server": {
-      "version_pin": "1.4.281",
+      "version_pin": "1.4.285",
+      "wsl_alignment_note": "Mac-SOTA is live at 1.4.285; Noesis-WSL-SOTA aligns to 1.4.285 post-close.",
       "port": 6768,
       "environment_name": "Noesis-WSL-SOTA",
       "legacy_environment_alias": "noesis",
