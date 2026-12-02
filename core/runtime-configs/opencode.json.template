@@ -8,7 +8,7 @@
     "codebase-memory": {
       "type": "local",
       "command": [
-        "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
+        "__HOME__/.local/bin/codebase-memory-mcp"
       ],
       "enabled": true
     },

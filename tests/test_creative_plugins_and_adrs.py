@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tomllib
 import xml.etree.ElementTree as ET
@@ -14,6 +15,7 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 DOCS_DIR = REPO_ROOT / "docs"
 ADR_DIR = DOCS_DIR / "adr"
 ZENSICAL_TOML = REPO_ROOT / "zensical.toml"
@@ -302,3 +304,187 @@ def test_creative_launchers_fail_closed_with_exit_78(
     )
     assert proc.returncode == 78, f"{script_path.name} returned {proc.returncode}: {proc.stderr}"
     assert "REFUSED" in proc.stderr
+
+
+def test_creative_installer_staged_quoted_paths_and_agy_disable_lifecycle(
+    tmp_path: Path,
+) -> None:
+    """Verify safe JSON rendering with quoted paths, staging cleanup, and agy disable."""
+    fake_home = tmp_path / 'home"quote'
+    plugins_dir = fake_home / ".gemini" / "config" / "plugins"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    log_file = tmp_path / "agy_calls.log"
+    state_file = tmp_path / "agy_state.json"
+
+    # Stub agy tracks effective plugin enablement across install/reinstall (mirroring agy 1.5.20).
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, pathlib, sys
+log_p = pathlib.Path({str(log_file)!r})
+state_p = pathlib.Path({str(state_file)!r})
+args = sys.argv[1:]
+with log_p.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+if args[:2] == ["plugin", "disable"] and len(args) == 3:
+    state[args[2]] = False
+    state_p.write_text(json.dumps(state), encoding="utf-8")
+    sys.exit(0)
+if args[:2] == ["plugin", "enable"] and len(args) == 3:
+    state[args[2]] = True
+    state_p.write_text(json.dumps(state), encoding="utf-8")
+    sys.exit(0)
+if args[:2] == ["plugin", "validate"]:
+    print(json.dumps({{"valid": True, "findings": []}}))
+    sys.exit(0)
+if args[:3] == ["plugin", "list", "--json"]:
+    pdir = pathlib.Path({str(plugins_dir)!r})
+    items = []
+    if pdir.is_dir():
+        for d in sorted(pdir.iterdir()):
+            if d.is_dir() and (d / "plugin.json").is_file():
+                items.append({{"name": d.name, "enabled": state.get(d.name, True)}})
+    print(json.dumps(items))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    # 1. Fresh install into path containing a literal double quote
+    r1 = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r1.returncode == 0, f"Install 1 failed: {r1.stdout}\n{r1.stderr}"
+    assert not list(plugins_dir.glob(".creative-plugins-stage.*"))
+
+    td_mcp = json.loads((plugins_dir / "touchdesigner-sota-mcp" / "mcp_config.json").read_text())
+    expected_td_cmd = str(plugins_dir / "touchdesigner-sota-mcp" / "bin" / "launch_td_bridge.sh")
+    assert td_mcp["mcpServers"]["bridge"]["command"] == expected_td_cmd
+
+    av_mcp = json.loads((plugins_dir / "creative-av-sota-mcp" / "mcp_config.json").read_text())
+    expected_av_cmd = str(
+        plugins_dir / "creative-av-sota-mcp" / "bin" / "launch_supercollider_mcp.sh"
+    )
+    assert av_mcp["mcpServers"]["supercollider"]["command"] == expected_av_cmd
+
+    list1 = json.loads(
+        subprocess.run(
+            [str(stub_agy), "plugin", "list", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    by_name1 = {item["name"]: item for item in list1}
+    assert by_name1["touchdesigner-sota-mcp"]["enabled"] is False
+    assert by_name1["creative-av-sota-mcp"]["enabled"] is False
+
+    # 2. Simulate manual enable, then reinstall — installer must re-enforce enabled:false.
+    subprocess.run(
+        [str(stub_agy), "plugin", "enable", "touchdesigner-sota-mcp"], env=env, check=True
+    )
+    r2 = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r2.returncode == 0, f"Reinstall failed: {r2.stdout}\n{r2.stderr}"
+    assert not list(plugins_dir.glob(".creative-plugins-stage.*"))
+
+    list2 = json.loads(
+        subprocess.run(
+            [str(stub_agy), "plugin", "list", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )
+    by_name2 = {item["name"]: item for item in list2}
+    assert by_name2["touchdesigner-sota-mcp"]["enabled"] is False
+    assert by_name2["creative-av-sota-mcp"]["enabled"] is False
+
+    calls = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert calls.count(["plugin", "disable", "touchdesigner-sota-mcp"]) == 2
+    assert calls.count(["plugin", "disable", "creative-av-sota-mcp"]) == 2
+
+
+def _resolve_real_cli(name: str) -> str | None:
+    """Resolve an installed CLI binary, unwrapping mise shims for isolated HOME tests."""
+    mise_bin = shutil.which("mise")
+    if mise_bin:
+        res = subprocess.run([mise_bin, "which", name], capture_output=True, text=True, check=False)
+        cand = res.stdout.strip().splitlines()[0] if res.stdout.strip() else ""
+        if res.returncode == 0 and cand and os.access(cand, os.X_OK):
+            return cand
+    found = shutil.which(name)
+    if found and os.access(found, os.X_OK):
+        return found
+    return None
+
+
+def test_creative_installer_real_agy_cli_disables_on_install_and_reinstall(
+    tmp_path: Path,
+) -> None:
+    """When real agy CLI is runnable, prove `agy plugin list --json` reports enabled:false."""
+    agy_bin = _resolve_real_cli("agy")
+    if agy_bin is None:
+        pytest.skip("agy CLI not installed in PATH")
+    probe = subprocess.run([agy_bin, "--version"], capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        pytest.skip(f"agy CLI unavailable in current environment: {probe.stderr.strip()}")
+
+    fake_home = tmp_path / "real-agy-home"
+    fake_home.mkdir()
+    # Keep real agy directory ahead on PATH without inheriting user HOME plugin state.
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{Path(agy_bin).parent}:{os.environ.get('PATH', '')}",
+    }
+
+    for phase in ("first-install", "reinstall"):
+        if phase == "reinstall":
+            en = subprocess.run(
+                [agy_bin, "plugin", "enable", "touchdesigner-sota-mcp"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert en.returncode == 0, f"agy plugin enable failed: {en.stderr}"
+        res = subprocess.run(
+            [BASH_BIN, str(CREATIVE_INSTALLER)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"{phase} failed:\n{res.stdout}\n{res.stderr}"
+        listed = subprocess.run(
+            [agy_bin, "plugin", "list", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        by_name = {entry["name"]: entry for entry in json.loads(listed.stdout)}
+        assert by_name["touchdesigner-sota-mcp"]["enabled"] is False, (
+            f"{phase}: touchdesigner-sota-mcp unexpectedly enabled in real agy: {by_name}"
+        )
+        assert by_name["creative-av-sota-mcp"]["enabled"] is False, (
+            f"{phase}: creative-av-sota-mcp unexpectedly enabled in real agy: {by_name}"
+        )

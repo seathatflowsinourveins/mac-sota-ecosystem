@@ -7,8 +7,10 @@ import os
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -140,7 +142,8 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     mcp_global = json.loads(
         (REPO_ROOT / "core" / "mcp_config.global.json.template").read_text(encoding="utf-8")
     )
-    assert sorted(mcp_global["mcpServers"].keys()) == ["codebase-memory", "xerj"]
+    expected_mcp_ids = sorted(mcp_global["mcpServers"].keys())
+    assert expected_mcp_ids == ["codebase-memory", "xerj"]
 
     agy_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "antigravity-cli-settings.json").read_text(
@@ -150,10 +153,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert agy_cfg["agentMode"] == "auto"
     assert agy_cfg["artifactReviewPolicy"] == "always-proceed"
     assert agy_cfg["enableTerminalSandbox"] is True
-    assert agy_cfg["permissions"]["allow"] == [
-        "mcp(codebase-memory-mcp/*)",
-        "mcp(xerj/*)",
-    ]
+    assert agy_cfg["permissions"]["allow"] == [f"mcp({srv_id}/*)" for srv_id in expected_mcp_ids]
 
     claude_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "claude-settings.json").read_text(
@@ -168,25 +168,31 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
             encoding="utf-8"
         )
     )
-    opencode_mcp = opencode_cfg["mcp"]
-    assert "servers" not in opencode_mcp, "OpenCode v2.4.3 uses flat mcp.<name>, not mcp.servers.*"
-    assert sorted(opencode_mcp.keys()) == ["codebase-memory", "xerj"]
-    for srv_name, srv in opencode_mcp.items():
+    # OpenCode v2.4.3 natively uses mcp.servers.<name> (optional disabled:false) and also
+    # normalizes flat mcp.<name> (enabled:true) into mcp.servers.<name>. Accept both valid shapes.
+    opencode_mcp_raw = opencode_cfg["mcp"]
+    opencode_servers = (
+        opencode_mcp_raw["servers"]
+        if isinstance(opencode_mcp_raw.get("servers"), dict)
+        else opencode_mcp_raw
+    )
+    assert sorted(opencode_servers.keys()) == expected_mcp_ids
+    for srv_name, srv in opencode_servers.items():
         assert srv["type"] == "local", f"OpenCode MCP {srv_name} must be type=local"
-        assert srv["enabled"] is True, f"OpenCode MCP {srv_name} must declare enabled=true"
-        assert "disabled" not in srv, (
-            f"OpenCode MCP {srv_name} must not use deprecated disabled key"
-        )
+        assert srv.get("disabled") is not True, f"OpenCode MCP {srv_name} must not be disabled"
+        assert srv.get("enabled") is not False, f"OpenCode MCP {srv_name} must not be disabled"
         assert isinstance(srv["command"], list) and srv["command"]
-    assert opencode_mcp["codebase-memory"]["command"] == [
-        "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
+    assert opencode_servers["codebase-memory"]["command"] == [
+        mcp_global["mcpServers"]["codebase-memory"]["command"]
     ]
-    assert opencode_mcp["xerj"]["command"] == [
-        "__HOME__/.local/bin/xerj",
-        "mcp",
-        "--disable-feedback",
+    assert opencode_servers["codebase-memory"]["command"] == [
+        "__HOME__/.local/bin/codebase-memory-mcp"
     ]
-    assert opencode_mcp["xerj"]["environment"] == {
+    assert opencode_servers["xerj"]["command"] == [
+        mcp_global["mcpServers"]["xerj"]["command"],
+        *mcp_global["mcpServers"]["xerj"]["args"],
+    ]
+    assert opencode_servers["xerj"]["environment"] == {
         "XERJ_URL": "http://127.0.0.1:9200",
         "XERJ_DISABLE_FEEDBACK": "true",
     }
@@ -2883,3 +2889,189 @@ def test_sunset_matchers_and_doctor_reject_effective_aliases_and_allow_controls(
     assert "[PASS] Zero 2026-11-30 sunset model slugs across global runtime configs" in (
         proc_text.stdout
     )
+
+
+def _resolve_real_cli(name: str) -> str | None:
+    """Resolve an installed CLI binary, unwrapping mise shims for isolated HOME tests."""
+    mise_bin = shutil.which("mise")
+    if mise_bin:
+        res = subprocess.run([mise_bin, "which", name], capture_output=True, text=True, check=False)
+        cand = res.stdout.strip().splitlines()[0] if res.stdout.strip() else ""
+        if res.returncode == 0 and cand and os.access(cand, os.X_OK):
+            return cand
+    found = shutil.which(name)
+    if found and os.access(found, os.X_OK):
+        return found
+    return None
+
+
+def test_opencode_rendered_template_executable_paths_and_live_cli(tmp_path: Path) -> None:
+    """Verify rendered opencode.json resolves executables and loads cleanly in opencode."""
+    fake_home = tmp_path / "home"
+    bin_dir = fake_home / ".local" / "bin"
+    xdg_cfg = fake_home / ".config"
+    oc_cfg_dir = xdg_cfg / "opencode"
+    proj_dir = tmp_path / "proj"
+    for d in (bin_dir, oc_cfg_dir, proj_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (oc_cfg_dir / "AGENTS.md").write_text("# Test charter\n", encoding="utf-8")
+
+    # Minimal stdio JSON-RPC MCP responder so live `opencode mcp list` connects deterministically.
+    mcp_stub = f"""#!{sys.executable}
+import json, sys
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    if method == "initialize" and msg_id is not None:
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {{
+                "protocolVersion": msg.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "stub", "version": "1.0.0"}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\\n")
+        sys.stdout.flush()
+    elif method == "tools/list" and msg_id is not None:
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"tools": []}}}}
+        sys.stdout.write(json.dumps(resp) + "\\n")
+        sys.stdout.flush()
+    elif msg_id is not None:
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
+        sys.stdout.write(json.dumps(resp) + "\\n")
+        sys.stdout.flush()
+"""
+    for exe_name in ("codebase-memory-mcp", "xerj"):
+        exe_path = bin_dir / exe_name
+        exe_path.write_text(mcp_stub, encoding="utf-8")
+        exe_path.chmod(0o755)
+
+    template_text = (REPO_ROOT / "core" / "runtime-configs" / "opencode.json.template").read_text(
+        encoding="utf-8"
+    )
+    rendered_text = template_text.replace("__HOME__", str(fake_home)).replace(
+        "__REPO_DIR__", str(REPO_ROOT)
+    )
+    assert "__HOME__" not in rendered_text
+    assert "__REPO_DIR__" not in rendered_text
+
+    oc_json_path = oc_cfg_dir / "opencode.json"
+    oc_json_path.write_text(rendered_text, encoding="utf-8")
+    rendered = json.loads(rendered_text)
+
+    mcp_raw = rendered["mcp"]
+    servers = mcp_raw["servers"] if isinstance(mcp_raw.get("servers"), dict) else mcp_raw
+    assert sorted(servers.keys()) == ["codebase-memory", "xerj"]
+    for srv_name, srv in servers.items():
+        cmd_exe = Path(srv["command"][0])
+        assert cmd_exe.is_file() and os.access(cmd_exe, os.X_OK), (
+            f"Rendered OpenCode MCP `{srv_name}` command is not executable: {cmd_exe}"
+        )
+
+    # Verify fresh `uv tool install` bin dir matches ~/.local/bin when uv is available.
+    uv_bin = _resolve_real_cli("uv")
+    if uv_bin:
+        uv_env = {**os.environ, "HOME": str(fake_home)}
+        uv_env.pop("UV_TOOL_BIN_DIR", None)
+        uv_env.pop("XDG_BIN_HOME", None)
+        uv_res = subprocess.run(
+            [uv_bin, "tool", "dir", "--bin"],
+            env=uv_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if uv_res.returncode == 0 and uv_res.stdout.strip():
+            expected_cbm = Path(uv_res.stdout.strip()) / "codebase-memory-mcp"
+            assert Path(servers["codebase-memory"]["command"][0]) == expected_cbm
+
+    opencode_bin = _resolve_real_cli("opencode")
+    if not opencode_bin:
+        return
+    ver_probe = subprocess.run(
+        [opencode_bin, "--version"], capture_output=True, text=True, check=False
+    )
+    if ver_probe.returncode != 0:
+        return
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        free_port = sock.getsockname()[1]
+    (oc_cfg_dir / "service.json").write_text(
+        json.dumps({"port": free_port}) + "\n", encoding="utf-8"
+    )
+
+    oc_env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "XDG_CONFIG_HOME": str(xdg_cfg),
+        "XDG_DATA_HOME": str(tmp_path / "xdg_data"),
+        "XDG_STATE_HOME": str(tmp_path / "xdg_state"),
+        "XDG_CACHE_HOME": str(tmp_path / "xdg_cache"),
+        "OPENCODE_DISABLE_MODELS_FETCH": "1",
+    }
+
+    dbg = subprocess.run(
+        [opencode_bin, "debug", "config", "--standalone"],
+        env=oc_env,
+        cwd=str(proj_dir),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert dbg.returncode == 0, f"opencode debug config failed:\n{dbg.stdout}\n{dbg.stderr}"
+    docs = json.loads(dbg.stdout)
+    loaded_servers: dict[str, dict[str, object]] = {}
+    for doc in docs:
+        if doc.get("type") == "document":
+            info_mcp = doc.get("info", {}).get("mcp", {})
+            if isinstance(info_mcp.get("servers"), dict):
+                loaded_servers.update(info_mcp["servers"])
+    assert sorted(loaded_servers.keys()) == ["codebase-memory", "xerj"]
+    assert loaded_servers["codebase-memory"]["command"] == [str(bin_dir / "codebase-memory-mcp")]
+    assert loaded_servers["xerj"]["command"] == [str(bin_dir / "xerj"), "mcp", "--disable-feedback"]
+
+    try:
+        mcp_out = ""
+        for _ in range(10):
+            res = subprocess.run(
+                [opencode_bin, "mcp", "list"],
+                env=oc_env,
+                cwd=str(proj_dir),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            assert res.returncode == 0, f"opencode mcp list failed:\n{res.stdout}\n{res.stderr}"
+            mcp_out = res.stdout
+            if (
+                "codebase-memory" in mcp_out
+                and "xerj" in mcp_out
+                and "connected" in mcp_out
+                and "pending" not in mcp_out
+            ):
+                break
+            time.sleep(1.0)
+        assert "codebase-memory" in mcp_out, f"codebase-memory missing from mcp list:\n{mcp_out}"
+        assert "xerj" in mcp_out, f"xerj missing from mcp list:\n{mcp_out}"
+        assert "failed:" not in mcp_out, f"OpenCode MCP server failed:\n{mcp_out}"
+        assert mcp_out.count("connected") >= 2, f"Expected both MCP servers connected:\n{mcp_out}"
+    finally:
+        subprocess.run(
+            [opencode_bin, "service", "stop"],
+            env=oc_env,
+            cwd=str(proj_dir),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
