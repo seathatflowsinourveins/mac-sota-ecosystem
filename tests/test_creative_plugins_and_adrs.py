@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -817,6 +818,40 @@ def test_creative_installer_strict_validate_exit_75_preserves_prior_live_trees(
     assert not list(live_plugins.glob(".creative-plugins-stage.*"))
 
 
+def _assert_flock_released(lock_file: Path) -> None:
+    """Assert the stable flock file is present and immediately lockable (released)."""
+    assert lock_file.is_file(), f"Expected stable flock file at {lock_file}"
+    fd = os.open(str(lock_file), os.O_WRONLY | os.O_APPEND)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+
+
+def _assert_no_enabled_creative_in_real_agy(fake_home: Path, context: str) -> None:
+    real_agy = _resolve_real_cli("agy")
+    if real_agy is None:
+        return
+    probe = subprocess.run([real_agy, "--version"], capture_output=True, text=True, check=False)
+    if probe.returncode != 0:
+        return
+    listed = subprocess.run(
+        [real_agy, "plugin", "list", "--json"],
+        env={**os.environ, "HOME": str(fake_home)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    entries = json.loads(listed.stdout)
+    enabled_creative = [
+        e["name"]
+        for e in entries
+        if e.get("name") in {"touchdesigner-sota-mcp", "creative-av-sota-mcp"}
+        and e.get("enabled") is True
+    ]
+    assert enabled_creative == [], f"{context}: leaked enabled creative plugins: {entries}"
+
+
 def test_creative_installer_failed_validate_preserves_externally_populated_trees(
     tmp_path: Path,
 ) -> None:
@@ -867,7 +902,7 @@ sys.exit(0)
         pdir = live_plugins / name
         assert (pdir / "plugin.json").is_file(), f"Rollback deleted {name}!"
         assert (pdir / "user_notes.txt").read_text(encoding="utf-8") == f"keep-{name}\n"
-    assert not (live_plugins / ".install-mac-creative-plugins.lock").exists()
+    _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
     assert not list(live_plugins.glob(".creative-plugins-stage.*"))
 
     real_agy = _resolve_real_cli("agy")
@@ -885,33 +920,45 @@ sys.exit(0)
             assert names == ["creative-av-sota-mcp", "touchdesigner-sota-mcp"]
 
 
-def test_creative_installer_concurrent_mkdir_lock_serialization_and_release(
+def test_creative_installer_flock_six_contenders_and_sigkill_recovery(
     tmp_path: Path,
 ) -> None:
-    """Verify portable mkdir lock serializes concurrent runs, times out, and reclaims stale."""
-    fake_home = tmp_path / "lock-home"
+    """Kernel flock serializes 6 contenders after a SIGKILLed holder with zero TOCTOU."""
+    fake_home = tmp_path / "flock-home"
     stub_bin_dir = fake_home / ".local" / "bin"
     stub_bin_dir.mkdir(parents=True)
     live_plugins = fake_home / ".gemini" / "config" / "plugins"
     trace_log = tmp_path / "lock_trace.log"
+    stage_count_log = tmp_path / "stage_counts.log"
     state_file = tmp_path / "agy_state.json"
+    holder_ready = tmp_path / "holder_ready"
 
     stub_agy = stub_bin_dir / "agy"
     stub_agy.write_text(
         f"""#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 args = sys.argv[1:]
+live = pathlib.Path({str(live_plugins)!r})
 trace = pathlib.Path({str(trace_log)!r})
+stage_log = pathlib.Path({str(stage_count_log)!r})
 state_p = pathlib.Path({str(state_file)!r})
+ready_p = pathlib.Path({str(holder_ready)!r})
 if args == ["--version"]:
     print("1.5.20")
     sys.exit(0)
 if args[:2] == ["plugin", "validate"]:
+    if os.environ.get("TEST_HOLD_FOREVER") == "1":
+        ready_p.write_text("ready\\n", encoding="utf-8")
+        time.sleep(60)
+        sys.exit(0)
     target = pathlib.Path(args[-1]).name
     if target == "touchdesigner-sota-mcp":
+        stages = list(live.glob(".creative-plugins-stage.*"))
+        with stage_log.open("a", encoding="utf-8") as fh:
+            fh.write(f"{{len(stages)}}\\n")
         with trace.open("a", encoding="utf-8") as fh:
             fh.write(f"enter:{{os.getppid()}}\\n")
-        time.sleep(0.35)
+        time.sleep(0.15)
     print(json.dumps({{"valid": True, "findings": []}}))
     sys.exit(0)
 if args[:2] == ["plugin", "disable"] and len(args) == 3:
@@ -938,39 +985,63 @@ sys.exit(0)
 
     env = {**os.environ, "HOME": str(fake_home)}
 
-    # 1. Two concurrent installers must serialize cleanly with zero interleaving.
-    p1 = subprocess.Popen(
+    # 1. Start a holder, wait until it holds flock inside validate, then SIGKILL it.
+    holder = subprocess.Popen(
         [BASH_BIN, str(CREATIVE_INSTALLER)],
-        env=env,
+        env={**env, "TEST_HOLD_FOREVER": "1"},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
-    p2 = subprocess.Popen(
-        [BASH_BIN, str(CREATIVE_INSTALLER)],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    out1, err1 = p1.communicate(timeout=30)
-    out2, err2 = p2.communicate(timeout=30)
-    assert p1.returncode == 0, f"Concurrent installer 1 failed:\n{out1}\n{err1}"
-    assert p2.returncode == 0, f"Concurrent installer 2 failed:\n{out2}\n{err2}"
+    try:
+        deadline = time.monotonic() + 15.0
+        while not holder_ready.exists() and time.monotonic() < deadline:
+            if holder.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert holder_ready.exists(), f"Holder exited early: rc={holder.poll()}"
+        holder.kill()
+        holder.wait(timeout=10)
+    finally:
+        # Remove the SIGKILLed holder's orphaned stage dir so contenders measure only their own.
+        for orphan_stage in live_plugins.glob(".creative-plugins-stage.*"):
+            shutil.rmtree(orphan_stage, ignore_errors=True)
+
+    # 2. Immediately launch 6 concurrent contenders racing for the kernel-released flock.
+    contenders = [
+        subprocess.Popen(
+            [BASH_BIN, str(CREATIVE_INSTALLER)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(6)
+    ]
+    for idx, proc in enumerate(contenders):
+        out, err = proc.communicate(timeout=45)
+        assert proc.returncode == 0, f"Contender {idx} failed:\n{out}\n{err}"
+
+    counts = [int(x) for x in stage_count_log.read_text(encoding="utf-8").splitlines()]
+    assert len(counts) == 6
+    assert max(counts) == 1, f"Multiple simultaneous stage dirs observed: {counts}"
 
     events = trace_log.read_text(encoding="utf-8").splitlines()
-    assert len(events) == 4, f"Expected 4 lock trace events, got {events}"
-    assert events[0].startswith("enter:") and events[1].startswith("exit:")
-    assert events[2].startswith("enter:") and events[3].startswith("exit:")
-    assert events[0].split(":")[1] == events[1].split(":")[1]
-    assert events[2].split(":")[1] == events[3].split(":")[1]
-    assert not (live_plugins / ".install-mac-creative-plugins.lock").exists()
+    assert len(events) == 12, f"Expected 12 lock trace events, got {events}"
+    for pair_idx in range(0, 12, 2):
+        assert events[pair_idx].startswith("enter:")
+        assert events[pair_idx + 1].startswith("exit:")
+        assert events[pair_idx].split(":")[1] == events[pair_idx + 1].split(":")[1]
 
-    # 2. Active lock held by a live PID must cause timeout failure without deleting holder's lock.
-    lock_dir = live_plugins / ".install-mac-creative-plugins.lock"
-    lock_dir.mkdir(parents=True)
-    (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    lock_file = live_plugins / ".install-mac-creative-plugins.lock"
+    _assert_flock_released(lock_file)
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    # 3. Live in-process flock holder must cause bounded timeout without unlinking lock inode.
+    lock_fd = os.open(str(lock_file), os.O_WRONLY | os.O_APPEND)
+    inode_before = os.fstat(lock_fd).st_ino
     try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         res_busy = subprocess.run(
             [BASH_BIN, str(CREATIVE_INSTALLER)],
             env={**env, "CREATIVE_INSTALL_LOCK_TIMEOUT_SECS": "1"},
@@ -979,24 +1050,94 @@ sys.exit(0)
             check=False,
         )
         assert res_busy.returncode != 0
-        assert lock_dir.is_dir(), "Timed-out waiter deleted active holder's lock!"
+        assert lock_file.is_file()
+        assert lock_file.stat().st_ino == inode_before
     finally:
-        shutil.rmtree(lock_dir, ignore_errors=True)
+        os.close(lock_fd)
 
-    # 3. Stale lock with a dead PID must be reclaimed cleanly.
-    dead_proc = subprocess.Popen([BASH_BIN, "-c", "exit 0"])
-    dead_proc.wait(timeout=5)
-    lock_dir.mkdir(parents=True)
-    (lock_dir / "pid").write_text(f"{dead_proc.pid}\n", encoding="utf-8")
-    res_stale = subprocess.run(
-        [BASH_BIN, str(CREATIVE_INSTALLER)],
+
+@pytest.mark.parametrize("boundary", ["backup", "publish"])
+def test_creative_installer_sigterm_at_mv_ownership_boundaries(
+    tmp_path: Path,
+    boundary: str,
+) -> None:
+    """SIGTERM right as backup or publish mv finishes must roll back with zero leak/loss."""
+    fake_home = tmp_path / f"mv-boundary-{boundary}"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    shim_dir = tmp_path / "mv-shim"
+    stub_bin_dir.mkdir(parents=True)
+    shim_dir.mkdir(parents=True)
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    real_mv = shutil.which("mv") or "/bin/mv"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then\n'
+        '  echo \'{"valid": true, "findings": []}\'; exit 0\n'
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    # Intercept mv to send SIGTERM to the installer ($PPID) immediately after the target rename.
+    match_suffix = (
+        "/backups/touchdesigner-sota-mcp"
+        if boundary == "backup"
+        else "/plugins/touchdesigner-sota-mcp"
+    )
+    fired_marker = tmp_path / f"fired-{boundary}"
+    mv_shim = shim_dir / "mv"
+    mv_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        f'"{real_mv}" "$@"\n'
+        "rc=$?\n"
+        'dst="${!#}"\n'
+        f'if [[ ! -f "{fired_marker}" && "${{dst}}" == *"{match_suffix}" ]]; then\n'
+        f'  printf "1\\n" > "{fired_marker}"\n'
+        '  kill -TERM "${PPID}" 2>/dev/null || true\n'
+        "fi\n"
+        'exit "${rc}"\n',
+        encoding="utf-8",
+    )
+    mv_shim.chmod(0o755)
+
+    td_dir = live_plugins / "touchdesigner-sota-mcp"
+    av_dir = live_plugins / "creative-av-sota-mcp"
+    if boundary == "backup":
+        td_dir.mkdir(parents=True)
+        av_dir.mkdir(parents=True)
+        (td_dir / ".sentinel").write_text("prior-td\n", encoding="utf-8")
+        (av_dir / ".sentinel").write_text("prior-av\n", encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
+    }
+    res = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
-    assert res_stale.returncode == 0, f"Stale lock recovery failed:\n{res_stale.stderr}"
-    assert not lock_dir.exists()
+    assert fired_marker.exists(), f"mv shim never matched {match_suffix}: {res.stderr}"
+    assert res.returncode == 143, f"Expected exit 143: rc={res.returncode}\n{res.stderr}"
+    assert "disabled=true" not in res.stdout
+    _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    if boundary == "backup":
+        assert (td_dir / ".sentinel").read_text(encoding="utf-8") == "prior-td\n"
+        assert (av_dir / ".sentinel").read_text(encoding="utf-8") == "prior-av\n"
+        assert not (td_dir / "mcp_config.json").exists()
+    else:
+        assert not td_dir.exists()
+        assert not av_dir.exists()
+        _assert_no_enabled_creative_in_real_agy(fake_home, "publish-mv SIGTERM")
 
 
 @pytest.mark.parametrize("ignore_signals", ["INT", "INT TERM"])
@@ -1061,31 +1202,181 @@ def test_creative_installer_sigint_with_sigign_child_rolls_back_bounded(
     assert "disabled=true" not in stdout
     assert not (live_plugins / "touchdesigner-sota-mcp").exists()
     assert not (live_plugins / "creative-av-sota-mcp").exists()
-    assert not (live_plugins / ".install-mac-creative-plugins.lock").exists()
+    _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
     assert not list(live_plugins.glob(".creative-plugins-stage.*"))
 
     child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
     with pytest.raises(ProcessLookupError):
         os.kill(child_pid, 0)
 
-    real_agy = _resolve_real_cli("agy")
-    if real_agy is not None:
-        probe = subprocess.run([real_agy, "--version"], capture_output=True, text=True, check=False)
-        if probe.returncode == 0:
-            listed = subprocess.run(
-                [real_agy, "plugin", "list", "--json"],
-                env={**os.environ, "HOME": str(fake_home)},
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            entries = json.loads(listed.stdout)
-            enabled_creative = [
-                e["name"]
-                for e in entries
-                if e.get("name") in {"touchdesigner-sota-mcp", "creative-av-sota-mcp"}
-                and e.get("enabled") is True
-            ]
-            assert enabled_creative == [], (
-                f"SIGINT-interrupted install leaked enabled creative plugins: {entries}"
-            )
+    _assert_no_enabled_creative_in_real_agy(fake_home, "SIGINT-interrupted install")
+
+
+@pytest.mark.parametrize(
+    ("first_sig", "second_sig"),
+    [
+        (signal.SIGINT, signal.SIGTERM),
+        (signal.SIGTERM, signal.SIGINT),
+    ],
+)
+def test_creative_installer_mixed_signals_in_grace_period_kill_descendant_pgid(
+    tmp_path: Path,
+    first_sig: signal.Signals,
+    second_sig: signal.Signals,
+) -> None:
+    """Follow-up signal during grace period must not abort teardown or leave descendant PIDs."""
+    fake_home = tmp_path / f"grace-{first_sig.name}-{second_sig.name}"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    marker = tmp_path / "disable_started"
+    child_pid_file = tmp_path / "child_pid"
+    helper_pid_file = tmp_path / "helper_pid"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then\n'
+        '  echo \'{"valid": true, "findings": []}\'; exit 0\n'
+        "fi\n"
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "disable" ]]; then\n'
+        "  trap '' INT TERM\n"
+        "  ( trap '' INT TERM; exec sleep 60 ) &\n"
+        '  helper_pid="$!"\n'
+        f'  printf "%s\\n" "$$" > "{child_pid_file}"\n'
+        f'  printf "%s\\n" "${{helper_pid}}" > "{helper_pid_file}"\n'
+        f'  printf "started\\n" > "{marker}"\n'
+        "  while true; do sleep 1; done\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    proc = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not marker.exists() and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert marker.exists(), f"Installer exited before disable phase: rc={proc.poll()}"
+        proc.send_signal(first_sig)
+        time.sleep(0.3)
+        proc.send_signal(second_sig)
+        stdout, stderr = proc.communicate(timeout=12)
+    except Exception:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+
+    assert proc.returncode != 0, f"Expected non-zero exit:\n{stdout}\n{stderr}"
+    assert "disabled=true" not in stdout
+    assert not (live_plugins / "touchdesigner-sota-mcp").exists()
+    assert not (live_plugins / "creative-av-sota-mcp").exists()
+    _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    for pid_file in (child_pid_file, helper_pid_file):
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    _assert_no_enabled_creative_in_real_agy(fake_home, "mixed-signals grace period")
+
+
+def test_creative_installer_sigterm_during_rollback_completes_teardown(
+    tmp_path: Path,
+) -> None:
+    """SIGTERM arriving during EXIT rollback after SIGINT must not abort rollback or leave stage."""
+    fake_home = tmp_path / "sigterm-during-rollback"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    shim_dir = tmp_path / "rm-shim"
+    stub_bin_dir.mkdir(parents=True)
+    shim_dir.mkdir(parents=True)
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    disable_marker = tmp_path / "disable_started"
+    rollback_marker = tmp_path / "rollback_started"
+    real_rm = shutil.which("rm") or "/bin/rm"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then\n'
+        '  echo \'{"valid": true, "findings": []}\'; exit 0\n'
+        "fi\n"
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "disable" ]]; then\n'
+        f'  printf "started\\n" > "{disable_marker}"\n'
+        "  exec sleep 30\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    # Pause briefly inside rollback's rm of creative-av-sota-mcp so SIGTERM lands mid-rollback.
+    rm_shim = shim_dir / "rm"
+    rm_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        f'if [[ "$*" == *"creative-av-sota-mcp"* && ! -f "{rollback_marker}" ]]; then\n'
+        f'  printf "rollback\\n" > "{rollback_marker}"\n'
+        "  sleep 0.5\n"
+        "fi\n"
+        f'exec "{real_rm}" "$@"\n',
+        encoding="utf-8",
+    )
+    rm_shim.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
+    }
+    proc = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not disable_marker.exists() and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert disable_marker.exists(), f"Installer exited before disable: rc={proc.poll()}"
+        proc.send_signal(signal.SIGINT)
+
+        rb_deadline = time.monotonic() + 10.0
+        while not rollback_marker.exists() and time.monotonic() < rb_deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert rollback_marker.exists(), f"Rollback marker never hit: rc={proc.poll()}"
+        proc.send_signal(signal.SIGTERM)
+        stdout, stderr = proc.communicate(timeout=10)
+    except Exception:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+
+    assert proc.returncode == 130, (
+        f"Expected exit 130 (not killed by SIGTERM): rc={proc.returncode}"
+    )
+    assert "disabled=true" not in stdout
+    assert not (live_plugins / "touchdesigner-sota-mcp").exists()
+    assert not (live_plugins / "creative-av-sota-mcp").exists()
+    _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+    _assert_no_enabled_creative_in_real_agy(fake_home, "SIGTERM during rollback")

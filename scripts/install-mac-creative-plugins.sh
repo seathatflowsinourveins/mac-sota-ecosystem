@@ -4,13 +4,14 @@
 #   - creative-av-sota-mcp   (disabled by default; optional --with-blender-ableton)
 #
 # Safe to re-run; resolves & preflights `agy` BEFORE touching live AGY discovery
-# (~/.gemini/config/plugins/), serializes concurrent installers via a portable atomic `mkdir`
-# lock directory, stages & validates both plugin trees (including `agy plugin validate --strict
-# --json`) BEFORE backing up or swapping any live directory, tracks explicit per-plugin ownership
-# (`BACKED_UP_*` / `PUBLISHED_*`) so rollback never deletes another installer's committed files,
-# enforces disabled state via native `agy plugin disable` + post-disable `agy plugin list --json`,
-# and terminates active children cleanly (SIGTERM -> bounded wait -> SIGKILL) before rolling back
-# on any error or SIGINT/SIGTERM prior to commit (`INSTALL_COMMITTED=1`).
+# (~/.gemini/config/plugins/), serializes concurrent installers via a kernel-held `fcntl.flock`
+# advisory lock on a stable append-only lock file (FD 9, never unlinked; zero stale-lock TOCTOU),
+# stages & validates both plugin trees (including `agy plugin validate --strict --json`) BEFORE
+# backing up or swapping any live directory, defers signals across rename+ownership updates with
+# private-stage fail-safe backup/publish detection, masks INT/TERM/HUP during teardown, terminates
+# child process groups (SIGTERM -> bounded wait -> SIGKILL) so descendants cannot outlive
+# cancellation, enforces disabled state via native `agy plugin disable` + post-disable
+# `agy plugin list --json`, and releases FD 9 only after rollback/cleanup finishes.
 # Bash 3.2 compatible (macOS default /bin/bash).
 set -euo pipefail
 
@@ -88,7 +89,7 @@ render_plugin_dir_token() {
   local output_file="$2"
   local plugin_dir="$3"
   local python_bin="$4"
-  "${python_bin}" -I - "${template_file}" "${output_file}" "${plugin_dir}" <<'PY'
+  "${python_bin}" -I - "${template_file}" "${output_file}" "${plugin_dir}" 9>&- <<'PY'
 import json, pathlib, sys
 
 
@@ -112,7 +113,7 @@ PY
 validate_json_file() {
   local json_file="$1"
   local python_bin="$2"
-  "${python_bin}" -I - "${json_file}" <<'PY'
+  "${python_bin}" -I - "${json_file}" 9>&- <<'PY'
 import json, pathlib, sys
 json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 PY
@@ -138,21 +139,26 @@ terminate_active_child() {
   local pid="${ACTIVE_CHILD_PID}"
   [[ -n "${pid}" ]] || return 0
   ACTIVE_CHILD_PID=""
-  # Backgrounded non-interactive children inherit SIG_IGN for SIGINT; always send SIGTERM first.
+  # Signal the child's dedicated process group (-pgid) as well as pid so descendants
+  # (and children inheriting SIG_IGN for SIGINT) cannot outlive cancellation.
+  kill -TERM "-${pid}" 2>/dev/null || true
   kill -TERM "${pid}" 2>/dev/null || true
   local attempts=0
-  while (( attempts < 25 )) && kill -0 "${pid}" 2>/dev/null; do
+  while (( attempts < 25 )) && { kill -0 "-${pid}" 2>/dev/null || kill -0 "${pid}" 2>/dev/null; }; do
     sleep_short
     attempts=$((attempts + 1))
   done
-  if kill -0 "${pid}" 2>/dev/null; then
+  if kill -0 "-${pid}" 2>/dev/null || kill -0 "${pid}" 2>/dev/null; then
+    kill -KILL "-${pid}" 2>/dev/null || true
     kill -KILL "${pid}" 2>/dev/null || true
   fi
   wait "${pid}" 2>/dev/null || true
 }
 
 run_interruptible() {
-  "$@" &
+  # Launch in its own session/process group (PGID == $!) and close lock FD 9 so
+  # neither the child nor any helper descendant can inherit the advisory flock.
+  "${PYTHON_BIN}" -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" 9>&- &
   ACTIVE_CHILD_PID="$!"
   local rc=0
   wait "${ACTIVE_CHILD_PID}" || rc=$?
@@ -167,7 +173,7 @@ verify_plugins_disabled_in_agy() {
   if ! run_interruptible "${agy_bin}" plugin list --json >"${list_file}" 2>/dev/null; then
     return 1
   fi
-  "${python_bin}" -I - "${list_file}" <<'PY'
+  "${python_bin}" -I - "${list_file}" 9>&- <<'PY'
 import json, pathlib, sys
 
 try:
@@ -200,11 +206,11 @@ stage_plugin_tree() {
     exit 1
   fi
 
-  cp -R "${src_dir}" "${staged_dir}"
+  cp -R "${src_dir}" "${staged_dir}" 9>&-
   validate_json_file "${staged_dir}/plugin.json" "${PYTHON_BIN}"
 
   if [[ -d "${staged_dir}/bin" ]]; then
-    chmod +x "${staged_dir}/bin/"*.sh
+    chmod +x "${staged_dir}/bin/"*.sh 9>&-
   fi
 }
 
@@ -241,8 +247,8 @@ fi
 
 mkdir -p "${TARGET_PLUGINS_DIR}"
 
-LOCK_DIR="${TARGET_PLUGINS_DIR}/.install-mac-creative-plugins.lock"
-LOCK_HELD=0
+LOCK_FILE="${TARGET_PLUGINS_DIR}/.install-mac-creative-plugins.lock"
+LOCK_FD_OPEN=0
 STAGE_ROOT=""
 BACKUP_DIR=""
 
@@ -252,22 +258,39 @@ TD_STAGED=""
 AV_STAGED=""
 TD_BACKUP=""
 AV_BACKUP=""
+STAGED_TD_READY=0
+STAGED_AV_READY=0
 BACKED_UP_TD=0
 BACKED_UP_AV=0
 PUBLISHED_TD=0
 PUBLISHED_AV=0
 INSTALL_COMMITTED=0
+DEFER_SIGNAL=0
+PENDING_SIGNAL_CODE=0
 
 rollback_plugin() {
   local dst_dir="$1"
   local backup_dir="$2"
-  local backed_up="$3"
-  local published="$4"
+  local staged_dir="$3"
+  local staged_ready="$4"
+  local backed_up="$5"
+  local published="$6"
 
-  # Only touch destinations that THIS invocation actually backed up or published.
-  if (( backed_up == 1 )) && [[ -n "${backup_dir}" ]] && [[ -e "${backup_dir}" || -L "${backup_dir}" ]]; then
-    if (( published == 1 )) && [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
-      if ! rm -rf "${dst_dir}"; then
+  # Private-stage fail-safe: if a backup exists inside THIS invocation's private BACKUP_DIR,
+  # or if THIS invocation's completed staged tree was moved out to dst_dir, account for it
+  # even if a signal struck between mv and the ownership flag update.
+  local has_backup=0
+  if [[ -n "${backup_dir}" ]] && [[ -e "${backup_dir}" || -L "${backup_dir}" ]]; then
+    has_backup=1
+  fi
+  local was_published="${published}"
+  if (( was_published == 0 && staged_ready == 1 )) && [[ -n "${staged_dir}" ]] && [[ ! -e "${staged_dir}" && ! -L "${staged_dir}" ]]; then
+    was_published=1
+  fi
+
+  if (( has_backup == 1 )); then
+    if (( was_published == 1 )) && [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
+      if ! rm -rf "${dst_dir}" 9>&-; then
         printf 'ERROR: rollback failed removing uncommitted plugin %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
         return 1
       fi
@@ -276,13 +299,16 @@ rollback_plugin() {
       printf 'ERROR: rollback refused to overwrite unexpected path %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
       return 1
     fi
-    if ! mv "${backup_dir}" "${dst_dir}"; then
+    if ! mv "${backup_dir}" "${dst_dir}" 9>&-; then
       printf 'ERROR: rollback failed restoring backup %s -> %s (backup preserved)\n' "${backup_dir}" "${dst_dir}" >&2
       return 1
     fi
-  elif (( published == 1 )); then
+  elif (( backed_up == 1 )); then
+    printf 'ERROR: backup expected at %s is missing during rollback\n' "${backup_dir}" >&2
+    return 1
+  elif (( was_published == 1 )); then
     if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
-      if ! rm -rf "${dst_dir}"; then
+      if ! rm -rf "${dst_dir}" 9>&-; then
         printf 'ERROR: rollback failed removing uncommitted fresh plugin %s\n' "${dst_dir}" >&2
         return 1
       fi
@@ -293,85 +319,109 @@ rollback_plugin() {
 
 cleanup_and_rollback() {
   local exit_rc=$?
-  trap - EXIT INT TERM
+  # Mask INT/TERM/HUP (never reset to default!) so a follow-up signal cannot abort teardown.
+  trap '' INT TERM HUP
+  trap - EXIT
   terminate_active_child
   local rollback_ok=1
   if (( INSTALL_COMMITTED == 0 )); then
-    if ! rollback_plugin "${AV_DST}" "${AV_BACKUP}" "${BACKED_UP_AV}" "${PUBLISHED_AV}"; then
+    if ! rollback_plugin "${AV_DST}" "${AV_BACKUP}" "${AV_STAGED}" "${STAGED_AV_READY}" "${BACKED_UP_AV}" "${PUBLISHED_AV}"; then
       rollback_ok=0
     fi
-    if ! rollback_plugin "${TD_DST}" "${TD_BACKUP}" "${BACKED_UP_TD}" "${PUBLISHED_TD}"; then
+    if ! rollback_plugin "${TD_DST}" "${TD_BACKUP}" "${TD_STAGED}" "${STAGED_TD_READY}" "${BACKED_UP_TD}" "${PUBLISHED_TD}"; then
       rollback_ok=0
     fi
   fi
   if (( rollback_ok == 1 )); then
     if [[ -n "${STAGE_ROOT}" && -d "${STAGE_ROOT}" ]]; then
-      rm -rf "${STAGE_ROOT}"
+      rm -rf "${STAGE_ROOT}" 9>&-
     fi
   else
     printf 'ERROR: rollback incomplete; preserving non-empty backup directory at %s\n' "${BACKUP_DIR}" >&2
   fi
-  if (( LOCK_HELD == 1 )); then
-    rm -rf "${LOCK_DIR}"
-    LOCK_HELD=0
+  # Release kernel-held flock ONLY after child reaping, rollback, and stage cleanup finish.
+  if (( LOCK_FD_OPEN == 1 )); then
+    exec 9>&-
+    LOCK_FD_OPEN=0
   fi
   return "${exit_rc}"
 }
 
 on_signal() {
   local code="$1"
-  trap - INT TERM
+  if (( DEFER_SIGNAL == 1 )); then
+    if (( PENDING_SIGNAL_CODE == 0 )); then
+      PENDING_SIGNAL_CODE="${code}"
+    fi
+    return 0
+  fi
+  # Ignore further INT/TERM/HUP immediately so follow-up signals cannot kill teardown mid-flight.
+  trap '' INT TERM HUP
   terminate_active_child
   exit "${code}"
 }
 
-acquire_lock() {
-  local max_ticks=$(( LOCK_TIMEOUT_SECS * 10 ))
-  if (( max_ticks < 1 )); then
-    max_ticks=1
+flush_pending_signal() {
+  DEFER_SIGNAL=0
+  if (( PENDING_SIGNAL_CODE != 0 )); then
+    local code="${PENDING_SIGNAL_CODE}"
+    PENDING_SIGNAL_CODE=0
+    trap '' INT TERM HUP
+    terminate_active_child
+    exit "${code}"
   fi
-  local tick=0
-  local holder_pid=""
-  local stale_dir=""
+}
 
-  while true; do
-    if mkdir "${LOCK_DIR}" 2>/dev/null; then
-      LOCK_HELD=1
-      printf '%s\n' "$$" > "${LOCK_DIR}/pid.tmp.$$"
-      mv "${LOCK_DIR}/pid.tmp.$$" "${LOCK_DIR}/pid"
-      return 0
-    fi
+acquire_lock() {
+  # Append mode opens/creates the stable lock inode without ever truncating or replacing it.
+  exec 9>>"${LOCK_FILE}"
+  LOCK_FD_OPEN=1
 
-    if [[ -f "${LOCK_DIR}/pid" ]]; then
-      holder_pid="$(head -n 1 "${LOCK_DIR}/pid" 2>/dev/null | tr -d '[:space:]')" || true
-      if [[ -n "${holder_pid}" && "${holder_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${holder_pid}" 2>/dev/null; then
-        stale_dir="${TARGET_PLUGINS_DIR}/.install-mac-creative-plugins.lock.stale.$$"
-        if mv "${LOCK_DIR}" "${stale_dir}" 2>/dev/null; then
-          rm -rf "${stale_dir}"
-          continue
-        fi
-      fi
-    fi
+  "${PYTHON_BIN}" -I - "${LOCK_TIMEOUT_SECS}" <<'PY' &
+import errno, fcntl, os, sys, time
 
-    if (( tick >= max_ticks )); then
-      printf 'ERROR: timed out waiting for creative plugins installer lock (%s, holder_pid=%s)\n' "${LOCK_DIR}" "${holder_pid:-unknown}" >&2
-      exit 1
-    fi
-    sleep_short
-    tick=$((tick + 1))
-  done
+os.setsid()
+try:
+    timeout = float(sys.argv[1])
+except ValueError:
+    timeout = 30.0
+deadline = time.monotonic() + max(timeout, 0.0)
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError as exc:
+        if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+            raise
+        if time.monotonic() >= deadline:
+            sys.exit(2)
+        time.sleep(0.05)
+PY
+  ACTIVE_CHILD_PID="$!"
+  local rc=0
+  wait "${ACTIVE_CHILD_PID}" || rc=$?
+  ACTIVE_CHILD_PID=""
+  if (( rc == 0 )); then
+    return 0
+  fi
+  if (( rc == 2 )); then
+    printf 'ERROR: timed out waiting for creative plugins installer lock (%s)\n' "${LOCK_FILE}" >&2
+  else
+    printf 'ERROR: failed to acquire creative plugins installer lock (%s, rc=%s)\n' "${LOCK_FILE}" "${rc}" >&2
+  fi
+  exit 1
 }
 
 trap cleanup_and_rollback EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 
-# Acquire portable atomic directory lock BEFORE staging, validation, backup, or publication.
+# Acquire kernel-held advisory flock BEFORE staging, validation, backup, or publication.
 acquire_lock
 
-STAGE_ROOT="$(mktemp -d "${TARGET_PLUGINS_DIR}/.creative-plugins-stage.XXXXXX")"
+STAGE_ROOT="$(mktemp -d "${TARGET_PLUGINS_DIR}/.creative-plugins-stage.XXXXXX" 9>&-)"
 BACKUP_DIR="${STAGE_ROOT}/backups"
-mkdir -p "${BACKUP_DIR}"
+mkdir -p "${BACKUP_DIR}" 9>&-
 TD_STAGED="${STAGE_ROOT}/touchdesigner-sota-mcp"
 AV_STAGED="${STAGE_ROOT}/creative-av-sota-mcp"
 TD_BACKUP="${BACKUP_DIR}/touchdesigner-sota-mcp"
@@ -387,14 +437,15 @@ case "${TD_VARIANT}" in
   embody)
     printf 'NOTE: Installing MIT dylanroscover/Embody Envoy variant (127.0.0.1:9870). Keep Convoy LAN relay OFF.\n'
     validate_json_file "${TD_STAGED}/variants/mcp_config.embody.json" "${PYTHON_BIN}"
-    cp "${TD_STAGED}/variants/mcp_config.embody.json" "${TD_STAGED}/mcp_config.json"
+    cp "${TD_STAGED}/variants/mcp_config.embody.json" "${TD_STAGED}/mcp_config.json" 9>&-
     ;;
   official)
     printf 'NOTE: Explicit opt-in to Derivative official TouchDesigner/TDMCP (http://127.0.0.1:13316/mcp, Non-OSI Shared Use License).\n'
     validate_json_file "${TD_STAGED}/variants/mcp_config.official_tdmcp.json" "${PYTHON_BIN}"
-    cp "${TD_STAGED}/variants/mcp_config.official_tdmcp.json" "${TD_STAGED}/mcp_config.json"
+    cp "${TD_STAGED}/variants/mcp_config.official_tdmcp.json" "${TD_STAGED}/mcp_config.json" 9>&-
     ;;
 esac
+STAGED_TD_READY=1
 
 # 2. Stage & render creative-av-sota-mcp before touching destination
 stage_plugin_tree "creative-av-sota-mcp" "${STAGE_ROOT}"
@@ -404,10 +455,11 @@ if (( WITH_BLENDER_ABLETON == 1 )); then
 else
   render_plugin_dir_token "${AV_STAGED}/mcp_config.json.template" "${AV_STAGED}/mcp_config.json" "${AV_DST}" "${PYTHON_BIN}"
 fi
+STAGED_AV_READY=1
 
 # 3. Verify zero hardcoded Linux user-home leaks in staged plugins before touching live dirs
 linux_home_leak="/home/""sota"
-if grep -rn "${linux_home_leak}" "${TD_STAGED}" "${AV_STAGED}" >/dev/null 2>&1; then
+if grep -rn "${linux_home_leak}" "${TD_STAGED}" "${AV_STAGED}" 9>&- >/dev/null 2>&1; then
   printf 'ERROR: hardcoded Linux home path detected in staged creative plugins\n' >&2
   exit 1
 fi
@@ -426,19 +478,28 @@ fi
 
 # 5. Back up BOTH existing live plugin directories BEFORE publishing either staged directory
 if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
-  mv "${TD_DST}" "${TD_BACKUP}"
+  DEFER_SIGNAL=1
+  mv "${TD_DST}" "${TD_BACKUP}" 9>&-
   BACKED_UP_TD=1
+  flush_pending_signal
 fi
 if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
-  mv "${AV_DST}" "${AV_BACKUP}"
+  DEFER_SIGNAL=1
+  mv "${AV_DST}" "${AV_BACKUP}" 9>&-
   BACKED_UP_AV=1
+  flush_pending_signal
 fi
 
-# 6. Publish BOTH staged plugins into destination (ownership flags track exact mutations)
-mv "${TD_STAGED}" "${TD_DST}"
+# 6. Publish BOTH staged plugins into destination (signals deferred across rename + flag update)
+DEFER_SIGNAL=1
+mv "${TD_STAGED}" "${TD_DST}" 9>&-
 PUBLISHED_TD=1
-mv "${AV_STAGED}" "${AV_DST}"
+flush_pending_signal
+
+DEFER_SIGNAL=1
+mv "${AV_STAGED}" "${AV_DST}" 9>&-
 PUBLISHED_AV=1
+flush_pending_signal
 
 # 7. Enforce & verify default-disabled lifecycle via native `agy plugin disable` on install & reinstall
 if (( IS_LIVE_TARGET == 1 )); then
@@ -452,7 +513,7 @@ fi
 
 # 8. Commit ONLY after publication, disable enforcement, and post-disable verification ALL succeed
 INSTALL_COMMITTED=1
-rm -rf "${BACKUP_DIR}"
+rm -rf "${BACKUP_DIR}" 9>&-
 
 printf 'Installed creative plugins into %s:\n' "${TARGET_PLUGINS_DIR}"
 if (( IS_LIVE_TARGET == 1 )); then

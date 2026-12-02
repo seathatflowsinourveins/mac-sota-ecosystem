@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "sha256": "6576f5fe29820673ef5e23fbc089d0bdf9bcc821758eac5532476be114fa796b"
+      "sha256": "4f7cad61b7a3ef31db07e5078e16a0a99f977a37e910b88b100940841dc4e954"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -665,8 +665,8 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "bytes": 15880,
-      "sha256": "6576f5fe29820673ef5e23fbc089d0bdf9bcc821758eac5532476be114fa796b"
+      "bytes": 18167,
+      "sha256": "4f7cad61b7a3ef31db07e5078e16a0a99f977a37e910b88b100940841dc4e954"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "5bc43cb577c43e9612090cd65da3c5ae60d37858bd74a78ccc4ac6d5b16d8cae"
+  "corpus_sha256": "a1e39376e3b9187abc923928fc2f16ad51906dd4e1f70e5fb80658da54dd500c"
 }
