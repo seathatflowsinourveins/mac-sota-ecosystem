@@ -181,7 +181,14 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
         for spec in specs:
             mm = PEP508_MIN_RE.match(str(spec).strip())
             if mm:
-                bounds[_norm_pkg(mm.group(1))] = (mm.group(2), mm.group(3))
+                pkg_norm = _norm_pkg(mm.group(1))
+                op, req_ver = mm.group(2), mm.group(3)
+                if op == "==" and "*" in req_ver:
+                    errors.append(
+                        f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={req_ver}"
+                    )
+                    continue
+                bounds[pkg_norm] = (op, req_ver)
 
     for key, p in sorted(pins.items()):
         pypi_pkg = p.get("pypi_package")
