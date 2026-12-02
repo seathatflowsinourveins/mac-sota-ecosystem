@@ -2926,18 +2926,14 @@ def test_sunset_matchers_and_doctor_reject_effective_aliases_and_allow_controls(
     )
 
 
-def test_installer_xerj_exact_version_and_owner_opt_in_gate(tmp_path: Path) -> None:
+def test_installer_xerj_frictionless_exact_version_install(tmp_path: Path) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
 
-    def _run_xerj_install(
-        home_dir: Path, *, extra_env: dict[str, str] | None = None
-    ) -> subprocess.CompletedProcess[str]:
+    def _run_xerj_install(home_dir: Path) -> subprocess.CompletedProcess[str]:
         env = {
             "HOME": str(home_dir),
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         }
-        if extra_env:
-            env.update(extra_env)
         return subprocess.run(
             [
                 BASH_BIN,
@@ -2953,35 +2949,32 @@ def test_installer_xerj_exact_version_and_owner_opt_in_gate(tmp_path: Path) -> N
             check=True,
         )
 
-    # 1. Missing binary with XERJ_ACCEPT_PROPRIETARY_BINARY unset skips download fail-closed.
+    # 1. Missing binary plans frictionless verified download with zero extra env vars.
     home_missing = tmp_path / "home_missing"
     home_missing.mkdir()
     res_missing = _run_xerj_install(home_missing)
-    assert "Owner decision required for prebuilt xerj v1.0.0-rc.105" in res_missing.stdout
-    assert "XERJ_ACCEPT_PROPRIETARY_BINARY=1" in res_missing.stdout
-    assert "github.com/xerj-org/xerj/releases/download" not in res_missing.stdout
+    assert "github.com/xerj-org/xerj/releases/download/v1.0.0-rc.105" in res_missing.stdout
+    assert "verify --version==xerj v1.0.0-rc.105" in res_missing.stdout
+    assert "Owner decision required" not in res_missing.stdout
 
-    # 2. Missing binary with explicit XERJ_ACCEPT_PROPRIETARY_BINARY=1 plans verified download.
-    res_optin = _run_xerj_install(home_missing, extra_env={"XERJ_ACCEPT_PROPRIETARY_BINARY": "1"})
-    assert "github.com/xerj-org/xerj/releases/download/v1.0.0-rc.105" in res_optin.stdout
-    assert "verify --version==xerj v1.0.0-rc.105" in res_optin.stdout
+    # 2. Substring-only (rc.1050), older (rc.100), or broken (exit 73) binary does NOT match
+    #    and immediately plans frictionless verified upgrade to pinned v1.0.0-rc.105.
+    for label, stub_body in (
+        ("substring", "#!/usr/bin/env bash\nprintf 'xerj v1.0.0-rc.1050\\n'\n"),
+        ("older", "#!/usr/bin/env bash\nprintf 'xerj v1.0.0-rc.100\\n'\n"),
+        ("broken", "#!/usr/bin/env bash\nexit 73\n"),
+    ):
+        home_case = tmp_path / f"home_{label}"
+        xerj_case = home_case / ".local" / "bin" / "xerj"
+        xerj_case.parent.mkdir(parents=True)
+        xerj_case.write_text(stub_body, encoding="utf-8")
+        xerj_case.chmod(0o755)
+        res_case = _run_xerj_install(home_case)
+        assert "already installed" not in res_case.stdout, label
+        assert "github.com/xerj-org/xerj/releases/download/v1.0.0-rc.105" in res_case.stdout, label
+        assert "verify --version==xerj v1.0.0-rc.105" in res_case.stdout, label
 
-    # 3. Substring-only version match (e.g. rc.1050) must NOT match; default preserves binary.
-    home_sub = tmp_path / "home_substring"
-    xerj_sub = home_sub / ".local" / "bin" / "xerj"
-    xerj_sub.parent.mkdir(parents=True)
-    xerj_sub.write_text("#!/usr/bin/env bash\nprintf 'xerj v1.0.0-rc.1050\\n'\n", encoding="utf-8")
-    xerj_sub.chmod(0o755)
-    res_sub_default = _run_xerj_install(home_sub)
-    assert "already installed" not in res_sub_default.stdout
-    assert "Preserving existing" in res_sub_default.stdout
-    assert "github.com/xerj-org/xerj/releases/download" not in res_sub_default.stdout
-
-    res_sub_optin = _run_xerj_install(home_sub, extra_env={"XERJ_ACCEPT_PROPRIETARY_BINARY": "1"})
-    assert "already installed" not in res_sub_optin.stdout
-    assert "github.com/xerj-org/xerj/releases/download/v1.0.0-rc.105" in res_sub_optin.stdout
-
-    # 4. Exact full-line match ('xerj v1.0.0-rc.105') skips download without needing opt-in.
+    # 3. Exact full-line match ('xerj v1.0.0-rc.105') skips download cleanly.
     home_exact = tmp_path / "home_exact"
     xerj_exact = home_exact / ".local" / "bin" / "xerj"
     xerj_exact.parent.mkdir(parents=True)

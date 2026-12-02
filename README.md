@@ -20,14 +20,12 @@ bash scripts/install-mac-foundation.sh
 
 Once `mise` and `just` are installed, you can re-run idempotent updates anytime via `just bootstrap-full` or `just bootstrap`.
 
-> **XERJ binary prerequisite:** Prebuilt `xerj v1.0.0-rc.105` release binaries bundle Proprietary crates (`xerj-infer`/`xerj-serve`/`xerj-exec`), while public source is `Apache-2.0`. On a fresh host without an existing `~/.local/bin/xerj`, either install XERJ from Apache-2.0 source beforehand or pass `XERJ_ACCEPT_PROPRIETARY_BINARY=1` to explicitly opt in to the verified prebuilt release binary.
-
 ## Sovereign Architecture (`M0`–`M7`)
 
 - **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.
 - **Layer A — Global General Foundation (`core/`, `mise.toml`, `launchd/`):**
   - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) wired via `5` charter symlinks (`~/.gemini/GEMINI.md` shared by Antigravity & Gemini CLI, plus Claude Code, Codex, OpenCode, Pi) and `4` skill symlinks across **6 interactive CLI runtimes** (`Antigravity 2.37.0` / `agy 1.5.20`, `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`) and **the 6 Orca native worker agent IDs adopted by this stack** (`claude`, `claude-agent-teams` via `~/.claude/`, `codex`, `opencode`, `pi`, `antigravity`).
-  - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1` via `mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`; prebuilt release binary download/replacement gated on `XERJ_ACCEPT_PROPRIETARY_BINARY=1`).
+  - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1` via `mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`, SHA-256 + exact `--version` verified).
   - Local loopback model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): passwordless loopback `OmniRoute` (`3.8.54`, `127.0.0.1:20128`) -> native Apple Silicon `Ollama` (`nemotron-3.5-embed:8b-q8_0`, `127.0.0.1:11434`) / `mlx-lm` -> native OAuth for interactive CLIs.
 - **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**
   1. `general-research-rag` *(enabled)*: native `XERJ` (`127.0.0.1:9200`), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).

@@ -132,8 +132,8 @@
       "status": "accepted",
       "layer": "M1",
       "path": "docs/adr/ADR-0003.md",
-      "bytes": 4628,
-      "sha256": "06140a2549bae3c97317e375745c80451d0e662d89678b1b1ee35fe79a0503c0"
+      "bytes": 4433,
+      "sha256": "e2181432c3a452735bf82585fa2448965acbcb968f80dff0c3d40f997675af75"
     },
     {
       "id": "ADR-0004",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "fa8da56ac6e8fc8afc8dac808f7849fdb8e163a96a52fa802ebea2bbde208e15"
+      "sha256": "05248068c3570eec0090712cede13b5cf9e7f02649e8d835b7775a0f048ac52c"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -421,13 +421,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 11802,
-      "sha256": "e2194e22835c769b5a253ab37c296533526aaf4498e7d32d3bc95ce55e9ba953"
+      "bytes": 11192,
+      "sha256": "49db3bc14f5866971e58ef4220723ddca17f14f5b802b1c19c44fe651b158d2a"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 12899,
-      "sha256": "db674d4d500a98ec57a3d2878d040ca5bcf30a70107ecab968b908062cd6f5e9"
+      "bytes": 12252,
+      "sha256": "3df66dabda6e74746cc7bbab4ee1bab355061f499507bed8509902172b64d151"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -441,8 +441,8 @@
     },
     {
       "path": "docs/adr/ADR-0003.md",
-      "bytes": 4628,
-      "sha256": "06140a2549bae3c97317e375745c80451d0e662d89678b1b1ee35fe79a0503c0"
+      "bytes": 4433,
+      "sha256": "e2181432c3a452735bf82585fa2448965acbcb968f80dff0c3d40f997675af75"
     },
     {
       "path": "docs/adr/ADR-0004.md",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 60376,
-      "sha256": "fa8da56ac6e8fc8afc8dac808f7849fdb8e163a96a52fa802ebea2bbde208e15"
+      "bytes": 58746,
+      "sha256": "05248068c3570eec0090712cede13b5cf9e7f02649e8d835b7775a0f048ac52c"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -721,8 +721,8 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 10284,
-      "sha256": "45d9f6683deaa0fcf3219bbb841387621235ec3c22bdf8aea2b8465cc89c11f0"
+      "bytes": 10272,
+      "sha256": "3b74aa92ce7d4449b715bfd5fcc53f3a50f913a892c50c3c468097e6c17a37f9"
     },
     {
       "path": "templates/noesis_federation_contract.json",
@@ -750,5 +750,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "75448d3d0ccc21b1e3b9d00308f91c0ce1d737d3d6d834227b665630bee16467"
+  "corpus_sha256": "3e409178b96b37a1e687d61941fcab5733b2b828445e6675011e5efae67ba24e"
 }

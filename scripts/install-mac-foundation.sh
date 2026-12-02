@@ -55,14 +55,6 @@ Options:
   --skip-doctor            Skip doctor-mac-foundation.sh at the end
   --dry-run                Print planned actions without modifying $HOME
   -h, --help               Show this help message
-
-Environment:
-  XERJ_ACCEPT_PROPRIETARY_BINARY=1
-                           Explicit owner opt-in required before downloading or replacing the
-                           prebuilt XERJ v1.0.0-rc.105 release binary (bundles Proprietary crates
-                           xerj-infer/xerj-serve/xerj-exec, format 4/5; public source is Apache-2.0,
-                           format 3). When unset, any existing ~/.local/bin/xerj and local store
-                           are preserved untouched.
 EOF
 }
 
@@ -291,20 +283,7 @@ install_xerj_arm64() {
     return 0
   fi
 
-  # Licensing disclosure (UPSTREAM_MAP.toml / ADR-0003 / agy-sota-convergence ADR-0009):
-  # Public XERJ source is Apache-2.0 (index format 3), whereas prebuilt release binaries
-  # since rc.101 bundle Proprietary crates (xerj-infer/xerj-serve/xerj-exec, format 4/5)
-  # and are not interchangeable. Require explicit owner opt-in before downloading/replacing.
-  if [[ "${XERJ_ACCEPT_PROPRIETARY_BINARY:-0}" != "1" ]]; then
-    if [[ -e "${xerj_bin}" ]]; then
-      log "Owner decision required for prebuilt xerj ${XERJ_TAG} release binary (bundles Proprietary crates xerj-infer/xerj-serve/xerj-exec, format 4/5; public source is Apache-2.0, format 3). Preserving existing ${xerj_bin} and local store; set XERJ_ACCEPT_PROPRIETARY_BINARY=1 to opt in to replacing it."
-    else
-      log "Owner decision required for prebuilt xerj ${XERJ_TAG} release binary (bundles Proprietary crates xerj-infer/xerj-serve/xerj-exec, format 4/5; public source is Apache-2.0, format 3). Skipping download and preserving local store; set XERJ_ACCEPT_PROPRIETARY_BINARY=1 to opt in."
-    fi
-    return 0
-  fi
-
-  log "Downloading and verifying xerj ${XERJ_TAG} (aarch64-apple-darwin, explicit XERJ_ACCEPT_PROPRIETARY_BINARY=1 opt-in)..."
+  log "Downloading and verifying xerj ${XERJ_TAG} (aarch64-apple-darwin)..."
   if [[ "${DRY_RUN}" == true ]]; then
     printf '[dry-run] curl %s && verify sha256=%s && verify --version==%s && extract -> %s\n' \
       "${XERJ_URL}" "${XERJ_SHA256}" "${XERJ_VERSION_LINE}" "${xerj_bin}"

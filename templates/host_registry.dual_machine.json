@@ -159,7 +159,7 @@
           "version": "1.0.0-rc.105",
           "bind": "127.0.0.1:9200",
           "manager": "LaunchAgent org.xerj.node (upstream native via xerj service install; LaunchAgent org.xerj.local fallback only when org.xerj.node is absent/unloaded)",
-          "notes": "Independent offline-first Mac memory/RAG store; never shares DB files with Noesis. Installer preserves native org.xerj.node on 127.0.0.1:9200 and requires XERJ_ACCEPT_PROPRIETARY_BINARY=1 before downloading/replacing the prebuilt release binary."
+          "notes": "Independent offline-first Mac memory/RAG store; never shares DB files with Noesis. Installer preserves verified native org.xerj.node on 127.0.0.1:9200 and installs pinned xerj v1.0.0-rc.105 via SHA-256 + exact --version verification."
         },
         {
           "name": "omniroute-local",
