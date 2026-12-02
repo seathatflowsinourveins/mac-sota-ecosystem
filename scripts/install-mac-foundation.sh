@@ -458,6 +458,48 @@ sys.exit(1)
 PY
 }
 
+verify_or_evict_shadowed_npm_tool() {
+  local tool_spec="$1"
+  local pkg_name="$2"
+  local bin_name="$3"
+  local want_ver="$4"
+  if [[ "${DRY_RUN}" == true ]]; then
+    local dry_shadow=""
+    dry_shadow="$(cd "${HOME}" && mise which "${bin_name}" 2>/dev/null </dev/null | head -n 1 || true)"
+    if [[ -n "${dry_shadow}" && "${dry_shadow}" == *"/installs/node/"* ]]; then
+      printf '[dry-run] evict conflicting global Node npm package %s shadowing %s@%s (%s) && mise reshim\n' \
+        "${pkg_name}" "${tool_spec}" "${want_ver}" "${dry_shadow}"
+    fi
+    return 0
+  fi
+
+  if mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}"; then
+    return 0
+  fi
+
+  local shadow_bin=""
+  shadow_bin="$(cd "${HOME}" && mise which "${bin_name}" 2>/dev/null </dev/null | head -n 1 || true)"
+  if [[ -n "${shadow_bin}" ]]; then
+    local shadow_npm=""
+    if [[ -x "$(dirname "${shadow_bin}")/npm" ]]; then
+      shadow_npm="$(dirname "${shadow_bin}")/npm"
+    elif command -v npm >/dev/null 2>&1; then
+      shadow_npm="$(command -v npm)"
+    fi
+    if [[ -n "${shadow_npm}" ]]; then
+      warn "Detected shadowing binary ${shadow_bin} for ${tool_spec}@${want_ver}; evicting global npm package ${pkg_name} via ${shadow_npm}..."
+      "${shadow_npm}" uninstall -g "${pkg_name}" >/dev/null 2>&1 </dev/null || true
+      mise reshim
+    fi
+  fi
+
+  if ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}"; then
+    local after_bin=""
+    after_bin="$(cd "${HOME}" && mise which "${bin_name}" 2>/dev/null </dev/null | head -n 1 || true)"
+    die "Effective ${bin_name} (${after_bin:-<unresolved>}) still does not resolve to pinned ${tool_spec}@${want_ver}; remove conflicting global binary and run: npm uninstall -g ${pkg_name} && mise use -g \"${tool_spec}@${want_ver}\" && mise reshim"
+  fi
+}
+
 install_runtimes() {
   if [[ "${SKIP_RUNTIMES}" == true ]]; then
     log "Skipping npm/CLI runtime installs (--skip-runtimes)"
@@ -481,18 +523,28 @@ install_runtimes() {
   fi
   # Install OmniRoute and Promptfoo via mise's Node-version-independent `npm:` backend
   # (not `npm install -g`), so repo `mise.toml` (`node = "24"`) never breaks global shims.
+  local need_omniroute=false
+  local need_promptfoo=false
   if ! mise_tool_matches_version "npm:omniroute" "omniroute" "3.8.54"; then
+    need_omniroute=true
     run_cmd mise use -g "npm:omniroute@3.8.54"
   fi
   if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.126.0"; then
+    need_promptfoo=true
     run_cmd mise use -g "npm:promptfoo@0.126.0"
   fi
   run_cmd mise reshim
+  if [[ "${need_omniroute}" == true ]]; then
+    verify_or_evict_shadowed_npm_tool "npm:omniroute" "omniroute" "omniroute" "3.8.54"
+  fi
+  if [[ "${need_promptfoo}" == true ]]; then
+    verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.126.0"
+  fi
   if [[ ! -f "${HOME}/.omniroute/storage.sqlite" ]]; then
     if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false omniroute setup --non-interactive\n'
-    elif command -v omniroute >/dev/null 2>&1; then
-      OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false omniroute setup --non-interactive
+      printf '[dry-run] OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive\n'
+    elif command -v mise >/dev/null 2>&1; then
+      OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive
     fi
   fi
 }
@@ -557,66 +609,140 @@ install_agy_practice_plugin() {
   local agy_practice_stamp="${HOME}/.local/state/mac-sota/agy-sota-practice.commit-sha"
   local stamp_dir
   stamp_dir="$(dirname "${agy_practice_stamp}")"
+  local lock_dir="${stamp_dir}/agy-sota-practice.lock"
 
   if ! command -v agy >/dev/null 2>&1; then
     warn "agy CLI not in PATH; install agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA} later via local git checkout of ${AGY_PRACTICE_REPO_URL}"
     return 0
   fi
 
-  # Recover cleanly if an earlier upgrade was interrupted after moving the live plugin to backup.
-  local leftover_bak=""
-  if [[ -d "${backup_dir}" ]]; then
-    leftover_bak="${backup_dir}"
-  else
-    local cand=""
-    for cand in "${agy_practice_dir}".upgrade-bak.*; do
-      if [[ -d "${cand}" ]]; then
-        leftover_bak="${cand}"
-        break
-      fi
-    done
-  fi
-
-  if [[ ! -d "${agy_practice_dir}" && -n "${leftover_bak}" ]]; then
-    warn "Detected interrupted agy-sota-practice upgrade (${leftover_bak}); restoring previous plugin before re-evaluating..."
-    if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] recover interrupted upgrade: mv %s %s\n' "${leftover_bak}" "${agy_practice_dir}"
-    else
-      mv "${leftover_bak}" "${agy_practice_dir}"
-      leftover_bak=""
-    fi
-  fi
-
-  local installed_ver=""
-  local installed_sha=""
-  if [[ -d "${agy_practice_dir}" ]]; then
-    installed_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
-    if [[ -f "${agy_practice_stamp}" ]]; then
-      installed_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
-    fi
-    if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && "${installed_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
-      if [[ -n "${leftover_bak}" && "${DRY_RUN}" != true ]]; then
-        rm -rf "${leftover_bak}"
-      fi
-      log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
-      return 0
-    fi
-    log "Upgrading agy-sota-practice (${installed_ver:-unknown}@${installed_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
-  else
-    log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
-  fi
-
   if [[ "${DRY_RUN}" == true ]]; then
+    if [[ -d "${lock_dir}" ]]; then
+      local dry_pid=""
+      dry_pid="$(head -n 1 "${lock_dir}/pid" 2>/dev/null | tr -d '[:space:]')" || true
+      if [[ -n "${dry_pid}" && "${dry_pid}" =~ ^[0-9]+$ ]] && kill -0 "${dry_pid}" 2>/dev/null; then
+        die "Another agy-sota-practice install transaction is active (lock=${lock_dir}, pid=${dry_pid}); wait for it to finish and retry"
+      fi
+    fi
+    local dry_bak=""
+    if [[ -d "${backup_dir}" ]]; then
+      dry_bak="${backup_dir}"
+    else
+      local cand=""
+      for cand in "${agy_practice_dir}".upgrade-bak.*; do
+        if [[ -d "${cand}" ]]; then
+          dry_bak="${cand}"
+          break
+        fi
+      done
+    fi
+    if [[ ! -d "${agy_practice_dir}" && -n "${dry_bak}" ]]; then
+      warn "Detected interrupted agy-sota-practice upgrade (${dry_bak}); restoring previous plugin before re-evaluating..."
+      printf '[dry-run] recover interrupted upgrade: mv %s %s\n' "${dry_bak}" "${agy_practice_dir}"
+    fi
+    local dry_ver=""
+    local dry_sha=""
+    if [[ -d "${agy_practice_dir}" ]]; then
+      dry_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
+      if [[ -f "${agy_practice_stamp}" ]]; then
+        dry_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
+      fi
+      if [[ "${dry_ver}" == "${AGY_PRACTICE_VERSION}" && "${dry_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+        log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
+        return 0
+      fi
+      log "Upgrading agy-sota-practice (${dry_ver:-unknown}@${dry_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+    else
+      log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
+    fi
     printf '[dry-run] git fetch --depth 1 %s %s && verify rev-parse HEAD == %s && agy plugin validate --strict --json <tmp>/%s && agy plugin install <tmp>/%s\n' \
       "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_SUBDIR}"
     return 0
   fi
 
   (
-    tmpdir="$(mktemp -d)"
+    tmpdir=""
     stamp_tmp=""
-    trap 'rm -rf "${tmpdir}"; [[ -n "${stamp_tmp}" && -f "${stamp_tmp}" ]] && rm -f "${stamp_tmp}"' EXIT
+    lock_owned=false
+    trap '
+      if [[ -n "${tmpdir}" && -d "${tmpdir}" ]]; then rm -rf "${tmpdir}"; fi
+      if [[ -n "${stamp_tmp}" && -f "${stamp_tmp}" ]]; then rm -f "${stamp_tmp}"; fi
+      if [[ "${lock_owned}" == true && -d "${lock_dir}" ]]; then rm -rf "${lock_dir}"; fi
+    ' EXIT INT TERM
 
+    # Acquire portable atomic mkdir lockdir BEFORE inspecting backup/plugin state.
+    mkdir -p "${stamp_dir}"
+    if ! mkdir "${lock_dir}" 2>/dev/null; then
+      holder_pid="$(head -n 1 "${lock_dir}/pid" 2>/dev/null | tr -d '[:space:]')" || true
+      if [[ -z "${holder_pid}" ]]; then
+        sleep 0.2
+        holder_pid="$(head -n 1 "${lock_dir}/pid" 2>/dev/null | tr -d '[:space:]')" || true
+      fi
+      if [[ -n "${holder_pid}" && "${holder_pid}" =~ ^[0-9]+$ ]]; then
+        if kill -0 "${holder_pid}" 2>/dev/null; then
+          die "Another agy-sota-practice install transaction is active (lock=${lock_dir}, pid=${holder_pid}); wait for it to finish and retry"
+        fi
+        warn "Recovering stale agy-sota-practice lock held by dead PID ${holder_pid} (${lock_dir})..."
+        reclaim_dir="${lock_dir}.stale.$$"
+        if mv "${lock_dir}" "${reclaim_dir}" 2>/dev/null; then
+          reclaimed_pid="$(head -n 1 "${reclaim_dir}/pid" 2>/dev/null | tr -d '[:space:]')" || true
+          if [[ "${reclaimed_pid}" != "${holder_pid}" ]]; then
+            mv "${reclaim_dir}" "${lock_dir}" 2>/dev/null || true
+            die "Another agy-sota-practice install transaction acquired lock (${lock_dir}) concurrently"
+          fi
+          rm -rf "${reclaim_dir}"
+        else
+          die "Failed to reclaim stale agy-sota-practice lock (${lock_dir}); another transaction won the race"
+        fi
+        if ! mkdir "${lock_dir}" 2>/dev/null; then
+          die "Failed to acquire agy-sota-practice lock (${lock_dir}) after stale lock recovery; another transaction won the race"
+        fi
+      else
+        die "Active or unreadable agy-sota-practice lock present (${lock_dir}); verify no installer is running before removing it"
+      fi
+    fi
+    lock_owned=true
+    printf '%s\n' "$$" > "${lock_dir}/pid"
+
+    # Under the serialized lock, recover any interrupted prior upgrade backup cleanly.
+    leftover_bak=""
+    if [[ -d "${backup_dir}" ]]; then
+      leftover_bak="${backup_dir}"
+    else
+      for cand in "${agy_practice_dir}".upgrade-bak.*; do
+        if [[ -d "${cand}" ]]; then
+          leftover_bak="${cand}"
+          break
+        fi
+      done
+    fi
+
+    if [[ ! -d "${agy_practice_dir}" && -n "${leftover_bak}" ]]; then
+      warn "Detected interrupted agy-sota-practice upgrade (${leftover_bak}); restoring previous plugin before re-evaluating..."
+      mv "${leftover_bak}" "${agy_practice_dir}"
+      leftover_bak=""
+    fi
+
+    installed_ver=""
+    installed_sha=""
+    if [[ -d "${agy_practice_dir}" ]]; then
+      installed_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
+      if [[ -f "${agy_practice_stamp}" ]]; then
+        installed_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
+      fi
+      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && "${installed_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+        if [[ -n "${leftover_bak}" && -d "${leftover_bak}" ]]; then
+          rm -rf "${leftover_bak}"
+        fi
+        log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
+        exit 0
+      fi
+      log "Upgrading agy-sota-practice (${installed_ver:-unknown}@${installed_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+    else
+      log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
+    fi
+
+    tmpdir="$(mktemp -d)"
     checkout_dir="${tmpdir}/agy-sota-convergence"
     mkdir -p "${checkout_dir}"
     git -C "${checkout_dir}" init --quiet
@@ -637,34 +763,40 @@ install_agy_practice_plugin() {
     "${py_bin}" -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("findings") == [] else 1)' "${val_json}" \
       || die "agy plugin validate --strict reported findings on staged ${staged_plugin}: ${val_json}"
 
-    mkdir -p "${stamp_dir}"
     stamp_tmp="$(mktemp "${stamp_dir}/.agy-sota-practice.commit-sha.tmp.XXXXXX")"
     printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}" > "${stamp_tmp}"
 
-    # Preserve backup until BOTH active plugin installation AND atomic stamp commit succeed.
-    active_backup="${leftover_bak}"
+    # Scope swap and rollback strictly to this transaction's own backup token.
+    tx_token="$$.$(date +%s)"
+    tx_backup_dir="${agy_practice_dir}.upgrade-bak.${tx_token}"
+    tx_had_live=false
+    tx_owns_backup=false
     if [[ -d "${agy_practice_dir}" ]]; then
-      if [[ -z "${active_backup}" ]]; then
-        active_backup="${backup_dir}"
-        mv "${agy_practice_dir}" "${active_backup}"
-      else
+      tx_had_live=true
+      if [[ -n "${leftover_bak}" && -d "${leftover_bak}" ]]; then
+        mv "${leftover_bak}" "${tx_backup_dir}"
         rm -rf "${agy_practice_dir}"
+      else
+        mv "${agy_practice_dir}" "${tx_backup_dir}"
       fi
+      tx_owns_backup=true
     fi
 
     if agy plugin install "${staged_plugin}" && [[ -d "${agy_practice_dir}" ]] && [[ ! -d "${agy_practice_stamp}" ]] && mv -f "${stamp_tmp}" "${agy_practice_stamp}"; then
       stamp_tmp=""
-      if [[ -n "${active_backup}" && -d "${active_backup}" ]]; then
-        rm -rf "${active_backup}"
+      if [[ "${tx_owns_backup}" == true && -d "${tx_backup_dir}" ]]; then
+        rm -rf "${tx_backup_dir}"
       fi
-      for cand in "${agy_practice_dir}".upgrade-bak.*; do
+      for cand in "${backup_dir}" "${agy_practice_dir}".upgrade-bak.*; do
         [[ -d "${cand}" ]] && rm -rf "${cand}"
       done
       log "Installed & verified agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
     else
-      rm -rf "${agy_practice_dir}"
-      if [[ -n "${active_backup}" && -d "${active_backup}" ]]; then
-        mv "${active_backup}" "${agy_practice_dir}"
+      if [[ "${tx_owns_backup}" == true && -d "${tx_backup_dir}" ]]; then
+        rm -rf "${agy_practice_dir}"
+        mv "${tx_backup_dir}" "${agy_practice_dir}"
+      elif [[ "${tx_had_live}" == false ]]; then
+        rm -rf "${agy_practice_dir}"
       fi
       die "Failed to finalize agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}; restored previous copy"
     fi
