@@ -500,6 +500,9 @@ verify_or_evict_shadowed_npm_tool() {
     post_path="${shims_dir}:${post_path}"
   fi
 
+  local py_bin=""
+  py_bin="$(resolve_python_bin 2>/dev/null || true)"
+
   if [[ "${DRY_RUN}" == true ]]; then
     local dry_shadow=""
     dry_shadow="$(cd "${HOME}" && mise which "${bin_name}" 2>/dev/null </dev/null | head -n 1 || true)"
@@ -512,7 +515,30 @@ verify_or_evict_shadowed_npm_tool() {
     dry_path_bin="$(PATH="${caller_path}" type -P "${bin_name}" 2>/dev/null || true)"
     if [[ -n "${dry_path_bin}" && "$(dirname "${dry_path_bin}")" != "${shims_dir}" ]]; then
       if ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}" "${dry_path_bin}"; then
-        if [[ "${dry_path_bin}" == *"/installs/node/"* || -x "$(dirname "${dry_path_bin}")/npm" ]]; then
+        local dry_npm=""
+        local dry_prefix=""
+        if [[ -x "$(dirname "${dry_path_bin}")/npm" ]]; then
+          dry_npm="$(dirname "${dry_path_bin}")/npm"
+          dry_prefix="$("${dry_npm}" prefix -g 2>/dev/null </dev/null | head -n 1 || true)"
+        fi
+        if [[ -n "${dry_npm}" && -n "${dry_prefix}" && -n "${py_bin}" ]] && "${py_bin}" -I - "${dry_path_bin}" "${dry_prefix}" "${pkg_name}" <<'PY' >/dev/null 2>&1
+import json, os, pathlib, sys
+shadow_bin, npm_prefix, pkg_name = sys.argv[1:4]
+if not (npm_prefix and os.path.isdir(npm_prefix)):
+    sys.exit(1)
+if os.path.realpath(os.path.dirname(shadow_bin)) != os.path.realpath(os.path.join(npm_prefix, "bin")):
+    sys.exit(1)
+pkg_root = os.path.join(npm_prefix, "lib", "node_modules", pkg_name)
+pkg_json = os.path.join(pkg_root, "package.json")
+if not (os.path.isdir(pkg_root) and os.path.isfile(pkg_json)):
+    sys.exit(1)
+with open(pkg_json, encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, dict) or str(data.get("name", "")).strip() != pkg_name:
+    sys.exit(1)
+pathlib.Path(os.path.realpath(shadow_bin)).relative_to(os.path.realpath(pkg_root))
+PY
+        then
           printf '[dry-run] evict conflicting global Node npm package %s shadowing %s@%s (%s) && mise reshim\n' \
             "${pkg_name}" "${tool_spec}" "${want_ver}" "${dry_path_bin}"
         else
@@ -525,50 +551,69 @@ verify_or_evict_shadowed_npm_tool() {
 
   hash -r 2>/dev/null || true
 
-  if ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}"; then
-    local shadow_bin=""
-    shadow_bin="$(cd "${HOME}" && mise which "${bin_name}" 2>/dev/null </dev/null | head -n 1 || true)"
-    if [[ -n "${shadow_bin}" ]]; then
-      local shadow_npm=""
-      if [[ -x "$(dirname "${shadow_bin}")/npm" ]]; then
-        shadow_npm="$(dirname "${shadow_bin}")/npm"
-      elif command -v npm >/dev/null 2>&1; then
-        shadow_npm="$(command -v npm)"
+  local evict_target=""
+  local evict_npm=""
+  local evict_prefix=""
+  local evict_source=""
+  for evict_source in mise caller post; do
+    evict_target=""
+    evict_npm=""
+    if [[ "${evict_source}" == "mise" ]]; then
+      if ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}"; then
+        evict_target="$(cd "${HOME}" && mise which "${bin_name}" 2>/dev/null </dev/null | head -n 1 || true)"
+        if [[ -n "${evict_target}" ]]; then
+          if [[ -x "$(dirname "${evict_target}")/npm" ]]; then
+            evict_npm="$(dirname "${evict_target}")/npm"
+          elif command -v npm >/dev/null 2>&1; then
+            evict_npm="$(command -v npm)"
+          fi
+        fi
       fi
-      if [[ -n "${shadow_npm}" ]]; then
-        warn "Detected shadowing binary ${shadow_bin} for ${tool_spec}@${want_ver}; evicting global npm package ${pkg_name} via ${shadow_npm}..."
-        "${shadow_npm}" uninstall -g "${pkg_name}" >/dev/null 2>&1 </dev/null || true
-        mise reshim
-        hash -r 2>/dev/null || true
+    elif [[ "${evict_source}" == "caller" ]]; then
+      evict_target="$(PATH="${caller_path}" type -P "${bin_name}" 2>/dev/null || true)"
+      if [[ -n "${evict_target}" ]] && ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}" "${evict_target}"; then
+        if [[ -x "$(dirname "${evict_target}")/npm" ]]; then
+          evict_npm="$(dirname "${evict_target}")/npm"
+        fi
+      fi
+    else
+      evict_target="$(PATH="${post_path}" type -P "${bin_name}" 2>/dev/null || true)"
+      if [[ -n "${evict_target}" ]] && ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}" "${evict_target}"; then
+        if [[ -x "$(dirname "${evict_target}")/npm" ]]; then
+          evict_npm="$(dirname "${evict_target}")/npm"
+        fi
       fi
     fi
-  fi
 
-  local caller_bin=""
-  caller_bin="$(PATH="${caller_path}" type -P "${bin_name}" 2>/dev/null || true)"
-  if [[ -n "${caller_bin}" ]] && ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}" "${caller_bin}"; then
-    if [[ -x "$(dirname "${caller_bin}")/npm" ]]; then
-      local caller_npm=""
-      caller_npm="$(dirname "${caller_bin}")/npm"
-      warn "Detected PATH-shadowing binary ${caller_bin} for ${tool_spec}@${want_ver}; evicting global npm package ${pkg_name} via ${caller_npm}..."
-      "${caller_npm}" uninstall -g "${pkg_name}" >/dev/null 2>&1 </dev/null || true
+    if [[ -n "${evict_target}" && -n "${evict_npm}" ]]; then
+      [[ -n "${py_bin}" ]] || die "Python 3 interpreter missing; refusing to run ${evict_npm} uninstall -g ${pkg_name} without verifying prefix ownership of ${evict_target}"
+      evict_prefix="$("${evict_npm}" prefix -g 2>/dev/null </dev/null | head -n 1 || true)"
+      if ! "${py_bin}" -I - "${evict_target}" "${evict_prefix}" "${pkg_name}" <<'PY' >/dev/null 2>&1
+import json, os, pathlib, sys
+shadow_bin, npm_prefix, pkg_name = sys.argv[1:4]
+if not (npm_prefix and os.path.isdir(npm_prefix)):
+    sys.exit(1)
+if os.path.realpath(os.path.dirname(shadow_bin)) != os.path.realpath(os.path.join(npm_prefix, "bin")):
+    sys.exit(1)
+pkg_root = os.path.join(npm_prefix, "lib", "node_modules", pkg_name)
+pkg_json = os.path.join(pkg_root, "package.json")
+if not (os.path.isdir(pkg_root) and os.path.isfile(pkg_json)):
+    sys.exit(1)
+with open(pkg_json, encoding="utf-8") as fh:
+    data = json.load(fh)
+if not isinstance(data, dict) or str(data.get("name", "")).strip() != pkg_name:
+    sys.exit(1)
+pathlib.Path(os.path.realpath(shadow_bin)).relative_to(os.path.realpath(pkg_root))
+PY
+      then
+        die "Refusing to run ${evict_npm} uninstall -g ${pkg_name} for shadowing binary ${evict_target}: npm global prefix (${evict_prefix:-<unresolved>}) bin dir or package ownership does not match ${evict_target}; effective ${bin_name} still does not resolve to pinned ${tool_spec}@${want_ver}; remove ${evict_target} manually or run the owning prefix's npm uninstall -g ${pkg_name} && mise use -g \"${tool_spec}@${want_ver}\" && mise reshim"
+      fi
+      warn "Detected shadowing binary ${evict_target} for ${tool_spec}@${want_ver} (verified npm prefix=${evict_prefix}); evicting global npm package ${pkg_name} via ${evict_npm}..."
+      "${evict_npm}" uninstall -g "${pkg_name}" >/dev/null 2>&1 </dev/null || true
       mise reshim
       hash -r 2>/dev/null || true
     fi
-  fi
-
-  local post_bin=""
-  post_bin="$(PATH="${post_path}" type -P "${bin_name}" 2>/dev/null || true)"
-  if [[ -n "${post_bin}" ]] && ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}" "${post_bin}"; then
-    if [[ -x "$(dirname "${post_bin}")/npm" ]]; then
-      local post_npm=""
-      post_npm="$(dirname "${post_bin}")/npm"
-      warn "Detected post-apply PATH-shadowing binary ${post_bin} for ${tool_spec}@${want_ver}; evicting global npm package ${pkg_name} via ${post_npm}..."
-      "${post_npm}" uninstall -g "${pkg_name}" >/dev/null 2>&1 </dev/null || true
-      mise reshim
-      hash -r 2>/dev/null || true
-    fi
-  fi
+  done
 
   if ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}"; then
     local after_bin=""
@@ -576,11 +621,13 @@ verify_or_evict_shadowed_npm_tool() {
     die "Effective ${bin_name} (${after_bin:-<unresolved>}) still does not resolve to pinned ${tool_spec}@${want_ver}; remove conflicting global binary and run: npm uninstall -g ${pkg_name} && mise use -g \"${tool_spec}@${want_ver}\" && mise reshim"
   fi
 
+  local caller_bin=""
   caller_bin="$(PATH="${caller_path}" type -P "${bin_name}" 2>/dev/null || true)"
   if [[ -n "${caller_bin}" ]] && ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}" "${caller_bin}"; then
     die "Unqualified ${bin_name} in caller PATH resolves to shadowing binary ${caller_bin} instead of pinned ${tool_spec}@${want_ver}; remove ${caller_bin} (or adjust PATH so ${shims_dir} precedes it) and re-run"
   fi
 
+  local post_bin=""
   post_bin="$(PATH="${post_path}" type -P "${bin_name}" 2>/dev/null || true)"
   if [[ -z "${post_bin}" ]] || ! mise_tool_matches_version "${tool_spec}" "${bin_name}" "${want_ver}" "${post_bin}"; then
     die "Post-apply unqualified ${bin_name} (${post_bin:-<unresolved>}) does not resolve to pinned ${tool_spec}@${want_ver}; verify ${shims_dir}/${bin_name} via: mise use -g \"${tool_spec}@${want_ver}\" && mise reshim"
@@ -745,25 +792,40 @@ install_agy_practice_plugin() {
 
   (
     tx_live_dir="${agy_practice_dir}"
+    tx_stamp_file="${agy_practice_stamp}"
     tx_lock_dir="${lock_dir}"
     tmpdir=""
     stamp_tmp=""
     lock_owned=false
-    tx_had_live=false
-    tx_owns_backup=false
-    tx_swap_started=false
-    tx_committed=false
     tx_backup_dir=""
+    tx_stamp_bak=""
+    tx_swap_marker=""
+    tx_commit_marker=""
     trap '
-      if [[ "${lock_owned:-false}" == true && "${tx_committed:-false}" != true ]]; then
-        if [[ "${tx_owns_backup:-false}" == true && -n "${tx_backup_dir:-}" && -d "${tx_backup_dir}" ]]; then
-          rm -rf "${tx_live_dir}"
-          mv "${tx_backup_dir}" "${tx_live_dir}" || true
-          tx_owns_backup=false
-        elif [[ "${tx_swap_started:-false}" == true && "${tx_had_live:-false}" == false ]]; then
-          rm -rf "${tx_live_dir}"
+      if [[ "${lock_owned:-false}" == true ]]; then
+        if [[ -n "${tx_commit_marker:-}" && -e "${tx_commit_marker}" ]]; then
+          if [[ -n "${tx_backup_dir:-}" && -d "${tx_backup_dir}" ]]; then rm -rf "${tx_backup_dir}"; fi
+          if [[ -n "${tx_stamp_bak:-}" && -f "${tx_stamp_bak}" ]]; then rm -f "${tx_stamp_bak}"; fi
+          if [[ -n "${tx_swap_marker:-}" && -f "${tx_swap_marker}" ]]; then rm -f "${tx_swap_marker}"; fi
+          rm -f "${tx_commit_marker}"
+        elif [[ ( -n "${tx_backup_dir:-}" && -d "${tx_backup_dir}" ) || ( -n "${tx_swap_marker:-}" && -f "${tx_swap_marker}" ) ]]; then
+          if [[ -n "${tx_backup_dir:-}" && -d "${tx_backup_dir}" ]]; then
+            rm -rf "${tx_live_dir}"
+            mv "${tx_backup_dir}" "${tx_live_dir}" || true
+          elif [[ -n "${tx_swap_marker:-}" && -f "${tx_swap_marker}" ]]; then
+            if [[ "$(cat "${tx_swap_marker}" 2>/dev/null || true)" == "fresh" ]]; then
+              rm -rf "${tx_live_dir}"
+            fi
+          fi
+          if [[ -n "${tx_stamp_bak:-}" && -f "${tx_stamp_bak}" ]]; then
+            mv -f "${tx_stamp_bak}" "${tx_stamp_file}" || true
+          elif [[ -f "${tx_stamp_file}" ]]; then
+            rm -f "${tx_stamp_file}"
+          fi
+          if [[ -n "${tx_swap_marker:-}" && -f "${tx_swap_marker}" ]]; then rm -f "${tx_swap_marker}"; fi
+        else
+          if [[ -n "${tx_stamp_bak:-}" && -f "${tx_stamp_bak}" ]]; then rm -f "${tx_stamp_bak}"; fi
         fi
-        tx_swap_started=false
       fi
       if [[ -n "${tmpdir:-}" && -d "${tmpdir}" ]]; then rm -rf "${tmpdir}"; fi
       if [[ -n "${stamp_tmp:-}" && -f "${stamp_tmp}" ]]; then rm -f "${stamp_tmp}"; fi
@@ -807,7 +869,34 @@ install_agy_practice_plugin() {
     lock_owned=true
     printf '%s\n' "$$" > "${lock_dir}/pid"
 
-    # Under the serialized lock, recover any interrupted prior upgrade backup cleanly.
+    # Under the serialized lock, reconcile any prior crashed transaction markers first
+    # (e.g. uncatchable SIGKILL mid-swap), then recover any legacy interrupted backup.
+    for prev_sw in "${stamp_dir}"/.agy-sota-practice.tx-swap.*; do
+      [[ -f "${prev_sw}" ]] || continue
+      prev_tok="${prev_sw##*.tx-swap.}"
+      prev_cm="${stamp_dir}/.agy-sota-practice.tx-committed.${prev_tok}"
+      prev_bak="${agy_practice_dir}.upgrade-bak.${prev_tok}"
+      prev_sb="${stamp_dir}/.agy-sota-practice.commit-sha.bak.${prev_tok}"
+      if [[ -e "${prev_cm}" ]]; then
+        [[ -d "${prev_bak}" ]] && rm -rf "${prev_bak}"
+        rm -f "${prev_sb}" "${prev_sw}" "${prev_cm}"
+      else
+        warn "Detected interrupted uncommitted agy-sota-practice transaction (${prev_tok}); reconciling payload and commit stamp..."
+        if [[ -d "${prev_bak}" ]]; then
+          rm -rf "${agy_practice_dir}"
+          mv "${prev_bak}" "${agy_practice_dir}"
+        elif [[ "$(cat "${prev_sw}" 2>/dev/null || true)" == "fresh" ]]; then
+          rm -rf "${agy_practice_dir}"
+        fi
+        if [[ -f "${prev_sb}" ]]; then
+          mv -f "${prev_sb}" "${agy_practice_stamp}"
+        elif [[ -f "${agy_practice_stamp}" ]]; then
+          rm -f "${agy_practice_stamp}"
+        fi
+        rm -f "${prev_sw}"
+      fi
+    done
+
     leftover_bak=""
     if [[ -d "${backup_dir}" ]]; then
       leftover_bak="${backup_dir}"
@@ -869,41 +958,43 @@ install_agy_practice_plugin() {
     stamp_tmp="$(mktemp "${stamp_dir}/.agy-sota-practice.commit-sha.tmp.XXXXXX")"
     printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}" > "${stamp_tmp}"
 
-    # Scope swap and rollback strictly to this transaction's own backup token,
-    # always preserving the exact live plugin directory present at entry.
+    # Scope swap and rollback strictly to this transaction's durable filesystem markers,
+    # always preserving both the exact live plugin directory and commit stamp present at entry.
     tx_token="$$.$(date +%s)"
     tx_backup_dir="${agy_practice_dir}.upgrade-bak.${tx_token}"
-    while [[ -e "${tx_backup_dir}" ]]; do
+    tx_stamp_bak="${stamp_dir}/.agy-sota-practice.commit-sha.bak.${tx_token}"
+    tx_swap_marker="${stamp_dir}/.agy-sota-practice.tx-swap.${tx_token}"
+    tx_commit_marker="${stamp_dir}/.agy-sota-practice.tx-committed.${tx_token}"
+    while [[ -e "${tx_backup_dir}" || -e "${tx_stamp_bak}" || -e "${tx_swap_marker}" || -e "${tx_commit_marker}" ]]; do
       tx_token="${tx_token}.1"
       tx_backup_dir="${agy_practice_dir}.upgrade-bak.${tx_token}"
+      tx_stamp_bak="${stamp_dir}/.agy-sota-practice.commit-sha.bak.${tx_token}"
+      tx_swap_marker="${stamp_dir}/.agy-sota-practice.tx-swap.${tx_token}"
+      tx_commit_marker="${stamp_dir}/.agy-sota-practice.tx-committed.${tx_token}"
     done
-    tx_swap_started=true
-    if [[ -d "${agy_practice_dir}" ]]; then
-      tx_had_live=true
-      mv "${agy_practice_dir}" "${tx_backup_dir}"
-      tx_owns_backup=true
+    if [[ -f "${tx_stamp_file}" ]]; then
+      cp -p "${tx_stamp_file}" "${tx_stamp_bak}"
+    fi
+    if [[ -d "${tx_live_dir}" ]]; then
+      printf 'live\n' > "${tx_swap_marker}"
+      mv "${tx_live_dir}" "${tx_backup_dir}"
+    else
+      printf 'fresh\n' > "${tx_swap_marker}"
     fi
 
-    if agy plugin install "${staged_plugin}" && [[ -d "${agy_practice_dir}" ]] && [[ ! -d "${agy_practice_stamp}" ]] && mv -f "${stamp_tmp}" "${agy_practice_stamp}"; then
-      tx_committed=true
+    if agy plugin install "${staged_plugin}" && [[ -d "${tx_live_dir}" ]] && [[ ! -d "${tx_stamp_file}" ]] && mv -f "${stamp_tmp}" "${tx_stamp_file}"; then
       stamp_tmp=""
-      if [[ "${tx_owns_backup}" == true && -d "${tx_backup_dir}" ]]; then
+      : > "${tx_commit_marker}"
+      if [[ -d "${tx_backup_dir}" ]]; then
         rm -rf "${tx_backup_dir}"
-        tx_owns_backup=false
       fi
       for cand in "${backup_dir}" "${agy_practice_dir}".upgrade-bak.*; do
         [[ -d "${cand}" ]] && rm -rf "${cand}"
       done
+      rm -f "${tx_stamp_bak}" "${tx_swap_marker}"
+      rm -f "${tx_commit_marker}"
       log "Installed & verified agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
     else
-      if [[ "${tx_owns_backup}" == true && -d "${tx_backup_dir}" ]]; then
-        rm -rf "${agy_practice_dir}"
-        mv "${tx_backup_dir}" "${agy_practice_dir}"
-        tx_owns_backup=false
-      elif [[ "${tx_had_live}" == false ]]; then
-        rm -rf "${agy_practice_dir}"
-      fi
-      tx_swap_started=false
       die "Failed to finalize agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}; restored previous copy"
     fi
   )

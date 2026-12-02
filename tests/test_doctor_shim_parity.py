@@ -317,3 +317,26 @@ def test_doctor_fails_closed_on_symlink_loop_scan_dir(tmp_path: Path) -> None:
     assert any(
         "Unreadable shim scan directory" in msg and str(loop_a) in msg for msg in data["failures"]
     ), f"Missing symlink-loop unreadable failure in {data['failures']}"
+
+
+@pytest.mark.parametrize("path_prefix", [":", ""])
+def test_doctor_empty_path_component_resolves_cwd_for_omp(tmp_path: Path, path_prefix: str) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    cwd_dir = tmp_path / "cwd_with_omp"
+    cwd_dir.mkdir()
+    omp_bin = cwd_dir / "omp"
+    omp_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    omp_bin.chmod(0o755)
+    path_val = f":{mock_bin}:/usr/bin:/bin" if path_prefix == ":" else f"{mock_bin}::/usr/bin:/bin"
+    proc = subprocess.run(
+        [BASH_BIN, str(DOCTOR_SCRIPT), "--json"],
+        cwd=cwd_dir,
+        env={"HOME": str(fake_home), "PATH": path_val},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    data: dict[str, Any] = json.loads(proc.stdout)
+    assert proc.returncode != 0
+    assert data["verdict"] == "FAIL"
+    assert EXPECTED_OMP_FAILURE in data["failures"]

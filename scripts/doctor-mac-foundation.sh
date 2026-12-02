@@ -634,9 +634,7 @@ def is_eligible_dir(path):
 
 omp_found = False
 for raw_dir in path_env.split(os.pathsep):
-    if not raw_dir:
-        continue
-    pdir = pathlib.Path(raw_dir)
+    pdir = pathlib.Path(raw_dir or ".")
     if matches_forbidden(pdir):
         continue
     try:
