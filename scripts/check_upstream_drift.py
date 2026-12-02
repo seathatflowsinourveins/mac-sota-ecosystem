@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Offline parity & online upstream drift auditor for mac-sota-ecosystem.
 
-Pure Python 3.13 stdlib (zero third-party imports, zero shell=True, zero trading/broker symbols).
+Pure Python 3.13 stdlib (uses optional upstream `packaging` for PEP 440/508 when present;
+zero required third-party dependencies, zero shell=True, zero trading/broker symbols).
 Verifies 1:1 parity across:
   - UPSTREAM.md <-> UPSTREAM_MAP.toml
   - mise.toml <-> core/mise.config.toml <-> UPSTREAM_MAP.toml
@@ -19,6 +20,7 @@ import http.client
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -30,6 +32,20 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+try:
+    from packaging.requirements import InvalidRequirement as _InvalidRequirement
+    from packaging.requirements import Requirement as _PackagingRequirement
+    from packaging.version import InvalidVersion as _InvalidVersion
+    from packaging.version import Version as _PackagingVersion
+
+    _HAS_PACKAGING = True
+except ImportError:
+    _InvalidRequirement = None
+    _PackagingRequirement = None
+    _InvalidVersion = None
+    _PackagingVersion = None
+    _HAS_PACKAGING = False
+
 UPSTREAM_ROW_RE = re.compile(
     r"^\|\s*\*\*(M[0-7])\*\*\s*\|\s*`([^`]+)`\s*\|\s*\[[^\]]+\]\((https://github\.com/([^)]+))\)\s*\|\s*([^|]+?)\s*\|\s*`([^`]+)`\s*\|\s*(.+?)\s*\|$"
 )
@@ -39,11 +55,55 @@ PRERELEASE_RE = re.compile(r"(?:-rc|-alpha|-beta|\d+(?:a|b)\d+)", re.IGNORECASE)
 PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]+\])?\s*(==|~=|>=)\s*([^\s,;]+)")
 PEP508_HEAD_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$")
 PEP508_CLAUSE_RE = re.compile(r"^(===|==|~=|!=|<=|>=|<|>)\s*([^\s,()]+)$")
+_PEP440_VER_RE = re.compile(
+    r"^v?"
+    r"(?:(?P<epoch>\d+)!)?"
+    r"(?P<release>\d+(?:\.\d+)*)"
+    r"(?:[-_.]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-_.]?(?P<pre_n>\d+)?)?"
+    r"(?:(?:-(?P<post_n1>\d+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>\d+)?))?"
+    r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>\d+)?)?"
+    r"(?:\+[A-Za-z0-9._-]+)?$",
+    re.IGNORECASE,
+)
+_PRE_STAGE_MAP: dict[str, int] = {
+    "a": 0,
+    "alpha": 0,
+    "b": 1,
+    "beta": 1,
+    "c": 2,
+    "pre": 2,
+    "preview": 2,
+    "rc": 2,
+}
+_MARKER_TOKEN_RE = re.compile(
+    r"\s*(?:"
+    r"(?P<lparen>\()"
+    r"|(?P<rparen>\))"
+    r"|(?P<op>===|==|!=|<=|>=|~=|<>|<|>|\bnot\s+in\b|\bin\b)"
+    r"|(?P<bool>\band\b|\bor\b)"
+    r"|(?P<str>'[^']*'|\"[^\"]*\")"
+    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)"
+    r")"
+)
+_VERSION_MARKER_VARS: frozenset[str] = frozenset(
+    {"python_version", "python_full_version", "implementation_version"}
+)
 
 
-def _parse_pep508_specifiers(spec: str) -> tuple[str, list[tuple[str, str]], list[str]] | None:
-    """Parse a PEP 508 requirement into (norm_pkg, [(op, ver), ...], parse_errors)."""
-    head = spec.split(";", 1)[0].strip()
+def _strip_trailing_zeros(nums: tuple[int, ...]) -> tuple[int, ...]:
+    end = len(nums)
+    while end > 0 and nums[end - 1] == 0:
+        end -= 1
+    return nums[:end]
+
+
+def _parse_pep508_specifiers(
+    spec: str,
+) -> tuple[str, list[tuple[str, str]], str | None, list[str]] | None:
+    """Stdlib PEP 508 parser -> (norm_pkg, [(op, ver), ...], marker_or_none, parse_errors)."""
+    head_raw, sep, marker_raw = spec.partition(";")
+    head = head_raw.strip()
+    marker = marker_raw.strip() if sep and marker_raw.strip() else None
     if not head:
         return None
     m = PEP508_HEAD_RE.match(head)
@@ -52,14 +112,18 @@ def _parse_pep508_specifiers(spec: str) -> tuple[str, list[tuple[str, str]], lis
     pkg_norm = _norm_pkg(m.group(1))
     rest = m.group(2).strip()
     if not rest or rest.startswith("@"):
-        return pkg_norm, [], []
+        return pkg_norm, [], marker, []
     if rest.startswith("(") and rest.endswith(")"):
         rest = rest[1:-1].strip()
         if not rest:
-            return pkg_norm, [], []
+            return pkg_norm, [], marker, []
+    raw_clauses = rest.split(",")
+    # PEP 508 permits a single trailing comma at the end of a non-empty specifier list.
+    if len(raw_clauses) > 1 and raw_clauses[-1].strip() == "":
+        raw_clauses = raw_clauses[:-1]
     clauses: list[tuple[str, str]] = []
     parse_errors: list[str] = []
-    for raw_clause in rest.split(","):
+    for raw_clause in raw_clauses:
         clause = raw_clause.strip()
         if not clause:
             parse_errors.append(
@@ -73,7 +137,202 @@ def _parse_pep508_specifiers(spec: str) -> tuple[str, list[tuple[str, str]], lis
             )
             continue
         clauses.append((cm.group(1), cm.group(2)))
-    return pkg_norm, clauses, parse_errors
+    return pkg_norm, clauses, marker, parse_errors
+
+
+def _stdlib_marker_env() -> dict[str, str]:
+    vi = sys.version_info
+    impl_vi = sys.implementation.version
+    impl_ver = f"{impl_vi.major}.{impl_vi.minor}.{impl_vi.micro}"
+    if impl_vi.releaselevel != "final":
+        impl_ver += f"{impl_vi.releaselevel[0]}{impl_vi.serial}"
+    return {
+        "os_name": os.name,
+        "sys_platform": sys.platform,
+        "platform_machine": platform.machine(),
+        "platform_python_implementation": platform.python_implementation(),
+        "platform_release": platform.release(),
+        "platform_system": platform.system(),
+        "platform_version": platform.version(),
+        "python_version": f"{vi.major}.{vi.minor}",
+        "python_full_version": f"{vi.major}.{vi.minor}.{vi.micro}",
+        "implementation_name": sys.implementation.name,
+        "implementation_version": impl_ver,
+        "extra": "",
+    }
+
+
+def _eval_stdlib_marker(marker: str) -> bool:
+    """Evaluate a PEP 508 environment marker using stdlib only (no eval)."""
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    length = len(marker)
+    while pos < length:
+        if marker[pos].isspace():
+            pos += 1
+            continue
+        m = _MARKER_TOKEN_RE.match(marker, pos)
+        if not m or m.end() == pos:
+            return True
+        kind = m.lastgroup
+        if kind is None:
+            return True
+        tokens.append((kind, m.group(kind)))
+        pos = m.end()
+    if not tokens:
+        return True
+
+    env = _stdlib_marker_env()
+    idx = 0
+
+    def _peek() -> tuple[str, str] | None:
+        return tokens[idx] if idx < len(tokens) else None
+
+    def _compare(lhs_tok: tuple[str, str], op_raw: str, rhs_tok: tuple[str, str]) -> bool:
+        op = re.sub(r"\s+", " ", op_raw.strip())
+        lhs_kind, lhs_val = lhs_tok
+        rhs_kind, rhs_val = rhs_tok
+        lhs_is_ver = lhs_kind == "ident" and lhs_val in _VERSION_MARKER_VARS
+        rhs_is_ver = rhs_kind == "ident" and rhs_val in _VERSION_MARKER_VARS
+        lhs = env.get(lhs_val, "") if lhs_kind == "ident" else lhs_val[1:-1]
+        rhs = env.get(rhs_val, "") if rhs_kind == "ident" else rhs_val[1:-1]
+        if op == "in":
+            return lhs in rhs
+        if op == "not in":
+            return lhs not in rhs
+        if lhs_is_ver or rhs_is_ver:
+            lk = _semver_key(lhs)
+            rk = _semver_key(rhs)
+            if op == "==":
+                return lk == rk
+            if op in ("!=", "<>"):
+                return lk != rk
+            if op == "<":
+                return lk < rk
+            if op == "<=":
+                return lk <= rk
+            if op == ">":
+                return lk > rk
+            if op == ">=":
+                return lk >= rk
+            if op == "===":
+                return lhs == rhs
+            if op == "~=":
+                return _stdlib_clause_satisfied(lhs, "~=", rhs)
+            return True
+        if op in ("==", "==="):
+            return lhs == rhs
+        if op in ("!=", "<>"):
+            return lhs != rhs
+        if op == "<":
+            return lhs < rhs
+        if op == "<=":
+            return lhs <= rhs
+        if op == ">":
+            return lhs > rhs
+        if op == ">=":
+            return lhs >= rhs
+        return True
+
+    def _parse_or() -> bool:
+        nonlocal idx
+        val = _parse_and()
+        while (tok := _peek()) is not None and tok == ("bool", "or"):
+            idx += 1
+            rhs = _parse_and()
+            val = val or rhs
+        return val
+
+    def _parse_and() -> bool:
+        nonlocal idx
+        val = _parse_expr()
+        while (tok := _peek()) is not None and tok == ("bool", "and"):
+            idx += 1
+            rhs = _parse_expr()
+            val = val and rhs
+        return val
+
+    def _parse_expr() -> bool:
+        nonlocal idx
+        tok = _peek()
+        if tok is None:
+            raise ValueError("unexpected end of marker")
+        if tok[0] == "lparen":
+            idx += 1
+            val = _parse_or()
+            close_tok = _peek()
+            if close_tok is None or close_tok[0] != "rparen":
+                raise ValueError("unclosed parenthesis in marker")
+            idx += 1
+            return val
+        if tok[0] not in ("ident", "str"):
+            raise ValueError(f"unexpected token {tok!r}")
+        lhs_tok = tok
+        idx += 1
+        op_tok = _peek()
+        if op_tok is None or op_tok[0] != "op":
+            raise ValueError(f"expected operator after {lhs_tok!r}")
+        idx += 1
+        rhs_tok = _peek()
+        if rhs_tok is None or rhs_tok[0] not in ("ident", "str"):
+            raise ValueError(f"expected value after {op_tok!r}")
+        idx += 1
+        return _compare(lhs_tok, op_tok[1], rhs_tok)
+
+    try:
+        result = _parse_or()
+        if idx != len(tokens):
+            return True
+        return result
+    except ValueError:
+        return True
+
+
+def _stdlib_clause_satisfied(lock_ver: str, op: str, req_ver: str) -> bool:
+    if op == "==":
+        return _semver_key(lock_ver) == _semver_key(req_ver)
+    if op == "===":
+        return lock_ver == req_ver
+    if op == "~=":
+        req_t = _ver_tuple(req_ver)
+        lock_t = _ver_tuple(lock_ver)
+        prefix_len = max(1, len(req_t) - 1)
+        padded_lock = (lock_t + (0,) * prefix_len)[:prefix_len]
+        return _semver_key(lock_ver) >= _semver_key(req_ver) and padded_lock == req_t[:prefix_len]
+    if op == ">=":
+        return _semver_key(lock_ver) >= _semver_key(req_ver)
+    if op == ">":
+        return _semver_key(lock_ver) > _semver_key(req_ver)
+    if op == "<=":
+        return _semver_key(lock_ver) <= _semver_key(req_ver)
+    if op == "<":
+        return _semver_key(lock_ver) < _semver_key(req_ver)
+    if op == "!=":
+        if "*" in req_ver:
+            req_t = _ver_tuple(req_ver)
+            lock_t = _ver_tuple(lock_ver)
+            padded_lock = (lock_t + (0,) * len(req_t))[: len(req_t)]
+            return padded_lock != req_t
+        return _semver_key(lock_ver) != _semver_key(req_ver)
+    return True
+
+
+def _format_clause_error(norm_name: str, lock_ver: str, op: str, req_ver: str) -> str:
+    if op == "==":
+        return f"uv.lock {norm_name}=={lock_ver} != pyproject.toml exact pin =={req_ver}"
+    if op == "===":
+        return f"uv.lock {norm_name}=={lock_ver} != pyproject.toml arbitrary pin ==={req_ver}"
+    if op == "~=":
+        return f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml ~={req_ver}"
+    if op == ">=":
+        return f"uv.lock {norm_name}=={lock_ver} < pyproject.toml lower bound >={req_ver}"
+    if op == ">":
+        return f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml lower bound >{req_ver}"
+    if op in ("<=", "<"):
+        return f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml upper bound {op}{req_ver}"
+    if op == "!=":
+        return f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml exclusion !={req_ver}"
+    return f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml specifier {op}{req_ver}"
 
 
 def _norm_pkg(name: str) -> str:
@@ -85,20 +344,44 @@ def _ver_tuple(ver: str) -> tuple[int, ...]:
     return tuple(int(n) for n in nums[:4])
 
 
-def _semver_key(ver: str) -> tuple[tuple[int, ...], int, tuple[int, ...]]:
-    cleaned = ver.strip().lstrip("v")
-    pre_match = PRERELEASE_RE.search(cleaned)
+def _semver_key(
+    ver: str,
+) -> tuple[int, tuple[int, ...], tuple[int, int, int], tuple[int, int], tuple[int, int]]:
+    cleaned = ver.strip()
+    m = _PEP440_VER_RE.match(cleaned)
+    if m:
+        epoch = int(m.group("epoch")) if m.group("epoch") else 0
+        release = _strip_trailing_zeros(tuple(int(part) for part in m.group("release").split(".")))
+        pre_l = m.group("pre_l")
+        pre_n = int(m.group("pre_n")) if m.group("pre_n") else 0
+        post_raw = m.group("post_n1") if m.group("post_n1") is not None else m.group("post_n2")
+        has_post = m.group("post_n1") is not None or m.group("post_l") is not None
+        post_n = int(post_raw) if post_raw else 0
+        has_dev = m.group("dev_l") is not None
+        dev_n = int(m.group("dev_n")) if m.group("dev_n") else 0
+
+        if pre_l is None and not has_post and has_dev:
+            pre_key = (-1, 0, 0)
+        elif pre_l is None:
+            pre_key = (1, 0, 0)
+        else:
+            pre_key = (0, _PRE_STAGE_MAP[pre_l.lower()], pre_n)
+        post_key = (0, post_n) if has_post else (-1, 0)
+        dev_key = (0, dev_n) if has_dev else (1, 0)
+        return (epoch, release, pre_key, post_key, dev_key)
+
+    stripped = cleaned.lstrip("v")
+    pre_match = PRERELEASE_RE.search(stripped)
     if pre_match:
-        base_str = cleaned[: pre_match.start()]
-        pre_str = cleaned[pre_match.start() :]
-        is_stable = 0
+        base_str = stripped[: pre_match.start()]
+        pre_str = stripped[pre_match.start() :]
         pre_nums = tuple(int(n) for n in re.findall(r"\d+", pre_str)[:4])
+        pre_key = (0, 2, pre_nums[0] if pre_nums else 0)
     else:
-        base_str = cleaned
-        is_stable = 1
-        pre_nums = ()
-    base_nums = tuple(int(n) for n in re.findall(r"\d+", base_str)[:4])
-    return (base_nums, is_stable, pre_nums)
+        base_str = stripped
+        pre_key = (1, 0, 0)
+    release = _strip_trailing_zeros(tuple(int(n) for n in re.findall(r"\d+", base_str)[:4]))
+    return (0, release, pre_key, (-1, 0), (1, 0))
 
 
 def _https_get_json(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
@@ -230,23 +513,59 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             if isinstance(specs, list):
                 dep_specs.extend(specs)
 
-    bounds: dict[str, list[tuple[str, str]]] = {}
+    packaging_req = _PackagingRequirement if _HAS_PACKAGING else None
+    packaging_ver = _PackagingVersion if _HAS_PACKAGING else None
+    invalid_req = _InvalidRequirement if _HAS_PACKAGING else None
+    invalid_ver = _InvalidVersion if _HAS_PACKAGING else None
+    use_packaging = (
+        packaging_req is not None
+        and packaging_ver is not None
+        and invalid_req is not None
+        and invalid_ver is not None
+    )
+
+    active_pkg_specs: dict[str, list[Any]] = {}
+    active_stdlib_bounds: dict[str, list[tuple[str, str]]] = {}
     for spec in dep_specs:
         if not isinstance(spec, str):
             continue
-        parsed = _parse_pep508_specifiers(spec)
-        if parsed is None:
-            continue
-        pkg_norm, clauses, parse_errors = parsed
-        errors.extend(parse_errors)
-        pkg_clauses = bounds.setdefault(pkg_norm, [])
-        for op, req_ver in clauses:
-            if op == "==" and "*" in req_ver:
-                errors.append(
-                    f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={req_ver}"
-                )
+        if use_packaging and packaging_req is not None and invalid_req is not None:
+            try:
+                req = packaging_req(spec)
+            except invalid_req as exc:
+                errors.append(f"pyproject.toml malformed requirement {spec!r}: {exc}")
                 continue
-            pkg_clauses.append((op, req_ver))
+            pkg_norm = _norm_pkg(req.name)
+            has_wildcard_eq = False
+            for sp in req.specifier:
+                if sp.operator == "==" and "*" in sp.version:
+                    errors.append(
+                        f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={sp.version}"
+                    )
+                    has_wildcard_eq = True
+            if has_wildcard_eq:
+                continue
+            if req.marker is not None and not req.marker.evaluate():
+                continue
+            active_pkg_specs.setdefault(pkg_norm, []).extend(req.specifier)
+        else:
+            parsed = _parse_pep508_specifiers(spec)
+            if parsed is None:
+                continue
+            pkg_norm, clauses, marker, parse_errors = parsed
+            errors.extend(parse_errors)
+            has_wildcard_eq = False
+            for op, req_ver in clauses:
+                if op == "==" and "*" in req_ver:
+                    errors.append(
+                        f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={req_ver}"
+                    )
+                    has_wildcard_eq = True
+            if has_wildcard_eq:
+                continue
+            if marker is not None and not _eval_stdlib_marker(marker):
+                continue
+            active_stdlib_bounds.setdefault(pkg_norm, []).extend(clauses)
 
     for key, p in sorted(pins.items()):
         pypi_pkg = p.get("pypi_package")
@@ -261,68 +580,34 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     f"uv.lock {norm_name}=={lock_ver} != "
                     f"UPSTREAM_MAP [pins.{key}].version={pinned_ver}"
                 )
-            for op, req_ver in bounds.get(norm_name, []):
-                if op == "==":
-                    if _semver_key(lock_ver) != _semver_key(req_ver):
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} != "
-                            f"pyproject.toml exact pin =={req_ver}"
-                        )
-                elif op == "===":
-                    if lock_ver != req_ver:
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} != "
-                            f"pyproject.toml arbitrary pin ==={req_ver}"
-                        )
-                elif op == "~=":
-                    req_t = _ver_tuple(req_ver)
-                    lock_t = _ver_tuple(lock_ver)
-                    prefix_len = max(1, len(req_t) - 1)
-                    if (
-                        _semver_key(lock_ver) < _semver_key(req_ver)
-                        or lock_t[:prefix_len] != req_t[:prefix_len]
-                    ):
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml ~={req_ver}"
-                        )
-                elif op == ">=":
-                    if _semver_key(lock_ver) < _semver_key(req_ver):
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} < "
-                            f"pyproject.toml lower bound >={req_ver}"
-                        )
-                elif op == ">":
-                    if _semver_key(lock_ver) <= _semver_key(req_ver):
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} violates "
-                            f"pyproject.toml lower bound >{req_ver}"
-                        )
-                elif op == "<=":
-                    if _semver_key(lock_ver) > _semver_key(req_ver):
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} violates "
-                            f"pyproject.toml upper bound <={req_ver}"
-                        )
-                elif op == "<":
-                    if _semver_key(lock_ver) >= _semver_key(req_ver):
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} violates "
-                            f"pyproject.toml upper bound <{req_ver}"
-                        )
-                elif op == "!=":
-                    if "*" in req_ver:
-                        req_t = _ver_tuple(req_ver)
-                        if _ver_tuple(lock_ver)[: len(req_t)] == req_t:
-                            errors.append(
-                                f"uv.lock {norm_name}=={lock_ver} violates "
-                                f"pyproject.toml exclusion !={req_ver}"
-                            )
-                    elif _semver_key(lock_ver) == _semver_key(req_ver):
-                        errors.append(
-                            f"uv.lock {norm_name}=={lock_ver} violates "
-                            f"pyproject.toml exclusion !={req_ver}"
-                        )
-        elif norm_name in bounds:
+            if use_packaging and packaging_ver is not None and invalid_ver is not None:
+                specs_for_pkg = active_pkg_specs.get(norm_name, [])
+                if specs_for_pkg:
+                    try:
+                        parsed_lock = packaging_ver(lock_ver)
+                    except invalid_ver:
+                        for sp in specs_for_pkg:
+                            if not _stdlib_clause_satisfied(lock_ver, sp.operator, sp.version):
+                                errors.append(
+                                    _format_clause_error(
+                                        norm_name, lock_ver, sp.operator, sp.version
+                                    )
+                                )
+                    else:
+                        for sp in specs_for_pkg:
+                            if not sp.contains(parsed_lock, prereleases=True):
+                                errors.append(
+                                    _format_clause_error(
+                                        norm_name, lock_ver, sp.operator, sp.version
+                                    )
+                                )
+            else:
+                for op, req_ver in active_stdlib_bounds.get(norm_name, []):
+                    if not _stdlib_clause_satisfied(lock_ver, op, req_ver):
+                        errors.append(_format_clause_error(norm_name, lock_ver, op, req_ver))
+        elif (use_packaging and norm_name in active_pkg_specs) or (
+            not use_packaging and norm_name in active_stdlib_bounds
+        ):
             errors.append(
                 f"uv.lock missing pyproject.toml-pinned pypi_package {norm_name!r} "
                 f"(declared in UPSTREAM_MAP [pins.{key}])"
