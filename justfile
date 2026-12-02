@@ -16,7 +16,7 @@ bootstrap-full:
 doctor:
     bash scripts/doctor-mac-foundation.sh
 
-# Full local verification suite (fmt, lint, typecheck, ast-grep, manifest, layers, docs, shellcheck, pytest, gitleaks)
+# Full local verification suite (fmt, lint, typecheck, ast-grep, manifest, layers, docs, shellcheck, actionlint, pytest, gitleaks)
 check:
     uv run --no-sync ruff format --check tests scripts evals
     uv run --no-sync ruff check tests scripts evals
@@ -27,13 +27,15 @@ check:
     bash scripts/verify_clean_install_layers.sh
     uv run --no-sync zensical build --clean --strict
     bash -c 'scripts=(); while IFS= read -r -d "" s; do scripts+=("$s"); done < <(find scripts plugins -type f -name "*.sh" -print0 | sort -z); [ "${#scripts[@]}" -gt 0 ]; for s in "${scripts[@]}"; do bash -n "$s"; done; shellcheck "${scripts[@]}"'
+    actionlint
     uv run --no-sync pytest -q
     gitleaks detect --no-git --redact --source . --config .gitleaks.toml --no-banner
 
-# Security & supply-chain suite (gitleaks, zizmor pedantic, trivy vuln/secret/misconfig + SPDX license firewall)
+# Security & supply-chain suite (gitleaks, zizmor pedantic, actionlint, trivy vuln/secret/misconfig + SPDX license firewall)
 security:
     gitleaks detect --no-git --redact --source . --config .gitleaks.toml --no-banner
     zizmor --offline --persona=pedantic .
+    actionlint
     trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs .venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis .
     trivy fs --scanners license --severity HIGH,CRITICAL --exit-code 1 --skip-dirs .venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis --config .github/trivy-license-fs.yaml .
 

@@ -1,5 +1,5 @@
 # ~/.config/mise/config.toml — Domain-Neutral macOS Apple Silicon (arm64) Toolchain
-# Exact verified OSI upstream pins (2026-11-28). Zero sudo, zero global pip.
+# Exact verified OSI upstream pins (2026-12-01). Zero sudo, zero global pip.
 
 [tools]
 python = "3.13"
@@ -18,8 +18,12 @@ zizmor = "1.33.1"
 osv-scanner = "2.7.1"
 syft = "1.57.2"
 shellcheck = "0.11.0"
+actionlint = "1.7.12"
 
 [env]
 PYTHONDONTWRITEBYTECODE = "1"
 UV_COMPILE_BYTECODE = "1"
 XERJ_DISABLE_FEEDBACK = "true"
+PROMPTFOO_DISABLE_TELEMETRY = "1"
+PROMPTFOO_DISABLE_UPDATE = "1"
+PROMPTFOO_DISABLE_REMOTE_GENERATION = "1"

@@ -20,6 +20,7 @@ dev = [
 research = [
     "dspy>=3.5.0",
     "duckdb>=2.0.1",
+    "gepa>=0.1.4",
     "inspect-ai>=0.3.292",
     "marimo>=0.26.0",
     "mlflow>=3.18.0",
