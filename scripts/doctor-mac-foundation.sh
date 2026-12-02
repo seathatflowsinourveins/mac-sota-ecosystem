@@ -561,38 +561,96 @@ check_agy_plugins() {
 }
 
 # 5. Core CLI pins
-shim_present_in_dirs() {
-  local target_name="$1"
-  shift
-  local sdir ent base lower stem
-  for sdir in "$@"; do
-    [[ -d "${sdir}" ]] || continue
-    for ent in "${sdir}"/*; do
-      if [[ ! -e "${ent}" && ! -L "${ent}" ]]; then
+check_retired_shims_and_excluded_harnesses() {
+  local omp_on_path="0"
+  if has_executable_bin omp; then
+    omp_on_path="1"
+  fi
+  if [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot verify retired shims and excluded harnesses"
+    if [[ "${omp_on_path}" == "1" ]]; then
+      fail "Excluded standalone peer harness present (see ADR-0004): omp"
+    fi
+    return 0
+  fi
+
+  local scan_ok=false
+  local rec=""
+  while IFS= read -r -d '' rec; do
+    if [[ "${rec}" == "OK" ]]; then
+      scan_ok=true
+    elif [[ "${rec}" == FAIL:* ]]; then
+      fail "${rec#FAIL:}"
+    fi
+  done < <("${PYTHON_BIN}" -I - "${HOME}" "${omp_on_path}" 2>/dev/null <<'PY' || true
+import os, pathlib, stat, sys
+
+home = pathlib.Path(sys.argv[1])
+omp_found = sys.argv[2] == "1"
+
+retired_order = ("qmd", "omc", "omx", "muse", "dsh")
+retired_names = frozenset(retired_order)
+excluded_names = frozenset(("omp",))
+exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
+
+# Matches agy-sota-convergence scripts/audit_ecosystem_hygiene.py plus ~/.bun/bin for omp.
+scan_specs = (
+    (".local/share/mise/shims", True, True),
+    (".local/bin", True, True),
+    (".local/npm-global/bin", True, True),
+    (".bun/bin", False, True),
+)
+
+retired_found = set()
+unreadable = []
+
+for rel_dir, check_retired, check_excluded in scan_specs:
+    sdir = home / rel_dir
+    try:
+        st = os.stat(sdir)
+    except FileNotFoundError:
         continue
-      fi
-      if [[ -d "${ent}" ]]; then
+    except OSError as exc:
+        err = exc.strerror or type(exc).__name__
+        unreadable.append((str(sdir), err))
         continue
-      fi
-      base="${ent##*/}"
-      lower="${base}"
-      if [[ "${base}" == *[[:upper:]]* ]]; then
-        lower="$(printf '%s' "${base}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-      fi
-      case "${lower}" in
-        *.cmd|*.ps1|*.exe|*.bat|*.sh)
-          stem="${lower%.*}"
-          ;;
-        *)
-          stem="${lower}"
-          ;;
-      esac
-      if [[ "${stem}" == "${target_name}" ]]; then
-        return 0
-      fi
-    done
-  done
-  return 1
+    if not stat.S_ISDIR(st.st_mode):
+        continue
+    try:
+        with os.scandir(sdir) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError as exc:
+        err = exc.strerror or type(exc).__name__
+        unreadable.append((str(sdir), err))
+        continue
+    for entry in entries:
+        try:
+            if entry.is_dir(follow_symlinks=True):
+                continue
+        except OSError:
+            pass
+        p = pathlib.PurePosixPath(entry.name)
+        cand = p.stem.casefold() if p.suffix.casefold() in exec_suffixes else ""
+        if check_retired and cand in retired_names:
+            retired_found.add(cand)
+        elif check_excluded and cand in excluded_names:
+            omp_found = True
+
+for bad_dir, err in unreadable:
+    sys.stdout.write(
+        f"FAIL:Unreadable shim scan directory (incomplete hygiene coverage): {bad_dir} ({err})\0"
+    )
+for shim in retired_order:
+    if shim in retired_found:
+        sys.stdout.write(f"FAIL:Retired global shim present: {shim}\0")
+if omp_found:
+    sys.stdout.write("FAIL:Excluded standalone peer harness present (see ADR-0004): omp\0")
+sys.stdout.write("OK\0")
+PY
+  )
+  if [[ "${scan_ok}" != true ]]; then
+    fail "Shim/harness hygiene scanner failed; refusing to assume clean global bin directories"
+  fi
 }
 
 check_core_bins() {
@@ -611,23 +669,7 @@ check_core_bins() {
       warn "Harness CLI not found in PATH: ${bin}"
     fi
   done
-  local shim
-  for shim in qmd omc omx muse dsh; do
-    if shim_present_in_dirs "${shim}" \
-      "${HOME}/.local/share/mise/shims" \
-      "${HOME}/.local/bin" \
-      "${HOME}/.local/npm-global/bin"; then
-      fail "Retired global shim present: ${shim}"
-    fi
-  done
-  if has_executable_bin omp \
-    || shim_present_in_dirs omp \
-      "${HOME}/.bun/bin" \
-      "${HOME}/.local/share/mise/shims" \
-      "${HOME}/.local/bin" \
-      "${HOME}/.local/npm-global/bin"; then
-    fail "Excluded standalone peer harness present (see ADR-0004): omp"
-  fi
+  check_retired_shims_and_excluded_harnesses
   local rogue_plist
   for rogue_plist in "${HOME}"/Library/LaunchAgents/com.mac-sota.*.plist; do
     if [[ -e "${rogue_plist}" ]]; then

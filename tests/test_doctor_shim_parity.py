@@ -197,3 +197,56 @@ def test_doctor_ignores_real_directories_and_dir_symlinks(tmp_path: Path) -> Non
     assert data["verdict"] == "PASS"
     assert data["fail_count"] == 0
     assert data["failures"] == []
+
+
+@pytest.mark.parametrize("rel_dir", [".local/npm-global/bin", ".local/bin"])
+def test_doctor_fails_closed_on_unreadable_scan_dir(tmp_path: Path, rel_dir: str) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses chmod 000 permission checks")
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    scan_dir = fake_home / rel_dir
+    scan_dir.mkdir(parents=True, exist_ok=True)
+    (scan_dir / "qmd").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+
+    scan_dir.chmod(0o000)
+    try:
+        rc, data = _run_doctor_json(fake_home, mock_bin)
+    finally:
+        scan_dir.chmod(0o700)
+
+    assert rc != 0, f"Unreadable scan dir unexpectedly passed: {data}"
+    assert data["verdict"] == "FAIL"
+    assert any(
+        "Unreadable shim scan directory" in msg and str(scan_dir) in msg for msg in data["failures"]
+    ), f"Missing unreadable-dir failure in {data['failures']}"
+
+
+def test_doctor_flags_unicode_casefold_retired_shim(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    # U+017F LATIN SMALL LETTER LONG S casefolds to 's' -> 'muſe.sh' matches retired 'muse'.
+    target = fake_home / ".local" / "npm-global" / "bin" / "mu\u017fe.sh"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0, f"Unicode casefold retired shim unexpectedly passed: {data}"
+    assert data["verdict"] == "FAIL"
+    assert "Retired global shim present: muse" in data["failures"]
+
+
+def test_doctor_preserves_trailing_newline_filenames_without_false_positive(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    for rel_dir, fname in (
+        (".local/bin", "OMP\n"),
+        (".local/npm-global/bin", "OMP\n"),
+        (".local/npm-global/bin", "omp.sh\n"),
+    ):
+        target = fake_home / rel_dir / fname
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc == 0, f"Trailing-newline filename falsely triggered doctor: {data}"
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["failures"] == []
