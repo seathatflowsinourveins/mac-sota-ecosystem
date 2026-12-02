@@ -3,10 +3,12 @@
 #   - touchdesigner-sota-mcp (MIT Core default, disabled by default; optional --td-variant=embody|official)
 #   - creative-av-sota-mcp   (disabled by default; optional --with-blender-ableton)
 #
-# Safe to re-run; parses/validates template JSON in a temp staging dir before swapping destination,
-# renders exact $HOME launcher paths safely via sys.argv, enforces zero hardcoded Linux user-home
-# leaks, sets chmod +x on bin/*.sh, enforces disabled state via native `agy plugin disable` on
-# both install and reinstall, and runs `agy plugin validate --strict --json`.
+# Safe to re-run; resolves & verifies `agy` BEFORE publishing into live AGY discovery
+# (~/.gemini/config/plugins/), parses/validates template JSON in a temp staging dir before
+# swapping destination, renders exact $HOME launcher paths safely via sys.argv, enforces zero
+# hardcoded Linux user-home leaks, sets chmod +x on bin/*.sh, enforces disabled state via native
+# `agy plugin disable` on both install and reinstall (rolling back and failing closed if disabled
+# state cannot be enforced), and runs `agy plugin validate --strict --json`.
 # Bash 3.2 compatible (macOS default /bin/bash).
 set -euo pipefail
 
@@ -123,6 +125,35 @@ sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) els
 PY
 }
 
+verify_plugins_disabled_in_agy() {
+  local agy_bin="$1"
+  local python_bin="$2"
+  local list_json=""
+  if ! list_json="$("${agy_bin}" plugin list --json 2>/dev/null)"; then
+    return 1
+  fi
+  "${python_bin}" -I - "${list_json}" <<'PY'
+import json, sys
+
+try:
+    entries = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(1)
+if not isinstance(entries, list):
+    sys.exit(1)
+by_name = {
+    entry.get("name"): entry
+    for entry in entries
+    if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+}
+for required in ("touchdesigner-sota-mcp", "creative-av-sota-mcp"):
+    rec = by_name.get(required)
+    if rec is None or rec.get("enabled") is not False:
+        sys.exit(1)
+sys.exit(0)
+PY
+}
+
 stage_plugin_tree() {
   local plugin_name="$1"
   local stage_root="$2"
@@ -142,30 +173,36 @@ stage_plugin_tree() {
   fi
 }
 
-swap_staged_plugin() {
-  local staged_dir="$1"
-  local dst_dir="$2"
-  local stage_root="$3"
-  local backup_name backup_dir
-  backup_name="$(basename "${dst_dir}")"
-  backup_dir="${stage_root}/backup.${backup_name}"
-
-  if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
-    mv "${dst_dir}" "${backup_dir}"
-  fi
-  if ! mv "${staged_dir}" "${dst_dir}"; then
-    if [[ -e "${backup_dir}" || -L "${backup_dir}" ]]; then
-      mv "${backup_dir}" "${dst_dir}" || true
-    fi
-    printf 'ERROR: failed to install staged plugin into %s\n' "${dst_dir}" >&2
-    exit 1
-  fi
-}
-
 PYTHON_BIN="$(resolve_bin python3)" || {
   printf 'ERROR: python3 required for JSON rendering and validation\n' >&2
   exit 1
 }
+
+LIVE_AGY_PLUGINS_DIR="${HOME}/.gemini/config/plugins"
+IS_LIVE_TARGET=0
+if paths_match_realpath "${TARGET_PLUGINS_DIR}" "${LIVE_AGY_PLUGINS_DIR}" "${PYTHON_BIN}"; then
+  IS_LIVE_TARGET=1
+fi
+
+AGY_BIN=""
+if AGY_BIN="$(resolve_bin agy)"; then
+  :
+else
+  AGY_BIN=""
+fi
+
+# 0. Fail closed BEFORE touching live AGY discovery if disabled-by-default state cannot be enforced
+# (agy 1.5.20+ tracks plugin enablement in ~/.gemini/config/config.json rather than plugin.json alone)
+if (( IS_LIVE_TARGET == 1 )); then
+  if [[ -z "${AGY_BIN}" ]]; then
+    printf 'ERROR: agy CLI not found; refusing to publish creative plugins into live AGY discovery directory (%s) because disabled-by-default state cannot be enforced without "agy plugin disable". Install agy first (or pass --target-dir=<non-live-path> for offline staging).\n' "${TARGET_PLUGINS_DIR}" >&2
+    exit 1
+  fi
+  if ! "${AGY_BIN}" --version >/dev/null 2>&1; then
+    printf 'ERROR: agy CLI at %s is not runnable; refusing to publish creative plugins into live AGY discovery directory (%s) without verifying disabled-by-default enforcement.\n' "${AGY_BIN}" "${TARGET_PLUGINS_DIR}" >&2
+    exit 1
+  fi
+fi
 
 mkdir -p "${TARGET_PLUGINS_DIR}"
 STAGE_ROOT="$(mktemp -d "${TARGET_PLUGINS_DIR}/.creative-plugins-stage.XXXXXX")"
@@ -178,6 +215,27 @@ TD_DST="${TARGET_PLUGINS_DIR}/touchdesigner-sota-mcp"
 AV_DST="${TARGET_PLUGINS_DIR}/creative-av-sota-mcp"
 TD_STAGED="${STAGE_ROOT}/touchdesigner-sota-mcp"
 AV_STAGED="${STAGE_ROOT}/creative-av-sota-mcp"
+TD_BACKUP="${STAGE_ROOT}/backup.touchdesigner-sota-mcp"
+AV_BACKUP="${STAGE_ROOT}/backup.creative-av-sota-mcp"
+TD_SWAPPED=0
+AV_SWAPPED=0
+TD_HAD_BACKUP=0
+AV_HAD_BACKUP=0
+
+rollback_swapped_plugins() {
+  if (( AV_SWAPPED == 1 )); then
+    rm -rf "${AV_DST}"
+    if (( AV_HAD_BACKUP == 1 )) && [[ -e "${AV_BACKUP}" || -L "${AV_BACKUP}" ]]; then
+      mv "${AV_BACKUP}" "${AV_DST}" || true
+    fi
+  fi
+  if (( TD_SWAPPED == 1 )); then
+    rm -rf "${TD_DST}"
+    if (( TD_HAD_BACKUP == 1 )) && [[ -e "${TD_BACKUP}" || -L "${TD_BACKUP}" ]]; then
+      mv "${TD_BACKUP}" "${TD_DST}" || true
+    fi
+  fi
+}
 
 # 1. Stage & render touchdesigner-sota-mcp before touching destination
 stage_plugin_tree "touchdesigner-sota-mcp" "${STAGE_ROOT}"
@@ -214,26 +272,42 @@ if grep -rn "${linux_home_leak}" "${TD_STAGED}" "${AV_STAGED}" >/dev/null 2>&1; 
   exit 1
 fi
 
-# 4. Atomically swap staged plugins into destination
-swap_staged_plugin "${TD_STAGED}" "${TD_DST}" "${STAGE_ROOT}"
-swap_staged_plugin "${AV_STAGED}" "${AV_DST}" "${STAGE_ROOT}"
-
-# 5. Enforce default-disabled lifecycle via native `agy plugin disable` on both install and reinstall
-# (agy 1.5.20+ tracks plugin enablement in ~/.gemini/config/config.json rather than plugin.json alone)
-AGY_BIN=""
-if AGY_BIN="$(resolve_bin agy)"; then
-  :
-else
-  AGY_BIN=""
+# 4. Atomically swap staged plugins into destination (with full rollback on any subsequent failure)
+if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
+  mv "${TD_DST}" "${TD_BACKUP}"
+  TD_HAD_BACKUP=1
 fi
+if ! mv "${TD_STAGED}" "${TD_DST}"; then
+  if (( TD_HAD_BACKUP == 1 )) && [[ -e "${TD_BACKUP}" || -L "${TD_BACKUP}" ]]; then
+    mv "${TD_BACKUP}" "${TD_DST}" || true
+  fi
+  printf 'ERROR: failed to install staged plugin into %s\n' "${TD_DST}" >&2
+  exit 1
+fi
+TD_SWAPPED=1
 
-LIVE_AGY_PLUGINS_DIR="${HOME}/.gemini/config/plugins"
-if paths_match_realpath "${TARGET_PLUGINS_DIR}" "${LIVE_AGY_PLUGINS_DIR}" "${PYTHON_BIN}"; then
-  if [[ -n "${AGY_BIN}" ]]; then
-    "${AGY_BIN}" plugin disable touchdesigner-sota-mcp
-    "${AGY_BIN}" plugin disable creative-av-sota-mcp
-  else
-    printf 'WARN: agy CLI not found; run "agy plugin disable touchdesigner-sota-mcp && agy plugin disable creative-av-sota-mcp" after installing agy to enforce disabled state.\n' >&2
+if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
+  mv "${AV_DST}" "${AV_BACKUP}"
+  AV_HAD_BACKUP=1
+fi
+if ! mv "${AV_STAGED}" "${AV_DST}"; then
+  if (( AV_HAD_BACKUP == 1 )) && [[ -e "${AV_BACKUP}" || -L "${AV_BACKUP}" ]]; then
+    mv "${AV_BACKUP}" "${AV_DST}" || true
+  fi
+  rollback_swapped_plugins
+  printf 'ERROR: failed to install staged plugin into %s\n' "${AV_DST}" >&2
+  exit 1
+fi
+AV_SWAPPED=1
+
+# 5. Enforce & verify default-disabled lifecycle via native `agy plugin disable` on install & reinstall
+if (( IS_LIVE_TARGET == 1 )); then
+  if ! "${AGY_BIN}" plugin disable touchdesigner-sota-mcp \
+    || ! "${AGY_BIN}" plugin disable creative-av-sota-mcp \
+    || ! verify_plugins_disabled_in_agy "${AGY_BIN}" "${PYTHON_BIN}"; then
+    rollback_swapped_plugins
+    printf 'ERROR: failed to enforce disabled-by-default state via %s; rolled back live plugin publication in %s\n' "${AGY_BIN}" "${TARGET_PLUGINS_DIR}" >&2
+    exit 1
   fi
 fi
 
@@ -250,5 +324,10 @@ if (( SKIP_VALIDATE == 0 )); then
 fi
 
 printf 'Installed creative plugins into %s:\n' "${TARGET_PLUGINS_DIR}"
-printf '  - touchdesigner-sota-mcp (disabled=true default, variant=%s) -> customization://touchdesigner-sota-mcp\n' "${TD_VARIANT}"
-printf '  - creative-av-sota-mcp (disabled=true default, with_blender_ableton=%s) -> customization://creative-av-sota-mcp\n' "${WITH_BLENDER_ABLETON}"
+if (( IS_LIVE_TARGET == 1 )); then
+  printf '  - touchdesigner-sota-mcp (disabled=true enforced via agy, variant=%s) -> customization://touchdesigner-sota-mcp\n' "${TD_VARIANT}"
+  printf '  - creative-av-sota-mcp (disabled=true enforced via agy, with_blender_ableton=%s) -> customization://creative-av-sota-mcp\n' "${WITH_BLENDER_ABLETON}"
+else
+  printf '  - touchdesigner-sota-mcp (manifest disabled=true; non-live target dir, variant=%s)\n' "${TD_VARIANT}"
+  printf '  - creative-av-sota-mcp (manifest disabled=true; non-live target dir, with_blender_ableton=%s)\n' "${WITH_BLENDER_ABLETON}"
+fi

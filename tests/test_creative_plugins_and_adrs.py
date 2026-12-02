@@ -488,3 +488,136 @@ def test_creative_installer_real_agy_cli_disables_on_install_and_reinstall(
         assert by_name["creative-av-sota-mcp"]["enabled"] is False, (
             f"{phase}: creative-av-sota-mcp unexpectedly enabled in real agy: {by_name}"
         )
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        [],
+        ["--td-variant=official"],
+    ],
+)
+def test_creative_installer_fails_closed_when_agy_absent_fresh_and_reinstall(
+    tmp_path: Path,
+    extra_args: list[str],
+) -> None:
+    """With PATH=/usr/bin:/bin (agy absent), fail closed before publishing any plugin."""
+    fake_home = tmp_path / "no-agy-home"
+    fake_home.mkdir()
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    minimal_env = {
+        "HOME": str(fake_home),
+        "PATH": "/usr/bin:/bin",
+    }
+
+    # 1. Fresh install must fail closed before publishing into live AGY discovery.
+    res_fresh = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER), *extra_args],
+        env=minimal_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fresh.returncode != 0, (
+        f"Expected fail-closed exit when agy is absent: stdout={res_fresh.stdout!r}"
+    )
+    assert "disabled=true" not in res_fresh.stdout
+    assert not (live_plugins / "touchdesigner-sota-mcp").exists()
+    assert not (live_plugins / "creative-av-sota-mcp").exists()
+
+    # If real pinned agy exists on host, prove via absolute path that neither plugin is enabled.
+    real_agy = _resolve_real_cli("agy")
+    if real_agy is not None:
+        probe = subprocess.run([real_agy, "--version"], capture_output=True, text=True, check=False)
+        if probe.returncode == 0:
+            listed = subprocess.run(
+                [real_agy, "plugin", "list", "--json"],
+                env={**os.environ, "HOME": str(fake_home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            entries = json.loads(listed.stdout)
+            enabled_creative = [
+                e["name"]
+                for e in entries
+                if e.get("name") in {"touchdesigner-sota-mcp", "creative-av-sota-mcp"}
+                and e.get("enabled") is True
+            ]
+            assert enabled_creative == [], (
+                f"Creative plugin leaked enabled into real agy discovery: {entries}"
+            )
+
+    # 2. Reinstall with agy absent must fail closed and leave prior live state untouched.
+    td_dir = live_plugins / "touchdesigner-sota-mcp"
+    av_dir = live_plugins / "creative-av-sota-mcp"
+    td_dir.mkdir(parents=True, exist_ok=True)
+    av_dir.mkdir(parents=True, exist_ok=True)
+    (td_dir / ".sentinel").write_text("prior-td\n", encoding="utf-8")
+    (av_dir / ".sentinel").write_text("prior-av\n", encoding="utf-8")
+
+    res_reinstall = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER), *extra_args],
+        env=minimal_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_reinstall.returncode != 0
+    assert "disabled=true" not in res_reinstall.stdout
+    assert (td_dir / ".sentinel").read_text(encoding="utf-8") == "prior-td\n"
+    assert (av_dir / ".sentinel").read_text(encoding="utf-8") == "prior-av\n"
+
+
+def test_creative_installer_rolls_back_when_agy_disable_fails(tmp_path: Path) -> None:
+    """If agy plugin disable fails, roll back publication and preserve prior live state."""
+    fake_home = tmp_path / "failing-disable-home"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "disable" ]]; then exit 1; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    # 1. Fresh install: rollback leaves zero published creative plugins.
+    r_fresh = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_fresh.returncode != 0
+    assert "disabled=true" not in r_fresh.stdout
+    assert not (live_plugins / "touchdesigner-sota-mcp").exists()
+    assert not (live_plugins / "creative-av-sota-mcp").exists()
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    # 2. Reinstall: rollback restores prior live plugin directories untouched.
+    td_dir = live_plugins / "touchdesigner-sota-mcp"
+    av_dir = live_plugins / "creative-av-sota-mcp"
+    td_dir.mkdir(parents=True, exist_ok=True)
+    av_dir.mkdir(parents=True, exist_ok=True)
+    (td_dir / ".sentinel").write_text("existing-td\n", encoding="utf-8")
+    (av_dir / ".sentinel").write_text("existing-av\n", encoding="utf-8")
+
+    r_reinstall = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_reinstall.returncode != 0
+    assert "disabled=true" not in r_reinstall.stdout
+    assert (td_dir / ".sentinel").read_text(encoding="utf-8") == "existing-td\n"
+    assert (av_dir / ".sentinel").read_text(encoding="utf-8") == "existing-av\n"
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
