@@ -302,3 +302,118 @@ def test_creative_launchers_fail_closed_with_exit_78(
     )
     assert proc.returncode == 78, f"{script_path.name} returned {proc.returncode}: {proc.stderr}"
     assert "REFUSED" in proc.stderr
+
+
+def _check_skill_scalar_metadata(skill_path: Path) -> list[str]:
+    errors: list[str] = []
+    text = skill_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+        return [f"{skill_path}: missing or unterminated YAML frontmatter"]
+    fm_raw = text[4 : text.index("\n---\n", 4)]
+    in_metadata = False
+    for lineno, line in enumerate(fm_raw.splitlines(), start=2):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line[0].isspace():
+            in_metadata = line.rstrip() == "metadata:"
+            continue
+        if not in_metadata:
+            continue
+        if re.match(r"^\s+-\s+", line):
+            errors.append(f"{skill_path}:{lineno}: block-list item forbidden in metadata")
+        if re.match(r"^\s+[A-Za-z0-9_.-]+\s*:\s*\[", line):
+            errors.append(f"{skill_path}:{lineno}: inline YAML list forbidden in metadata")
+
+    fm = yaml.safe_load(fm_raw)
+    if not isinstance(fm, dict):
+        return [f"{skill_path}: frontmatter must parse as mapping"]
+    meta = fm.get("metadata")
+    if meta is not None:
+        if not isinstance(meta, dict):
+            errors.append(f"{skill_path}: metadata must be a YAML mapping")
+        else:
+            for key, val in meta.items():
+                if not isinstance(key, str):
+                    errors.append(f"{skill_path}: metadata key {key!r} must be a string")
+                if not isinstance(val, (str, int, float, bool)):
+                    errors.append(
+                        f"{skill_path}: metadata.{key} must be a scalar, got {type(val).__name__}"
+                    )
+    return errors
+
+
+def _check_agent_no_retired_view_file(agent_path: Path) -> list[str]:
+    text = agent_path.read_text(encoding="utf-8")
+    if re.search(r"\bview_file\b", text):
+        return [f"{agent_path}: retired tool reference 'view_file' is forbidden"]
+    return []
+
+
+def test_skill_scalar_metadata_and_agent_tool_allowlist_contract(tmp_path: Path) -> None:
+    skill_files = sorted((REPO_ROOT / "plugins").glob("*/skills/*/SKILL.md"))
+    agents_skills_dir = REPO_ROOT / ".agents" / "skills"
+    if agents_skills_dir.is_dir():
+        skill_files.extend(sorted(agents_skills_dir.glob("*/SKILL.md")))
+    assert len(skill_files) >= 5, f"Expected >=5 plugin SKILL.md files, found {skill_files}"
+
+    errors: list[str] = []
+    for skill_path in skill_files:
+        errors.extend(_check_skill_scalar_metadata(skill_path))
+    assert not errors, "SKILL.md scalar metadata violations:\n" + "\n".join(errors)
+
+    # Verify local-rag-ingest tags are explicitly scalar string (Wave 4 contract).
+    rag_fm = _parse_frontmatter(
+        REPO_ROOT / "plugins" / "general-research-rag" / "skills" / "local-rag-ingest" / "SKILL.md"
+    )
+    rag_meta = rag_fm.get("metadata")
+    assert isinstance(rag_meta, dict)
+    assert isinstance(rag_meta.get("tags"), str)
+
+    # Verify any plugin agent definitions never reference retired view_file.
+    agent_files = sorted((REPO_ROOT / "plugins").glob("*/agents/*.md"))
+    agent_errors: list[str] = []
+    for agent_path in agent_files:
+        agent_errors.extend(_check_agent_no_retired_view_file(agent_path))
+    assert not agent_errors, "\n".join(agent_errors)
+
+    # Negative self-checks ensure inline lists, block lists, and retired view_file fail closed.
+    inline_list_skill = tmp_path / "inline_SKILL.md"
+    inline_list_skill.write_text(
+        "---\nname: bad-inline\ndescription: test\nmetadata:\n  tags: [a, b]\n---\n",
+        encoding="utf-8",
+    )
+    assert _check_skill_scalar_metadata(inline_list_skill)
+
+    block_list_skill = tmp_path / "block_SKILL.md"
+    block_list_skill.write_text(
+        "---\nname: bad-block\ndescription: test\nmetadata:\n  tags:\n    - a\n    - b\n---\n",
+        encoding="utf-8",
+    )
+    assert _check_skill_scalar_metadata(block_list_skill)
+
+    scalar_skill = tmp_path / "good_SKILL.md"
+    scalar_skill.write_text(
+        '---\nname: good\ndescription: test\nmetadata:\n  tags: "a, b"\n---\n',
+        encoding="utf-8",
+    )
+    assert _check_skill_scalar_metadata(scalar_skill) == []
+
+    bad_agent = tmp_path / "bad_agent.md"
+    bad_agent.write_text("---\nname: bad\ntools: [view_file]\n---\n", encoding="utf-8")
+    assert _check_agent_no_retired_view_file(bad_agent)
+
+
+def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
+    adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
+    for token in (
+        "`v3.4.0`",
+        "1086d874832ae0d7b17b71b50d74ae2e2c69aad4",
+        "agy-sota-convergence@1086d874",
+        "Manifest `v3.4.4`",
+        "4186c7ae",
+        "f9851501",
+        "orca mcp env",
+        "read_file",
+        "`rtk` hygiene parity",
+    ):
+        assert token in adr0004, f"ADR-0004.md missing Wave 4 verification token: {token}"

@@ -114,7 +114,7 @@ def test_doctor_shim_parity_clean_home_passes(tmp_path: Path) -> None:
     assert data["failures"] == []
 
 
-@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh"])
+@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh", "rtk"])
 @pytest.mark.parametrize(
     "rel_dir",
     [
@@ -158,6 +158,8 @@ def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:
         (".local/bin/qmd.sh", "Retired global shim present: qmd"),
         (".local/npm-global/bin/omc.ps1", "Retired global shim present: omc"),
         (".local/share/mise/shims/OMX.BAT", "Retired global shim present: omx"),
+        (".local/bin/rtk.sh", "Retired global shim present: rtk"),
+        (".local/share/mise/shims/RTK.CMD", "Retired global shim present: rtk"),
     ],
 )
 def test_doctor_flags_dangling_symlinks_and_exec_suffixes(
@@ -340,3 +342,28 @@ def test_doctor_empty_path_component_resolves_cwd_for_omp(tmp_path: Path, path_p
     assert proc.returncode != 0
     assert data["verdict"] == "FAIL"
     assert EXPECTED_OMP_FAILURE in data["failures"]
+
+
+def test_doctor_rtk_retired_shim_upstream_parity_and_non_exec_handling(tmp_path: Path) -> None:
+    doctor_src = DOCTOR_SCRIPT.read_text(encoding="utf-8")
+    assert 'retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk")' in doctor_src
+    assert "agy-sota-convergence scripts/audit_ecosystem_hygiene.py" in doctor_src
+    assert "rtk" in doctor_src
+    assert "mac-specific" not in doctor_src.lower()
+
+    # Non-executable rtk.txt and a real rtk/ directory must NOT false-positive.
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    (fake_home / ".local" / "bin" / "rtk").mkdir(parents=True)
+    (fake_home / ".local" / "bin" / "rtk.txt").write_text("notes\n", encoding="utf-8")
+    rc_clean, data_clean = _run_doctor_json(fake_home, mock_bin)
+    assert rc_clean == 0, f"Unexpected false positive on rtk dir/txt: {data_clean}"
+    assert data_clean["verdict"] == "PASS"
+
+    # Executable shim file ~/.local/npm-global/bin/rtk must be flagged.
+    rtk_shim = fake_home / ".local" / "npm-global" / "bin" / "rtk"
+    rtk_shim.parent.mkdir(parents=True, exist_ok=True)
+    rtk_shim.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    rc_fail, data_fail = _run_doctor_json(fake_home, mock_bin)
+    assert rc_fail != 0
+    assert data_fail["verdict"] == "FAIL"
+    assert "Retired global shim present: rtk" in data_fail["failures"]

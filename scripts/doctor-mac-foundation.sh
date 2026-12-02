@@ -584,7 +584,9 @@ import os, pathlib, stat, sys
 home = pathlib.Path(sys.argv[1])
 path_env = sys.argv[2]
 
-retired_order = ("qmd", "omc", "omx", "muse", "dsh")
+# Retired global shims matching upstream agy-sota-convergence scripts/audit_ecosystem_hygiene.py
+# (RETIRED_SHIM_NAMES, including rtk parity from Manifest v3.4.4).
+retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
 retired_names = frozenset(retired_order)
 excluded_names = frozenset(("omp",))
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
