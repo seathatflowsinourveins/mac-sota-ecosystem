@@ -162,7 +162,7 @@ import json, re, sys
 tool, raw = sys.argv[1], sys.argv[2]
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 loopback_only_ports = {
-    9200, 8181, 20128, 11434,
+    9200, 8181, 8080, 20128, 11434,
     8210, 5250, 8280, 7775, 2918,
     9981, 9870, 13316, 9876, 9877,
 }
@@ -235,7 +235,7 @@ PY
   if [[ "${non_loopback_count}" -gt 0 ]]; then
     fail "Non-loopback listener detected on local foundation/research/creative port: ${check_out}"
   else
-    pass "Local foundation, research, and TD ports (9200/8181/20128/11434/8210/5250/8280/7775/2918/9981) strictly loopback-only"
+    pass "Local foundation, research, and TD ports (9200/8181/8080/11434/8210/5250/8280/7775/2918/9981) strictly loopback-only"
   fi
 }
 
@@ -584,7 +584,7 @@ import os, pathlib, stat, sys
 home = pathlib.Path(sys.argv[1])
 path_env = sys.argv[2]
 
-retired_order = ("qmd", "omc", "omx", "muse", "dsh")
+retired_order = ("qmd", "omc", "omx", "muse", "dsh", "omniroute")
 retired_names = frozenset(retired_order)
 excluded_names = frozenset(("omp",))
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
@@ -728,6 +728,9 @@ check_core_bins() {
       fail "Retired custom LaunchAgent present: ${rogue_plist}"
     fi
   done
+  if [[ -e "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" ]]; then
+    fail "Retired OmniRoute LaunchAgent present (converge to org.bifrost.local.plist per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007): ${HOME}/Library/LaunchAgents/org.omniroute.local.plist"
+  fi
 }
 
 json_escape() {

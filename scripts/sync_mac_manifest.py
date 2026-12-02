@@ -501,6 +501,11 @@ def validate_manifest_invariants(manifest: dict[str, Any]) -> list[str]:
             errors.append(f"{tpl['path']}: wildcard non-loopback bind detected")
         if str(tpl.get("label", "")).startswith("com.mac-sota."):
             errors.append(f"{tpl['path']}: retired custom com.mac-sota.* LaunchAgent is forbidden")
+        if str(tpl.get("label", "")) == "org.omniroute.local":
+            errors.append(
+                f"{tpl['path']}: retired org.omniroute.local LaunchAgent is forbidden "
+                "(converge to org.bifrost.local per ADR-0004)"
+            )
 
     if manifest["mac_broker_ports"] != 0:
         errors.append(

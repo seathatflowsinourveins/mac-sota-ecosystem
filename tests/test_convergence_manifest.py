@@ -48,7 +48,7 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "opencode",
         "pi",
         "gemini-cli",
-        "omniroute",
+        "bifrost",
         "orca",
         "inspect-ai",
         "dspy",
@@ -117,7 +117,7 @@ def _create_valid_synthetic_repo(root: Path) -> None:
 
     launchd_dir = root / "launchd"
     launchd_dir.mkdir(parents=True, exist_ok=True)
-    labels = ("org.xerj.local", "org.omniroute.local")
+    labels = ("org.xerj.local", "org.bifrost.local")
     for label in labels:
         plist_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -270,6 +270,21 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     )
     assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
     rogue_plist.unlink()
+
+    # Retired org.omniroute.local LaunchAgent fails closed even when LaunchAgent count stays 2.
+    bifrost_plist = tmp_path / "launchd" / "org.bifrost.local.plist.template"
+    saved_bifrost = bifrost_plist.read_text(encoding="utf-8")
+    bifrost_plist.unlink()
+    omni_plist = tmp_path / "launchd" / "org.omniroute.local.plist.template"
+    omni_plist.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0"><dict><key>Label</key>'
+        "<string>org.omniroute.local</string></dict></plist>\n",
+        encoding="utf-8",
+    )
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
+    omni_plist.unlink()
+    bifrost_plist.write_text(saved_bifrost, encoding="utf-8")
 
 
 def test_sync_mac_manifest_repo_check() -> None:
@@ -732,6 +747,77 @@ def test_check_upstream_drift_online_mocked(
     md = check_upstream_drift.render_markdown(report)
     assert "0.17.99" in md and "0.5.1" in md
     assert tmp_path.is_dir()
+
+
+def test_check_upstream_drift_github_tag_prefix_filters_monorepo_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from scripts import check_upstream_drift
+
+    def _fake_releases(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        _ = (headers, timeout)
+        assert url == "https://api.github.com/repos/maximhq/bifrost/releases?per_page=50"
+        return [
+            {
+                "tag_name": "helm-chart-v2.1.52",
+                "published_at": "2026-12-02T09:49:57Z",
+                "draft": False,
+                "prerelease": False,
+            },
+            {
+                "tag_name": "transports/v2.8.0-rc.1",
+                "published_at": "2026-12-01T12:00:00Z",
+                "draft": False,
+                "prerelease": True,
+            },
+            {
+                "tag_name": "ent-v2.7.0-base",
+                "published_at": "2026-11-27T10:27:39Z",
+                "draft": False,
+                "prerelease": False,
+            },
+            {
+                "tag_name": "transports/v2.7.0",
+                "published_at": "2026-11-27T10:18:45Z",
+                "draft": False,
+                "prerelease": False,
+            },
+        ]
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_releases)
+
+    now = datetime(2026, 12, 2, 14, 0, tzinfo=UTC)
+    pins_current = {
+        "bifrost": {
+            "layer": "M2",
+            "repo": "maximhq/bifrost",
+            "version": "transports/v2.7.0",
+            "github_tag_prefix": "transports/v",
+            "npm_launcher_package": "@maximhq/bifrost",
+            "npm_launcher_version": "1.6.3",
+            "license": "Apache-2.0",
+        }
+    }
+    rep_cur = check_upstream_drift.run_online_checks(pins_current, now=now)
+    assert rep_cur["current_count"] == 1
+    assert rep_cur["items"][0]["latest_github"] == "transports/v2.7.0"
+    assert rep_cur["items"][0]["status"] == "current"
+
+    pins_older = {
+        "bifrost": {
+            **pins_current["bifrost"],
+            "version": "transports/v2.6.0",
+        }
+    }
+    rep_drift = check_upstream_drift.run_online_checks(pins_older, cooldown_days=7, now=now)
+    assert rep_drift["drift_count"] == 1
+    assert rep_drift["items"][0]["status"] == "drift-available"
+    assert rep_drift["items"][0]["cooldown_cleared"] is False
 
 
 def test_check_upstream_drift_online_network_and_gh_failures_degrade_cleanly(

@@ -71,7 +71,7 @@
         },
         {
           "lane": "foundation",
-          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), OmniRoute :20128, loopback sshd :2222, and headless user-space Orca v1.4.285 server on 127.0.0.1:6768 (WSL aligns to 1.4.285 post-close; Mac-SOTA is live at 1.4.285)"
+          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), loopback sshd :2222, and headless user-space Orca v1.4.285 server on 127.0.0.1:6768 (WSL aligns to 1.4.285 post-close; Mac-SOTA is live at 1.4.285; legacy OmniRoute :20128 retired per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007)"
         }
       ],
       "owner": "noesis-owner",
@@ -99,12 +99,6 @@
           "version": "1.0.0-rc.104",
           "bind": "127.0.0.1:9200",
           "manager": "docker compose (docker-xerj-1)"
-        },
-        {
-          "name": "omniroute",
-          "version": "3.8.54",
-          "bind": "127.0.0.1:20128",
-          "manager": "Windows OmniRoute autostart (mirrored loopback)"
         }
       ],
       "checkouts": [
@@ -161,11 +155,11 @@
           "notes": "Independent offline-first Mac memory/RAG store; never shares DB files with Noesis."
         },
         {
-          "name": "omniroute-local",
-          "version": "3.8.54",
-          "bind": "127.0.0.1:20128",
-          "manager": "LaunchAgent org.omniroute.local",
-          "notes": "Passwordless loopback-only local OmniRoute dashboard and router per owner directive; interactive CLIs preserve native OAuth."
+          "name": "bifrost-local",
+          "version": "transports/v2.7.0",
+          "bind": "127.0.0.1:8080",
+          "manager": "LaunchAgent org.bifrost.local",
+          "notes": "Loopback-only Apache-2.0 maximhq/bifrost v2.7.0 API-key/Ollama & MCP gateway (npm launcher @maximhq/bifrost@1.6.3); zero consumer-OAuth proxying; interactive CLIs preserve native OAuth."
         },
         {
           "name": "ollama-local",

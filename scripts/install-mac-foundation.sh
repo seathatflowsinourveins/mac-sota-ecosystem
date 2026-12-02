@@ -20,6 +20,9 @@ readonly AGY_PRACTICE_VERSION="3.3.13"
 readonly AGY_PRACTICE_COMMIT_SHA="4cf2fe2042e793fbbd6c1664f094a903b17cf9b5"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
+readonly BIFROST_NPM_PACKAGE="@maximhq/bifrost"
+readonly BIFROST_NPM_VERSION="1.6.3"
+readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
 
 WITH_RESEARCH=false
 WITH_LAUNCHD=false
@@ -41,7 +44,7 @@ and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
   --with-research          Run `uv sync --locked --group research` in repo root
-  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (org.xerj.local, org.omniroute.local; zero custom cron daemons)
+  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (org.xerj.local, org.bifrost.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
@@ -192,6 +195,7 @@ ensure_dirs() {
     "${HOME}/.local/state/mac-sota" \
     "${HOME}/.config/mise" \
     "${HOME}/.config/fnox" \
+    "${HOME}/.config/bifrost" \
     "${HOME}/.config/opencode" \
     "${HOME}/.agents/skills" \
     "${HOME}/.gemini/config/plugins" \
@@ -203,7 +207,7 @@ ensure_dirs() {
     "${HOME}/Library/Logs"; do
     run_cmd mkdir -p "${d}"
   done
-  run_cmd chmod 700 "${HOME}/.local/share/xerj/data" "${HOME}/.config/fnox"
+  run_cmd chmod 700 "${HOME}/.local/share/xerj/data" "${HOME}/.config/fnox" "${HOME}/.config/bifrost"
 }
 
 install_mise_toolchain() {
@@ -340,17 +344,17 @@ PY
 
 install_launchagents() {
   if [[ "${WITH_LAUNCHD}" != true ]]; then
-    log "Skipping LaunchAgent installation (pass --with-launchd to install org.xerj.local and org.omniroute.local)"
+    log "Skipping LaunchAgent installation (pass --with-launchd to install org.xerj.local and org.bifrost.local)"
     return 0
   fi
   local failed=0
-  # Load strictly native loopback LaunchAgents (org.xerj.local + org.omniroute.local).
+  # Load strictly native loopback LaunchAgents (org.xerj.local + org.bifrost.local).
   # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
-  log "Installing loopback-only LaunchAgents (org.xerj.local, org.omniroute.local)..."
+  log "Installing loopback-only LaunchAgents (org.xerj.local, org.bifrost.local)..."
   local tpl
   for tpl in \
     "${LAUNCHD_DIR}/org.xerj.local.plist.template" \
-    "${LAUNCHD_DIR}/org.omniroute.local.plist.template"; do
+    "${LAUNCHD_DIR}/org.bifrost.local.plist.template"; do
     if ! install_launchagent "${tpl}"; then
       failed=$((failed + 1))
     fi
@@ -655,28 +659,22 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), loopback OmniRoute (npm:omniroute@3.8.54), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), loopback Bifrost API-key/Ollama gateway (npm:${BIFROST_NPM_PACKAGE}@${BIFROST_NPM_VERSION}, transport ${BIFROST_TRANSPORT_VERSION}), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
   fi
-  # Install OmniRoute and Promptfoo via mise's Node-version-independent `npm:` backend
+  # Install Bifrost and Promptfoo via mise's Node-version-independent `npm:` backend
   # (not `npm install -g`), so repo `mise.toml` (`node = "24"`) never breaks global shims.
-  if ! mise_tool_matches_version "npm:omniroute" "omniroute" "3.8.54"; then
-    run_cmd mise use -g "npm:omniroute@3.8.54"
+  # Bifrost is strictly for pay-as-you-go API keys & local Ollama/vLLM routing (zero consumer-OAuth proxying).
+  if ! mise_tool_matches_version "npm:${BIFROST_NPM_PACKAGE}" "bifrost" "${BIFROST_NPM_VERSION}"; then
+    run_cmd mise use -g "npm:${BIFROST_NPM_PACKAGE}@${BIFROST_NPM_VERSION}"
   fi
   if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.126.0"; then
     run_cmd mise use -g "npm:promptfoo@0.126.0"
   fi
   run_cmd mise reshim
-  verify_or_evict_shadowed_npm_tool "npm:omniroute" "omniroute" "omniroute" "3.8.54"
+  verify_or_evict_shadowed_npm_tool "npm:${BIFROST_NPM_PACKAGE}" "${BIFROST_NPM_PACKAGE}" "bifrost" "${BIFROST_NPM_VERSION}"
   verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.126.0"
-  if [[ ! -f "${HOME}/.omniroute/storage.sqlite" ]]; then
-    if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive\n'
-    elif command -v mise >/dev/null 2>&1; then
-      OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive
-    fi
-  fi
 }
 
 wire_charter_and_runtimes() {

@@ -57,12 +57,12 @@ converge target=".":
 eval *args="":
     uv run --group research inspect eval evals/mac_harness_eval.py {{args}}
 
-# Install & verify loopback-only native LaunchAgents (org.xerj.local + org.omniroute.local)
+# Install & verify loopback-only native LaunchAgents (org.xerj.local + org.bifrost.local)
 launchd-install:
     bash scripts/install-mac-foundation.sh --with-launchd --skip-runtimes --skip-uv-sync --skip-doctor
 
 launchd-status:
-    bash -c 'if command -v launchctl >/dev/null 2>&1; then for lbl in org.xerj.node org.xerj.local org.omniroute.local local.knowledge.ollama; do launchctl print "gui/$(id -u)/${lbl}" >/dev/null 2>&1 && echo "[LOADED] ${lbl}" || echo "[NOT LOADED] ${lbl}"; done; else echo "launchctl unavailable (non-macOS host)"; fi'
+    bash -c 'if command -v launchctl >/dev/null 2>&1; then for lbl in org.xerj.node org.xerj.local org.bifrost.local local.knowledge.ollama; do launchctl print "gui/$(id -u)/${lbl}" >/dev/null 2>&1 && echo "[LOADED] ${lbl}" || echo "[NOT LOADED] ${lbl}"; done; else echo "launchctl unavailable (non-macOS host)"; fi'
 
 # Validate all 4 off-repo AGY plugins in strict JSON mode (fails immediately on any error or finding)
 plugins-validate:

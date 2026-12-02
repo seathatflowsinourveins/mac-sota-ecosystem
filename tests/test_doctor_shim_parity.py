@@ -114,7 +114,7 @@ def test_doctor_shim_parity_clean_home_passes(tmp_path: Path) -> None:
     assert data["failures"] == []
 
 
-@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh"])
+@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh", "omniroute"])
 @pytest.mark.parametrize(
     "rel_dir",
     [
@@ -135,6 +135,28 @@ def test_doctor_flags_retired_shims_across_all_bin_dirs(
     assert rc != 0
     assert data["verdict"] == "FAIL"
     assert f"Retired global shim present: {shim_name}" in data["failures"]
+
+
+def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    (fake_home / ".local" / "share" / "mise" / "shims").mkdir(parents=True, exist_ok=True)
+    (fake_home / ".local" / "share" / "mise" / "shims" / "bifrost").write_text(
+        "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+    )
+    la_dir = fake_home / "Library" / "LaunchAgents"
+    la_dir.mkdir(parents=True, exist_ok=True)
+    (la_dir / "org.bifrost.local.plist").write_text("<plist/>", encoding="utf-8")
+
+    rc_ok, data_ok = _run_doctor_json(fake_home, mock_bin)
+    assert rc_ok == 0, f"Approved bifrost shim/plist failed: {data_ok}"
+    assert data_ok["verdict"] == "PASS"
+
+    omni_plist = la_dir / "org.omniroute.local.plist"
+    omni_plist.write_text("<plist/>", encoding="utf-8")
+    rc_bad, data_bad = _run_doctor_json(fake_home, mock_bin)
+    assert rc_bad != 0
+    assert data_bad["verdict"] == "FAIL"
+    assert any("Retired OmniRoute LaunchAgent present" in msg for msg in data_bad["failures"])
 
 
 def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:
