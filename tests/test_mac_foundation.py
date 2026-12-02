@@ -4635,6 +4635,10 @@ def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
 
     # (b-ii): already-loaded native 9200 returns 200 after pausing fallback -> archives cleanly
     #         without re-bootstrapping org.xerj.node.
+    state_b.write_text(
+        json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+        encoding="utf-8",
+    )
     lctl_log_b2 = tmp_path / "lctl_b2.jsonl"
     curl_b.write_text(
         "#!/usr/bin/env bash\n"
@@ -4757,3 +4761,560 @@ def test_r3_p1_2_loaded_fallback_never_booted_out_without_valid_rollback_plist(
                 len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
             ), f"Must never bootout org.xerj.local without valid rollback plist: {calls}"
             assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
+
+
+def test_r4_p1_1_plist_listener_parser_rc105_options_and_fail_closed_pre_bootout(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    def _run_case(
+        name: str,
+        native_doc_fn: object,
+        *,
+        expect_ok: bool,
+        expected_err: str = "",
+        expected_url: str = "http://127.0.0.1:9200/health/ready",
+    ) -> None:
+        case_dir = tmp_path / name
+        state_p = case_dir / "state.json"
+        lctl_log = case_dir / "launchctl.jsonl"
+        curl_log = case_dir / "curl.log"
+        fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+        curl_bin = fake_home / ".local" / "bin" / "curl"
+        curl_bin.write_text(
+            "#!/usr/bin/env bash\n"
+            'url="${!#}"\n'
+            f'printf "%s\\n" "${{url}}" >> "{curl_log}"\n'
+            f'if [ "${{url}}" = "{expected_url}" ]; then\n'
+            "  printf '200'\n"
+            "  exit 0\n"
+            "fi\n"
+            "printf '503'\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        curl_bin.chmod(0o755)
+
+        # Install active fallback first.
+        res_fb = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
+        fb_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+        assert fb_plist.is_file()
+
+        xerj_exe = str(fake_home / ".local" / "bin" / "xerj")
+        assert callable(native_doc_fn)
+        native_doc = native_doc_fn(xerj_exe)
+        assert isinstance(native_doc, dict)
+        native_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.node.plist"
+        native_plist.write_bytes(plistlib.dumps(native_doc))
+
+        res = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env={
+                **env,
+                "MOCK_LAUNCHCTL_LOG": str(lctl_log),
+                "XERJ_READY_RETRIES": "2",
+                "XERJ_READY_INTERVAL": "0",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if expect_ok:
+            assert res.returncode == 0, f"{name} failed:\n{res.stdout}\n{res.stderr}"
+            probed = curl_log.read_text(encoding="utf-8").splitlines()
+            assert expected_url in probed, f"{name}: probed={probed}"
+            assert not fb_plist.exists(), f"{name}: fallback plist should be retired"
+        else:
+            assert res.returncode != 0, (
+                f"{name} unexpectedly succeeded:\n{res.stdout}\n{res.stderr}"
+            )
+            if expected_err:
+                assert expected_err in res.stderr, f"{name}: stderr={res.stderr}"
+            calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+            assert not any(
+                len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
+            ), f"{name}: must NOT bootout org.xerj.local on precheck rejection: {calls}"
+            assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
+            assert fb_plist.is_file(), f"{name}: fallback plist must remain intact"
+
+    # Happy cases: XERJ_PORT ignored (resolves 9200), -b/--bind/XERJ_BIND_ADDRESS honored.
+    _run_case(
+        "xerj_port_ignored",
+        lambda exe: {
+            "Label": "org.xerj.node",
+            "ProgramArguments": [exe, "--data-dir", str(tmp_path / "xerj-data")],
+            "EnvironmentVariables": {"XERJ_PORT": "9201"},
+        },
+        expect_ok=True,
+        expected_url="http://127.0.0.1:9200/health/ready",
+    )
+    _run_case(
+        "cli_bind_overrides_env",
+        lambda exe: {
+            "Label": "org.xerj.node",
+            "ProgramArguments": [exe, "-b", "127.0.0.1"],
+            "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "127.0.0.1:9211"},
+        },
+        expect_ok=True,
+        expected_url="http://127.0.0.1:9200/health/ready",
+    )
+    _run_case(
+        "env_bind_localhost",
+        lambda exe: {
+            "Label": "org.xerj.node",
+            "ProgramArguments": [exe],
+            "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "localhost:9200"},
+        },
+        expect_ok=True,
+        expected_url="http://localhost:9200/health/ready",
+    )
+
+    # Rejected cases: ALL must fail closed BEFORE any bootout of org.xerj.local.
+    rejected_cases: tuple[tuple[str, object, str], ...] = (
+        (
+            "wildcard_cli",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "-b", "0.0.0.0:9200"],
+            },
+            "non_loopback_host",
+        ),
+        (
+            "wildcard_env",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "0.0.0.0:9200"},
+            },
+            "non_loopback_host",
+        ),
+        (
+            "dangling_bind_trailing",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--bind"],
+            },
+            "dangling_bind_flag",
+        ),
+        (
+            "dangling_bind_next_flag",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "-b", "--data-dir", str(tmp_path / "d")],
+            },
+            "dangling_bind_flag",
+        ),
+        (
+            "bare_colon_port",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "-b", ":9213"],
+            },
+            "missing_bind_host",
+        ),
+        (
+            "boolean_env_host",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": True},
+            },
+            "invalid_env_entry_type",
+        ),
+        (
+            "nondict_env_vars",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": ["not-a-dict"],
+            },
+            "invalid_environment_variables_type",
+        ),
+        (
+            "config_override",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--config", str(tmp_path / "xerj.toml")],
+            },
+            "config_override_unproven",
+        ),
+        (
+            "auto_port_flag",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--auto-port"],
+            },
+            "auto_port_ambiguous",
+        ),
+    )
+    for case_name, doc_fn, err_code in rejected_cases:
+        _run_case(case_name, doc_fn, expect_ok=False, expected_err=err_code)
+
+
+def test_r4_p1_4_non_default_native_port_rejected_before_retiring_fallback(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    port_cases: tuple[tuple[str, object], ...] = (
+        (
+            "cli_bind_9211",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "-b", "127.0.0.1:9211"],
+            },
+        ),
+        (
+            "env_bind_9211",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "127.0.0.1:9211"},
+            },
+        ),
+        (
+            "cli_port_9211",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--port", "9211"],
+            },
+        ),
+    )
+
+    for case_name, doc_fn in port_cases:
+        case_dir = tmp_path / case_name
+        state_p = case_dir / "state.json"
+        lctl_log = case_dir / "launchctl.jsonl"
+        fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+        # Even if 9211/health/ready returns 200, installer MUST reject before stopping fallback.
+        curl_bin = fake_home / ".local" / "bin" / "curl"
+        curl_bin.write_text("#!/usr/bin/env bash\nprintf '200'\nexit 0\n", encoding="utf-8")
+        curl_bin.chmod(0o755)
+
+        res_fb = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
+        fb_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+        assert fb_plist.is_file()
+
+        assert callable(doc_fn)
+        native_doc = doc_fn(str(fake_home / ".local" / "bin" / "xerj"))
+        assert isinstance(native_doc, dict)
+        native_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.node.plist"
+        native_plist.write_bytes(plistlib.dumps(native_doc))
+
+        res = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env={**env, "MOCK_LAUNCHCTL_LOG": str(lctl_log)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"{case_name} unexpectedly succeeded"
+        assert "port_mismatch_with_mcp_client" in res.stderr, res.stderr
+        calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+        assert not any(
+            len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
+        ), f"{case_name}: must not bootout org.xerj.local before port-match check: {calls}"
+        assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
+        assert fb_plist.is_file()
+
+
+def test_r4_p1_2_rollback_boots_out_unready_native_and_verifies_fallback_http_200(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    py_exe = sys.executable
+
+    def _seed_both_loaded(case_dir: Path) -> tuple[Path, dict[str, str], Path, Path]:
+        state_p = case_dir / "state.json"
+        fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+        res_fb = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
+        fb_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+        assert fb_plist.is_file()
+        native_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.node.plist"
+        native_plist.write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "org.xerj.node",
+                    "ProgramArguments": [str(fake_home / ".local" / "bin" / "xerj")],
+                }
+            )
+        )
+        state_p.write_text(
+            json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+            encoding="utf-8",
+        )
+        return fake_home, env, state_p, fb_plist
+
+    # Case 1: Already-loaded unready native (503) -> rollback boots out org.xerj.node BEFORE
+    #         bootstrapping org.xerj.local, verifies fallback returns HTTP 200, logs restoration,
+    #         and still exits non-zero because the native switch failed.
+    home_ok, env_ok, state_ok, fb_ok = _seed_both_loaded(tmp_path / "rollback_ok")
+    lctl_ok = tmp_path / "lctl_ok.jsonl"
+    # Simulates EADDRINUSE: fallback only returns 200 if org.xerj.local is loaded AND
+    # org.xerj.node has been booted out.
+    curl_ok = home_ok / ".local" / "bin" / "curl"
+    curl_ok.write_text(
+        f"#!{py_exe}\n"
+        "import json, pathlib, sys\n"
+        f"state_p = pathlib.Path({str(state_ok)!r})\n"
+        "loaded = set(json.loads(state_p.read_text(encoding='utf-8')))\n"
+        "if 'org.xerj.local' in loaded and 'org.xerj.node' not in loaded:\n"
+        "    sys.stdout.write('200')\n"
+        "else:\n"
+        "    sys.stdout.write('503')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    curl_ok.chmod(0o755)
+
+    res_ok = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env_ok,
+            "MOCK_LAUNCHCTL_LOG": str(lctl_ok),
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok.returncode != 0
+    calls_ok = [json.loads(ln) for ln in lctl_ok.read_text(encoding="utf-8").splitlines()]
+    bootout_native_idx = [
+        idx
+        for idx, c in enumerate(calls_ok)
+        if len(c) >= 2 and c[0] == "bootout" and "org.xerj.node" in " ".join(c)
+    ]
+    bootstrap_fb_idx = [
+        idx
+        for idx, c in enumerate(calls_ok)
+        if len(c) >= 3 and c[0] == "bootstrap" and "org.xerj.local.plist" in c[2]
+    ]
+    assert bootout_native_idx and bootstrap_fb_idx, calls_ok
+    assert bootout_native_idx[0] < bootstrap_fb_idx[0], calls_ok
+    loaded_after_ok = set(json.loads(state_ok.read_text(encoding="utf-8")))
+    assert "org.xerj.node" not in loaded_after_ok
+    assert "org.xerj.local" in loaded_after_ok
+    assert fb_ok.is_file()
+    assert "Restored working fallback LaunchAgent org.xerj.local" in res_ok.stderr
+    assert "verified HTTP 200" in res_ok.stderr
+
+    # Case 2: Rollback fallback STILL returns 503 -> MUST NOT claim restoration; logs explicit
+    #         rollback-verification failure and exits non-zero.
+    home_bad, env_bad, state_bad, fb_bad = _seed_both_loaded(tmp_path / "rollback_bad")
+    lctl_bad = tmp_path / "lctl_bad.jsonl"
+    curl_bad = home_bad / ".local" / "bin" / "curl"
+    curl_bad.write_text("#!/usr/bin/env bash\nprintf '503'\nexit 0\n", encoding="utf-8")
+    curl_bad.chmod(0o755)
+
+    res_bad = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env_bad,
+            "MOCK_LAUNCHCTL_LOG": str(lctl_bad),
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bad.returncode != 0
+    assert "Rollback verification failed" in res_bad.stderr
+    assert "Restored working fallback" not in res_bad.stderr
+    assert "org.xerj.node" not in set(json.loads(state_bad.read_text(encoding="utf-8")))
+    assert fb_bad.is_file()
+
+
+def test_r4_p1_3_launchd_program_precedence_over_program_arguments(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    # 1. Rollback plist with invalid/missing Program + valid ProgramArguments[0] -> rejected
+    #    BEFORE any bootout of org.xerj.local.
+    case1 = tmp_path / "rb_bad_program"
+    state1 = case1 / "state.json"
+    lctl1 = case1 / "launchctl.jsonl"
+    home1, env1 = _setup_non_dry_run_installer_env(case1, launchctl_state=state1)
+    la1 = home1 / "Library" / "LaunchAgents"
+    la1.mkdir(parents=True, exist_ok=True)
+    xerj1 = str(home1 / ".local" / "bin" / "xerj")
+    (la1 / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj1]})
+    )
+    (la1 / "org.xerj.local.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "org.xerj.local",
+                "Program": str(home1 / ".local" / "bin" / "nonexistent-xerj"),
+                "ProgramArguments": [xerj1],
+            }
+        )
+    )
+    state1.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+
+    res1 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={**env1, "MOCK_LAUNCHCTL_LOG": str(lctl1)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res1.returncode != 0
+    assert "rollback_plist_unusable_executable" in res1.stderr
+    calls1 = [json.loads(ln) for ln in lctl1.read_text(encoding="utf-8").splitlines()]
+    assert not any(
+        len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls1
+    ), calls1
+    assert "org.xerj.local" in set(json.loads(state1.read_text(encoding="utf-8")))
+
+    # 2. Rollback plist with valid executable Program + non-path ProgramArguments[0] ("xerj") ->
+    #    accepted by precheck (switch succeeds when native is healthy).
+    case2 = tmp_path / "rb_valid_program_nonpath_argv0"
+    state2 = case2 / "state.json"
+    home2, env2 = _setup_non_dry_run_installer_env(case2, launchctl_state=state2)
+    la2 = home2 / "Library" / "LaunchAgents"
+    la2.mkdir(parents=True, exist_ok=True)
+    xerj2 = str(home2 / ".local" / "bin" / "xerj")
+    (home2 / ".local" / "bin" / "curl").write_text(
+        "#!/usr/bin/env bash\nprintf '200'\nexit 0\n", encoding="utf-8"
+    )
+    (home2 / ".local" / "bin" / "curl").chmod(0o755)
+    (la2 / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps({"Label": "org.xerj.node", "Program": xerj2, "ProgramArguments": ["xerj"]})
+    )
+    (la2 / "org.xerj.local.plist").write_bytes(
+        plistlib.dumps({"Label": "org.xerj.local", "Program": xerj2, "ProgramArguments": ["xerj"]})
+    )
+    state2.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+
+    res2 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={**env2, "XERJ_READY_RETRIES": "2", "XERJ_READY_INTERVAL": "0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode == 0, res2.stdout + res2.stderr
+    assert set(json.loads(state2.read_text(encoding="utf-8"))) == {
+        "org.xerj.node",
+        "org.omniroute.local",
+    }
+
+    # 3. Native plist with invalid/missing Program + valid ProgramArguments[0] -> rejected loudly.
+    case3 = tmp_path / "native_bad_program"
+    state3 = case3 / "state.json"
+    home3, env3 = _setup_non_dry_run_installer_env(case3, launchctl_state=state3)
+    la3 = home3 / "Library" / "LaunchAgents"
+    la3.mkdir(parents=True, exist_ok=True)
+    xerj3 = str(home3 / ".local" / "bin" / "xerj")
+    (la3 / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "org.xerj.node",
+                "Program": str(home3 / ".local" / "bin" / "absent-native-xerj"),
+                "ProgramArguments": [xerj3],
+            }
+        )
+    )
+    res3 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env3,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res3.returncode != 0
+    assert "malformed or unusable" in res3.stderr
