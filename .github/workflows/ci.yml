@@ -1,5 +1,5 @@
 # Sovereign Mac SOTA Ecosystem — Cross-Platform CI (Linux + Native Apple Silicon macos-15)
-# All actions are SHA-pinned, least-privilege, and verified clean under zizmor --offline --persona=pedantic.
+# All actions are SHA-pinned, least-privilege, and verified clean under zizmor --offline --strict-collection --persona=pedantic (with ZIZMOR_OFFLINE=true in CI).
 
 name: mac-sota-ecosystem — CI
 
@@ -104,7 +104,15 @@ jobs:
           osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
           syft version
           syft dir:. -o "cyclonedx-json=${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
-          python3 -c 'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert d.get("bomFormat") == "CycloneDX"; print("SYFT_SBOM_COMPONENTS=", len(d.get("components", [])))' "${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
+          python3 -c '
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              d = json.load(fh)
+          if not isinstance(d, dict) or d.get("bomFormat") != "CycloneDX":
+              bom_format = d.get("bomFormat") if isinstance(d, dict) else type(d).__name__
+              sys.exit(f"[ERROR] Invalid CycloneDX SBOM bomFormat={bom_format!r}")
+          print("SYFT_SBOM_COMPONENTS=", len(d.get("components", [])))
+          ' "${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
 
       - name: Secret scan (gitleaks)
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
@@ -117,6 +125,8 @@ jobs:
 
       - name: Workflow security audit (zizmor offline pedantic)
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        env:
+          ZIZMOR_OFFLINE: "true"
         with:
           inputs: "."
           online-audits: "false"
@@ -241,4 +251,9 @@ jobs:
           /bin/bash scripts/model_router_probe.sh --dry-run
           /bin/bash scripts/noesis_dispatch.sh --help >/dev/null
           probe_out="$(/bin/bash scripts/noesis_dispatch.sh probe || true)"
-          uv run --no-sync python -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["online"] is False and d["reason"] == "unconfigured_placeholder_host"' "${probe_out}"
+          uv run --no-sync python -c '
+          import json, sys
+          d = json.loads(sys.argv[1])
+          if not isinstance(d, dict) or d.get("online") is not False or d.get("reason") != "unconfigured_placeholder_host":
+              sys.exit(f"[ERROR] Unexpected noesis_dispatch probe payload: {d!r}")
+          ' "${probe_out}"

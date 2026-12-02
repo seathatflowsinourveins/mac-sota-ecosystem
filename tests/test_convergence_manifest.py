@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import shutil
@@ -348,7 +349,7 @@ def test_ast_grep_ruleset_valid_and_enforces_bans(tmp_path: Path) -> None:
         assert expected in combined, f"Expected rule {expected} to trigger; got:\n{combined}"
 
 
-def test_github_workflows_and_dependabot_security_invariants() -> None:
+def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> None:
     workflows_dir = REPO_ROOT / ".github" / "workflows"
     ci_path = workflows_dir / "ci.yml"
     drift_path = workflows_dir / "weekly-upstream-drift.yml"
@@ -419,6 +420,125 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     assert {"github-actions", "uv"} <= ecosystems
     for update in dep_data["updates"]:
         assert update["schedule"]["interval"] == "weekly"
+
+    # Hardened zizmor (--strict-collection + ZIZMOR_OFFLINE=true) & gitleaks dir parity
+    assert "zizmor --offline --strict-collection --persona=pedantic" in ci_text
+    assert "ZIZMOR_OFFLINE=true" in ci_text
+    zizmor_steps = [
+        step
+        for step in ci_data["jobs"]["linux-gates"]["steps"]
+        if str(step.get("uses", "")).startswith("zizmorcore/zizmor-action@")
+    ]
+    assert len(zizmor_steps) == 1
+    assert zizmor_steps[0].get("env", {}).get("ZIZMOR_OFFLINE") == "true"
+    assert zizmor_steps[0].get("with", {}).get("online-audits") == "false"
+    assert zizmor_steps[0].get("with", {}).get("strict-collection") == "true"
+    assert zizmor_steps[0].get("with", {}).get("persona") == "pedantic"
+
+    precommit_data: dict[str, Any] = yaml.safe_load(
+        (REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+    )
+    zizmor_hooks = [
+        hook
+        for repo in precommit_data.get("repos", [])
+        for hook in repo.get("hooks", [])
+        if hook.get("id") == "zizmor"
+    ]
+    assert len(zizmor_hooks) == 1
+    zizmor_args = zizmor_hooks[0].get("args", [])
+    assert "--offline" in zizmor_args
+    assert "--strict-collection" in zizmor_args
+    assert "--persona=pedantic" in zizmor_args
+
+    justfile_text = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+    assert "gitleaks detect --no-git" not in justfile_text
+    assert justfile_text.count("gitleaks dir --redact --config .gitleaks.toml --no-banner .") == 2
+    assert "zizmor --offline --strict-collection --persona=pedantic ." in justfile_text
+
+    adr8_text = (REPO_ROOT / "docs" / "adr" / "ADR-0008.md").read_text(encoding="utf-8")
+    assert "--strict-collection" in adr8_text
+    assert "ZIZMOR_OFFLINE=true" in adr8_text
+
+    # CI inline Python validation snippets must never rely on bare `assert` (stripped under -O)
+    sbom_steps = [
+        step
+        for step in ci_data["jobs"]["linux-gates"]["steps"]
+        if "syft dir:." in str(step.get("run", ""))
+    ]
+    assert len(sbom_steps) == 1
+    sbom_match = re.search(r"python3?\s+-c\s+'([^']+)'", sbom_steps[0]["run"], re.DOTALL)
+    assert sbom_match is not None, "Could not extract inline Python SBOM check from ci.yml"
+    sbom_snippet = sbom_match.group(1)
+
+    probe_steps = [
+        step
+        for step in ci_data["jobs"]["macos-arm64-native"]["steps"]
+        if "noesis_dispatch.sh probe" in str(step.get("run", ""))
+    ]
+    assert len(probe_steps) == 1
+    probe_match = re.search(r"python3?\s+-c\s+'([^']+)'", probe_steps[0]["run"], re.DOTALL)
+    assert probe_match is not None, "Could not extract inline Python probe check from ci.yml"
+    probe_snippet = probe_match.group(1)
+
+    for label, snippet in (("sbom", sbom_snippet), ("probe", probe_snippet)):
+        tree = ast.parse(snippet)
+        assert not any(isinstance(node, ast.Assert) for node in ast.walk(tree)), (
+            f"CI {label} inline Python guard must not use bare assert"
+        )
+        assert not re.search(r"\bassert\b", snippet), (
+            f"CI {label} inline Python guard must not contain assert keyword"
+        )
+
+    valid_sbom = tmp_path / "valid.cdx.json"
+    valid_sbom.write_text(
+        json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "ruff"}]}),
+        encoding="utf-8",
+    )
+    invalid_sbom = tmp_path / "invalid.cdx.json"
+    invalid_sbom.write_text(
+        json.dumps({"bomFormat": "SPDX", "components": []}),
+        encoding="utf-8",
+    )
+
+    sbom_ok = subprocess.run(
+        [sys.executable, "-O", "-c", sbom_snippet, str(valid_sbom)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sbom_ok.returncode == 0, sbom_ok.stdout + sbom_ok.stderr
+    assert "SYFT_SBOM_COMPONENTS= 1" in sbom_ok.stdout
+
+    sbom_bad = subprocess.run(
+        [sys.executable, "-O", "-c", sbom_snippet, str(invalid_sbom)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sbom_bad.returncode != 0
+    assert "[ERROR]" in (sbom_bad.stdout + sbom_bad.stderr)
+
+    valid_probe = json.dumps({"online": False, "reason": "unconfigured_placeholder_host"})
+    probe_ok = subprocess.run(
+        [sys.executable, "-O", "-c", probe_snippet, valid_probe],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe_ok.returncode == 0, probe_ok.stdout + probe_ok.stderr
+
+    for bad_payload in (
+        json.dumps({"online": True, "reason": "unconfigured_placeholder_host"}),
+        json.dumps({"online": False, "reason": "unexpected_reason"}),
+    ):
+        probe_bad = subprocess.run(
+            [sys.executable, "-O", "-c", probe_snippet, bad_payload],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert probe_bad.returncode != 0
+        assert "[ERROR]" in (probe_bad.stdout + probe_bad.stderr)
 
 
 def test_zero_personal_tailnet_ids_in_repo() -> None:
@@ -683,12 +803,107 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
     pyproj = t_exact / "pyproject.toml"
-    pyproj.write_text(
-        pyproj.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', '"ruff==0.17.5"'),
-        encoding="utf-8",
-    )
-    errs_exact, _ = check_upstream_drift.check_parity(t_exact)
-    assert any("pyproject.toml exact pin ==0.17.5" in e for e in errs_exact), errs_exact
+    base_pyproj = pyproj.read_text(encoding="utf-8")
+
+    # Verify BOTH upstream `packaging` path and pure-stdlib fallback path on all PEP 440/508 cases
+    assert check_upstream_drift._HAS_PACKAGING is True
+    for use_packaging in (True, False):
+        monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", use_packaging)
+        mode = "packaging" if use_packaging else "stdlib"
+
+        pyproj.write_text(
+            base_pyproj.replace('"ruff>=0.17.6"', '"ruff==0.17.5"'),
+            encoding="utf-8",
+        )
+        errs_exact, _ = check_upstream_drift.check_parity(t_exact)
+        assert any("pyproject.toml exact pin ==0.17.5" in e for e in errs_exact), (mode, errs_exact)
+
+        # Wildcard == pins fail closed regardless of extras, parens, compound clauses, or markers
+        for wildcard_spec, expected_pin in (
+            ("ruff==0.17.6.*", "ruff==0.17.6.*"),
+            ("ruff==0.17.*", "ruff==0.17.*"),
+            ("ruff [sample] == 0.17.*", "ruff==0.17.*"),
+            ("ruff (==0.17.6.*)", "ruff==0.17.6.*"),
+            ("ruff>=0.17.6, ==0.17.*", "ruff==0.17.*"),
+            ("ruff==0.17.*; python_version < '3.0'", "ruff==0.17.*"),
+            ("ruff [sample] (>=0.17.6, ==0.17.*); python_version >= '3.13'", "ruff==0.17.*"),
+        ):
+            pyproj.write_text(
+                base_pyproj.replace('"ruff>=0.17.6"', f'"{wildcard_spec}"'),
+                encoding="utf-8",
+            )
+            errs_wild, _ = check_upstream_drift.check_parity(t_exact)
+            assert any("wildcard exact pin" in e and expected_pin in e for e in errs_wild), (
+                f"[{mode}] Expected wildcard exact pin rejection for {wildcard_spec!r}; "
+                f"got {errs_wild}"
+            )
+
+        # PEP 440 unequal-length exclusions, compound mismatch, and interior empty clause fail
+        for failing_spec in (
+            "ruff>=0.17.0, ==0.17.5",
+            "ruff>=0.17.0,<0.17.6.0",
+            "ruff>=0.17.0,!=0.17.6.0",
+            "ruff>=0.17.0,,<1.0",
+        ):
+            pyproj.write_text(
+                base_pyproj.replace('"ruff>=0.17.6"', f'"{failing_spec}"'),
+                encoding="utf-8",
+            )
+            errs_fail, _ = check_upstream_drift.check_parity(t_exact)
+            assert errs_fail, f"[{mode}] Expected {failing_spec!r} to fail parity"
+
+        # Valid exact ==, >=, ~=, PEP 440 equal-value/dev, trailing comma, extras, parens, markers
+        for valid_spec, target_spec in (
+            ("ruff==0.17.6", '"ruff>=0.17.6"'),
+            ("ruff>=0.17.6", '"ruff>=0.17.6"'),
+            ("ty~=0.0.113", '"ty>=0.0.113"'),
+            ("ruff [sample] == 0.17.6", '"ruff>=0.17.6"'),
+            ("ruff (==0.17.6)", '"ruff>=0.17.6"'),
+            ("ruff>=0.17.0, ==0.17.6", '"ruff>=0.17.6"'),
+            ("ruff>=0.17.0, <1.0", '"ruff>=0.17.6"'),
+            ("ruff>=0.17.0,>=0.17.6.0", '"ruff>=0.17.6"'),
+            ("ruff>=0.17.6.dev1,<1.0", '"ruff>=0.17.6"'),
+            ("ruff>=0.17.0,<1.0,", '"ruff>=0.17.6"'),
+            ("ruff (>=0.17.0,<1.0,)", '"ruff>=0.17.6"'),
+            ("ruff [sample] (>=0.17.0, <1.0); python_version >= '3.13'", '"ruff>=0.17.6"'),
+        ):
+            pyproj.write_text(
+                base_pyproj.replace(target_spec, f'"{valid_spec}"'),
+                encoding="utf-8",
+            )
+            errs_valid, _ = check_upstream_drift.check_parity(t_exact)
+            assert errs_valid == [], (
+                f"[{mode}] Expected {valid_spec!r} to pass parity; got {errs_valid}"
+            )
+
+        # Inactive environment marker in project.dependencies alongside active dev dep must pass
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                "dependencies = [\"ruff<0.1; python_version < '3.0'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_inactive, _ = check_upstream_drift.check_parity(t_exact)
+        assert errs_inactive == [], (
+            f"[{mode}] Expected inactive-marker dep to be skipped; got {errs_inactive}"
+        )
+
+        # Wildcard == policy remains enforced even with inactive marker in project.dependencies
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                "dependencies = [\"ruff==0.17.*; python_version < '3.0'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_inactive_wild, _ = check_upstream_drift.check_parity(t_exact)
+        assert any("wildcard exact pin" in e and "ruff==0.17.*" in e for e in errs_inactive_wild), (
+            f"[{mode}] Expected wildcard == to fail even under inactive marker; "
+            f"got {errs_inactive_wild}"
+        )
+
+    monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", True)
 
     # 2. Ahead-of-upstream pins report 'ahead' (never 'drift-available'); GA > rc is drift
     def _fake_get_json(

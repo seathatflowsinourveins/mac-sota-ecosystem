@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 5654,
-      "sha256": "e6b0f7cc1ab4c8032decae89a77b7a64b5aec523cf85d20c7e96c850808f0016"
+      "bytes": 5759,
+      "sha256": "5b257e6a02bcec5ae93d40f5b8549d0ccfbfba1d8c5a47e2101bff5c43d5544e"
     }
   ],
   "plugins": [
@@ -405,8 +405,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 9497,
-      "sha256": "c6b951624e58a621bd1d954ed7309d1ce31af280059cc243f3b70c95e074572c"
+      "bytes": 10033,
+      "sha256": "4d2ceb0b5f2001481e5b7797fd4a77d0831ce2e1aa3081f15cb51caed63832fe"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -465,13 +465,13 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 5654,
-      "sha256": "e6b0f7cc1ab4c8032decae89a77b7a64b5aec523cf85d20c7e96c850808f0016"
+      "bytes": 5759,
+      "sha256": "5b257e6a02bcec5ae93d40f5b8549d0ccfbfba1d8c5a47e2101bff5c43d5544e"
     },
     {
       "path": "justfile",
-      "bytes": 4443,
-      "sha256": "78a5010908cccda93a8464c37afb016843bb4b77c9ef9a451258fc377ba3d737"
+      "bytes": 4421,
+      "sha256": "83dee2905259942034a030fcbcaad5d36c2ba12821b4c4968756a665201a904e"
     },
     {
       "path": "launchd/org.omniroute.local.plist.template",
@@ -655,8 +655,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 29499,
-      "sha256": "9b6ca8daf0abce071d59ae293d2e2f8c4b2dccd1fcf7d61a7229f02fcb4d493a"
+      "bytes": 44241,
+      "sha256": "efa9ef65a9e023c9e9182cbae17dd28c4abed4932c3c9d6ea6429bb2ae9d970f"
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "ea3848f8f32e6f49186d47842566c70df36e8bc8583559fdb672d57a932ef08f"
+  "corpus_sha256": "347b1e2a828c09e9707e8433ba6e29f351edc140a1c11c80f5b939cae4bd5ead"
 }
