@@ -16,6 +16,7 @@ Optionally queries live GitHub Releases/Tags, PyPI JSON API, and npm Registry (-
 from __future__ import annotations
 
 import argparse
+import ast
 import http.client
 import json
 import math
@@ -56,7 +57,8 @@ SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 PRERELEASE_RE = re.compile(r"(?:-rc|-alpha|-beta|\d+(?:a|b)\d+)", re.IGNORECASE)
 PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]+\])?\s*(==|~=|>=)\s*([^\s,;]+)")
 PEP508_HEAD_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$")
-PEP508_CLAUSE_RE = re.compile(r"^(===|==|~=|!=|<=|>=|<|>)\s*([^\s,()]+)$")
+PEP508_CLAUSE_RE = re.compile(r"^(===|==|~=|!=|<=|>=|<|>)\s*([^\s,;)]+)\Z")
+_ARBITRARY_VER_RE = re.compile(r"^[^\s;)]+\Z")
 _PEP440_VER_RE = re.compile(
     r"^v?"
     r"(?:(?P<epoch>[0-9]+)!)?"
@@ -85,7 +87,7 @@ _MARKER_TOKEN_RE = re.compile(
     r"(?:"
     r"(?P<lparen>\()"
     r"|(?P<rparen>\))"
-    r"|(?P<op>===|==|!=|<=|>=|~=|<(?!>)|>|\bnot\s+in\b|\bin\b)"
+    r"|(?P<op>===|==|!=|<=|>=|~=|<(?!>)|>|\bnot[ \t]+in\b|\bin\b)"
     r"|(?P<bool>\band\b|\bor\b)"
     r"|(?P<str>'[^']*'|\"[^\"]*\")"
     r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)"
@@ -197,7 +199,7 @@ def _prefix_matches(
 def _is_valid_pep440_specifier(op: str, req_ver: str) -> bool:
     cleaned = req_ver.strip()
     if op == "===":
-        return bool(cleaned) and not any(ch.isspace() for ch in cleaned)
+        return _ARBITRARY_VER_RE.fullmatch(cleaned) is not None
     if op in ("==", "!=") and _PEP440_PREFIX_RE.fullmatch(cleaned) is not None:
         return True
     parsed = _parse_pep440_version(cleaned)
@@ -210,6 +212,18 @@ def _is_valid_pep440_specifier(op: str, req_ver: str) -> bool:
     return op in ("==", "!=", "~=", ">=", ">", "<=", "<")
 
 
+def _decode_marker_str(raw_quoted: str) -> str:
+    if "\\" not in raw_quoted and raw_quoted.isprintable():
+        return raw_quoted[1:-1]
+    try:
+        decoded = ast.literal_eval(raw_quoted)
+    except (SyntaxError, ValueError) as exc:
+        raise ValueError(f"invalid quoted string in marker: {raw_quoted!r}") from exc
+    if not isinstance(decoded, str):
+        raise ValueError(f"invalid quoted string in marker: {raw_quoted!r}")
+    return decoded
+
+
 def _parse_pep508_specifiers(
     spec: str,
 ) -> tuple[str, list[tuple[str, str]], str | None, list[str]] | None:
@@ -219,11 +233,11 @@ def _parse_pep508_specifiers(
     parse_errors: list[str] = []
     marker: str | None = None
     if sep:
-        marker_stripped = marker_raw.strip()
-        if not marker_stripped:
+        marker_trimmed = marker_raw.strip(" \t")
+        if not marker_trimmed:
             parse_errors.append(f"pyproject.toml malformed empty marker in {spec!r}")
         else:
-            marker = marker_stripped
+            marker = marker_trimmed
     if not head:
         return None
     m = PEP508_HEAD_RE.match(head)
@@ -300,7 +314,7 @@ def _eval_stdlib_marker(
     pos = 0
     length = len(marker)
     while pos < length:
-        if marker[pos].isspace():
+        if marker[pos] in (" ", "\t"):
             pos += 1
             continue
         m = _MARKER_TOKEN_RE.match(marker, pos)
@@ -332,17 +346,17 @@ def _eval_stdlib_marker(
         return canonical
 
     def _compare(lhs_tok: tuple[str, str], op_raw: str, rhs_tok: tuple[str, str]) -> bool:
-        op = re.sub(r"\s+", " ", op_raw.strip())
+        op = re.sub(r"[ \t]+", " ", op_raw.strip(" \t"))
         lhs_kind, lhs_val = lhs_tok
         rhs_kind, rhs_val = rhs_tok
 
         if lhs_kind == "ident":
             env_key = _resolve_var(lhs_val)
             lhs = marker_env[env_key]
-            rhs = _resolve_var(rhs_val) if rhs_kind == "ident" else rhs_val[1:-1]
+            rhs = _resolve_var(rhs_val) if rhs_kind == "ident" else _decode_marker_str(rhs_val)
         elif rhs_kind == "ident":
             env_key = _resolve_var(rhs_val)
-            lhs = lhs_val[1:-1]
+            lhs = _decode_marker_str(lhs_val)
             rhs = marker_env[env_key]
         else:
             raise ValueError(f"marker expression requires an environment variable: {marker!r}")
@@ -422,7 +436,7 @@ def _eval_stdlib_marker(
 def _stdlib_clause_satisfied(lock_ver: str, op: str, req_ver: str) -> bool:
     if op == "===":
         req_clean = req_ver.strip()
-        if not req_clean or any(ch.isspace() for ch in req_clean):
+        if _ARBITRARY_VER_RE.fullmatch(req_clean) is None:
             return False
         return lock_ver.lower() == req_clean.lower()
 
@@ -650,8 +664,9 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     locked_py: dict[str, str] = {}
     for pkg in uv_lock.get("package", []):
         name = _norm_pkg(str(pkg.get("name", "")))
-        ver = str(pkg.get("version", "")).strip()
-        if name and ver:
+        raw_ver = pkg.get("version", "")
+        ver = raw_ver if isinstance(raw_ver, str) else str(raw_ver)
+        if name and ver.strip():
             locked_py[name] = ver
 
     pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
