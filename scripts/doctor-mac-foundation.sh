@@ -314,17 +314,25 @@ if not raw_url and mcp_path.is_file():
 if not raw_url:
     raw_url = "http://127.0.0.1:9200"
 
-parsed = urlsplit(raw_url)
+try:
+    parsed = urlsplit(raw_url)
+    _ = parsed.port
+except ValueError:
+    print("INVALID:invalid_url_format")
+    sys.exit(0)
+
 host = (parsed.hostname or "").lower()
-if (
-    parsed.scheme not in ("http", "https")
-    or host not in ("127.0.0.1", "localhost", "::1")
-    or parsed.username is not None
-    or parsed.password is not None
-    or parsed.query
-    or parsed.fragment
-):
-    print(f"INVALID:{raw_url}")
+reasons = []
+if parsed.scheme not in ("http", "https"):
+    reasons.append("invalid_scheme")
+if parsed.username is not None or parsed.password is not None:
+    reasons.append("userinfo_disallowed")
+if host not in ("127.0.0.1", "localhost", "::1"):
+    reasons.append("non_loopback_host")
+if parsed.query or parsed.fragment:
+    reasons.append("query_or_fragment_disallowed")
+if reasons:
+    print("INVALID:" + ",".join(reasons))
     sys.exit(0)
 
 base_path = parsed.path.rstrip("/")
@@ -341,12 +349,12 @@ PY
       fail "Failed to resolve configured XERJ transport URL (python exit=${url_py_rc})"
       return 0
     elif [[ "${resolved_url}" == INVALID:* ]]; then
-      fail "Configured XERJ transport is invalid or non-loopback: ${resolved_url#INVALID:}"
+      fail "Configured XERJ transport rejected (invalid or non-loopback URL; reason=${resolved_url#INVALID:})"
       return 0
     elif [[ "${resolved_url}" == OK:* ]]; then
       xerj_ready_url="${resolved_url#OK:}"
     else
-      fail "Unexpected XERJ transport resolver output: ${resolved_url}"
+      fail "Unexpected XERJ transport resolver output"
       return 0
     fi
   elif [[ -n "${XERJ_URL:-}" ]]; then

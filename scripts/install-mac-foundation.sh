@@ -19,7 +19,7 @@ readonly XERJ_TAG="v${XERJ_VERSION}"
 readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
-readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
+readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.3.13"
 readonly AGY_PRACTICE_COMMIT_SHA="4cf2fe2042e793fbbd6c1664f094a903b17cf9b5"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
@@ -286,14 +286,14 @@ install_xerj_arm64() {
   log "Downloading and verifying xerj ${XERJ_TAG} (aarch64-apple-darwin)..."
   if [[ "${DRY_RUN}" == true ]]; then
     printf '[dry-run] curl %s && verify sha256=%s && verify --version==%s && extract -> %s\n' \
-      "${XERJ_URL}" "${XERJ_SHA256}" "${XERJ_VERSION_LINE}" "${xerj_bin}"
+      "${XERJ_RELEASE_URL}" "${XERJ_SHA256}" "${XERJ_VERSION_LINE}" "${xerj_bin}"
     return 0
   fi
 
   (
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "${tmpdir}"' EXIT
-    curl -fsSL -o "${tmpdir}/${XERJ_TARBALL}" "${XERJ_URL}"
+    curl -fsSL -o "${tmpdir}/${XERJ_TARBALL}" "${XERJ_RELEASE_URL}"
     printf '%s  %s\n' "${XERJ_SHA256}" "${tmpdir}/${XERJ_TARBALL}" | shasum -a 256 -c -
     tar -xzf "${tmpdir}/${XERJ_TARBALL}" -C "${tmpdir}"
     extracted="$(find "${tmpdir}" -maxdepth 3 -type f -name xerj | head -n 1)"
@@ -426,15 +426,132 @@ PY
         return 0
       fi
     fi
-    printf 'PRESENT:plist'
+    if [[ "${native_loaded}" == true ]]; then
+      printf 'LOADED'
+    else
+      printf 'UNLOADED_VALID_PLIST'
+    fi
     return 0
   fi
 
   if [[ "${native_loaded}" == true ]]; then
-    printf 'PRESENT:loaded'
+    printf 'LOADED'
     return 0
   fi
   printf 'ABSENT'
+}
+
+resolve_xerj_ready_url() {
+  local raw_url="${XERJ_URL:-}"
+  local global_mcp="${HOME}/.gemini/config/mcp_config.json"
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    if [[ -z "${raw_url}" ]]; then
+      printf 'http://127.0.0.1:9200/health/ready'
+      return 0
+    fi
+    return 1
+  fi
+  local out=""
+  out="$("${py_bin}" -I - "${raw_url}" "${global_mcp}" <<'PY' 2>/dev/null || echo "INVALID"
+import json, pathlib, sys
+from urllib.parse import urlsplit
+
+raw = sys.argv[1].strip()
+mcp_path = pathlib.Path(sys.argv[2])
+if not raw and mcp_path.is_file():
+    try:
+        doc = json.loads(mcp_path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            servers = doc.get("mcpServers")
+            if isinstance(servers, dict):
+                xerj_cfg = servers.get("xerj")
+                if isinstance(xerj_cfg, dict):
+                    xerj_env = xerj_cfg.get("env")
+                    if isinstance(xerj_env, dict):
+                        cand = xerj_env.get("XERJ_URL")
+                        if isinstance(cand, str) and cand.strip():
+                            raw = cand.strip()
+    except Exception:
+        pass
+if not raw:
+    raw = "http://127.0.0.1:9200"
+try:
+    parsed = urlsplit(raw)
+    _ = parsed.port
+except ValueError:
+    print("INVALID")
+    sys.exit(0)
+host = (parsed.hostname or "").lower()
+if (
+    parsed.scheme not in ("http", "https")
+    or host not in ("127.0.0.1", "localhost", "::1")
+    or parsed.username is not None
+    or parsed.password is not None
+    or parsed.query
+    or parsed.fragment
+):
+    print("INVALID")
+    sys.exit(0)
+base_path = parsed.path.rstrip("/")
+ready_path = base_path if base_path.endswith("/health/ready") else f"{base_path}/health/ready"
+print(f"OK:{parsed.scheme}://{parsed.netloc}{ready_path}")
+PY
+)"
+  if [[ "${out}" == OK:* ]]; then
+    printf '%s' "${out#OK:}"
+    return 0
+  fi
+  return 1
+}
+
+probe_xerj_native_ready() {
+  local uid_num="$1"
+  local ready_url=""
+  if ! ready_url="$(resolve_xerj_ready_url)"; then
+    warn "Configured XERJ transport is invalid or non-loopback; cannot verify native org.xerj.node readiness"
+    return 1
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    warn "curl unavailable; cannot verify native org.xerj.node readiness"
+    return 1
+  fi
+  local max_attempts="${XERJ_READY_RETRIES:-5}"
+  local sleep_secs="${XERJ_READY_INTERVAL:-0.2}"
+  local attempt=1
+  while [[ "${attempt}" -le "${max_attempts}" ]]; do
+    if ! launchctl print "gui/${uid_num}/org.xerj.node" >/dev/null 2>&1; then
+      return 1
+    fi
+    local http_code="000"
+    local curl_rc=0
+    set +e
+    http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
+    curl_rc=$?
+    set -e
+    if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
+      return 0
+    fi
+    if [[ "${attempt}" -lt "${max_attempts}" ]]; then
+      sleep "${sleep_secs}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+retire_xerj_fallback_plist_only() {
+  local fallback_label="org.xerj.local"
+  local fallback_plist="${HOME}/Library/LaunchAgents/${fallback_label}.plist"
+  if [[ -e "${fallback_plist}" || -L "${fallback_plist}" ]]; then
+    local retired_dir="${HOME}/.local/state/mac-sota/retired-launchagents"
+    local ts=""
+    ts="$(date +%Y%m%d%H%M%S)"
+    mkdir -p "${retired_dir}"
+    mv "${fallback_plist}" "${retired_dir}/${fallback_label}.plist.retired.${ts}"
+    log "Retired fallback LaunchAgent plist ${fallback_plist} -> ${retired_dir}/${fallback_label}.plist.retired.${ts}"
+  fi
 }
 
 retire_xerj_fallback_launchagent() {
@@ -472,15 +589,74 @@ retire_xerj_fallback_launchagent() {
     fi
   fi
 
-  if [[ "${fallback_exists}" == true ]]; then
-    local retired_dir="${HOME}/.local/state/mac-sota/retired-launchagents"
-    local ts=""
-    ts="$(date +%Y%m%d%H%M%S)"
-    mkdir -p "${retired_dir}"
-    mv "${fallback_plist}" "${retired_dir}/${fallback_label}.plist.retired.${ts}"
-    log "Retired fallback LaunchAgent plist ${fallback_plist} -> ${retired_dir}/${fallback_label}.plist.retired.${ts}"
-  fi
+  retire_xerj_fallback_plist_only
   log "Unloaded/retired fallback LaunchAgent ${fallback_label} in favor of verified native org.xerj.node"
+}
+
+switch_to_unloaded_native_xerj() {
+  local native_label="org.xerj.node"
+  local native_plist="${HOME}/Library/LaunchAgents/${native_label}.plist"
+  local fallback_label="org.xerj.local"
+  local fallback_plist="${HOME}/Library/LaunchAgents/${fallback_label}.plist"
+  local uid_num=""
+  uid_num="$(id -u)"
+
+  local fallback_loaded=false
+  if command -v launchctl >/dev/null 2>&1; then
+    if launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      fallback_loaded=true
+    fi
+  fi
+  local fallback_exists=false
+  if [[ -e "${fallback_plist}" || -L "${fallback_plist}" ]]; then
+    fallback_exists=true
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] launchctl bootstrap gui/%s %s && verify %s ready\n' "${uid_num}" "${native_plist}" "${native_label}"
+    if [[ "${fallback_loaded}" == true || "${fallback_exists}" == true ]]; then
+      printf '[dry-run] retire %s (%s) only after %s is loaded and ready\n' "${fallback_label}" "${fallback_plist}" "${native_label}"
+    fi
+    return 0
+  fi
+
+  if ! command -v launchctl >/dev/null 2>&1; then
+    warn "launchctl unavailable; cannot bootstrap native ${native_label}"
+    return 1
+  fi
+
+  # Keep fallback_plist intact on disk until native org.xerj.node is loaded AND verified ready.
+  if [[ "${fallback_loaded}" == true ]]; then
+    launchctl bootout "gui/${uid_num}/${fallback_label}" 2>/dev/null || true
+    if [[ -f "${fallback_plist}" ]] && launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid_num}" "${fallback_plist}" 2>/dev/null || true
+    fi
+    if launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      warn "Failed to pause active fallback LaunchAgent ${fallback_label} before bootstrapping native ${native_label}"
+      return 1
+    fi
+  fi
+
+  local native_ok=false
+  if launchctl bootstrap "gui/${uid_num}" "${native_plist}" 2>/dev/null && probe_xerj_native_ready "${uid_num}"; then
+    native_ok=true
+  fi
+
+  if [[ "${native_ok}" != true ]]; then
+    warn "Native XERJ LaunchAgent ${native_label} (${native_plist}) failed to bootstrap or become ready"
+    launchctl bootout "gui/${uid_num}/${native_label}" 2>/dev/null || true
+    if [[ "${fallback_loaded}" == true ]]; then
+      if [[ -f "${fallback_plist}" ]] && launchctl bootstrap "gui/${uid_num}" "${fallback_plist}" 2>/dev/null && launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+        warn "Restored working fallback LaunchAgent ${fallback_label} (${fallback_plist}) after native ${native_label} failed"
+      else
+        warn "Failed to restore fallback LaunchAgent ${fallback_label} (${fallback_plist}) after native ${native_label} failed"
+      fi
+    fi
+    return 1
+  fi
+
+  retire_xerj_fallback_plist_only
+  log "Bootstrapped and verified native LaunchAgent ${native_label}; retired fallback ${fallback_label}"
 }
 
 install_launchagents() {
@@ -489,17 +665,24 @@ install_launchagents() {
     return 0
   fi
   local failed=0
-  # Preserve verified upstream native org.xerj.node on 127.0.0.1:9200 whenever present or loaded
-  # (retiring any competing installer-owned org.xerj.local fallback); fail loudly on a malformed
-  # or unusable org.xerj.node.plist; only bootstrap org.xerj.local when org.xerj.node is absent.
-  # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
+  # Preserve verified upstream native org.xerj.node on 127.0.0.1:9200 whenever loaded, or
+  # bootstrap and verify readiness of a valid unloaded org.xerj.node.plist before retiring any
+  # active org.xerj.local fallback (restoring org.xerj.local if native load/readiness fails);
+  # fail loudly on a malformed or unusable org.xerj.node.plist; bootstrap org.xerj.local only
+  # when org.xerj.node is absent. Scheduled audits run via native Orca automations and GitHub Actions.
   log "Installing loopback-only LaunchAgents (preserving verified native org.xerj.node if present; org.omniroute.local)..."
   local native_status=""
   native_status="$(inspect_xerj_native_service)"
   case "${native_status}" in
-    PRESENT:*)
+    LOADED)
       log "Detected verified upstream native XERJ LaunchAgent (org.xerj.node); preserving it on 127.0.0.1:9200 and skipping competing org.xerj.local bootstrap"
       if ! retire_xerj_fallback_launchagent; then
+        failed=$((failed + 1))
+      fi
+      ;;
+    UNLOADED_VALID_PLIST)
+      log "Detected verified upstream native XERJ LaunchAgent (org.xerj.node); bootstrapping and verifying readiness before retiring any org.xerj.local fallback"
+      if ! switch_to_unloaded_native_xerj; then
         failed=$((failed + 1))
       fi
       ;;

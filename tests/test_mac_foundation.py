@@ -3371,7 +3371,7 @@ def _setup_non_dry_run_installer_env(
     if launchctl_state is not None:
         (local_bin / "launchctl").write_text(
             f"#!{py_exe}\n"
-            "import json, pathlib, plistlib, sys\n"
+            "import json, os, pathlib, plistlib, sys\n"
             f"state_p = pathlib.Path({str(launchctl_state)!r})\n"
             "loaded = (\n"
             "    set(json.loads(state_p.read_text(encoding='utf-8')))\n"
@@ -3385,7 +3385,11 @@ def _setup_non_dry_run_installer_env(
             "if cmd == 'bootstrap' and len(sys.argv) >= 4:\n"
             "    with open(sys.argv[3], 'rb') as fh:\n"
             "        doc = plistlib.load(fh)\n"
-            "    loaded.add(str(doc['Label']))\n"
+            "    label = str(doc['Label'])\n"
+            "    fail_lbl = os.environ.get('MOCK_LAUNCHCTL_FAIL_BOOTSTRAP_LABEL', '')\n"
+            "    if fail_lbl and label == fail_lbl:\n"
+            "        sys.exit(5)\n"
+            "    loaded.add(label)\n"
             "    state_p.write_text(json.dumps(sorted(loaded)), encoding='utf-8')\n"
             "    sys.exit(0)\n"
             "if cmd == 'bootout' and len(sys.argv) >= 3:\n"
@@ -4017,3 +4021,292 @@ def test_p1_5_mise_use_canonical_pin_binding_and_parity_mutation_guard(tmp_path:
         f"{res_layers.stdout}\n{res_layers.stderr}"
     )
     assert "CODEBASE_MEMORY_MISE_SPEC" in (res_layers.stdout + res_layers.stderr)
+
+
+def test_r2_p1_1_unloaded_native_plist_loads_verifies_and_rolls_back_fallback(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    py_exe = sys.executable
+
+    def _write_native_plist(home_dir: Path) -> Path:
+        native_plist = home_dir / "Library" / "LaunchAgents" / "org.xerj.node.plist"
+        native_plist.parent.mkdir(parents=True, exist_ok=True)
+        native_plist.write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "org.xerj.node",
+                    "ProgramArguments": [str(home_dir / ".local" / "bin" / "xerj"), "serve"],
+                    "RunAtLoad": True,
+                    "KeepAlive": True,
+                }
+            )
+        )
+        return native_plist
+
+    # (a) Valid-but-unloaded native plist with active fallback loads native, verifies
+    #     /health/ready, and retires fallback (never leaving 0 XERJ jobs loaded).
+    state_ok = tmp_path / "state_ok.json"
+    home_ok, env_ok = _setup_non_dry_run_installer_env(
+        tmp_path / "case_ok", launchctl_state=state_ok
+    )
+    curl_ok = home_ok / ".local" / "bin" / "curl"
+    curl_ok.write_text(
+        f"#!{py_exe}\n"
+        "import json, pathlib, sys\n"
+        f"state_p = pathlib.Path({str(state_ok)!r})\n"
+        "loaded = (\n"
+        "    set(json.loads(state_p.read_text(encoding='utf-8')))\n"
+        "    if state_p.is_file()\n"
+        "    else set()\n"
+        ")\n"
+        "url = sys.argv[-1] if sys.argv else ''\n"
+        "if 'org.xerj.node' in loaded and url == 'http://127.0.0.1:9200/health/ready':\n"
+        "    sys.stdout.write('200')\n"
+        "    sys.exit(0)\n"
+        "sys.stdout.write('000')\n"
+        "sys.exit(7)\n",
+        encoding="utf-8",
+    )
+    curl_ok.chmod(0o755)
+
+    res_fb = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_ok,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
+    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {
+        "org.xerj.local",
+        "org.omniroute.local",
+    }
+    fb_plist_ok = home_ok / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+    assert fb_plist_ok.is_file()
+
+    # Drop a valid UNLOADED org.xerj.node.plist (not in state_ok) and re-run --with-launchd.
+    native_ok = _write_native_plist(home_ok)
+    res_switch = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={**env_ok, "XERJ_READY_RETRIES": "2", "XERJ_READY_INTERVAL": "0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_switch.returncode == 0, res_switch.stdout + res_switch.stderr
+    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {
+        "org.xerj.node",
+        "org.omniroute.local",
+    }
+    assert not fb_plist_ok.exists()
+    assert native_ok.is_file()
+
+    # (b) Native bootstrap failure restores active org.xerj.local fallback and exits non-zero.
+    state_boot_fail = tmp_path / "state_boot_fail.json"
+    home_bf, env_bf = _setup_non_dry_run_installer_env(
+        tmp_path / "case_boot_fail", launchctl_state=state_boot_fail
+    )
+    res_bf_fb = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_bf,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bf_fb.returncode == 0, res_bf_fb.stdout + res_bf_fb.stderr
+    fb_plist_bf = home_bf / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+    assert fb_plist_bf.is_file()
+    _write_native_plist(home_bf)
+
+    res_bf_fail = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env_bf,
+            "MOCK_LAUNCHCTL_FAIL_BOOTSTRAP_LABEL": "org.xerj.node",
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bf_fail.returncode != 0
+    assert set(json.loads(state_boot_fail.read_text(encoding="utf-8"))) == {
+        "org.xerj.local",
+        "org.omniroute.local",
+    }
+    assert fb_plist_bf.is_file(), "org.xerj.local.plist must stay intact after failed native switch"
+
+    # (c) Native bootstrap succeeds but readiness probe fails -> unloads native, restores
+    #     working org.xerj.local fallback, keeps fallback plist intact, and exits non-zero.
+    state_ready_fail = tmp_path / "state_ready_fail.json"
+    home_rf, env_rf = _setup_non_dry_run_installer_env(
+        tmp_path / "case_ready_fail", launchctl_state=state_ready_fail
+    )
+    curl_fail = home_rf / ".local" / "bin" / "curl"
+    curl_fail.write_text("#!/usr/bin/env bash\nprintf '000'\nexit 7\n", encoding="utf-8")
+    curl_fail.chmod(0o755)
+    res_rf_fb = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_rf,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_rf_fb.returncode == 0, res_rf_fb.stdout + res_rf_fb.stderr
+    fb_plist_rf = home_rf / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+    assert fb_plist_rf.is_file()
+    _write_native_plist(home_rf)
+
+    res_rf_fail = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={**env_rf, "XERJ_READY_RETRIES": "2", "XERJ_READY_INTERVAL": "0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_rf_fail.returncode != 0
+    loaded_rf = set(json.loads(state_ready_fail.read_text(encoding="utf-8")))
+    assert "org.xerj.node" not in loaded_rf
+    assert "org.xerj.local" in loaded_rf
+    assert fb_plist_rf.is_file()
+
+
+def test_r2_p1_2_exported_xerj_url_preserved_for_post_install_doctor(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    installer_src = installer.read_text(encoding="utf-8")
+    assert re.search(r"(^|[^A-Za-z0-9_])XERJ_URL=", installer_src) is None
+
+    state_file = tmp_path / "launchctl_p12.json"
+    fake_home, env = _setup_non_dry_run_installer_env(tmp_path / "p12", launchctl_state=state_file)
+    local_bin = fake_home / ".local" / "bin"
+    curl_urls = tmp_path / "curl_urls.log"
+
+    (local_bin / "lsof").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (local_bin / "lsof").chmod(0o755)
+    (local_bin / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        'url="${!#}"\n'
+        f'printf "%s\\n" "${{url}}" >> "{curl_urls}"\n'
+        'if [ "${url}" = "http://127.0.0.1:9200/health/ready" ]; then\n'
+        "  printf '200'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf '000'\n"
+        "exit 7\n",
+        encoding="utf-8",
+    )
+    (local_bin / "curl").chmod(0o755)
+    for cli_name in ("fnox", "age", "prek", "ruff", "ty", "ast-grep", "gitleaks", "just"):
+        p = local_bin / cli_name
+        p.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        p.chmod(0o755)
+
+    # Run installer WITH post-install doctor enabled and exported XERJ_URL=http://127.0.0.1:9200.
+    res = subprocess.run(
+        [BASH_BIN, str(installer), "--with-launchd", "--skip-runtimes", "--skip-uv-sync"],
+        env={**env, "XERJ_URL": "http://127.0.0.1:9200"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    probed = curl_urls.read_text(encoding="utf-8").splitlines()
+    assert probed == ["http://127.0.0.1:9200/health/ready"], probed
+    assert "github.com/xerj-org/xerj/releases/download" not in res.stdout
+    assert "github.com/xerj-org/xerj/releases/download" not in res.stderr
+
+
+def test_r2_p1_3_doctor_rejected_xerj_url_emits_reason_code_without_raw_url(
+    tmp_path: Path,
+) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    base_env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+
+    cases = (
+        (
+            "http://alice:opaque-pass-sentinel@example.com:9200/?q=opaque-query-sentinel#frag99",
+            ("userinfo_disallowed", "non_loopback_host", "query_or_fragment_disallowed"),
+            ("alice", "opaque-pass-sentinel", "example.com", "opaque-query-sentinel", "frag99"),
+        ),
+        (
+            "ftp://127.0.0.1:9200",
+            ("invalid_scheme",),
+            ("ftp://",),
+        ),
+        (
+            "http://127.0.0.1:notaport",
+            ("invalid_url_format",),
+            ("notaport",),
+        ),
+    )
+    for bad_url, expected_reasons, forbidden_leaks in cases:
+        for mode_args in (["--json"], []):
+            proc = subprocess.run(
+                [BASH_BIN, str(doctor_script), *mode_args],
+                env={**base_env, "XERJ_URL": bad_url},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode != 0, f"Expected failure for {bad_url!r}"
+            combined = proc.stdout + "\n" + proc.stderr
+            assert bad_url not in combined
+            for leak in forbidden_leaks:
+                assert leak not in combined, f"Leaked {leak!r} in output for {bad_url!r}"
+            if mode_args == ["--json"]:
+                data = json.loads(proc.stdout)
+                assert data["verdict"] == "FAIL"
+                joined = "\n".join(data["failures"])
+                for reason in expected_reasons:
+                    assert reason in joined, data["failures"]
+            else:
+                for reason in expected_reasons:
+                    assert reason in combined, combined

@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "b6a9b8ccbe0274d2670051e67c96838635904b5ccfe9dad1128acd3718fb64a8"
+      "sha256": "a14a9600f359dbf9ff83765c80f76a5f7eede7629fcd4781720b4ca1cf116c43"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "05248068c3570eec0090712cede13b5cf9e7f02649e8d835b7775a0f048ac52c"
+      "sha256": "1189e8588a05da0aeb9f5df36563c08bb2e1edd4681e9a1dcf0de6a36f0396f8"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -661,8 +661,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 44156,
-      "sha256": "b6a9b8ccbe0274d2670051e67c96838635904b5ccfe9dad1128acd3718fb64a8"
+      "bytes": 44443,
+      "sha256": "a14a9600f359dbf9ff83765c80f76a5f7eede7629fcd4781720b4ca1cf116c43"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 58746,
-      "sha256": "05248068c3570eec0090712cede13b5cf9e7f02649e8d835b7775a0f048ac52c"
+      "bytes": 65319,
+      "sha256": "1189e8588a05da0aeb9f5df36563c08bb2e1edd4681e9a1dcf0de6a36f0396f8"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -750,5 +750,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "3e409178b96b37a1e687d61941fcab5733b2b828445e6675011e5efae67ba24e"
+  "corpus_sha256": "fd34b5f43ee888a1ab2e71ca6188a347c3da5403e6fa1c3abf8eb56f3c10cfa5"
 }
