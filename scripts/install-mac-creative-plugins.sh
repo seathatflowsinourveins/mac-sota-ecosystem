@@ -130,7 +130,7 @@ PY
 }
 
 sleep_short() {
-  sleep 0.1 2>/dev/null || sleep 1
+  sleep 0.1 9>&- 2>/dev/null || sleep 1 9>&-
 }
 
 ACTIVE_CHILD_PID=""
@@ -268,13 +268,26 @@ INSTALL_COMMITTED=0
 DEFER_SIGNAL=0
 PENDING_SIGNAL_CODE=0
 
-rollback_plugin() {
+detach_live_plugin_to_stage() {
   local dst_dir="$1"
-  local backup_dir="$2"
-  local staged_dir="$3"
-  local staged_ready="$4"
-  local backed_up="$5"
-  local published="$6"
+  local plugin_name="$2"
+  local discard_dir="${STAGE_ROOT}/discard.${plugin_name}.$$.${RANDOM}"
+  if [[ -e "${discard_dir}" || -L "${discard_dir}" ]]; then
+    rm -rf "${discard_dir}" 9>&- || return 1
+  fi
+  # Keep FD 9 inherited across live-path mv so kernel flock cannot be released to a
+  # successor installer if this shell is SIGKILLed while the rename is in flight.
+  mv "${dst_dir}" "${discard_dir}"
+}
+
+rollback_plugin() {
+  local plugin_name="$1"
+  local dst_dir="$2"
+  local backup_dir="$3"
+  local staged_dir="$4"
+  local staged_ready="$5"
+  local backed_up="$6"
+  local published="$7"
 
   # Private-stage fail-safe: if a backup exists inside THIS invocation's private BACKUP_DIR,
   # or if THIS invocation's completed staged tree was moved out to dst_dir, account for it
@@ -290,8 +303,8 @@ rollback_plugin() {
 
   if (( has_backup == 1 )); then
     if (( was_published == 1 )) && [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
-      if ! rm -rf "${dst_dir}" 9>&-; then
-        printf 'ERROR: rollback failed removing uncommitted plugin %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
+      if ! detach_live_plugin_to_stage "${dst_dir}" "${plugin_name}"; then
+        printf 'ERROR: rollback failed detaching uncommitted plugin %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
         return 1
       fi
     fi
@@ -299,7 +312,8 @@ rollback_plugin() {
       printf 'ERROR: rollback refused to overwrite unexpected path %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
       return 1
     fi
-    if ! mv "${backup_dir}" "${dst_dir}" 9>&-; then
+    # Keep FD 9 inherited across live-path restore mv so no successor can race restore.
+    if ! mv "${backup_dir}" "${dst_dir}"; then
       printf 'ERROR: rollback failed restoring backup %s -> %s (backup preserved)\n' "${backup_dir}" "${dst_dir}" >&2
       return 1
     fi
@@ -308,8 +322,8 @@ rollback_plugin() {
     return 1
   elif (( was_published == 1 )); then
     if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
-      if ! rm -rf "${dst_dir}" 9>&-; then
-        printf 'ERROR: rollback failed removing uncommitted fresh plugin %s\n' "${dst_dir}" >&2
+      if ! detach_live_plugin_to_stage "${dst_dir}" "${plugin_name}"; then
+        printf 'ERROR: rollback failed detaching uncommitted fresh plugin %s\n' "${dst_dir}" >&2
         return 1
       fi
     fi
@@ -325,14 +339,15 @@ cleanup_and_rollback() {
   terminate_active_child
   local rollback_ok=1
   if (( INSTALL_COMMITTED == 0 )); then
-    if ! rollback_plugin "${AV_DST}" "${AV_BACKUP}" "${AV_STAGED}" "${STAGED_AV_READY}" "${BACKED_UP_AV}" "${PUBLISHED_AV}"; then
+    if ! rollback_plugin "creative-av-sota-mcp" "${AV_DST}" "${AV_BACKUP}" "${AV_STAGED}" "${STAGED_AV_READY}" "${BACKED_UP_AV}" "${PUBLISHED_AV}"; then
       rollback_ok=0
     fi
-    if ! rollback_plugin "${TD_DST}" "${TD_BACKUP}" "${TD_STAGED}" "${STAGED_TD_READY}" "${BACKED_UP_TD}" "${PUBLISHED_TD}"; then
+    if ! rollback_plugin "touchdesigner-sota-mcp" "${TD_DST}" "${TD_BACKUP}" "${TD_STAGED}" "${STAGED_TD_READY}" "${BACKED_UP_TD}" "${PUBLISHED_TD}"; then
       rollback_ok=0
     fi
   fi
   if (( rollback_ok == 1 )); then
+    # Recursive rm -rf runs strictly on THIS run's private STAGE_ROOT (never live paths).
     if [[ -n "${STAGE_ROOT}" && -d "${STAGE_ROOT}" ]]; then
       rm -rf "${STAGE_ROOT}" 9>&-
     fi
@@ -477,27 +492,44 @@ if (( SKIP_VALIDATE == 0 )); then
 fi
 
 # 5. Back up BOTH existing live plugin directories BEFORE publishing either staged directory
+# Keep FD 9 inherited on all live-path mv calls so kernel flock stays held if parent is SIGKILLed.
 if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
+  if [[ -e "${TD_BACKUP}" || -L "${TD_BACKUP}" ]]; then
+    printf 'ERROR: refusing to back up %s into existing path %s\n' "${TD_DST}" "${TD_BACKUP}" >&2
+    exit 1
+  fi
   DEFER_SIGNAL=1
-  mv "${TD_DST}" "${TD_BACKUP}" 9>&-
+  mv "${TD_DST}" "${TD_BACKUP}"
   BACKED_UP_TD=1
   flush_pending_signal
 fi
 if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
+  if [[ -e "${AV_BACKUP}" || -L "${AV_BACKUP}" ]]; then
+    printf 'ERROR: refusing to back up %s into existing path %s\n' "${AV_DST}" "${AV_BACKUP}" >&2
+    exit 1
+  fi
   DEFER_SIGNAL=1
-  mv "${AV_DST}" "${AV_BACKUP}" 9>&-
+  mv "${AV_DST}" "${AV_BACKUP}"
   BACKED_UP_AV=1
   flush_pending_signal
 fi
 
-# 6. Publish BOTH staged plugins into destination (signals deferred across rename + flag update)
+# 6. Publish BOTH staged plugins into destination (FD 9 inherited; guarded against dir nesting)
+if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
+  printf 'ERROR: refusing to publish %s into existing destination %s\n' "${TD_STAGED}" "${TD_DST}" >&2
+  exit 1
+fi
 DEFER_SIGNAL=1
-mv "${TD_STAGED}" "${TD_DST}" 9>&-
+mv "${TD_STAGED}" "${TD_DST}"
 PUBLISHED_TD=1
 flush_pending_signal
 
+if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
+  printf 'ERROR: refusing to publish %s into existing destination %s\n' "${AV_STAGED}" "${AV_DST}" >&2
+  exit 1
+fi
 DEFER_SIGNAL=1
-mv "${AV_STAGED}" "${AV_DST}" 9>&-
+mv "${AV_STAGED}" "${AV_DST}"
 PUBLISHED_AV=1
 flush_pending_signal
 

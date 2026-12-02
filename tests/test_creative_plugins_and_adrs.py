@@ -1300,13 +1300,13 @@ def test_creative_installer_sigterm_during_rollback_completes_teardown(
     """SIGTERM arriving during EXIT rollback after SIGINT must not abort rollback or leave stage."""
     fake_home = tmp_path / "sigterm-during-rollback"
     stub_bin_dir = fake_home / ".local" / "bin"
-    shim_dir = tmp_path / "rm-shim"
+    shim_dir = tmp_path / "mv-shim"
     stub_bin_dir.mkdir(parents=True)
     shim_dir.mkdir(parents=True)
     live_plugins = fake_home / ".gemini" / "config" / "plugins"
     disable_marker = tmp_path / "disable_started"
     rollback_marker = tmp_path / "rollback_started"
-    real_rm = shutil.which("rm") or "/bin/rm"
+    real_mv = shutil.which("mv") or "/bin/mv"
 
     stub_agy = stub_bin_dir / "agy"
     stub_agy.write_text(
@@ -1324,18 +1324,18 @@ def test_creative_installer_sigterm_during_rollback_completes_teardown(
     )
     stub_agy.chmod(0o755)
 
-    # Pause briefly inside rollback's rm of creative-av-sota-mcp so SIGTERM lands mid-rollback.
-    rm_shim = shim_dir / "rm"
-    rm_shim.write_text(
+    # Pause inside rollback's detach mv of creative-av-sota-mcp so SIGTERM lands mid-rollback.
+    mv_shim = shim_dir / "mv"
+    mv_shim.write_text(
         "#!/usr/bin/env bash\n"
-        f'if [[ "$*" == *"creative-av-sota-mcp"* && ! -f "{rollback_marker}" ]]; then\n'
+        f'if [[ "$*" == *"discard.creative-av-sota-mcp"* && ! -f "{rollback_marker}" ]]; then\n'
         f'  printf "rollback\\n" > "{rollback_marker}"\n'
         "  sleep 0.5\n"
         "fi\n"
-        f'exec "{real_rm}" "$@"\n',
+        f'exec "{real_mv}" "$@"\n',
         encoding="utf-8",
     )
-    rm_shim.chmod(0o755)
+    mv_shim.chmod(0o755)
 
     env = {
         **os.environ,
@@ -1380,3 +1380,279 @@ def test_creative_installer_sigterm_during_rollback_completes_teardown(
     _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
     assert not list(live_plugins.glob(".creative-plugins-stage.*"))
     _assert_no_enabled_creative_in_real_agy(fake_home, "SIGTERM during rollback")
+
+
+def test_creative_installer_sigkill_mid_live_mv_blocks_successor_until_done(
+    tmp_path: Path,
+) -> None:
+    """SIGKILLing parent mid live mv must keep FD 9 held so successor waits (no nested dirs)."""
+    fake_home = tmp_path / "sigkill-mid-mv"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    shim_dir = tmp_path / "mv-shim"
+    stub_bin_dir.mkdir(parents=True)
+    shim_dir.mkdir(parents=True)
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    state_file = tmp_path / "agy_state.json"
+    mv_in_flight = tmp_path / "mv_in_flight"
+    mv_finished = tmp_path / "mv_finished"
+    successor_entered = tmp_path / "successor_entered"
+    real_mv = shutil.which("mv") or "/bin/mv"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, os, pathlib, sys
+args = sys.argv[1:]
+state_p = pathlib.Path({str(state_file)!r})
+mv_done_p = pathlib.Path({str(mv_finished)!r})
+succ_p = pathlib.Path({str(successor_entered)!r})
+if args == ["--version"]:
+    print("1.5.20")
+    sys.exit(0)
+if args[:2] == ["plugin", "validate"]:
+    if os.environ.get("TEST_IS_SUCCESSOR") == "1" and not succ_p.exists():
+        succ_p.write_text("done" if mv_done_p.exists() else "early", encoding="utf-8")
+    print(json.dumps({{"valid": True, "findings": []}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "disable"] and len(args) == 3:
+    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+    state[args[2]] = False
+    state_p.write_text(json.dumps(state), encoding="utf-8")
+    sys.exit(0)
+if args[:3] == ["plugin", "list", "--json"]:
+    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+    items = [
+        {{"name": n, "enabled": state.get(n, True)}}
+        for n in ("creative-av-sota-mcp", "touchdesigner-sota-mcp")
+    ]
+    print(json.dumps(items))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    # Shim kills Installer 1 parent via SIGKILL before completing live publish mv, holding FD 9.
+    td_suffix = "/plugins/touchdesigner-sota-mcp"
+    mv_shim = shim_dir / "mv"
+    mv_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        'dst="${!#}"\n'
+        f'if [[ ! -f "{mv_in_flight}" && "${{dst}}" == *"{td_suffix}" ]]; then\n'
+        f'  printf "1\\n" > "{mv_in_flight}"\n'
+        '  kill -KILL "${PPID}" 2>/dev/null || true\n'
+        "  sleep 0.6\n"
+        f'  "{real_mv}" "$@"\n'
+        "  rc=$?\n"
+        f'  printf "1\\n" > "{mv_finished}"\n'
+        '  exit "${rc}"\n'
+        "fi\n"
+        f'exec "{real_mv}" "$@"\n',
+        encoding="utf-8",
+    )
+    mv_shim.chmod(0o755)
+
+    env1 = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
+    }
+    env2 = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "TEST_IS_SUCCESSOR": "1",
+    }
+
+    p1 = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
+        env=env1,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not mv_in_flight.exists() and time.monotonic() < deadline:
+            if p1.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert mv_in_flight.exists(), f"mv shim never fired: rc={p1.poll()}"
+
+        # Launch Successor Installer 2 (MIT default) immediately while orphaned mv is in flight!
+        p2 = subprocess.Popen(
+            [BASH_BIN, str(CREATIVE_INSTALLER)],
+            env=env2,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p1.wait(timeout=10)
+        out2, err2 = p2.communicate(timeout=20)
+    except Exception:
+        p1.kill()
+        raise
+
+    assert p1.returncode != 0
+    assert p2.returncode == 0, f"Successor installer failed:\n{out2}\n{err2}"
+    assert mv_finished.exists()
+    assert successor_entered.read_text(encoding="utf-8") == "done", (
+        "Successor acquired flock BEFORE orphaned live-path mv finished!"
+    )
+
+    td_dir = live_plugins / "touchdesigner-sota-mcp"
+    av_dir = live_plugins / "creative-av-sota-mcp"
+    assert not (td_dir / "touchdesigner-sota-mcp").exists(), "Nested TD directory created (12->24)!"
+    assert not (av_dir / "creative-av-sota-mcp").exists(), "Nested AV directory created!"
+    td_files = sorted(p.relative_to(td_dir).as_posix() for p in td_dir.rglob("*") if p.is_file())
+    expected_td_files = sorted(
+        p.relative_to(TD_PLUGIN).as_posix() for p in TD_PLUGIN.rglob("*") if p.is_file()
+    )
+    assert td_files == expected_td_files
+    td_mcp = json.loads((td_dir / "mcp_config.json").read_text(encoding="utf-8"))
+    assert set(td_mcp["mcpServers"].keys()) == {"bridge", "docs"}
+    av_files = sorted(p.relative_to(av_dir).as_posix() for p in av_dir.rglob("*") if p.is_file())
+    expected_av_files = sorted(
+        p.relative_to(AV_PLUGIN).as_posix() for p in AV_PLUGIN.rglob("*") if p.is_file()
+    )
+    assert av_files == expected_av_files
+    _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
+
+
+def test_creative_installer_sigkill_mid_rollback_rm_never_deletes_successor_trees(
+    tmp_path: Path,
+) -> None:
+    """Orphaned rollback rm -rf must touch only detached stage dirs, never successor live trees."""
+    fake_home = tmp_path / "sigkill-mid-rm"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    shim_dir = tmp_path / "rm-shim"
+    stub_bin_dir.mkdir(parents=True)
+    shim_dir.mkdir(parents=True)
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    state_file = tmp_path / "agy_state.json"
+    rm_log = tmp_path / "rm_calls.log"
+    rm_in_flight = tmp_path / "rm_in_flight"
+    rm_finished = tmp_path / "rm_finished"
+    real_rm = shutil.which("rm") or "/bin/rm"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, os, pathlib, sys
+args = sys.argv[1:]
+state_p = pathlib.Path({str(state_file)!r})
+if args == ["--version"]:
+    print("1.5.20")
+    sys.exit(0)
+if args[:2] == ["plugin", "validate"]:
+    print(json.dumps({{"valid": True, "findings": []}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "disable"] and len(args) == 3:
+    if os.environ.get("TEST_FAIL_DISABLE") == "1":
+        sys.exit(1)
+    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+    state[args[2]] = False
+    state_p.write_text(json.dumps(state), encoding="utf-8")
+    sys.exit(0)
+if args[:3] == ["plugin", "list", "--json"]:
+    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+    items = [
+        {{"name": n, "enabled": state.get(n, True)}}
+        for n in ("creative-av-sota-mcp", "touchdesigner-sota-mcp")
+    ]
+    print(json.dumps(items))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    # Record every rm call and SIGKILL Installer 1 parent mid-stage-cleanup (FD 9 is closed).
+    rm_shim = shim_dir / "rm"
+    rm_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{rm_log}"\n'
+        f'if [[ ! -f "{rm_in_flight}" && "$*" == *".creative-plugins-stage."* ]]; then\n'
+        f'  printf "1\\n" > "{rm_in_flight}"\n'
+        '  kill -KILL "${PPID}" 2>/dev/null || true\n'
+        "  sleep 0.6\n"
+        f'  "{real_rm}" "$@"\n'
+        "  rc=$?\n"
+        f'  printf "1\\n" > "{rm_finished}"\n'
+        '  exit "${rc}"\n'
+        "fi\n"
+        f'exec "{real_rm}" "$@"\n',
+        encoding="utf-8",
+    )
+    rm_shim.chmod(0o755)
+
+    env1 = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
+        "TEST_FAIL_DISABLE": "1",
+    }
+    env2 = {
+        **os.environ,
+        "HOME": str(fake_home),
+    }
+
+    p1 = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
+        env=env1,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not rm_in_flight.exists() and time.monotonic() < deadline:
+            if p1.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert rm_in_flight.exists(), f"rm shim never fired: rc={p1.poll()}"
+
+        # Launch Successor Installer 2 while Installer 1's orphaned rm -rf is sleeping!
+        p2 = subprocess.Popen(
+            [BASH_BIN, str(CREATIVE_INSTALLER)],
+            env=env2,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        p1.wait(timeout=10)
+        out2, err2 = p2.communicate(timeout=20)
+        done_deadline = time.monotonic() + 10.0
+        while not rm_finished.exists() and time.monotonic() < done_deadline:
+            time.sleep(0.05)
+    except Exception:
+        p1.kill()
+        raise
+
+    assert p1.returncode != 0
+    assert p2.returncode == 0, f"Successor installer failed:\n{out2}\n{err2}"
+    assert rm_finished.exists(), "Orphaned rm never finished"
+
+    # Verify rm NEVER targeted live TD or AV plugin paths directly.
+    rm_calls = rm_log.read_text(encoding="utf-8").splitlines()
+    assert rm_calls, "Expected at least one stage rm call"
+    for call in rm_calls:
+        assert ".creative-plugins-stage." in call, f"rm touched non-stage path: {call}"
+        assert "/plugins/touchdesigner-sota-mcp" not in call, f"rm touched live TD: {call}"
+        assert "/plugins/creative-av-sota-mcp" not in call, f"rm touched live AV: {call}"
+
+    # Verify Successor Installer 2's live TD and AV trees remain 100% intact after orphaned rm ends.
+    td_dir = live_plugins / "touchdesigner-sota-mcp"
+    av_dir = live_plugins / "creative-av-sota-mcp"
+    td_files = sorted(p.relative_to(td_dir).as_posix() for p in td_dir.rglob("*") if p.is_file())
+    expected_td_files = sorted(
+        p.relative_to(TD_PLUGIN).as_posix() for p in TD_PLUGIN.rglob("*") if p.is_file()
+    )
+    assert td_files == expected_td_files
+    av_files = sorted(p.relative_to(av_dir).as_posix() for p in av_dir.rglob("*") if p.is_file())
+    expected_av_files = sorted(
+        p.relative_to(AV_PLUGIN).as_posix() for p in AV_PLUGIN.rglob("*") if p.is_file()
+    )
+    assert av_files == expected_av_files
+    _assert_flock_released(live_plugins / ".install-mac-creative-plugins.lock")
