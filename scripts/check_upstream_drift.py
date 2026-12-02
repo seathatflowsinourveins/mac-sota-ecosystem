@@ -62,7 +62,11 @@ _PEP440_VER_RE = re.compile(
     r"(?:[-_.]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-_.]?(?P<pre_n>\d+)?)?"
     r"(?:(?:-(?P<post_n1>\d+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>\d+)?))?"
     r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>\d+)?)?"
-    r"(?:\+[A-Za-z0-9._-]+)?$",
+    r"(?:\+(?P<local>[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*))?$",
+    re.IGNORECASE,
+)
+_PEP440_PREFIX_RE = re.compile(
+    r"^v?(?:(?P<epoch>\d+)!)?(?P<release>\d+(?:\.\d+)*)\.\*$",
     re.IGNORECASE,
 )
 _PRE_STAGE_MAP: dict[str, int] = {
@@ -95,6 +99,45 @@ def _strip_trailing_zeros(nums: tuple[int, ...]) -> tuple[int, ...]:
     while end > 0 and nums[end - 1] == 0:
         end -= 1
     return nums[:end]
+
+
+def _parse_epoch_and_release(ver: str) -> tuple[int, tuple[int, ...]] | None:
+    m = _PEP440_VER_RE.match(ver.strip())
+    if not m:
+        return None
+    epoch = int(m.group("epoch")) if m.group("epoch") else 0
+    release = tuple(int(part) for part in m.group("release").split("."))
+    return epoch, release
+
+
+def _local_ver_key(ver: str) -> tuple[tuple[int, int, str], ...]:
+    m = _PEP440_VER_RE.match(ver.strip())
+    if not m:
+        return ()
+    local = m.group("local")
+    if not local:
+        return ()
+    parts: list[tuple[int, int, str]] = []
+    for seg in re.split(r"[._-]+", local):
+        if seg.isdigit():
+            parts.append((1, int(seg), ""))
+        else:
+            parts.append((0, 0, seg.lower()))
+    return tuple(parts)
+
+
+def _prefix_matches(candidate_ver: str, prefix_epoch: int, prefix_release: tuple[int, ...]) -> bool:
+    parsed = _parse_epoch_and_release(candidate_ver)
+    if parsed is None:
+        cand_epoch = 0
+        cand_release = _ver_tuple(candidate_ver)
+    else:
+        cand_epoch, cand_release = parsed
+    if cand_epoch != prefix_epoch:
+        return False
+    prefix_len = len(prefix_release)
+    padded_cand = (cand_release + (0,) * prefix_len)[:prefix_len]
+    return padded_cand == prefix_release
 
 
 def _parse_pep508_specifiers(
@@ -136,11 +179,38 @@ def _parse_pep508_specifiers(
                 f"pyproject.toml malformed version specifier for {pkg_norm}: {clause!r}"
             )
             continue
-        clauses.append((cm.group(1), cm.group(2)))
+        op, req_ver = cm.group(1), cm.group(2)
+        if op == "===":
+            clauses.append((op, req_ver))
+            continue
+        is_prefix = op in ("==", "!=") and _PEP440_PREFIX_RE.match(req_ver) is not None
+        ver_match = _PEP440_VER_RE.match(req_ver)
+        if not is_prefix and ver_match is None:
+            parse_errors.append(
+                f"pyproject.toml malformed version specifier for {pkg_norm}: {clause!r}"
+            )
+            continue
+        if (
+            op in (">=", ">", "<=", "<", "~=")
+            and ver_match is not None
+            and ver_match.group("local")
+        ):
+            parse_errors.append(
+                f"pyproject.toml malformed version specifier for {pkg_norm}: {clause!r}"
+            )
+            continue
+        if op == "~=":
+            parsed_rel = _parse_epoch_and_release(req_ver)
+            if parsed_rel is None or len(parsed_rel[1]) < 2:
+                parse_errors.append(
+                    f"pyproject.toml malformed version specifier for {pkg_norm}: {clause!r}"
+                )
+                continue
+        clauses.append((op, req_ver))
     return pkg_norm, clauses, marker, parse_errors
 
 
-def _stdlib_marker_env() -> dict[str, str]:
+def _stdlib_marker_env(extra: str = "") -> dict[str, str]:
     vi = sys.version_info
     impl_vi = sys.implementation.version
     impl_ver = f"{impl_vi.major}.{impl_vi.minor}.{impl_vi.micro}"
@@ -158,11 +228,16 @@ def _stdlib_marker_env() -> dict[str, str]:
         "python_full_version": f"{vi.major}.{vi.minor}.{vi.micro}",
         "implementation_name": sys.implementation.name,
         "implementation_version": impl_ver,
-        "extra": "",
+        "extra": extra,
     }
 
 
-def _eval_stdlib_marker(marker: str) -> bool:
+def _eval_stdlib_marker(
+    marker: str,
+    *,
+    extra: str = "",
+    env: dict[str, str] | None = None,
+) -> bool:
     """Evaluate a PEP 508 environment marker using stdlib only (no eval)."""
     tokens: list[tuple[str, str]] = []
     pos = 0
@@ -182,7 +257,9 @@ def _eval_stdlib_marker(marker: str) -> bool:
     if not tokens:
         return True
 
-    env = _stdlib_marker_env()
+    marker_env = _stdlib_marker_env(extra=extra)
+    if env is not None:
+        marker_env.update(env)
     idx = 0
 
     def _peek() -> tuple[str, str] | None:
@@ -194,32 +271,20 @@ def _eval_stdlib_marker(marker: str) -> bool:
         rhs_kind, rhs_val = rhs_tok
         lhs_is_ver = lhs_kind == "ident" and lhs_val in _VERSION_MARKER_VARS
         rhs_is_ver = rhs_kind == "ident" and rhs_val in _VERSION_MARKER_VARS
-        lhs = env.get(lhs_val, "") if lhs_kind == "ident" else lhs_val[1:-1]
-        rhs = env.get(rhs_val, "") if rhs_kind == "ident" else rhs_val[1:-1]
+        lhs_is_extra = lhs_kind == "ident" and lhs_val == "extra"
+        rhs_is_extra = rhs_kind == "ident" and rhs_val == "extra"
+        lhs = marker_env.get(lhs_val, "") if lhs_kind == "ident" else lhs_val[1:-1]
+        rhs = marker_env.get(rhs_val, "") if rhs_kind == "ident" else rhs_val[1:-1]
+        if lhs_is_extra or rhs_is_extra:
+            lhs = _norm_pkg(lhs)
+            rhs = _norm_pkg(rhs)
         if op == "in":
             return lhs in rhs
         if op == "not in":
             return lhs not in rhs
         if lhs_is_ver or rhs_is_ver:
-            lk = _semver_key(lhs)
-            rk = _semver_key(rhs)
-            if op == "==":
-                return lk == rk
-            if op in ("!=", "<>"):
-                return lk != rk
-            if op == "<":
-                return lk < rk
-            if op == "<=":
-                return lk <= rk
-            if op == ">":
-                return lk > rk
-            if op == ">=":
-                return lk >= rk
-            if op == "===":
-                return lhs == rhs
-            if op == "~=":
-                return _stdlib_clause_satisfied(lhs, "~=", rhs)
-            return True
+            norm_op = "!=" if op == "<>" else op
+            return _stdlib_clause_satisfied(lhs, norm_op, rhs)
         if op in ("==", "==="):
             return lhs == rhs
         if op in ("!=", "<>"):
@@ -289,16 +354,33 @@ def _eval_stdlib_marker(marker: str) -> bool:
 
 
 def _stdlib_clause_satisfied(lock_ver: str, op: str, req_ver: str) -> bool:
-    if op == "==":
-        return _semver_key(lock_ver) == _semver_key(req_ver)
     if op == "===":
-        return lock_ver == req_ver
+        return lock_ver.strip().lower() == req_ver.strip().lower()
+    if "*" in lock_ver:
+        return False
+    if op == "==":
+        pm = _PEP440_PREFIX_RE.match(req_ver.strip())
+        if pm:
+            prefix_epoch = int(pm.group("epoch")) if pm.group("epoch") else 0
+            prefix_release = tuple(int(part) for part in pm.group("release").split("."))
+            return _prefix_matches(lock_ver, prefix_epoch, prefix_release)
+        if "*" in req_ver:
+            return False
+        if _semver_key(lock_ver) != _semver_key(req_ver):
+            return False
+        req_local = _local_ver_key(req_ver)
+        if req_local:
+            return _local_ver_key(lock_ver) == req_local
+        return True
     if op == "~=":
-        req_t = _ver_tuple(req_ver)
-        lock_t = _ver_tuple(lock_ver)
-        prefix_len = max(1, len(req_t) - 1)
-        padded_lock = (lock_t + (0,) * prefix_len)[:prefix_len]
-        return _semver_key(lock_ver) >= _semver_key(req_ver) and padded_lock == req_t[:prefix_len]
+        parsed_req = _parse_epoch_and_release(req_ver)
+        if parsed_req is None or len(parsed_req[1]) < 2:
+            return False
+        req_epoch, req_release = parsed_req
+        prefix_release = req_release[:-1]
+        return _semver_key(lock_ver) >= _semver_key(req_ver) and _prefix_matches(
+            lock_ver, req_epoch, prefix_release
+        )
     if op == ">=":
         return _semver_key(lock_ver) >= _semver_key(req_ver)
     if op == ">":
@@ -308,12 +390,19 @@ def _stdlib_clause_satisfied(lock_ver: str, op: str, req_ver: str) -> bool:
     if op == "<":
         return _semver_key(lock_ver) < _semver_key(req_ver)
     if op == "!=":
+        pm = _PEP440_PREFIX_RE.match(req_ver.strip())
+        if pm:
+            prefix_epoch = int(pm.group("epoch")) if pm.group("epoch") else 0
+            prefix_release = tuple(int(part) for part in pm.group("release").split("."))
+            return not _prefix_matches(lock_ver, prefix_epoch, prefix_release)
         if "*" in req_ver:
-            req_t = _ver_tuple(req_ver)
-            lock_t = _ver_tuple(lock_ver)
-            padded_lock = (lock_t + (0,) * len(req_t))[: len(req_t)]
-            return padded_lock != req_t
-        return _semver_key(lock_ver) != _semver_key(req_ver)
+            return False
+        if _semver_key(lock_ver) != _semver_key(req_ver):
+            return True
+        req_local = _local_ver_key(req_ver)
+        if req_local:
+            return _local_ver_key(lock_ver) != req_local
+        return False
     return True
 
 
@@ -496,22 +585,23 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             locked_py[name] = ver
 
     pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    dep_specs: list[Any] = []
+    dep_entries: list[tuple[Any, str]] = []
     project_tbl = pyproject.get("project", {})
     if isinstance(project_tbl, dict):
         proj_deps = project_tbl.get("dependencies", [])
         if isinstance(proj_deps, list):
-            dep_specs.extend(proj_deps)
+            dep_entries.extend((spec, "") for spec in proj_deps)
         opt_deps = project_tbl.get("optional-dependencies", {})
         if isinstance(opt_deps, dict):
-            for _opt_grp, specs in sorted(opt_deps.items()):
+            for opt_grp, specs in sorted(opt_deps.items()):
                 if isinstance(specs, list):
-                    dep_specs.extend(specs)
+                    extra_name = str(opt_grp)
+                    dep_entries.extend((spec, extra_name) for spec in specs)
     dep_groups = pyproject.get("dependency-groups", {})
     if isinstance(dep_groups, dict):
         for _grp, specs in sorted(dep_groups.items()):
             if isinstance(specs, list):
-                dep_specs.extend(specs)
+                dep_entries.extend((spec, "") for spec in specs)
 
     packaging_req = _PackagingRequirement if _HAS_PACKAGING else None
     packaging_ver = _PackagingVersion if _HAS_PACKAGING else None
@@ -526,7 +616,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
 
     active_pkg_specs: dict[str, list[Any]] = {}
     active_stdlib_bounds: dict[str, list[tuple[str, str]]] = {}
-    for spec in dep_specs:
+    for spec, extra_name in dep_entries:
         if not isinstance(spec, str):
             continue
         if use_packaging and packaging_req is not None and invalid_req is not None:
@@ -545,7 +635,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     has_wildcard_eq = True
             if has_wildcard_eq:
                 continue
-            if req.marker is not None and not req.marker.evaluate():
+            if req.marker is not None and not req.marker.evaluate({"extra": extra_name}):
                 continue
             active_pkg_specs.setdefault(pkg_norm, []).extend(req.specifier)
         else:
@@ -563,7 +653,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     has_wildcard_eq = True
             if has_wildcard_eq:
                 continue
-            if marker is not None and not _eval_stdlib_marker(marker):
+            if marker is not None and not _eval_stdlib_marker(marker, extra=extra_name):
                 continue
             active_stdlib_bounds.setdefault(pkg_norm, []).extend(clauses)
 

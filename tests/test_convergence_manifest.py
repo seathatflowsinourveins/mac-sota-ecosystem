@@ -930,6 +930,348 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
     assert rep["drift_count"] == 1
 
 
+def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from packaging.markers import Marker
+    from packaging.specifiers import Specifier
+    from packaging.version import Version
+    from scripts import check_upstream_drift
+
+    def _clone_parity_tree(dst: Path) -> None:
+        for rel in (
+            "UPSTREAM_MAP.toml",
+            "UPSTREAM.md",
+            "mise.toml",
+            "core/mise.config.toml",
+            "pyproject.toml",
+            "uv.lock",
+            "scripts/install-mac-foundation.sh",
+            ".github/workflows/ci.yml",
+            ".github/workflows/weekly-upstream-drift.yml",
+        ):
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        for sh_file in (REPO_ROOT / "plugins").glob("*/bin/*.sh"):
+            rel_sh = sh_file.relative_to(REPO_ROOT)
+            target = dst / rel_sh
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    t_tree = tmp_path / "parity_tree"
+    _clone_parity_tree(t_tree)
+    pyproj = t_tree / "pyproject.toml"
+    base_pyproj = pyproj.read_text(encoding="utf-8")
+
+    # Separate synthetic tree where locked ruff has a PEP 440 local version label
+    t_local = tmp_path / "local_ver_tree"
+    _clone_parity_tree(t_local)
+    for rel, old, new in (
+        ("UPSTREAM_MAP.toml", 'version = "0.17.6"', 'version = "0.17.6+vendor.1"'),
+        ("UPSTREAM.md", "`0.17.6`", "`0.17.6+vendor.1`"),
+        ("mise.toml", 'ruff = "0.17.6"', 'ruff = "0.17.6+vendor.1"'),
+        ("core/mise.config.toml", 'ruff = "0.17.6"', 'ruff = "0.17.6+vendor.1"'),
+        (
+            "uv.lock",
+            'name = "ruff"\nversion = "0.17.6"',
+            'name = "ruff"\nversion = "0.17.6+vendor.1"',
+        ),
+    ):
+        p = t_local / rel
+        p.write_text(p.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+    local_pyproj = t_local / "pyproject.toml"
+    local_base_pyproj = local_pyproj.read_text(encoding="utf-8")
+
+    cur_minor = f"{sys.version_info.major}.{sys.version_info.minor}"
+    other_minor = f"{sys.version_info.major}.{sys.version_info.minor + 1}"
+
+    assert check_upstream_drift._HAS_PACKAGING is True
+    for use_packaging in (True, False):
+        monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", use_packaging)
+        mode = "packaging" if use_packaging else "stdlib"
+
+        # 1. Optional-dependencies extra marker context (extra == '<name>' vs base '' & dep-groups)
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nlint = [\"ruff<0.1; extra == 'lint'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_opt_active), (mode, errs_opt_active)
+
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nlint = [\"ruff<0.1; extra == 'other'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_opt_inactive == [], (mode, errs_opt_inactive)
+
+        # PEP 685 extra name normalization (my_lint <-> My-Lint)
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nmy_lint = [\"ruff<0.1; extra == 'My-Lint'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_norm, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_opt_norm), (mode, errs_opt_norm)
+
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nlint = [\"ruff>=0.17.6; extra == 'lint'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_ok, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_opt_ok == [], (mode, errs_opt_ok)
+
+        # Base [project.dependencies] evaluates with extra == ''
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                "dependencies = [\"ruff<0.1; extra == 'lint'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_base_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_base_inactive == [], (mode, errs_base_inactive)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                "dependencies = [\"ruff<0.1; extra == ''\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_base_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_base_active), (mode, errs_base_active)
+
+        # PEP 735 [dependency-groups] evaluates with extra == '' (not an optional extra)
+        pyproj.write_text(
+            base_pyproj.replace(
+                '"ruff>=0.17.6",',
+                '"ruff>=0.17.6",\n    "ruff<0.1; extra == \'dev\'",',
+            ),
+            encoding="utf-8",
+        )
+        errs_depgrp_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_depgrp_inactive == [], (mode, errs_depgrp_inactive)
+
+        # 2. Version-prefix markers (python_full_version == '3.13.*' and != '3.13.*')
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version == '{cur_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_eq_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_pfx_eq_active), (mode, errs_pfx_eq_active)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version != '{cur_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_ne_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_pfx_ne_inactive == [], (mode, errs_pfx_ne_inactive)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version == '{other_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_other_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_pfx_other_inactive == [], (mode, errs_pfx_other_inactive)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version != '{other_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_other_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_pfx_other_active), (
+            mode,
+            errs_pfx_other_active,
+        )
+
+        # Combined optional-extra + version-prefix marker
+        combo_marker = f"extra == 'lint' and python_full_version == '{cur_minor}.*'"
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\n"
+            + f'lint = ["ruff<0.1; {combo_marker}"]\n',
+            encoding="utf-8",
+        )
+        errs_combo, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_combo), (mode, errs_combo)
+
+        # 3. Local version labels (e.g., ==0.17.6+vendor.1)
+        pyproj.write_text(
+            base_pyproj.replace('"ruff>=0.17.6"', '"ruff==0.17.6+vendor.1"'),
+            encoding="utf-8",
+        )
+        errs_local_miss, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("exact pin ==0.17.6+vendor.1" in e for e in errs_local_miss), (
+            mode,
+            errs_local_miss,
+        )
+
+        pyproj.write_text(
+            base_pyproj.replace('"ruff>=0.17.6"', '"ruff>=0.17.0,!=0.17.6+vendor.1"'),
+            encoding="utf-8",
+        )
+        errs_local_ne_ok, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_local_ne_ok == [], (mode, errs_local_ne_ok)
+
+        pyproj.write_text(
+            base_pyproj.replace('"ruff>=0.17.6"', '"ruff>=0.17.6+vendor.1"'),
+            encoding="utf-8",
+        )
+        errs_local_ordered_bad, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_local_ordered_bad, (
+            f"[{mode}] Expected ordered local specifier >=0.17.6+vendor.1 to fail"
+        )
+
+        for local_pass_spec in (
+            "ruff==0.17.6+vendor.1",
+            "ruff==0.17.6+VENDOR_1",
+            "ruff==0.17.6",
+            "ruff>=0.17.0,!=0.17.6+vendor.2",
+        ):
+            local_pyproj.write_text(
+                local_base_pyproj.replace('"ruff>=0.17.6"', f'"{local_pass_spec}"'),
+                encoding="utf-8",
+            )
+            errs_lp, _ = check_upstream_drift.check_parity(t_local)
+            assert errs_lp == [], f"[{mode}] Expected {local_pass_spec!r} to pass; got {errs_lp}"
+
+        for local_fail_spec in (
+            "ruff==0.17.6+vendor.2",
+            "ruff>=0.17.0,!=0.17.6+vendor.1",
+            "ruff>=0.17.0,!=0.17.6+VENDOR-1",
+            "ruff>=0.17.0,!=0.17.6",
+        ):
+            local_pyproj.write_text(
+                local_base_pyproj.replace('"ruff>=0.17.6"', f'"{local_fail_spec}"'),
+                encoding="utf-8",
+            )
+            errs_lf, _ = check_upstream_drift.check_parity(t_local)
+            assert errs_lf, f"[{mode}] Expected {local_fail_spec!r} to fail"
+
+        # 4. Compatible-release dev/pre/post prefixes (e.g., ~=0.17.0.dev1)
+        for compat_pass_spec in (
+            "ruff~=0.17.0.dev1",
+            "ruff~=0.17.6.dev1",
+            "ruff~=0.17.6.0.dev1",
+            "ruff~=0.17.0a1",
+            "ruff~=0.17.0.post1",
+            "ruff~=0.17.dev1",
+        ):
+            pyproj.write_text(
+                base_pyproj.replace('"ruff>=0.17.6"', f'"{compat_pass_spec}"'),
+                encoding="utf-8",
+            )
+            errs_cp, _ = check_upstream_drift.check_parity(t_tree)
+            assert errs_cp == [], f"[{mode}] Expected {compat_pass_spec!r} to pass; got {errs_cp}"
+
+        for compat_fail_spec in (
+            "ruff~=0.16.0.dev1",
+            "ruff~=0.17.7.dev1",
+            "ruff~=0.17.5.0.dev1",
+            "ruff~=1.dev1",
+        ):
+            pyproj.write_text(
+                base_pyproj.replace('"ruff>=0.17.6"', f'"{compat_fail_spec}"'),
+                encoding="utf-8",
+            )
+            errs_cf, _ = check_upstream_drift.check_parity(t_tree)
+            assert errs_cf, f"[{mode}] Expected {compat_fail_spec!r} to fail"
+
+    monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", True)
+
+    # 5. Direct differential parity: stdlib fallback == upstream packaging across PEP 440/508 matrix
+    marker_cases = (
+        "python_full_version == '3.13.*'",
+        "python_full_version != '3.13.*'",
+        "python_full_version == '3.12.*'",
+        "python_full_version != '3.12.*'",
+        "python_full_version == '3.13.0.*'",
+        "python_full_version == '3.13.18.*'",
+        "python_version == '3.*'",
+        "python_version != '3.*'",
+        "'3.13.*' == python_full_version",
+        "'3.13.*' != python_full_version",
+        "'3.13' <= python_version",
+        "extra == 'lint'",
+        "extra != 'lint'",
+        "extra == 'My_Extra'",
+        "extra == ''",
+        "extra == 'lint' and python_full_version == '3.13.*'",
+    )
+    for fv in ("3.13.18", "3.13.0", "3.13.0rc1", "3.13.0.dev1", "3.13.0+local", "3.12.9"):
+        pv = ".".join(fv.split(".")[:2])
+        for extra_val in ("", "lint", "my-extra", "My_Extra"):
+            env = {"python_full_version": fv, "python_version": pv}
+            for expr in marker_cases:
+                expected = Marker(expr).evaluate({**env, "extra": extra_val})
+                actual = check_upstream_drift._eval_stdlib_marker(expr, extra=extra_val, env=env)
+                assert actual is expected, (
+                    f"Marker mismatch for {expr!r} (fv={fv!r}, extra={extra_val!r}): "
+                    f"stdlib={actual} != packaging={expected}"
+                )
+
+    spec_cases = (
+        ("==", "0.17.6+vendor.1"),
+        ("==", "0.17.6+VENDOR_1"),
+        ("==", "0.17.6"),
+        ("!=", "0.17.6+vendor.1"),
+        ("!=", "0.17.6"),
+        ("!=", "0.17.*"),
+        ("!=", "0.17.0.*"),
+        ("~=", "0.17.0.dev1"),
+        ("~=", "0.17.dev1"),
+        ("~=", "0.17.0a1"),
+        ("~=", "0.17.0.post1"),
+        ("~=", "0.17.0.post1.dev1"),
+        ("~=", "0.17.0.0.dev1"),
+        ("~=", "1!0.17.0.dev1"),
+    )
+    cand_versions = (
+        "0.16.9",
+        "0.17.0.dev0",
+        "0.17.0.dev1",
+        "0.17.0.dev2",
+        "0.17.0a1",
+        "0.17.0",
+        "0.17.0.post1",
+        "0.17.6",
+        "0.17.6+vendor.1",
+        "0.17.6+VENDOR-1",
+        "0.17.6+vendor.2",
+        "0.17.7",
+        "0.18.0.dev1",
+        "0.18.0",
+        "1!0.17.6",
+        "1!0.18.0",
+    )
+    for op, req_ver in spec_cases:
+        sp = Specifier(f"{op}{req_ver}")
+        for cand in cand_versions:
+            expected = sp.contains(Version(cand), prereleases=True)
+            actual = check_upstream_drift._stdlib_clause_satisfied(cand, op, req_ver)
+            assert actual is expected, (
+                f"Specifier mismatch for {op}{req_ver} vs {cand}: "
+                f"stdlib={actual} != packaging={expected}"
+            )
+
+
 def test_check_upstream_drift_cooldown_reporting_and_registry_publish_times(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
