@@ -257,8 +257,10 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
     )
     assert "org.xerj.local.plist" in res_install.stdout
     assert "org.omniroute.local.plist" in res_install.stdout
-    for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "@oh-my-pi/pi-coding-agent"):
+    for retired_tok in ("com.mac-sota.", "@tobilu/qmd"):
         assert retired_tok not in res_install.stdout
+    for excluded_tok in ("@oh-my-pi/pi-coding-agent",):
+        assert excluded_tok not in res_install.stdout
     assert "aqua:earendil-works/pi@1.7.0" in res_install.stdout
     assert "omniroute@3.8.54" in res_install.stdout
     assert "mise reshim" in res_install.stdout
@@ -774,7 +776,7 @@ def test_doctor_accepts_codebase_memory_mcp_key_and_rejects_extra_servers(tmp_pa
     assert "Global MCP config mismatch" in failures_bad
 
 
-def test_doctor_passes_cleanly_with_retired_omp_and_qmd_absent(tmp_path: Path) -> None:
+def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path: Path) -> None:
     doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
     fake_home = tmp_path / "home"
     (fake_home / ".agents" / "skills").mkdir(parents=True)
@@ -1004,6 +1006,48 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
     return fake_home, mock_bin
+
+
+def test_doctor_detects_excluded_omp_across_install_paths(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    expected_failure = "Excluded standalone peer harness present (see ADR-0004): omp"
+
+    cases = ("npm_global", "bun_global", "path_homebrew", "mise_shim")
+    for case in cases:
+        case_root = tmp_path / case
+        fake_home, mock_bin = _make_clean_doctor_fixture(case_root, curl_code="200")
+        extra_path_entries: list[str] = []
+
+        if case == "npm_global":
+            omp_path = fake_home / ".local" / "npm-global" / "bin" / "omp"
+        elif case == "bun_global":
+            omp_path = fake_home / ".bun" / "bin" / "omp"
+        elif case == "path_homebrew":
+            brew_bin = case_root / "custom_brew_bin"
+            omp_path = brew_bin / "omp"
+            extra_path_entries.append(str(brew_bin))
+        else:
+            omp_path = fake_home / ".local" / "share" / "mise" / "shims" / "omp"
+
+        omp_path.parent.mkdir(parents=True, exist_ok=True)
+        omp_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        omp_path.chmod(0o755)
+
+        path_parts = [*extra_path_entries, str(mock_bin), "/usr/bin", "/bin"]
+        proc = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env={
+                "HOME": str(fake_home),
+                "PATH": ":".join(path_parts),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0, f"case={case} unexpectedly passed: {proc.stdout}"
+        data = json.loads(proc.stdout)
+        assert data["verdict"] == "FAIL", f"case={case} data={data}"
+        assert expected_failure in data["failures"], f"case={case} failures={data['failures']}"
 
 
 def test_doctor_without_launchd_vs_live_xerj_health(tmp_path: Path) -> None:
