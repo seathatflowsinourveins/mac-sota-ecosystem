@@ -1469,3 +1469,94 @@ def test_installer_provisions_omniroute_via_mise_npm_backend_even_with_stale_shi
     )
     assert "[dry-run] mise use -g npm:omniroute@3.8.54" in res.stdout
     assert "[dry-run] mise reshim" in res.stdout
+
+
+def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    installer_src = installer.read_text(encoding="utf-8")
+    sha_match = re.search(r'AGY_PRACTICE_COMMIT_SHA="([0-9a-f]{40})"', installer_src)
+    ver_match = re.search(r'AGY_PRACTICE_VERSION="([^"]+)"', installer_src)
+    assert sha_match is not None and ver_match is not None
+    pinned_sha = sha_match.group(1)
+    pinned_ver = ver_match.group(1)
+
+    fake_home = tmp_path / "home"
+    mock_bin = fake_home / ".local" / "bin"
+    mock_bin.mkdir(parents=True)
+    plugin_dir = fake_home / ".gemini" / "config" / "plugins" / "agy-sota-practice"
+    plugin_dir.mkdir(parents=True)
+    stamp_path = fake_home / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha"
+    stamp_path.parent.mkdir(parents=True)
+
+    (mock_bin / "agy").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (mock_bin / "agy").chmod(0o755)
+    (mock_bin / "pi").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (mock_bin / "pi").chmod(0o755)
+
+    def _write_mise(promptfoo_ver: str, omniroute_ver: str = "3.8.54") -> None:
+        (mock_bin / "mise").write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "which" ]; then exit 0; fi\n'
+            'if [ "${1:-}" = "current" ] && [ "${2:-}" = "npm:promptfoo" ]; then\n'
+            f'  printf "%s\\n" "{promptfoo_ver}"\n'
+            "  exit 0\n"
+            "fi\n"
+            'if [ "${1:-}" = "current" ] && [ "${2:-}" = "npm:omniroute" ]; then\n'
+            f'  printf "%s\\n" "{omniroute_ver}"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (mock_bin / "mise").chmod(0o755)
+
+    env = {"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"}
+
+    # 1. Stale agy-sota-practice (3.2.0) + older active promptfoo (0.125.0) must both upgrade.
+    (plugin_dir / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": "3.2.0"}) + "\n",
+        encoding="utf-8",
+    )
+    _write_mise(promptfoo_ver="0.125.0")
+    res_stale = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[dry-run] mise use -g npm:promptfoo@0.126.0" in res_stale.stdout
+    assert "[dry-run] mise use -g npm:omniroute@3.8.54" not in res_stale.stdout
+    assert (
+        f"[dry-run] upgrade agy-sota-practice: agy plugin install "
+        f"https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/{pinned_sha}/plugins/agy-sota-practice"
+        in res_stale.stdout
+    )
+
+    # 2. Same plugin version (3.3.13) without commit stamp must still refresh (hotfix parity).
+    (plugin_dir / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": pinned_ver}) + "\n",
+        encoding="utf-8",
+    )
+    res_unstamped = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[dry-run] upgrade agy-sota-practice:" in res_unstamped.stdout
+
+    # 3. Exact pinned version + matching commit stamp + pinned promptfoo must skip cleanly.
+    stamp_path.write_text(f"{pinned_sha}\n", encoding="utf-8")
+    _write_mise(promptfoo_ver="0.126.0")
+    res_current = subprocess.run(
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[dry-run] mise use -g npm:promptfoo@0.126.0" not in res_current.stdout
+    assert "[dry-run] upgrade agy-sota-practice:" not in res_current.stdout
+    assert f"already at pinned {pinned_ver}@{pinned_sha}" in res_current.stdout

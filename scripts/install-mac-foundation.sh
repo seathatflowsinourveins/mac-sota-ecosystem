@@ -15,6 +15,7 @@ readonly XERJ_TAG="v${XERJ_VERSION}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
+readonly AGY_PRACTICE_VERSION="3.3.13"
 readonly AGY_PRACTICE_COMMIT_SHA="4cf2fe2042e793fbbd6c1664f094a903b17cf9b5"
 readonly AGY_PRACTICE_PLUGIN_URL="https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/${AGY_PRACTICE_COMMIT_SHA}/plugins/agy-sota-practice"
 
@@ -386,6 +387,17 @@ setup_fnox_age() {
   fi
 }
 
+mise_tool_matches_version() {
+  local tool_spec="$1"
+  local bin_name="$2"
+  local want_ver="$3"
+  local active_ver=""
+  command -v mise >/dev/null 2>&1 || return 1
+  mise which "${bin_name}" >/dev/null 2>&1 </dev/null || return 1
+  active_ver="$(mise current "${tool_spec}" 2>/dev/null </dev/null | head -n 1 | tr -d '[:space:]')" || true
+  [[ "${active_ver}" == "${want_ver}" ]]
+}
+
 install_runtimes() {
   if [[ "${SKIP_RUNTIMES}" == true ]]; then
     log "Skipping npm/CLI runtime installs (--skip-runtimes)"
@@ -409,10 +421,10 @@ install_runtimes() {
   fi
   # Install OmniRoute and Promptfoo via mise's Node-version-independent `npm:` backend
   # (not `npm install -g`), so repo `mise.toml` (`node = "24"`) never breaks global shims.
-  if ! command -v mise >/dev/null 2>&1 || ! mise which omniroute >/dev/null 2>&1 </dev/null; then
+  if ! mise_tool_matches_version "npm:omniroute" "omniroute" "3.8.54"; then
     run_cmd mise use -g "npm:omniroute@3.8.54"
   fi
-  if ! command -v mise >/dev/null 2>&1 || ! mise which promptfoo >/dev/null 2>&1 </dev/null; then
+  if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.126.0"; then
     run_cmd mise use -g "npm:promptfoo@0.126.0"
   fi
   run_cmd mise reshim
@@ -466,12 +478,50 @@ wire_charter_and_runtimes() {
 }
 
 install_core_plugins() {
+  local agy_practice_dir="${HOME}/.gemini/config/plugins/agy-sota-practice"
+  local agy_practice_stamp="${HOME}/.local/state/mac-sota/agy-sota-practice.commit-sha"
   if command -v agy >/dev/null 2>&1; then
-    if [[ ! -d "${HOME}/.gemini/config/plugins/agy-sota-practice" ]]; then
-      log "Installing agy-sota-practice plugin from agy-sota-convergence..."
+    if [[ ! -d "${agy_practice_dir}" ]]; then
+      log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) from agy-sota-convergence..."
       run_cmd agy plugin install "${AGY_PRACTICE_PLUGIN_URL}"
+      if [[ "${DRY_RUN}" != true ]]; then
+        printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}" > "${agy_practice_stamp}"
+      fi
     else
-      log "agy-sota-practice already installed under ~/.gemini/config/plugins/"
+      local installed_ver=""
+      local installed_sha=""
+      if [[ -f "${agy_practice_dir}/plugin.json" ]] && command -v python3 >/dev/null 2>&1; then
+        installed_ver="$(python3 -I - "${agy_practice_dir}/plugin.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    print(str(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "")).strip())
+except Exception:
+    pass
+PY
+)"
+      fi
+      if [[ -f "${agy_practice_stamp}" ]]; then
+        installed_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
+      fi
+      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && "${installed_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+        log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
+      else
+        log "Upgrading agy-sota-practice (${installed_ver:-unknown}@${installed_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+        if [[ "${DRY_RUN}" == true ]]; then
+          printf '[dry-run] upgrade agy-sota-practice: agy plugin install %s\n' "${AGY_PRACTICE_PLUGIN_URL}"
+        else
+          local backup_dir="${agy_practice_dir}.upgrade-bak.$$"
+          mv "${agy_practice_dir}" "${backup_dir}"
+          if agy plugin install "${AGY_PRACTICE_PLUGIN_URL}"; then
+            rm -rf "${backup_dir}"
+            printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}" > "${agy_practice_stamp}"
+          else
+            rm -rf "${agy_practice_dir}"
+            mv "${backup_dir}" "${agy_practice_dir}"
+            die "Failed to upgrade agy-sota-practice to ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}; restored previous copy"
+          fi
+        fi
+      fi
     fi
   else
     warn "agy CLI not in PATH; install agy-sota-practice later via: agy plugin install ${AGY_PRACTICE_PLUGIN_URL}"

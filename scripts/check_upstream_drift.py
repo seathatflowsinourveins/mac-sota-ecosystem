@@ -446,20 +446,26 @@ def _query_pypi(pkg: str) -> tuple[str, str]:
             if isinstance(info, dict):
                 ver = str(info.get("version", "")).strip()
                 if ver:
+                    if info.get("yanked") is True:
+                        return ver, ""
                     pub = ""
+                    files: Any = None
                     releases = data.get("releases")
-                    if isinstance(releases, dict):
+                    if isinstance(releases, dict) and ver in releases:
                         files = releases.get(ver)
-                        if isinstance(files, list):
-                            parsed_times = [
-                                dt
-                                for f in files
-                                if isinstance(f, dict)
-                                and isinstance(f.get("upload_time_iso_8601"), str)
-                                and (dt := _parse_utc_iso(f["upload_time_iso_8601"])) is not None
-                            ]
-                            if parsed_times:
-                                pub = _format_utc_iso(min(parsed_times))
+                    elif isinstance(data.get("urls"), list):
+                        files = data.get("urls")
+                    if isinstance(files, list):
+                        parsed_times = [
+                            dt
+                            for f in files
+                            if isinstance(f, dict)
+                            and f.get("yanked") is not True
+                            and isinstance(f.get("upload_time_iso_8601"), str)
+                            and (dt := _parse_utc_iso(f["upload_time_iso_8601"])) is not None
+                        ]
+                        if parsed_times:
+                            pub = _format_utc_iso(min(parsed_times))
                     return ver, pub
     except (
         urllib.error.URLError,

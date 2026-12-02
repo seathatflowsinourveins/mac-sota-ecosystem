@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "c0cbcb7e785de05abc272418ccad6a30b6e6fd16536a738679049fd5c14934bc"
+      "sha256": "61ce273e956b9174bf8d083e008fcc519957cddd8c1111411f23ffaf5b1c436d"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -655,8 +655,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 29007,
-      "sha256": "82007274cdc6a4af7b43068a9d253eb19709714603e1a816cfeea1baf7f283ec"
+      "bytes": 29285,
+      "sha256": "4cc217849b194e990deec30acaa3a7c08660a3211428cde0350c355194e37da5"
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
@@ -670,8 +670,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 20165,
-      "sha256": "c0cbcb7e785de05abc272418ccad6a30b6e6fd16536a738679049fd5c14934bc"
+      "bytes": 22474,
+      "sha256": "61ce273e956b9174bf8d083e008fcc519957cddd8c1111411f23ffaf5b1c436d"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "09f34c700888318b2c9d0d5ed5ebe70c61c6ee46c6137b138a3ae81f565392ab"
+  "corpus_sha256": "a7b1e728a8c8ecdddd581c9c716d864ccc81b942e2b531bbfe2d54476798fe97"
 }

@@ -843,3 +843,106 @@ def test_check_upstream_drift_cooldown_reporting_and_registry_publish_times(
     assert "| `unknown` |" in md
 
     assert check_upstream_drift.main(["--cooldown-days", "-1"]) == 2
+
+
+def test_check_upstream_drift_filters_yanked_pypi_files_and_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from scripts import check_upstream_drift
+
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        if url.startswith("https://api.github.com/repos/"):
+            raise OSError("skip github")
+        # 1. Wholly yanked via info.yanked=True even with an old file -> must stay unknown/not ready
+        if url == "https://pypi.org/pypi/pkg-info-yanked/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": True},
+                "releases": {
+                    "2.0.0": [{"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": False}]
+                },
+            }
+        # 2. All files in releases[ver] yanked=True -> must stay unknown/not ready
+        if url == "https://pypi.org/pypi/pkg-all-files-yanked/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": False},
+                "releases": {
+                    "2.0.0": [
+                        {"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": True},
+                        {"upload_time_iso_8601": "2026-11-10T00:00:00Z", "yanked": True},
+                    ]
+                },
+            }
+        # 3. Old yanked file + fresh usable file -> fresh date governs (NOT matured by yanked file)
+        if url == "https://pypi.org/pypi/pkg-mixed-yanked/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": False},
+                "releases": {
+                    "2.0.0": [
+                        {"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": True},
+                        {"upload_time_iso_8601": "2026-12-01T06:00:00Z", "yanked": False},
+                    ]
+                },
+            }
+        # 4. urls fallback when releases absent -> filters yanked files and picks UTC min
+        if url == "https://pypi.org/pypi/pkg-urls-only/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": False},
+                "urls": [
+                    {"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": True},
+                    {"upload_time_iso_8601": "2026-11-20T00:00:00Z", "yanked": False},
+                ],
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+
+    fixed_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    rep = check_upstream_drift.run_online_checks(
+        {
+            "pkg-info-yanked": {
+                "layer": "M3",
+                "repo": "example/a",
+                "pypi_package": "pkg-info-yanked",
+                "version": "1.0.0",
+            },
+            "pkg-all-files-yanked": {
+                "layer": "M3",
+                "repo": "example/b",
+                "pypi_package": "pkg-all-files-yanked",
+                "version": "1.0.0",
+            },
+            "pkg-mixed-yanked": {
+                "layer": "M3",
+                "repo": "example/c",
+                "pypi_package": "pkg-mixed-yanked",
+                "version": "1.0.0",
+            },
+            "pkg-urls-only": {
+                "layer": "M3",
+                "repo": "example/d",
+                "pypi_package": "pkg-urls-only",
+                "version": "1.0.0",
+            },
+        },
+        cooldown_days=7,
+        now=fixed_now,
+    )
+    assert rep["drift_count"] == 4
+    assert rep["drift_ready_count"] == 1
+    assert rep["drift_cooldown_count"] == 1
+    assert rep["drift_unknown_count"] == 2
+
+    by_name = {item["name"]: item for item in rep["items"]}
+    assert by_name["pkg-info-yanked"]["published_at"] is None
+    assert by_name["pkg-info-yanked"]["cooldown_cleared"] is None
+    assert by_name["pkg-all-files-yanked"]["published_at"] is None
+    assert by_name["pkg-all-files-yanked"]["cooldown_cleared"] is None
+    assert by_name["pkg-mixed-yanked"]["published_at"] == "2026-12-01T06:00:00Z"
+    assert by_name["pkg-mixed-yanked"]["cooldown_cleared"] is False
+    assert by_name["pkg-urls-only"]["published_at"] == "2026-11-20T00:00:00Z"
+    assert by_name["pkg-urls-only"]["cooldown_cleared"] is True
