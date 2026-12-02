@@ -988,7 +988,9 @@ import os, pathlib, stat, sys
 home = pathlib.Path(sys.argv[1])
 path_env = sys.argv[2]
 
-retired_order = ("qmd", "omc", "omx", "muse", "dsh")
+# Core retired shims mirror agy-sota-convergence RETIRED_SHIM_NAMES (qmd, omc, omx, muse, dsh);
+# "rtk" is a Mac-specific retired-shim extension ahead of upstream Wave 4 convergence.
+retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
 retired_names = frozenset(retired_order)
 excluded_names = frozenset(("omp",))
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))

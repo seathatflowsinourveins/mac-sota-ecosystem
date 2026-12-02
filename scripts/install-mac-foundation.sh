@@ -383,9 +383,10 @@ inspect_xerj_native_service() {
       return 0
     fi
     local inspect_out=""
-    inspect_out="$("${py_bin}" -I - "${native_plist}" <<'PY' 2>/dev/null || echo "INVALID:plist_inspection_failed"
-import plistlib, sys
+    inspect_out="$("${py_bin}" -I - "${native_plist}" "${DRY_RUN}" <<'PY' 2>/dev/null || echo "INVALID:plist_inspection_failed"
+import os, plistlib, sys
 
+dry_run = sys.argv[2] == "true"
 try:
     with open(sys.argv[1], "rb") as fh:
         doc = plistlib.load(fh)
@@ -399,12 +400,21 @@ label = doc.get("Label")
 if label != "org.xerj.node":
     print(f"INVALID:unexpected_label:{label!r}")
     sys.exit(0)
+# Apple launchd.plist(5): Program takes precedence over ProgramArguments[0], and launchd
+# executes the exact raw path string without trimming leading/trailing whitespace.
 if "Program" in doc:
     prog = doc["Program"]
-    if type(prog) is not str or not prog.strip():
+    if (
+        type(prog) is not str
+        or not prog
+        or prog != prog.strip()
+        or "\n" in prog
+        or "\r" in prog
+        or "\x00" in prog
+    ):
         print("INVALID:invalid_program")
         sys.exit(0)
-    exe = prog.strip()
+    exe = prog
     if "ProgramArguments" in doc:
         prog_args = doc["ProgramArguments"]
         if not isinstance(prog_args, list) or not all(type(x) is str for x in prog_args):
@@ -419,23 +429,25 @@ else:
     ):
         print("INVALID:missing_program_arguments")
         sys.exit(0)
-    exe = prog_args[0].strip()
-    if not exe:
-        print("INVALID:empty_executable")
+    exe = prog_args[0]
+    if (
+        not exe
+        or exe != exe.strip()
+        or "\n" in exe
+        or "\r" in exe
+        or "\x00" in exe
+    ):
+        print("INVALID:empty_or_whitespace_executable")
         sys.exit(0)
-print(f"OK:{exe}")
+if not dry_run and not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+    print(f"INVALID:native executable missing or not +x ({exe})")
+    sys.exit(0)
+print("OK")
 PY
 )"
-    if [[ "${inspect_out}" != OK:* ]]; then
+    if [[ "${inspect_out}" != "OK" ]]; then
       printf '%s' "${inspect_out:-INVALID:plist_inspection_failed}"
       return 0
-    fi
-    local native_exe="${inspect_out#OK:}"
-    if [[ "${DRY_RUN}" != true && "${native_loaded}" != true ]]; then
-      if [[ ! -f "${native_exe}" || ! -x "${native_exe}" ]]; then
-        printf 'INVALID:native executable missing or not +x (%s) and org.xerj.node not loaded' "${native_exe}"
-        return 0
-      fi
     fi
     if [[ "${native_loaded}" == true ]]; then
       printf 'LOADED'
@@ -466,7 +478,7 @@ resolve_native_xerj_ready_url() {
   fi
   local out=""
   out="$("${py_bin}" -I - "${native_plist}" <<'PY' 2>/dev/null || echo "INVALID:plist_parse_error"
-import plistlib, re, sys
+import plistlib, sys
 
 try:
     with open(sys.argv[1], "rb") as fh:
@@ -500,44 +512,14 @@ if "ProgramArguments" in doc:
         sys.exit(0)
     prog_args = raw_args
 
-# Pinned xerj v1.0.0-rc.105 defaults: loopback 127.0.0.1, port 9200, HTTP.
+# Pinned xerj v1.0.0-rc.105 defaults: IPv4 loopback 127.0.0.1, port 9200, HTTP.
 # Real rc.105 listener options:
-#   Env: XERJ_BIND_ADDRESS, XERJ_CONFIG, XERJ_AUTO_PORT (XERJ_PORT is ignored by rc.105)
-#   CLI: -b/--bind <ADDR>, --port <PORT>, -c/--config <PATH>, --auto-port, --no-auto-port
-host = "127.0.0.1"
-bind_port = None
+#   Env: XERJ_BIND_ADDRESS (bare IP literal only), XERJ_CONFIG, XERJ_AUTO_PORT (XERJ_PORT ignored)
+#   CLI: -b/--bind <IP_LITERAL>, --port <PORT>, -c/--config <PATH>, --auto-port, --no-auto-port
+# Installed global MCP clients connect strictly to IPv4 http://127.0.0.1:9200.
+bind_addr = "127.0.0.1"
 cli_port = None
 auto_port = False
-
-
-def parse_bind_addr(val):
-    if type(val) is not str:
-        return None, None, "invalid_bind_type"
-    s = val.strip()
-    if not s or any(ch.isspace() for ch in s):
-        return None, None, "invalid_bind_addr"
-    if "://" in s or "/" in s or "?" in s or "#" in s:
-        return None, None, "invalid_bind_addr"
-    if s.startswith("["):
-        m = re.match(r"^\[([^\]]+)\](?::([0-9]+))?$", s)
-        if not m:
-            return None, None, "invalid_bind_addr"
-        h = m.group(1).strip()
-        if not h:
-            return None, None, "missing_bind_host"
-        p = int(m.group(2)) if m.group(2) is not None else None
-        return h, p, None
-    if s.startswith(":") and s != "::1":
-        return None, None, "missing_bind_host"
-    if s.count(":") == 1:
-        h, p = s.rsplit(":", 1)
-        if not h:
-            return None, None, "missing_bind_host"
-        if not p.isascii() or not p.isdigit():
-            return None, None, "invalid_port"
-        return h, int(p), None
-    return s, None, None
-
 
 # 1. Environment variables honored by pinned xerj v1.0.0-rc.105.
 if "XERJ_CONFIG" in env_vars and env_vars["XERJ_CONFIG"].strip():
@@ -548,12 +530,7 @@ if "XERJ_AUTO_PORT" in env_vars:
     if ap_val in ("1", "true", "yes"):
         auto_port = True
 if "XERJ_BIND_ADDRESS" in env_vars:
-    ph, pp, perr = parse_bind_addr(env_vars["XERJ_BIND_ADDRESS"])
-    if perr:
-        print(f"INVALID:{perr}")
-        sys.exit(0)
-    host = ph
-    bind_port = pp
+    bind_addr = env_vars["XERJ_BIND_ADDRESS"]
 
 # 2. CLI arguments honored by pinned xerj v1.0.0-rc.105 (override env vars).
 args = prog_args[1:] if len(prog_args) > 1 else []
@@ -584,12 +561,7 @@ while i < len(args):
         if not val.strip() or val.startswith("-"):
             print("INVALID:dangling_bind_flag")
             sys.exit(0)
-        ph, pp, perr = parse_bind_addr(val)
-        if perr:
-            print(f"INVALID:{perr}")
-            sys.exit(0)
-        host = ph
-        bind_port = pp
+        bind_addr = val
         i += 2
         continue
     if arg.startswith("--bind=") or arg.startswith("-b="):
@@ -597,29 +569,18 @@ while i < len(args):
         if not val.strip() or val.startswith("-"):
             print("INVALID:dangling_bind_flag")
             sys.exit(0)
-        ph, pp, perr = parse_bind_addr(val)
-        if perr:
-            print(f"INVALID:{perr}")
-            sys.exit(0)
-        host = ph
-        bind_port = pp
+        bind_addr = val
         i += 1
         continue
     if arg.startswith("-b") and len(arg) > 2 and not arg.startswith("--"):
-        val = arg[2:]
-        ph, pp, perr = parse_bind_addr(val)
-        if perr:
-            print(f"INVALID:{perr}")
-            sys.exit(0)
-        host = ph
-        bind_port = pp
+        bind_addr = arg[2:]
         i += 1
         continue
     if arg == "--port":
         if i + 1 >= len(args):
             print("INVALID:dangling_port_flag")
             sys.exit(0)
-        val = args[i + 1].strip()
+        val = args[i + 1]
         if not val or val.startswith("-") or not val.isascii() or not val.isdigit():
             print("INVALID:invalid_port")
             sys.exit(0)
@@ -627,7 +588,7 @@ while i < len(args):
         i += 2
         continue
     if arg.startswith("--port="):
-        val = arg.split("=", 1)[1].strip()
+        val = arg.split("=", 1)[1]
         if not val or val.startswith("-") or not val.isascii() or not val.isdigit():
             print("INVALID:invalid_port")
             sys.exit(0)
@@ -636,26 +597,41 @@ while i < len(args):
         continue
     i += 1
 
-port = cli_port if cli_port is not None else (bind_port if bind_port is not None else 9200)
+port = cli_port if cli_port is not None else 9200
 
 if auto_port:
     print("INVALID:auto_port_ambiguous")
     sys.exit(0)
 
-host_norm = host.strip().lower()
-if host_norm not in ("127.0.0.1", "localhost", "::1"):
-    print("INVALID:non_loopback_host")
+# Pinned xerj v1.0.0-rc.105 requires a bare IP literal for -b/XERJ_BIND_ADDRESS (rejects
+# hostnames like "localhost" and host:port forms like "127.0.0.1:9200"), and global MCP
+# clients connect strictly over IPv4 to http://127.0.0.1:9200 (not IPv6 ::1).
+if not bind_addr or any(ch.isspace() for ch in bind_addr):
+    print("INVALID:invalid_bind_addr")
+    sys.exit(0)
+if bind_addr in ("::1", "[::1]") or bind_addr.startswith("[::1]:"):
+    print("INVALID:ipv6_loopback_incompatible_with_ipv4_mcp_client")
+    sys.exit(0)
+if (
+    "://" in bind_addr
+    or "/" in bind_addr
+    or "?" in bind_addr
+    or "#" in bind_addr
+    or ":" in bind_addr
+):
+    print("INVALID:invalid_bind_addr_must_be_bare_ipv4_loopback")
+    sys.exit(0)
+if bind_addr != "127.0.0.1":
+    print("INVALID:non_ipv4_loopback_host")
     sys.exit(0)
 if port < 1 or port > 65535:
     print("INVALID:invalid_port")
     sys.exit(0)
-# Installed global MCP clients connect to loopback port 9200 (http://127.0.0.1:9200).
 if port != 9200:
     print("INVALID:port_mismatch_with_mcp_client")
     sys.exit(0)
 
-host_url = "[::1]" if host_norm == "::1" else host_norm
-print(f"OK:http://{host_url}:{port}/health/ready")
+print("OK:http://127.0.0.1:9200/health/ready")
 PY
 )"
   if [[ "${out}" == OK:* ]]; then
@@ -702,13 +678,21 @@ if doc.get("Label") != "org.xerj.local":
     print("INVALID:rollback_plist_unexpected_label")
     sys.exit(0)
 
-# Apple launchd.plist(5) precedence: Program takes precedence over ProgramArguments[0].
+# Apple launchd.plist(5) precedence: Program takes precedence over ProgramArguments[0], and
+# launchd executes the exact unmodified path string without trimming whitespace.
 if "Program" in doc:
     prog = doc["Program"]
-    if type(prog) is not str or not prog.strip():
+    if (
+        type(prog) is not str
+        or not prog
+        or prog != prog.strip()
+        or "\n" in prog
+        or "\r" in prog
+        or "\x00" in prog
+    ):
         print("INVALID:rollback_plist_invalid_program")
         sys.exit(0)
-    exe = prog.strip()
+    exe = prog
     if "ProgramArguments" in doc:
         prog_args = doc["ProgramArguments"]
         if not isinstance(prog_args, list) or not all(type(x) is str for x in prog_args):
@@ -723,9 +707,18 @@ else:
     ):
         print("INVALID:rollback_plist_missing_program_arguments")
         sys.exit(0)
-    exe = prog_args[0].strip()
+    exe = prog_args[0]
+    if (
+        not exe
+        or exe != exe.strip()
+        or "\n" in exe
+        or "\r" in exe
+        or "\x00" in exe
+    ):
+        print("INVALID:rollback_plist_unusable_executable")
+        sys.exit(0)
 
-if not exe or not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
     print("INVALID:rollback_plist_unusable_executable")
     sys.exit(0)
 print("OK")
@@ -844,6 +837,7 @@ transition_to_native_xerj() {
   fi
 
   # Pause active fallback while keeping fallback_plist intact on disk until native is verified ready.
+  local fallback_was_paused=false
   if [[ "${fallback_loaded}" == true ]]; then
     launchctl bootout "gui/${uid_num}/${fallback_label}" 2>/dev/null || true
     if [[ -f "${fallback_plist}" ]] && launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
@@ -853,6 +847,7 @@ transition_to_native_xerj() {
       warn "Failed to pause active fallback LaunchAgent ${fallback_label} before verifying native ${native_label}"
       return 1
     fi
+    fallback_was_paused=true
   fi
 
   local native_ok=false
@@ -870,18 +865,27 @@ transition_to_native_xerj() {
 
   if [[ "${native_ok}" != true ]]; then
     warn "Native XERJ LaunchAgent ${native_label} failed readiness verification at ${native_ready_url}"
-    # Free any unready native job (both unloaded and already-loaded branches) before restoring fallback
-    # so port 9200 is released cleanly and fallback bootstrap does not hit EADDRINUSE.
-    if launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
-      launchctl bootout "gui/${uid_num}/${native_label}" 2>/dev/null || true
-      if [[ -f "${native_plist}" ]] && launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
-        launchctl bootout "gui/${uid_num}" "${native_plist}" 2>/dev/null || true
-      fi
-      if launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
-        warn "Failed to unload unready native LaunchAgent ${native_label} before rollback"
-      fi
+    # Unload unready native ONLY when we bootstrapped it ourselves or when we paused an active
+    # fallback that must be restored on port 9200; never kill an already-loaded warming-up native
+    # job when fallback was merely dormant on disk.
+    local should_bootout_native=false
+    if [[ "${mode}" == "bootstrap" || "${fallback_was_paused}" == true ]]; then
+      should_bootout_native=true
     fi
-    if [[ "${fallback_loaded}" == true ]]; then
+    if [[ "${should_bootout_native}" == true ]]; then
+      if launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
+        launchctl bootout "gui/${uid_num}/${native_label}" 2>/dev/null || true
+        if [[ -f "${native_plist}" ]] && launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
+          launchctl bootout "gui/${uid_num}" "${native_plist}" 2>/dev/null || true
+        fi
+        if launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
+          warn "Failed to unload unready native LaunchAgent ${native_label} before rollback"
+        fi
+      fi
+    else
+      warn "Leaving already-loaded native LaunchAgent ${native_label} running (fallback ${fallback_label} was not paused); dormant fallback plist was not retired"
+    fi
+    if [[ "${fallback_was_paused}" == true ]]; then
       if launchctl bootstrap "gui/${uid_num}" "${fallback_plist}" 2>/dev/null && probe_xerj_job_ready "${uid_num}" "${fallback_label}" "${fallback_ready_url}"; then
         warn "Restored working fallback LaunchAgent ${fallback_label} (${fallback_plist}) verified HTTP 200 at ${fallback_ready_url} after native ${native_label} failed"
       else

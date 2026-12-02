@@ -29,7 +29,7 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
   - Local loopback model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): passwordless loopback `OmniRoute` (`3.8.54`, `127.0.0.1:20128`) -> native Apple Silicon `Ollama` (`nemotron-3.5-embed:8b-q8_0`, `127.0.0.1:11434`) / `mlx-lm` -> native OAuth for interactive CLIs.
 - **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**
   1. `general-research-rag` *(enabled)*: native `XERJ` (`127.0.0.1:9200`), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
-  2. `touchdesigner-sota-mcp` *(creative)*: MIT `8beeeaaat/touchdesigner-mcp` (`2.3.0`, `127.0.0.1:9981`) + offline `@bottobot/td-mcp` (`2.8.0`) + GLSL shader skills (with opt-in `Embody` & Derivative Official `TDMCP` variants).
+  2. `touchdesigner-sota-mcp` *(creative, disabled by default)*: MIT `8beeeaaat/touchdesigner-mcp` (`2.3.0`, `127.0.0.1:9981`) + offline `@bottobot/td-mcp` (`2.8.0`) + GLSL shader skills (with opt-in `Embody` & Derivative Official `TDMCP` variants).
   3. `creative-av-sota-mcp` *(disabled by default)*: MIT `SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite` (+ opt-in telemetry-disabled Blender & Ableton launchers).
   4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + bidirectional Orca `v1.4.285` (`Mac-SOTA` <-> `Noesis-WSL-SOTA` `:6768`, `--on-client` bot mail, Phone E2EE v2 Relay/Push) + `systemd-run` / `tmux` sleep-proof dispatch.
 - **Independent Research Convergence & Evals (`M3`, `pyproject.toml`, `scripts/research_portals.sh`, `evals/`):**

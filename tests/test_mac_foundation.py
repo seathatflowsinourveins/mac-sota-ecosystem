@@ -7,8 +7,10 @@ import os
 import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -146,7 +148,8 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     mcp_global = json.loads(
         (REPO_ROOT / "core" / "mcp_config.global.json.template").read_text(encoding="utf-8")
     )
-    assert sorted(mcp_global["mcpServers"].keys()) == ["codebase-memory", "xerj"]
+    expected_mcp_ids = sorted(mcp_global["mcpServers"].keys())
+    assert expected_mcp_ids == ["codebase-memory", "xerj"]
     assert mcp_global["mcpServers"]["codebase-memory"]["command"] == (
         "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
     )
@@ -159,6 +162,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert agy_cfg["agentMode"] == "auto"
     assert agy_cfg["artifactReviewPolicy"] == "always-proceed"
     assert agy_cfg["enableTerminalSandbox"] is True
+    assert agy_cfg["permissions"]["allow"] == [f"mcp({srv_id}/*)" for srv_id in expected_mcp_ids]
 
     claude_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "claude-settings.json").read_text(
@@ -173,9 +177,34 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
             encoding="utf-8"
         )
     )
-    assert opencode_cfg["mcp"]["codebase-memory"]["command"] == [
+    # OpenCode v2.4.3 natively uses mcp.servers.<name> (optional disabled:false) and also
+    # normalizes flat mcp.<name> (enabled:true) into mcp.servers.<name>. Accept both valid shapes.
+    opencode_mcp_raw = opencode_cfg["mcp"]
+    opencode_servers = (
+        opencode_mcp_raw["servers"]
+        if isinstance(opencode_mcp_raw.get("servers"), dict)
+        else opencode_mcp_raw
+    )
+    assert sorted(opencode_servers.keys()) == expected_mcp_ids
+    for srv_name, srv in opencode_servers.items():
+        assert srv["type"] == "local", f"OpenCode MCP {srv_name} must be type=local"
+        assert srv.get("disabled") is not True, f"OpenCode MCP {srv_name} must not be disabled"
+        assert srv.get("enabled") is not False, f"OpenCode MCP {srv_name} must not be disabled"
+        assert isinstance(srv["command"], list) and srv["command"]
+    assert opencode_servers["codebase-memory"]["command"] == [
+        mcp_global["mcpServers"]["codebase-memory"]["command"]
+    ]
+    assert opencode_servers["codebase-memory"]["command"] == [
         "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
     ]
+    assert opencode_servers["xerj"]["command"] == [
+        mcp_global["mcpServers"]["xerj"]["command"],
+        *mcp_global["mcpServers"]["xerj"]["args"],
+    ]
+    assert opencode_servers["xerj"]["environment"] == {
+        "XERJ_URL": "http://127.0.0.1:9200",
+        "XERJ_DISABLE_FEEDBACK": "true",
+    }
 
     for path in (REPO_ROOT / "core").rglob("*"):
         if not path.is_file():
@@ -4875,20 +4904,20 @@ def test_r4_p1_1_plist_listener_parser_rc105_options_and_fail_closed_pre_bootout
         lambda exe: {
             "Label": "org.xerj.node",
             "ProgramArguments": [exe, "-b", "127.0.0.1"],
-            "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "127.0.0.1:9211"},
+            "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "::1"},
         },
         expect_ok=True,
         expected_url="http://127.0.0.1:9200/health/ready",
     )
     _run_case(
-        "env_bind_localhost",
+        "env_bind_ipv4_loopback",
         lambda exe: {
             "Label": "org.xerj.node",
             "ProgramArguments": [exe],
-            "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "localhost:9200"},
+            "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "127.0.0.1"},
         },
         expect_ok=True,
-        expected_url="http://localhost:9200/health/ready",
+        expected_url="http://127.0.0.1:9200/health/ready",
     )
 
     # Rejected cases: ALL must fail closed BEFORE any bootout of org.xerj.local.
@@ -4897,18 +4926,18 @@ def test_r4_p1_1_plist_listener_parser_rc105_options_and_fail_closed_pre_bootout
             "wildcard_cli",
             lambda exe: {
                 "Label": "org.xerj.node",
-                "ProgramArguments": [exe, "-b", "0.0.0.0:9200"],
+                "ProgramArguments": [exe, "-b", WILDCARD_BIND],
             },
-            "non_loopback_host",
+            "non_ipv4_loopback_host",
         ),
         (
             "wildcard_env",
             lambda exe: {
                 "Label": "org.xerj.node",
                 "ProgramArguments": [exe],
-                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "0.0.0.0:9200"},
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": WILDCARD_BIND},
             },
-            "non_loopback_host",
+            "non_ipv4_loopback_host",
         ),
         (
             "dangling_bind_trailing",
@@ -4932,7 +4961,7 @@ def test_r4_p1_1_plist_listener_parser_rc105_options_and_fail_closed_pre_bootout
                 "Label": "org.xerj.node",
                 "ProgramArguments": [exe, "-b", ":9213"],
             },
-            "missing_bind_host",
+            "invalid_bind_addr_must_be_bare_ipv4_loopback",
         ),
         (
             "boolean_env_host",
@@ -4978,13 +5007,14 @@ def test_r4_p1_4_non_default_native_port_rejected_before_retiring_fallback(
 ) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
 
-    port_cases: tuple[tuple[str, object], ...] = (
+    port_cases: tuple[tuple[str, object, str], ...] = (
         (
             "cli_bind_9211",
             lambda exe: {
                 "Label": "org.xerj.node",
                 "ProgramArguments": [exe, "-b", "127.0.0.1:9211"],
             },
+            "invalid_bind_addr_must_be_bare_ipv4_loopback",
         ),
         (
             "env_bind_9211",
@@ -4993,6 +5023,7 @@ def test_r4_p1_4_non_default_native_port_rejected_before_retiring_fallback(
                 "ProgramArguments": [exe],
                 "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "127.0.0.1:9211"},
             },
+            "invalid_bind_addr_must_be_bare_ipv4_loopback",
         ),
         (
             "cli_port_9211",
@@ -5000,10 +5031,19 @@ def test_r4_p1_4_non_default_native_port_rejected_before_retiring_fallback(
                 "Label": "org.xerj.node",
                 "ProgramArguments": [exe, "--port", "9211"],
             },
+            "port_mismatch_with_mcp_client",
+        ),
+        (
+            "cli_port_eq_9211",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--port=9211"],
+            },
+            "port_mismatch_with_mcp_client",
         ),
     )
 
-    for case_name, doc_fn in port_cases:
+    for case_name, doc_fn, expected_err in port_cases:
         case_dir = tmp_path / case_name
         state_p = case_dir / "state.json"
         lctl_log = case_dir / "launchctl.jsonl"
@@ -5052,7 +5092,7 @@ def test_r4_p1_4_non_default_native_port_rejected_before_retiring_fallback(
             check=False,
         )
         assert res.returncode != 0, f"{case_name} unexpectedly succeeded"
-        assert "port_mismatch_with_mcp_client" in res.stderr, res.stderr
+        assert expected_err in res.stderr, res.stderr
         calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
         assert not any(
             len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
@@ -5318,3 +5358,533 @@ def test_r4_p1_3_launchd_program_precedence_over_program_arguments(tmp_path: Pat
     )
     assert res3.returncode != 0
     assert "malformed or unusable" in res3.stderr
+
+
+def test_r5_p1_1_and_p2_strict_ipv4_bare_bind_address_only(tmp_path: Path) -> None:
+    """R5 P1-1 + P2: reject ::1, hostnames, and host:port forms before pausing fallback."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    rejected_bind_cases: tuple[tuple[str, object, str], ...] = (
+        (
+            "cli_ipv6_loopback",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--bind", "::1"],
+            },
+            "ipv6_loopback_incompatible_with_ipv4_mcp_client",
+        ),
+        (
+            "env_ipv6_loopback",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "::1"},
+            },
+            "ipv6_loopback_incompatible_with_ipv4_mcp_client",
+        ),
+        (
+            "cli_bracketed_ipv6",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "-b", "[::1]"],
+            },
+            "ipv6_loopback_incompatible_with_ipv4_mcp_client",
+        ),
+        (
+            "cli_localhost_hostname",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--bind", "localhost"],
+            },
+            "non_ipv4_loopback_host",
+        ),
+        (
+            "env_localhost_hostname",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "localhost"},
+            },
+            "non_ipv4_loopback_host",
+        ),
+        (
+            "cli_localhost_host_port",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "--bind=localhost:9200"],
+            },
+            "invalid_bind_addr_must_be_bare_ipv4_loopback",
+        ),
+        (
+            "cli_ipv4_host_port",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe, "-b", "127.0.0.1:9200"],
+            },
+            "invalid_bind_addr_must_be_bare_ipv4_loopback",
+        ),
+        (
+            "env_ipv4_host_port",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": "127.0.0.1:9200"},
+            },
+            "invalid_bind_addr_must_be_bare_ipv4_loopback",
+        ),
+        (
+            "env_bind_whitespace",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [exe],
+                "EnvironmentVariables": {"XERJ_BIND_ADDRESS": " 127.0.0.1"},
+            },
+            "invalid_bind_addr",
+        ),
+    )
+
+    for case_name, doc_fn, expected_err in rejected_bind_cases:
+        case_dir = tmp_path / case_name
+        state_p = case_dir / "state.json"
+        lctl_log = case_dir / "launchctl.jsonl"
+        fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+        curl_bin = fake_home / ".local" / "bin" / "curl"
+        curl_bin.write_text("#!/usr/bin/env bash\nprintf '200'\nexit 0\n", encoding="utf-8")
+        curl_bin.chmod(0o755)
+
+        res_fb = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
+        fb_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+        assert fb_plist.is_file()
+
+        assert callable(doc_fn)
+        native_doc = doc_fn(str(fake_home / ".local" / "bin" / "xerj"))
+        assert isinstance(native_doc, dict)
+        (fake_home / "Library" / "LaunchAgents" / "org.xerj.node.plist").write_bytes(
+            plistlib.dumps(native_doc)
+        )
+
+        res = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env={**env, "MOCK_LAUNCHCTL_LOG": str(lctl_log)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"{case_name} unexpectedly succeeded"
+        assert expected_err in res.stderr, f"{case_name}: stderr={res.stderr}"
+        calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+        assert not any(
+            len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
+        ), f"{case_name}: must NOT bootout org.xerj.local: {calls}"
+        assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
+        assert fb_plist.is_file()
+
+
+def test_r5_p1_2_warming_up_already_loaded_native_not_killed_when_fallback_dormant(
+    tmp_path: Path,
+) -> None:
+    """R5 P1-2: never bootout already-loaded native when fallback was dormant (not paused)."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    case_dir = tmp_path / "dormant_fallback"
+    state_p = case_dir / "state.json"
+    lctl_log = case_dir / "launchctl.jsonl"
+    fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+
+    # Seed dormant fallback plist on disk while ONLY org.xerj.node is loaded in launchd.
+    la_dir = fake_home / "Library" / "LaunchAgents"
+    la_dir.mkdir(parents=True, exist_ok=True)
+    xerj_exe = str(fake_home / ".local" / "bin" / "xerj")
+    fb_plist = la_dir / "org.xerj.local.plist"
+    fb_plist.write_bytes(
+        plistlib.dumps({"Label": "org.xerj.local", "ProgramArguments": [xerj_exe]})
+    )
+    (la_dir / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_exe]})
+    )
+    state_p.write_text(json.dumps(["org.omniroute.local", "org.xerj.node"]), encoding="utf-8")
+
+    # Simulate warming-up native returning 503 during readiness window.
+    curl_bin = fake_home / ".local" / "bin" / "curl"
+    curl_bin.write_text("#!/usr/bin/env bash\nprintf '503'\nexit 0\n", encoding="utf-8")
+    curl_bin.chmod(0o755)
+
+    res = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env,
+            "MOCK_LAUNCHCTL_LOG": str(lctl_log),
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0, "Installer must fail non-zero when native readiness fails"
+    calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+    assert not any(
+        len(c) >= 2 and c[0] == "bootout" and "org.xerj.node" in " ".join(c) for c in calls
+    ), f"Must NOT bootout already-loaded org.xerj.node when fallback was dormant: {calls}"
+    loaded_after = set(json.loads(state_p.read_text(encoding="utf-8")))
+    assert "org.xerj.node" in loaded_after, "Already-loaded org.xerj.node must remain loaded"
+    assert "org.xerj.local" not in loaded_after, "Dormant fallback must NOT be started"
+    assert fb_plist.is_file(), "Dormant fallback plist must NOT be retired when native failed"
+
+
+def test_r5_p1_3_already_loaded_native_with_unusable_program_rejected_pre_bootout(
+    tmp_path: Path,
+) -> None:
+    """R5 P1-3: validate on-disk org.xerj.node.plist executable even when loaded."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    case_dir = tmp_path / "loaded_bad_program"
+    state_p = case_dir / "state.json"
+    lctl_log = case_dir / "launchctl.jsonl"
+    fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+    curl_bin = fake_home / ".local" / "bin" / "curl"
+    curl_bin.write_text("#!/usr/bin/env bash\nprintf '200'\nexit 0\n", encoding="utf-8")
+    curl_bin.chmod(0o755)
+
+    la_dir = fake_home / "Library" / "LaunchAgents"
+    la_dir.mkdir(parents=True, exist_ok=True)
+    xerj_exe = str(fake_home / ".local" / "bin" / "xerj")
+    fb_plist = la_dir / "org.xerj.local.plist"
+    fb_plist.write_bytes(
+        plistlib.dumps({"Label": "org.xerj.local", "ProgramArguments": [xerj_exe]})
+    )
+    # Explicit missing Program overrides valid ProgramArguments[0]; org.xerj.node is already loaded.
+    (la_dir / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "org.xerj.node",
+                "Program": str(fake_home / ".local" / "bin" / "missing-native-xerj"),
+                "ProgramArguments": [xerj_exe],
+            }
+        )
+    )
+    state_p.write_text(
+        json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+        encoding="utf-8",
+    )
+
+    res = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={**env, "MOCK_LAUNCHCTL_LOG": str(lctl_log)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "malformed or unusable" in res.stderr
+    calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+    assert not any(
+        len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
+    ), f"Must NOT pause/bootout org.xerj.local on unusable loaded native Program: {calls}"
+    assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
+    assert fb_plist.is_file()
+
+
+def test_r5_p1_4_reject_whitespace_padded_program_and_argv0_without_strip(
+    tmp_path: Path,
+) -> None:
+    """R5 P1-4: launchd does not strip Program/ProgramArguments[0]; reject padded paths."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    cases: tuple[tuple[str, str, object, object], ...] = (
+        (
+            "native_leading_space_program",
+            "malformed or unusable",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "Program": f" {exe}",
+                "ProgramArguments": ["xerj"],
+            },
+            lambda exe: {"Label": "org.xerj.local", "ProgramArguments": [exe]},
+        ),
+        (
+            "native_trailing_space_argv0",
+            "malformed or unusable",
+            lambda exe: {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [f"{exe} "],
+            },
+            lambda exe: {"Label": "org.xerj.local", "ProgramArguments": [exe]},
+        ),
+        (
+            "fallback_leading_space_program",
+            "rollback_plist_invalid_program",
+            lambda exe: {"Label": "org.xerj.node", "ProgramArguments": [exe]},
+            lambda exe: {
+                "Label": "org.xerj.local",
+                "Program": f" {exe}",
+                "ProgramArguments": ["xerj"],
+            },
+        ),
+        (
+            "fallback_trailing_space_argv0",
+            "rollback_plist_unusable_executable",
+            lambda exe: {"Label": "org.xerj.node", "ProgramArguments": [exe]},
+            lambda exe: {
+                "Label": "org.xerj.local",
+                "ProgramArguments": [f"{exe} "],
+            },
+        ),
+    )
+
+    for case_name, expected_err, native_fn, fb_fn in cases:
+        case_dir = tmp_path / case_name
+        state_p = case_dir / "state.json"
+        lctl_log = case_dir / "launchctl.jsonl"
+        fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+        curl_bin = fake_home / ".local" / "bin" / "curl"
+        curl_bin.write_text("#!/usr/bin/env bash\nprintf '200'\nexit 0\n", encoding="utf-8")
+        curl_bin.chmod(0o755)
+
+        la_dir = fake_home / "Library" / "LaunchAgents"
+        la_dir.mkdir(parents=True, exist_ok=True)
+        xerj_exe = str(fake_home / ".local" / "bin" / "xerj")
+        assert callable(native_fn) and callable(fb_fn)
+        native_doc = native_fn(xerj_exe)
+        fb_doc = fb_fn(xerj_exe)
+        assert isinstance(native_doc, dict) and isinstance(fb_doc, dict)
+        (la_dir / "org.xerj.node.plist").write_bytes(plistlib.dumps(native_doc))
+        fb_plist = la_dir / "org.xerj.local.plist"
+        fb_plist.write_bytes(plistlib.dumps(fb_doc))
+        state_p.write_text(
+            json.dumps(["org.omniroute.local", "org.xerj.local"]),
+            encoding="utf-8",
+        )
+
+        res = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env={**env, "MOCK_LAUNCHCTL_LOG": str(lctl_log)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"{case_name} unexpectedly succeeded"
+        assert expected_err in res.stderr, f"{case_name}: stderr={res.stderr}"
+        calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+        assert not any(
+            len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
+        ), f"{case_name}: must NOT bootout org.xerj.local on whitespace-padded path: {calls}"
+        assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
+        assert fb_plist.is_file()
+
+
+def _resolve_real_cli(name: str) -> str | None:
+    """Resolve an installed CLI binary, unwrapping mise shims for isolated HOME tests."""
+    mise_bin = shutil.which("mise")
+    if mise_bin:
+        res = subprocess.run([mise_bin, "which", name], capture_output=True, text=True, check=False)
+        cand = res.stdout.strip().splitlines()[0] if res.stdout.strip() else ""
+        if res.returncode == 0 and cand and os.access(cand, os.X_OK):
+            return cand
+    found = shutil.which(name)
+    if found and os.access(found, os.X_OK):
+        return found
+    return None
+
+
+def test_opencode_rendered_template_executable_paths_and_live_cli(tmp_path: Path) -> None:
+    """Verify rendered opencode.json resolves executables and loads cleanly in opencode."""
+    fake_home = tmp_path / "home"
+    bin_dir = fake_home / ".local" / "bin"
+    mise_shims_dir = fake_home / ".local" / "share" / "mise" / "shims"
+    xdg_cfg = fake_home / ".config"
+    oc_cfg_dir = xdg_cfg / "opencode"
+    proj_dir = tmp_path / "proj"
+    for d in (bin_dir, mise_shims_dir, oc_cfg_dir, proj_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (oc_cfg_dir / "AGENTS.md").write_text("# Test charter\n", encoding="utf-8")
+
+    # Minimal stdio JSON-RPC MCP responder so live `opencode mcp list` connects deterministically.
+    mcp_stub = f"""#!{sys.executable}
+import json, sys
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    if method == "initialize" and msg_id is not None:
+        resp = {{
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {{
+                "protocolVersion": msg.get("params", {{}}).get("protocolVersion", "2024-11-05"),
+                "capabilities": {{"tools": {{}}}},
+                "serverInfo": {{"name": "stub", "version": "1.0.0"}},
+            }},
+        }}
+        sys.stdout.write(json.dumps(resp) + "\\n")
+        sys.stdout.flush()
+    elif method == "tools/list" and msg_id is not None:
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{"tools": []}}}}
+        sys.stdout.write(json.dumps(resp) + "\\n")
+        sys.stdout.flush()
+    elif msg_id is not None:
+        resp = {{"jsonrpc": "2.0", "id": msg_id, "result": {{}}}}
+        sys.stdout.write(json.dumps(resp) + "\\n")
+        sys.stdout.flush()
+"""
+    for exe_path in (mise_shims_dir / "codebase-memory-mcp", bin_dir / "xerj"):
+        exe_path.write_text(mcp_stub, encoding="utf-8")
+        exe_path.chmod(0o755)
+
+    template_text = (REPO_ROOT / "core" / "runtime-configs" / "opencode.json.template").read_text(
+        encoding="utf-8"
+    )
+    rendered_text = template_text.replace("__HOME__", str(fake_home)).replace(
+        "__REPO_DIR__", str(REPO_ROOT)
+    )
+    assert "__HOME__" not in rendered_text
+    assert "__REPO_DIR__" not in rendered_text
+
+    oc_json_path = oc_cfg_dir / "opencode.json"
+    oc_json_path.write_text(rendered_text, encoding="utf-8")
+    rendered = json.loads(rendered_text)
+
+    mcp_raw = rendered["mcp"]
+    servers = mcp_raw["servers"] if isinstance(mcp_raw.get("servers"), dict) else mcp_raw
+    assert sorted(servers.keys()) == ["codebase-memory", "xerj"]
+    for srv_name, srv in servers.items():
+        cmd_exe = Path(srv["command"][0])
+        assert cmd_exe.is_file() and os.access(cmd_exe, os.X_OK), (
+            f"Rendered OpenCode MCP `{srv_name}` command is not executable: {cmd_exe}"
+        )
+    assert Path(servers["codebase-memory"]["command"][0]) == mise_shims_dir / "codebase-memory-mcp"
+    assert Path(servers["xerj"]["command"][0]) == bin_dir / "xerj"
+
+    opencode_bin = _resolve_real_cli("opencode")
+    if not opencode_bin:
+        return
+    ver_probe = subprocess.run(
+        [opencode_bin, "--version"], capture_output=True, text=True, check=False
+    )
+    if ver_probe.returncode != 0:
+        return
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        free_port = sock.getsockname()[1]
+    (oc_cfg_dir / "service.json").write_text(
+        json.dumps({"port": free_port}) + "\n", encoding="utf-8"
+    )
+
+    oc_env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "XDG_CONFIG_HOME": str(xdg_cfg),
+        "XDG_DATA_HOME": str(tmp_path / "xdg_data"),
+        "XDG_STATE_HOME": str(tmp_path / "xdg_state"),
+        "XDG_CACHE_HOME": str(tmp_path / "xdg_cache"),
+        "OPENCODE_DISABLE_MODELS_FETCH": "1",
+    }
+
+    try:
+        dbg = subprocess.run(
+            [opencode_bin, "debug", "config"],
+            env=oc_env,
+            cwd=str(proj_dir),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert dbg.returncode == 0, f"opencode debug config failed:\n{dbg.stdout}\n{dbg.stderr}"
+        docs = json.loads(dbg.stdout)
+        loaded_servers: dict[str, dict[str, object]] = {}
+        for doc in docs:
+            if doc.get("type") == "document":
+                info_mcp = doc.get("info", {}).get("mcp", {})
+                if isinstance(info_mcp.get("servers"), dict):
+                    loaded_servers.update(info_mcp["servers"])
+        assert sorted(loaded_servers.keys()) == ["codebase-memory", "xerj"]
+        assert loaded_servers["codebase-memory"]["command"] == [
+            str(mise_shims_dir / "codebase-memory-mcp")
+        ]
+        assert loaded_servers["xerj"]["command"] == [
+            str(bin_dir / "xerj"),
+            "mcp",
+            "--disable-feedback",
+        ]
+
+        mcp_out = ""
+        for _ in range(10):
+            res = subprocess.run(
+                [opencode_bin, "mcp", "list"],
+                env=oc_env,
+                cwd=str(proj_dir),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            assert res.returncode == 0, f"opencode mcp list failed:\n{res.stdout}\n{res.stderr}"
+            mcp_out = res.stdout
+            if (
+                "codebase-memory" in mcp_out
+                and "xerj" in mcp_out
+                and "connected" in mcp_out
+                and "pending" not in mcp_out
+            ):
+                break
+            time.sleep(1.0)
+        assert "codebase-memory" in mcp_out, f"codebase-memory missing from mcp list:\n{mcp_out}"
+        assert "xerj" in mcp_out, f"xerj missing from mcp list:\n{mcp_out}"
+        assert "failed:" not in mcp_out, f"OpenCode MCP server failed:\n{mcp_out}"
+        assert mcp_out.count("connected") >= 2, f"Expected both MCP servers connected:\n{mcp_out}"
+    finally:
+        subprocess.run(
+            [opencode_bin, "service", "stop"],
+            env=oc_env,
+            cwd=str(proj_dir),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
