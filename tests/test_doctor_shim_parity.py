@@ -1,8 +1,9 @@
-"""Parity tests for doctor-mac-foundation.sh retired shim & excluded harness checks.
+"""Parity & extension tests for doctor-mac-foundation.sh retired shim & excluded harness checks.
 
-Verifies exact alignment with agy-sota-convergence scripts/audit_ecosystem_hygiene.py
-(RETIRED_SHIM_NAMES, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES, directory skipping,
-and dangling symlink detection).
+Verifies alignment with agy-sota-convergence scripts/audit_ecosystem_hygiene.py
+(core RETIRED_SHIM_NAMES: qmd/omc/omx/muse/dsh, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES,
+directory skipping, and dangling symlink detection), plus the Mac-specific retired-shim
+extension ``rtk`` (tracked locally ahead of upstream Wave 4 convergence).
 """
 
 from __future__ import annotations
@@ -20,6 +21,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCTOR_SCRIPT = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 EXPECTED_OMP_FAILURE = "Excluded standalone peer harness present (see ADR-0004): omp"
+UPSTREAM_RETIRED_SHIMS = ("qmd", "omc", "omx", "muse", "dsh")
+MAC_EXTENSION_RETIRED_SHIMS = ("rtk",)
+ALL_RETIRED_SHIMS = (*UPSTREAM_RETIRED_SHIMS, *MAC_EXTENSION_RETIRED_SHIMS)
 
 
 def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
@@ -114,7 +118,7 @@ def test_doctor_shim_parity_clean_home_passes(tmp_path: Path) -> None:
     assert data["failures"] == []
 
 
-@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh"])
+@pytest.mark.parametrize("shim_name", ALL_RETIRED_SHIMS)
 @pytest.mark.parametrize(
     "rel_dir",
     [
@@ -158,6 +162,8 @@ def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:
         (".local/bin/qmd.sh", "Retired global shim present: qmd"),
         (".local/npm-global/bin/omc.ps1", "Retired global shim present: omc"),
         (".local/share/mise/shims/OMX.BAT", "Retired global shim present: omx"),
+        (".local/bin/rtk.sh", "Retired global shim present: rtk"),
+        (".local/share/mise/shims/RTK.CMD", "Retired global shim present: rtk"),
     ],
 )
 def test_doctor_flags_dangling_symlinks_and_exec_suffixes(
@@ -180,6 +186,7 @@ def test_doctor_ignores_real_directories_and_dir_symlinks(tmp_path: Path) -> Non
     (fake_home / ".local" / "npm-global" / "bin" / "omp").mkdir(parents=True)
     (fake_home / ".local" / "npm-global" / "bin" / "qmd").mkdir(parents=True)
     (fake_home / ".local" / "bin" / "omc.sh").mkdir(parents=True)
+    (fake_home / ".local" / "bin" / "rtk").mkdir(parents=True)
 
     # Symlink to an existing directory matches Path.is_dir() == True in audit_ecosystem_hygiene.
     real_dir = tmp_path / "real_dir_target"
