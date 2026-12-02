@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 import tomllib
@@ -814,3 +815,277 @@ def test_creative_installer_strict_validate_exit_75_preserves_prior_live_trees(
     assert not (td_dir / "plugin.json").exists()
     assert not (av_dir / "plugin.json").exists()
     assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+
+def test_creative_installer_failed_validate_preserves_externally_populated_trees(
+    tmp_path: Path,
+) -> None:
+    """Exit-75 validate failure must never delete live trees populated outside this invocation."""
+    fake_home = tmp_path / "external-populate-home"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+
+    # When validate runs (after Installer A saw empty destinations), simulate another actor
+    # populating both plugin directories plus a user file, then fail validation with exit 75.
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        f"""#!/usr/bin/env python3
+import pathlib, shutil, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("1.5.20")
+    sys.exit(0)
+if args[:2] == ["plugin", "validate"]:
+    live = pathlib.Path({str(live_plugins)!r})
+    live.mkdir(parents=True, exist_ok=True)
+    for name, src in (
+        ("touchdesigner-sota-mcp", pathlib.Path({str(TD_PLUGIN)!r})),
+        ("creative-av-sota-mcp", pathlib.Path({str(AV_PLUGIN)!r})),
+    ):
+        dst = live / name
+        if not dst.exists():
+            shutil.copytree(src, dst)
+            (dst / "user_notes.txt").write_text(f"keep-{{name}}\\n", encoding="utf-8")
+    sys.exit(75)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    res = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env={**os.environ, "HOME": str(fake_home)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 75, f"Expected exit 75: rc={res.returncode}\n{res.stderr}"
+    assert "disabled=true" not in res.stdout
+    for name in ("touchdesigner-sota-mcp", "creative-av-sota-mcp"):
+        pdir = live_plugins / name
+        assert (pdir / "plugin.json").is_file(), f"Rollback deleted {name}!"
+        assert (pdir / "user_notes.txt").read_text(encoding="utf-8") == f"keep-{name}\n"
+    assert not (live_plugins / ".install-mac-creative-plugins.lock").exists()
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    real_agy = _resolve_real_cli("agy")
+    if real_agy is not None:
+        probe = subprocess.run([real_agy, "--version"], capture_output=True, text=True, check=False)
+        if probe.returncode == 0:
+            listed = subprocess.run(
+                [real_agy, "plugin", "list", "--json"],
+                env={**os.environ, "HOME": str(fake_home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            names = sorted(e["name"] for e in json.loads(listed.stdout))
+            assert names == ["creative-av-sota-mcp", "touchdesigner-sota-mcp"]
+
+
+def test_creative_installer_concurrent_mkdir_lock_serialization_and_release(
+    tmp_path: Path,
+) -> None:
+    """Verify portable mkdir lock serializes concurrent runs, times out, and reclaims stale."""
+    fake_home = tmp_path / "lock-home"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    trace_log = tmp_path / "lock_trace.log"
+    state_file = tmp_path / "agy_state.json"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+args = sys.argv[1:]
+trace = pathlib.Path({str(trace_log)!r})
+state_p = pathlib.Path({str(state_file)!r})
+if args == ["--version"]:
+    print("1.5.20")
+    sys.exit(0)
+if args[:2] == ["plugin", "validate"]:
+    target = pathlib.Path(args[-1]).name
+    if target == "touchdesigner-sota-mcp":
+        with trace.open("a", encoding="utf-8") as fh:
+            fh.write(f"enter:{{os.getppid()}}\\n")
+        time.sleep(0.35)
+    print(json.dumps({{"valid": True, "findings": []}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "disable"] and len(args) == 3:
+    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+    state[args[2]] = False
+    state_p.write_text(json.dumps(state), encoding="utf-8")
+    if args[2] == "creative-av-sota-mcp":
+        with trace.open("a", encoding="utf-8") as fh:
+            fh.write(f"exit:{{os.getppid()}}\\n")
+    sys.exit(0)
+if args[:3] == ["plugin", "list", "--json"]:
+    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+    items = [
+        {{"name": n, "enabled": state.get(n, True)}}
+        for n in ("creative-av-sota-mcp", "touchdesigner-sota-mcp")
+    ]
+    print(json.dumps(items))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    # 1. Two concurrent installers must serialize cleanly with zero interleaving.
+    p1 = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    p2 = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    out1, err1 = p1.communicate(timeout=30)
+    out2, err2 = p2.communicate(timeout=30)
+    assert p1.returncode == 0, f"Concurrent installer 1 failed:\n{out1}\n{err1}"
+    assert p2.returncode == 0, f"Concurrent installer 2 failed:\n{out2}\n{err2}"
+
+    events = trace_log.read_text(encoding="utf-8").splitlines()
+    assert len(events) == 4, f"Expected 4 lock trace events, got {events}"
+    assert events[0].startswith("enter:") and events[1].startswith("exit:")
+    assert events[2].startswith("enter:") and events[3].startswith("exit:")
+    assert events[0].split(":")[1] == events[1].split(":")[1]
+    assert events[2].split(":")[1] == events[3].split(":")[1]
+    assert not (live_plugins / ".install-mac-creative-plugins.lock").exists()
+
+    # 2. Active lock held by a live PID must cause timeout failure without deleting holder's lock.
+    lock_dir = live_plugins / ".install-mac-creative-plugins.lock"
+    lock_dir.mkdir(parents=True)
+    (lock_dir / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    try:
+        res_busy = subprocess.run(
+            [BASH_BIN, str(CREATIVE_INSTALLER)],
+            env={**env, "CREATIVE_INSTALL_LOCK_TIMEOUT_SECS": "1"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_busy.returncode != 0
+        assert lock_dir.is_dir(), "Timed-out waiter deleted active holder's lock!"
+    finally:
+        shutil.rmtree(lock_dir, ignore_errors=True)
+
+    # 3. Stale lock with a dead PID must be reclaimed cleanly.
+    dead_proc = subprocess.Popen([BASH_BIN, "-c", "exit 0"])
+    dead_proc.wait(timeout=5)
+    lock_dir.mkdir(parents=True)
+    (lock_dir / "pid").write_text(f"{dead_proc.pid}\n", encoding="utf-8")
+    res_stale = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_stale.returncode == 0, f"Stale lock recovery failed:\n{res_stale.stderr}"
+    assert not lock_dir.exists()
+
+
+@pytest.mark.parametrize("ignore_signals", ["INT", "INT TERM"])
+def test_creative_installer_sigint_with_sigign_child_rolls_back_bounded(
+    tmp_path: Path,
+    ignore_signals: str,
+) -> None:
+    """SIGINT with a child ignoring SIGINT (or SIGINT+SIGTERM) must kill child & roll back fast."""
+    fake_home = tmp_path / f"sigint-{ignore_signals.replace(' ', '-')}"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    marker = tmp_path / "disable_started"
+    child_pid_file = tmp_path / "child_pid"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then\n'
+        '  echo \'{"valid": true, "findings": []}\'; exit 0\n'
+        "fi\n"
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "disable" ]]; then\n'
+        f"  trap '' {ignore_signals}\n"
+        f'  printf "%s\\n" "$$" > "{child_pid_file}"\n'
+        f'  printf "started\\n" > "{marker}"\n'
+        "  while true; do sleep 1; done\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    proc = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    t_sig = 0.0
+    try:
+        deadline = time.monotonic() + 15.0
+        while not marker.exists() and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert marker.exists(), f"Installer exited before disable phase: rc={proc.poll()}"
+        t_sig = time.monotonic()
+        proc.send_signal(signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=10)
+    except Exception:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+
+    elapsed = time.monotonic() - t_sig
+    assert elapsed < 9.0, f"SIGINT rollback took too long ({elapsed:.2f}s)"
+    assert proc.returncode != 0, f"Expected non-zero exit after SIGINT:\n{stdout}\n{stderr}"
+    assert "disabled=true" not in stdout
+    assert not (live_plugins / "touchdesigner-sota-mcp").exists()
+    assert not (live_plugins / "creative-av-sota-mcp").exists()
+    assert not (live_plugins / ".install-mac-creative-plugins.lock").exists()
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+    real_agy = _resolve_real_cli("agy")
+    if real_agy is not None:
+        probe = subprocess.run([real_agy, "--version"], capture_output=True, text=True, check=False)
+        if probe.returncode == 0:
+            listed = subprocess.run(
+                [real_agy, "plugin", "list", "--json"],
+                env={**os.environ, "HOME": str(fake_home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            entries = json.loads(listed.stdout)
+            enabled_creative = [
+                e["name"]
+                for e in entries
+                if e.get("name") in {"touchdesigner-sota-mcp", "creative-av-sota-mcp"}
+                and e.get("enabled") is True
+            ]
+            assert enabled_creative == [], (
+                f"SIGINT-interrupted install leaked enabled creative plugins: {entries}"
+            )

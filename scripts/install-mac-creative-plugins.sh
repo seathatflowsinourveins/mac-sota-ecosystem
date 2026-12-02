@@ -4,11 +4,13 @@
 #   - creative-av-sota-mcp   (disabled by default; optional --with-blender-ableton)
 #
 # Safe to re-run; resolves & preflights `agy` BEFORE touching live AGY discovery
-# (~/.gemini/config/plugins/), stages & validates both plugin trees (including
-# `agy plugin validate --strict --json`) BEFORE backing up or swapping any live directory,
-# backs up both existing live dirs before publishing, enforces disabled state via native
-# `agy plugin disable` + post-disable `agy plugin list --json`, and rolls back cleanly on any
-# error or SIGINT/SIGTERM before commit (`INSTALL_COMMITTED=1`).
+# (~/.gemini/config/plugins/), serializes concurrent installers via a portable atomic `mkdir`
+# lock directory, stages & validates both plugin trees (including `agy plugin validate --strict
+# --json`) BEFORE backing up or swapping any live directory, tracks explicit per-plugin ownership
+# (`BACKED_UP_*` / `PUBLISHED_*`) so rollback never deletes another installer's committed files,
+# enforces disabled state via native `agy plugin disable` + post-disable `agy plugin list --json`,
+# and terminates active children cleanly (SIGTERM -> bounded wait -> SIGKILL) before rolling back
+# on any error or SIGINT/SIGTERM prior to commit (`INSTALL_COMMITTED=1`).
 # Bash 3.2 compatible (macOS default /bin/bash).
 set -euo pipefail
 
@@ -16,6 +18,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FOUNDATION_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SRC_PLUGINS_DIR="${FOUNDATION_DIR}/plugins"
 TARGET_PLUGINS_DIR="${TARGET_PLUGINS_DIR:-${HOME}/.gemini/config/plugins}"
+LOCK_TIMEOUT_SECS="${CREATIVE_INSTALL_LOCK_TIMEOUT_SECS:-30}"
 
 TD_VARIANT="mit"
 WITH_BLENDER_ABLETON=0
@@ -125,7 +128,28 @@ sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) els
 PY
 }
 
+sleep_short() {
+  sleep 0.1 2>/dev/null || sleep 1
+}
+
 ACTIVE_CHILD_PID=""
+
+terminate_active_child() {
+  local pid="${ACTIVE_CHILD_PID}"
+  [[ -n "${pid}" ]] || return 0
+  ACTIVE_CHILD_PID=""
+  # Backgrounded non-interactive children inherit SIG_IGN for SIGINT; always send SIGTERM first.
+  kill -TERM "${pid}" 2>/dev/null || true
+  local attempts=0
+  while (( attempts < 25 )) && kill -0 "${pid}" 2>/dev/null; do
+    sleep_short
+    attempts=$((attempts + 1))
+  done
+  if kill -0 "${pid}" 2>/dev/null; then
+    kill -KILL "${pid}" 2>/dev/null || true
+  fi
+  wait "${pid}" 2>/dev/null || true
+}
 
 run_interruptible() {
   "$@" &
@@ -216,45 +240,47 @@ if (( IS_LIVE_TARGET == 1 )); then
 fi
 
 mkdir -p "${TARGET_PLUGINS_DIR}"
-STAGE_ROOT="$(mktemp -d "${TARGET_PLUGINS_DIR}/.creative-plugins-stage.XXXXXX")"
-BACKUP_DIR="${STAGE_ROOT}/backups"
-mkdir -p "${BACKUP_DIR}"
+
+LOCK_DIR="${TARGET_PLUGINS_DIR}/.install-mac-creative-plugins.lock"
+LOCK_HELD=0
+STAGE_ROOT=""
+BACKUP_DIR=""
 
 TD_DST="${TARGET_PLUGINS_DIR}/touchdesigner-sota-mcp"
 AV_DST="${TARGET_PLUGINS_DIR}/creative-av-sota-mcp"
-TD_STAGED="${STAGE_ROOT}/touchdesigner-sota-mcp"
-AV_STAGED="${STAGE_ROOT}/creative-av-sota-mcp"
-TD_BACKUP="${BACKUP_DIR}/touchdesigner-sota-mcp"
-AV_BACKUP="${BACKUP_DIR}/creative-av-sota-mcp"
-TD_HAD_ORIG=0
-AV_HAD_ORIG=0
+TD_STAGED=""
+AV_STAGED=""
+TD_BACKUP=""
+AV_BACKUP=""
+BACKED_UP_TD=0
+BACKED_UP_AV=0
+PUBLISHED_TD=0
+PUBLISHED_AV=0
 INSTALL_COMMITTED=0
-
-# Record pre-existing live presence BEFORE any backup or publication mutations.
-if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
-  TD_HAD_ORIG=1
-fi
-if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
-  AV_HAD_ORIG=1
-fi
 
 rollback_plugin() {
   local dst_dir="$1"
   local backup_dir="$2"
-  local had_orig="$3"
+  local backed_up="$3"
+  local published="$4"
 
-  if [[ -e "${backup_dir}" || -L "${backup_dir}" ]]; then
-    if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
+  # Only touch destinations that THIS invocation actually backed up or published.
+  if (( backed_up == 1 )) && [[ -n "${backup_dir}" ]] && [[ -e "${backup_dir}" || -L "${backup_dir}" ]]; then
+    if (( published == 1 )) && [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
       if ! rm -rf "${dst_dir}"; then
         printf 'ERROR: rollback failed removing uncommitted plugin %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
         return 1
       fi
     fi
+    if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
+      printf 'ERROR: rollback refused to overwrite unexpected path %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
+      return 1
+    fi
     if ! mv "${backup_dir}" "${dst_dir}"; then
       printf 'ERROR: rollback failed restoring backup %s -> %s (backup preserved)\n' "${backup_dir}" "${dst_dir}" >&2
       return 1
     fi
-  elif (( had_orig == 0 )); then
+  elif (( published == 1 )); then
     if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
       if ! rm -rf "${dst_dir}"; then
         printf 'ERROR: rollback failed removing uncommitted fresh plugin %s\n' "${dst_dir}" >&2
@@ -268,17 +294,13 @@ rollback_plugin() {
 cleanup_and_rollback() {
   local exit_rc=$?
   trap - EXIT INT TERM
-  if [[ -n "${ACTIVE_CHILD_PID}" ]]; then
-    kill -TERM "${ACTIVE_CHILD_PID}" 2>/dev/null || true
-    wait "${ACTIVE_CHILD_PID}" 2>/dev/null || true
-    ACTIVE_CHILD_PID=""
-  fi
+  terminate_active_child
   local rollback_ok=1
   if (( INSTALL_COMMITTED == 0 )); then
-    if ! rollback_plugin "${AV_DST}" "${AV_BACKUP}" "${AV_HAD_ORIG}"; then
+    if ! rollback_plugin "${AV_DST}" "${AV_BACKUP}" "${BACKED_UP_AV}" "${PUBLISHED_AV}"; then
       rollback_ok=0
     fi
-    if ! rollback_plugin "${TD_DST}" "${TD_BACKUP}" "${TD_HAD_ORIG}"; then
+    if ! rollback_plugin "${TD_DST}" "${TD_BACKUP}" "${BACKED_UP_TD}" "${PUBLISHED_TD}"; then
       rollback_ok=0
     fi
   fi
@@ -289,23 +311,71 @@ cleanup_and_rollback() {
   else
     printf 'ERROR: rollback incomplete; preserving non-empty backup directory at %s\n' "${BACKUP_DIR}" >&2
   fi
+  if (( LOCK_HELD == 1 )); then
+    rm -rf "${LOCK_DIR}"
+    LOCK_HELD=0
+  fi
   return "${exit_rc}"
 }
 
 on_signal() {
-  local sig="$1"
-  local code="$2"
-  if [[ -n "${ACTIVE_CHILD_PID}" ]]; then
-    kill -"${sig}" "${ACTIVE_CHILD_PID}" 2>/dev/null || true
-    wait "${ACTIVE_CHILD_PID}" 2>/dev/null || true
-    ACTIVE_CHILD_PID=""
-  fi
+  local code="$1"
+  trap - INT TERM
+  terminate_active_child
   exit "${code}"
 }
 
+acquire_lock() {
+  local max_ticks=$(( LOCK_TIMEOUT_SECS * 10 ))
+  if (( max_ticks < 1 )); then
+    max_ticks=1
+  fi
+  local tick=0
+  local holder_pid=""
+  local stale_dir=""
+
+  while true; do
+    if mkdir "${LOCK_DIR}" 2>/dev/null; then
+      LOCK_HELD=1
+      printf '%s\n' "$$" > "${LOCK_DIR}/pid.tmp.$$"
+      mv "${LOCK_DIR}/pid.tmp.$$" "${LOCK_DIR}/pid"
+      return 0
+    fi
+
+    if [[ -f "${LOCK_DIR}/pid" ]]; then
+      holder_pid="$(head -n 1 "${LOCK_DIR}/pid" 2>/dev/null | tr -d '[:space:]')" || true
+      if [[ -n "${holder_pid}" && "${holder_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${holder_pid}" 2>/dev/null; then
+        stale_dir="${TARGET_PLUGINS_DIR}/.install-mac-creative-plugins.lock.stale.$$"
+        if mv "${LOCK_DIR}" "${stale_dir}" 2>/dev/null; then
+          rm -rf "${stale_dir}"
+          continue
+        fi
+      fi
+    fi
+
+    if (( tick >= max_ticks )); then
+      printf 'ERROR: timed out waiting for creative plugins installer lock (%s, holder_pid=%s)\n' "${LOCK_DIR}" "${holder_pid:-unknown}" >&2
+      exit 1
+    fi
+    sleep_short
+    tick=$((tick + 1))
+  done
+}
+
 trap cleanup_and_rollback EXIT
-trap 'on_signal INT 130' INT
-trap 'on_signal TERM 143' TERM
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+
+# Acquire portable atomic directory lock BEFORE staging, validation, backup, or publication.
+acquire_lock
+
+STAGE_ROOT="$(mktemp -d "${TARGET_PLUGINS_DIR}/.creative-plugins-stage.XXXXXX")"
+BACKUP_DIR="${STAGE_ROOT}/backups"
+mkdir -p "${BACKUP_DIR}"
+TD_STAGED="${STAGE_ROOT}/touchdesigner-sota-mcp"
+AV_STAGED="${STAGE_ROOT}/creative-av-sota-mcp"
+TD_BACKUP="${BACKUP_DIR}/touchdesigner-sota-mcp"
+AV_BACKUP="${BACKUP_DIR}/creative-av-sota-mcp"
 
 # 1. Stage & render touchdesigner-sota-mcp before touching destination
 stage_plugin_tree "touchdesigner-sota-mcp" "${STAGE_ROOT}"
@@ -355,16 +425,20 @@ if (( SKIP_VALIDATE == 0 )); then
 fi
 
 # 5. Back up BOTH existing live plugin directories BEFORE publishing either staged directory
-if (( TD_HAD_ORIG == 1 )); then
+if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
   mv "${TD_DST}" "${TD_BACKUP}"
+  BACKED_UP_TD=1
 fi
-if (( AV_HAD_ORIG == 1 )); then
+if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
   mv "${AV_DST}" "${AV_BACKUP}"
+  BACKED_UP_AV=1
 fi
 
-# 6. Publish BOTH staged plugins into destination (EXIT/INT/TERM rollback stays active until commit)
+# 6. Publish BOTH staged plugins into destination (ownership flags track exact mutations)
 mv "${TD_STAGED}" "${TD_DST}"
+PUBLISHED_TD=1
 mv "${AV_STAGED}" "${AV_DST}"
+PUBLISHED_AV=1
 
 # 7. Enforce & verify default-disabled lifecycle via native `agy plugin disable` on install & reinstall
 if (( IS_LIVE_TARGET == 1 )); then
