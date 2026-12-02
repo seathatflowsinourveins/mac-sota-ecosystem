@@ -201,7 +201,7 @@ def test_zero_hardcoded_linux_home_leaks_in_owned_paths() -> None:
 @pytest.mark.parametrize(
     ("plugin_dir", "expected_name", "expected_disabled", "expected_servers"),
     [
-        (TD_PLUGIN, "touchdesigner-sota-mcp", False, {"bridge", "docs"}),
+        (TD_PLUGIN, "touchdesigner-sota-mcp", True, {"bridge", "docs"}),
         (AV_PLUGIN, "creative-av-sota-mcp", True, {"supercollider", "threejs", "ffmpeg"}),
     ],
 )

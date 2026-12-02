@@ -165,8 +165,8 @@
       "status": "accepted",
       "layer": "M4",
       "path": "docs/adr/ADR-0006.md",
-      "bytes": 5068,
-      "sha256": "c2af578e7333d67a9f6307c6c754ee34a2e3e52ec1c0881481f0a0d8e8069e60"
+      "bytes": 5078,
+      "sha256": "a1986b2bb942d0c6d1779e203a4f0a1c759715f50e60704c15972f9ecb05a05a"
     },
     {
       "id": "ADR-0007",
@@ -229,10 +229,10 @@
       "dir": "touchdesigner-sota-mcp",
       "name": "touchdesigner-sota-mcp",
       "version": "2.3.0",
-      "disabled": false,
+      "disabled": true,
       "path": "plugins/touchdesigner-sota-mcp/plugin.json",
-      "bytes": 933,
-      "sha256": "d66bef43ecda09db50ec91d9c08c051b991b060ef777751209ac765e981894b4"
+      "bytes": 932,
+      "sha256": "347bb9cc595016e75e991509ef9647ee528ab73d0e1193780307bc49bd8346cd"
     }
   ],
   "launchd_count": 2,
@@ -299,11 +299,11 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "5a921e99cd78a6d1ce38b906a473d106d2cc2dbb711dfcc52e602739dedcc72f"
+      "sha256": "2c9e14017f95f0d6527ee60a9a8ea45cd7fbf3f4ef399198ff27dd0d3f263b0f"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "sha256": "3e1e16ff9e4fa187a3d119cf345dbb099d8952d2b5d64f32b7eb397bf30b98a6"
+      "sha256": "b93c13fcd659151372bb1f70c980517000d22504eee7eee4fd38b0fe1d13737b"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -455,8 +455,8 @@
     },
     {
       "path": "docs/adr/ADR-0006.md",
-      "bytes": 5068,
-      "sha256": "c2af578e7333d67a9f6307c6c754ee34a2e3e52ec1c0881481f0a0d8e8069e60"
+      "bytes": 5078,
+      "sha256": "a1986b2bb942d0c6d1779e203a4f0a1c759715f50e60704c15972f9ecb05a05a"
     },
     {
       "path": "docs/adr/ADR-0007.md",
@@ -615,8 +615,8 @@
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/plugin.json",
-      "bytes": 933,
-      "sha256": "d66bef43ecda09db50ec91d9c08c051b991b060ef777751209ac765e981894b4"
+      "bytes": 932,
+      "sha256": "347bb9cc595016e75e991509ef9647ee528ab73d0e1193780307bc49bd8346cd"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/rules/AGENTS.md",
@@ -660,13 +660,13 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 28019,
-      "sha256": "5a921e99cd78a6d1ce38b906a473d106d2cc2dbb711dfcc52e602739dedcc72f"
+      "bytes": 28026,
+      "sha256": "2c9e14017f95f0d6527ee60a9a8ea45cd7fbf3f4ef399198ff27dd0d3f263b0f"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "bytes": 5765,
-      "sha256": "3e1e16ff9e4fa187a3d119cf345dbb099d8952d2b5d64f32b7eb397bf30b98a6"
+      "bytes": 5809,
+      "sha256": "b93c13fcd659151372bb1f70c980517000d22504eee7eee4fd38b0fe1d13737b"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "8284b75460357a9eddd1db33b1f8c4a079a511e7d9b0a38cf4bca1feb392924c"
+  "corpus_sha256": "617c0099fcc569d34b77ca09c2a2c1cec75e749a0bdb3d3ae997acee3ff679d1"
 }

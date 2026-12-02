@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent macOS Apple Silicon installer for off-repo creative Antigravity plugins:
-#   - touchdesigner-sota-mcp (MIT Core default; optional --td-variant=embody|official)
+#   - touchdesigner-sota-mcp (MIT Core default, disabled by default; optional --td-variant=embody|official)
 #   - creative-av-sota-mcp   (disabled by default; optional --with-blender-ableton)
 #
 # Safe to re-run; renders exact $HOME launcher paths, enforces zero hardcoded Linux user-home leaks,
@@ -163,5 +163,5 @@ if (( SKIP_VALIDATE == 0 )); then
 fi
 
 printf 'Installed creative plugins into %s:\n' "${TARGET_PLUGINS_DIR}"
-printf '  - touchdesigner-sota-mcp (variant=%s) -> customization://touchdesigner-sota-mcp\n' "${TD_VARIANT}"
+printf '  - touchdesigner-sota-mcp (disabled=true default, variant=%s) -> customization://touchdesigner-sota-mcp\n' "${TD_VARIANT}"
 printf '  - creative-av-sota-mcp (disabled=true default, with_blender_ableton=%s) -> customization://creative-av-sota-mcp\n' "${WITH_BLENDER_ABLETON}"

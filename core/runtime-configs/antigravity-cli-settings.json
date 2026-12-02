@@ -5,7 +5,7 @@
   "enableTerminalSandbox": true,
   "permissions": {
     "allow": [
-      "mcp(codebase-memory/*)",
+      "mcp(codebase-memory-mcp/*)",
       "mcp(xerj/*)"
     ]
   }

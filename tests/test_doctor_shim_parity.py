@@ -114,7 +114,7 @@ def test_doctor_shim_parity_clean_home_passes(tmp_path: Path) -> None:
     assert data["failures"] == []
 
 
-@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh"])
+@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh", "rtk"])
 @pytest.mark.parametrize(
     "rel_dir",
     [
@@ -158,6 +158,8 @@ def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:
         (".local/bin/qmd.sh", "Retired global shim present: qmd"),
         (".local/npm-global/bin/omc.ps1", "Retired global shim present: omc"),
         (".local/share/mise/shims/OMX.BAT", "Retired global shim present: omx"),
+        (".local/bin/rtk.sh", "Retired global shim present: rtk"),
+        (".local/share/mise/shims/RTK.CMD", "Retired global shim present: rtk"),
     ],
 )
 def test_doctor_flags_dangling_symlinks_and_exec_suffixes(
@@ -180,6 +182,7 @@ def test_doctor_ignores_real_directories_and_dir_symlinks(tmp_path: Path) -> Non
     (fake_home / ".local" / "npm-global" / "bin" / "omp").mkdir(parents=True)
     (fake_home / ".local" / "npm-global" / "bin" / "qmd").mkdir(parents=True)
     (fake_home / ".local" / "bin" / "omc.sh").mkdir(parents=True)
+    (fake_home / ".local" / "bin" / "rtk").mkdir(parents=True)
 
     # Symlink to an existing directory matches Path.is_dir() == True in audit_ecosystem_hygiene.
     real_dir = tmp_path / "real_dir_target"

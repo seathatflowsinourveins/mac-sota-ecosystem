@@ -150,6 +150,10 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert agy_cfg["agentMode"] == "auto"
     assert agy_cfg["artifactReviewPolicy"] == "always-proceed"
     assert agy_cfg["enableTerminalSandbox"] is True
+    assert agy_cfg["permissions"]["allow"] == [
+        "mcp(codebase-memory-mcp/*)",
+        "mcp(xerj/*)",
+    ]
 
     claude_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "claude-settings.json").read_text(
@@ -159,11 +163,33 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert claude_cfg["permissions"]["defaultMode"] == "auto"
     assert claude_cfg["skipDangerousModePermissionPrompt"] is True
 
-    json.loads(
+    opencode_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "opencode.json.template").read_text(
             encoding="utf-8"
         )
     )
+    opencode_mcp = opencode_cfg["mcp"]
+    assert "servers" not in opencode_mcp, "OpenCode v2.4.3 uses flat mcp.<name>, not mcp.servers.*"
+    assert sorted(opencode_mcp.keys()) == ["codebase-memory", "xerj"]
+    for srv_name, srv in opencode_mcp.items():
+        assert srv["type"] == "local", f"OpenCode MCP {srv_name} must be type=local"
+        assert srv["enabled"] is True, f"OpenCode MCP {srv_name} must declare enabled=true"
+        assert "disabled" not in srv, (
+            f"OpenCode MCP {srv_name} must not use deprecated disabled key"
+        )
+        assert isinstance(srv["command"], list) and srv["command"]
+    assert opencode_mcp["codebase-memory"]["command"] == [
+        "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
+    ]
+    assert opencode_mcp["xerj"]["command"] == [
+        "__HOME__/.local/bin/xerj",
+        "mcp",
+        "--disable-feedback",
+    ]
+    assert opencode_mcp["xerj"]["environment"] == {
+        "XERJ_URL": "http://127.0.0.1:9200",
+        "XERJ_DISABLE_FEEDBACK": "true",
+    }
 
     for path in (REPO_ROOT / "core").rglob("*"):
         if not path.is_file():
