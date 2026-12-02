@@ -20,6 +20,8 @@ bash scripts/install-mac-foundation.sh
 
 Once `mise` and `just` are installed, you can re-run idempotent updates anytime via `just bootstrap-full` or `just bootstrap`.
 
+> **XERJ binary prerequisite:** Prebuilt `xerj v1.0.0-rc.105` release binaries bundle Proprietary crates (`xerj-infer`/`xerj-serve`/`xerj-exec`), while public source is `Apache-2.0`. On a fresh host without an existing `~/.local/bin/xerj`, either install XERJ from Apache-2.0 source beforehand or pass `XERJ_ACCEPT_PROPRIETARY_BINARY=1` to explicitly opt in to the verified prebuilt release binary.
+
 ## Sovereign Architecture (`M0`–`M7`)
 
 - **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.

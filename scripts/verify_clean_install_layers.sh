@@ -137,9 +137,12 @@ for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "gepa", "inspect-
         errors.append(f"M3/M7: uv.lock {py_pin}=={lock_ver} older than UPSTREAM_MAP pin {pin_ver}")
 
 # 3. M1/M2: install-mac-foundation.sh pins match UPSTREAM_MAP.toml + zero retired global npm installs
+cbm_ver = str(pins["codebase-memory-mcp"]["version"]).lstrip("v")
 expected_installer_tokens = [
     f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
-    f'github:DeusData/codebase-memory-mcp@v{pins["codebase-memory-mcp"]["version"]}',
+    f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"',
+    'readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"',
+    'readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"',
     f'zensical=={pins["zensical"]["version"]}',
     f'skillevaluator=={pins["skillevaluator"]["version"]}',
     f'aqua:earendil-works/pi@{pins["pi"]["version"]}',
@@ -150,6 +153,36 @@ expected_installer_tokens = [
 for token in expected_installer_tokens:
     if token not in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh missing expected pin/step: {token}")
+exec_lines = [
+    ln.strip()
+    for ln in installer_text.splitlines()
+    if ln.strip() and not ln.strip().startswith("#")
+]
+mise_use_exec_lines = [
+    ln for ln in exec_lines if re.match(r"^(?:run_cmd\s+)?mise\s+use\s+-g\b", ln)
+]
+if 'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"' not in mise_use_exec_lines:
+    errors.append(
+        'M1/M2: scripts/install-mac-foundation.sh missing executable binding: mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"'
+    )
+for ln in mise_use_exec_lines:
+    if "codebase-memory-mcp" in ln:
+        errors.append(
+            "M1/M2: scripts/install-mac-foundation.sh executable `mise use -g` must bind "
+            f'"${{CODEBASE_MEMORY_MISE_SPEC}}" rather than hardcoded spec: {ln}'
+        )
+if not any(
+    ln.startswith("printf '[dry-run]") and '"${CODEBASE_MEMORY_MISE_SPEC}"' in ln
+    for ln in exec_lines
+):
+    errors.append(
+        'M1/M2: scripts/install-mac-foundation.sh dry-run output must reference "${CODEBASE_MEMORY_MISE_SPEC}"'
+    )
+doctor_text = (repo_root / "scripts" / "doctor-mac-foundation.sh").read_text(encoding="utf-8")
+if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
+    errors.append(
+        f'M1/M2: scripts/doctor-mac-foundation.sh missing pin token: readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"'
+    )
 for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")

@@ -49,16 +49,13 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.symlink_to(fake_home / ".agents" / "skills")
 
-    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
-    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
-    mcp_cfg.write_text(
-        json.dumps(
-            {"mcpServers": {"codebase-memory-mcp": {"command": "c"}, "xerj": {"command": "x"}}}
-        )
-        + "\n",
+    cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
+    cbm_shim.parent.mkdir(parents=True, exist_ok=True)
+    cbm_shim.write_text(
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
-    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+    cbm_shim.chmod(0o755)
 
     mock_bin = tmp_path / "bin"
     mock_bin.mkdir()
@@ -77,21 +74,30 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "ast-grep",
         "gitleaks",
         "just",
-        "codebase-memory-mcp",
         "xerj",
         "agy",
         "zensical",
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        if cli_name == "codebase-memory-mcp":
-            cli_path.write_text(
-                "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
-                encoding="utf-8",
-            )
-        else:
-            cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
+
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mcp_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "codebase-memory-mcp": {"command": str(cbm_shim)},
+                    "xerj": {"command": str(mock_bin / "xerj")},
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
     return fake_home, mock_bin
 
 
@@ -279,6 +285,10 @@ def test_doctor_skips_scan_dir_symlink_resolving_into_upstream(
         f.chmod(0o755)
 
     scan_link = fake_home / rel_dir
+    if rel_dir == ".local/share/mise/shims" and scan_link.is_dir():
+        # Preserve the pinned codebase-memory-mcp shim inside upstream_bin before symlinking.
+        shutil.copy2(scan_link / "codebase-memory-mcp", upstream_bin / "codebase-memory-mcp")
+        shutil.rmtree(scan_link)
     scan_link.parent.mkdir(parents=True, exist_ok=True)
     scan_link.symlink_to(upstream_bin)
 

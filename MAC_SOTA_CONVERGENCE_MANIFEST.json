@@ -248,8 +248,8 @@
       "label": "org.xerj.local",
       "path": "launchd/org.xerj.local.plist.template",
       "wildcard_bind": false,
-      "bytes": 1389,
-      "sha256": "fdf772898e25d4111c26bb75e3c70af46e7b22a6812eb1265bebf6952d9026e9"
+      "bytes": 1437,
+      "sha256": "de946de4b5392da4d96cae1b759919182561ec11b77639d9b116de8b99c46ec3"
     }
   ],
   "shell_scripts": [
@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "94c167488ab79714aa46dc964f669365f27627a60771df16d53dddae50fc5313"
+      "sha256": "b6a9b8ccbe0274d2670051e67c96838635904b5ccfe9dad1128acd3718fb64a8"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "3c228b9de150f5b54c2064f74081b1ebae49702dafb588a5f8d49c8fb93cb137"
+      "sha256": "fa8da56ac6e8fc8afc8dac808f7849fdb8e163a96a52fa802ebea2bbde208e15"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -335,7 +335,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "ce4dbf4068950d7571141d1420af0cfdb03b371e1b10acb6d06a124093ed6a5f"
+      "sha256": "ca9cf0daef3e2f3401d3da22d47a9d3723eeb388c09f40f7ea7e51e129d27816"
     }
   ],
   "mise_tools": {
@@ -481,8 +481,8 @@
     },
     {
       "path": "launchd/org.xerj.local.plist.template",
-      "bytes": 1389,
-      "sha256": "fdf772898e25d4111c26bb75e3c70af46e7b22a6812eb1265bebf6952d9026e9"
+      "bytes": 1437,
+      "sha256": "de946de4b5392da4d96cae1b759919182561ec11b77639d9b116de8b99c46ec3"
     },
     {
       "path": "mise.toml",
@@ -656,13 +656,13 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 51881,
-      "sha256": "999893532875b625d9ed77931a8a1aef65bbb591e32326e6de92beceeb4e715a"
+      "bytes": 53862,
+      "sha256": "16e61355b3cfd8bc7c7ef424cb2aaacac9ab0170511e7edde549f795669d57bc"
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 30090,
-      "sha256": "94c167488ab79714aa46dc964f669365f27627a60771df16d53dddae50fc5313"
+      "bytes": 44156,
+      "sha256": "b6a9b8ccbe0274d2670051e67c96838635904b5ccfe9dad1128acd3718fb64a8"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 47787,
-      "sha256": "3c228b9de150f5b54c2064f74081b1ebae49702dafb588a5f8d49c8fb93cb137"
+      "bytes": 60376,
+      "sha256": "fa8da56ac6e8fc8afc8dac808f7849fdb8e163a96a52fa802ebea2bbde208e15"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -711,8 +711,8 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 12256,
-      "sha256": "ce4dbf4068950d7571141d1420af0cfdb03b371e1b10acb6d06a124093ed6a5f"
+      "bytes": 13786,
+      "sha256": "ca9cf0daef3e2f3401d3da22d47a9d3723eeb388c09f40f7ea7e51e129d27816"
     },
     {
       "path": "sgconfig.yml",
@@ -750,5 +750,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "8fe7727f8340d37c65321f38c3c7ff59c73fb28c2d7b646a00833b7d046a2733"
+  "corpus_sha256": "75448d3d0ccc21b1e3b9d00308f91c0ce1d737d3d6d834227b665630bee16467"
 }

@@ -13,6 +13,7 @@ INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 readonly MISE_VERSION_PIN="v2026.11.14"
 readonly CODEBASE_MEMORY_VERSION="0.12.1"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
+readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"
 readonly XERJ_VERSION="1.0.0-rc.105"
 readonly XERJ_TAG="v${XERJ_VERSION}"
 readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
@@ -230,14 +231,14 @@ install_mise_toolchain() {
 
   local mise_dst="${HOME}/.config/mise/config.toml"
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] install %s -> %s && mise trust && mise install && mise use -g github:DeusData/codebase-memory-mcp@v0.12.1 && mise reshim\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+    printf '[dry-run] install %s -> %s && mise trust && mise install && mise use -g %s && mise reshim\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}" "${CODEBASE_MEMORY_MISE_SPEC}"
   else
     backup_if_diff "${CORE_DIR}/mise.config.toml" "${mise_dst}"
     cp "${CORE_DIR}/mise.config.toml" "${mise_dst}"
     mise trust --quiet "${ROOT_DIR}/mise.toml" 2>/dev/null || true
     mise trust --quiet "${mise_dst}" 2>/dev/null || true
     mise install
-    mise use -g "github:DeusData/codebase-memory-mcp@v0.12.1"
+    mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"
     mise reshim
     if ! "${HOME}/.local/share/mise/shims/codebase-memory-mcp" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
       die "codebase-memory-mcp shim failed exact version check (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
@@ -247,7 +248,7 @@ install_mise_toolchain() {
 
 install_uv_tools_and_research() {
   # Note: codebase-memory-mcp is installed authoritatively via mise GitHub backend
-  # (`github:DeusData/codebase-memory-mcp@v0.12.1`); the 16 KB PyPI `uv tool` downloader
+  # (CODEBASE_MEMORY_MISE_SPEC); the 16 KB PyPI `uv tool` downloader
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
@@ -374,18 +375,133 @@ PY
   log "Loaded LaunchAgent ${label}"
 }
 
-xerj_native_service_present() {
-  if [[ -f "${HOME}/Library/LaunchAgents/org.xerj.node.plist" ]]; then
-    return 0
-  fi
+inspect_xerj_native_service() {
+  local native_plist="${HOME}/Library/LaunchAgents/org.xerj.node.plist"
+  local uid_num=""
+  uid_num="$(id -u)"
+  local native_loaded=false
   if command -v launchctl >/dev/null 2>&1; then
-    local uid_num
-    uid_num="$(id -u)"
     if launchctl print "gui/${uid_num}/org.xerj.node" >/dev/null 2>&1; then
-      return 0
+      native_loaded=true
     fi
   fi
-  return 1
+
+  if [[ -e "${native_plist}" || -L "${native_plist}" ]]; then
+    if [[ ! -f "${native_plist}" || ! -r "${native_plist}" ]]; then
+      printf 'INVALID:org.xerj.node.plist is not a readable regular file (%s)' "${native_plist}"
+      return 0
+    fi
+    if command -v plutil >/dev/null 2>&1; then
+      if ! plutil -lint "${native_plist}" >/dev/null 2>&1; then
+        printf 'INVALID:plutil -lint failed for %s' "${native_plist}"
+        return 0
+      fi
+    fi
+    local py_bin=""
+    py_bin="$(resolve_python_bin || true)"
+    if [[ -z "${py_bin}" ]]; then
+      printf 'INVALID:python3 unavailable to validate %s' "${native_plist}"
+      return 0
+    fi
+    local inspect_out=""
+    inspect_out="$("${py_bin}" -I - "${native_plist}" <<'PY' 2>/dev/null || echo "INVALID:plist_inspection_failed"
+import plistlib, sys
+
+try:
+    with open(sys.argv[1], "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception as exc:
+    print(f"INVALID:plist_parse_error:{type(exc).__name__}")
+    sys.exit(0)
+if not isinstance(doc, dict):
+    print("INVALID:plist_root_not_dict")
+    sys.exit(0)
+label = doc.get("Label")
+if label != "org.xerj.node":
+    print(f"INVALID:unexpected_label:{label!r}")
+    sys.exit(0)
+prog_args = doc.get("ProgramArguments")
+prog = doc.get("Program")
+exe = ""
+if isinstance(prog_args, list) and prog_args and all(isinstance(x, str) for x in prog_args):
+    exe = prog_args[0].strip()
+elif isinstance(prog, str) and prog.strip():
+    exe = prog.strip()
+else:
+    print("INVALID:missing_program_arguments")
+    sys.exit(0)
+if not exe:
+    print("INVALID:empty_executable")
+    sys.exit(0)
+print(f"OK:{exe}")
+PY
+)"
+    if [[ "${inspect_out}" != OK:* ]]; then
+      printf '%s' "${inspect_out:-INVALID:plist_inspection_failed}"
+      return 0
+    fi
+    local native_exe="${inspect_out#OK:}"
+    if [[ "${DRY_RUN}" != true && "${native_loaded}" != true ]]; then
+      if [[ ! -f "${native_exe}" || ! -x "${native_exe}" ]]; then
+        printf 'INVALID:native executable missing or not +x (%s) and org.xerj.node not loaded' "${native_exe}"
+        return 0
+      fi
+    fi
+    printf 'PRESENT:plist'
+    return 0
+  fi
+
+  if [[ "${native_loaded}" == true ]]; then
+    printf 'PRESENT:loaded'
+    return 0
+  fi
+  printf 'ABSENT'
+}
+
+retire_xerj_fallback_launchagent() {
+  local fallback_label="org.xerj.local"
+  local fallback_plist="${HOME}/Library/LaunchAgents/${fallback_label}.plist"
+  local uid_num=""
+  uid_num="$(id -u)"
+  local fallback_loaded=false
+  if command -v launchctl >/dev/null 2>&1; then
+    if launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      fallback_loaded=true
+    fi
+  fi
+  local fallback_exists=false
+  if [[ -e "${fallback_plist}" || -L "${fallback_plist}" ]]; then
+    fallback_exists=true
+  fi
+  if [[ "${fallback_loaded}" != true && "${fallback_exists}" != true ]]; then
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] launchctl bootout gui/%s/%s && retire %s\n' "${uid_num}" "${fallback_label}" "${fallback_plist}"
+    return 0
+  fi
+
+  if [[ "${fallback_loaded}" == true ]]; then
+    launchctl bootout "gui/${uid_num}/${fallback_label}" 2>/dev/null || true
+    if [[ -f "${fallback_plist}" ]] && launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid_num}" "${fallback_plist}" 2>/dev/null || true
+    fi
+    if launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      warn "Failed to unload competing fallback LaunchAgent ${fallback_label} while switching to native org.xerj.node"
+      return 1
+    fi
+  fi
+
+  if [[ "${fallback_exists}" == true ]]; then
+    local retired_dir="${HOME}/.local/state/mac-sota/retired-launchagents"
+    local ts=""
+    ts="$(date +%Y%m%d%H%M%S)"
+    mkdir -p "${retired_dir}"
+    mv "${fallback_plist}" "${retired_dir}/${fallback_label}.plist.retired.${ts}"
+    log "Retired fallback LaunchAgent plist ${fallback_plist} -> ${retired_dir}/${fallback_label}.plist.retired.${ts}"
+  fi
+  log "Unloaded/retired fallback LaunchAgent ${fallback_label} in favor of verified native org.xerj.node"
 }
 
 install_launchagents() {
@@ -394,22 +510,39 @@ install_launchagents() {
     return 0
   fi
   local failed=0
-  # Preserve upstream native org.xerj.node on 127.0.0.1:9200 whenever present or loaded;
-  # only bootstrap the fallback org.xerj.local template when org.xerj.node is absent.
+  # Preserve verified upstream native org.xerj.node on 127.0.0.1:9200 whenever present or loaded
+  # (retiring any competing installer-owned org.xerj.local fallback); fail loudly on a malformed
+  # or unusable org.xerj.node.plist; only bootstrap org.xerj.local when org.xerj.node is absent.
   # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
-  log "Installing loopback-only LaunchAgents (preserving native org.xerj.node if present; org.omniroute.local)..."
-  if xerj_native_service_present; then
-    log "Detected upstream native XERJ LaunchAgent (org.xerj.node); preserving it on 127.0.0.1:9200 and skipping competing org.xerj.local bootstrap"
-  else
-    if ! install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"; then
+  log "Installing loopback-only LaunchAgents (preserving verified native org.xerj.node if present; org.omniroute.local)..."
+  local native_status=""
+  native_status="$(inspect_xerj_native_service)"
+  case "${native_status}" in
+    PRESENT:*)
+      log "Detected verified upstream native XERJ LaunchAgent (org.xerj.node); preserving it on 127.0.0.1:9200 and skipping competing org.xerj.local bootstrap"
+      if ! retire_xerj_fallback_launchagent; then
+        failed=$((failed + 1))
+      fi
+      ;;
+    ABSENT)
+      if ! install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"; then
+        failed=$((failed + 1))
+      fi
+      ;;
+    INVALID:*)
+      warn "Native XERJ LaunchAgent plist is malformed or unusable (${native_status#INVALID:}); fix or remove ${HOME}/Library/LaunchAgents/org.xerj.node.plist and re-run"
       failed=$((failed + 1))
-    fi
-  fi
+      ;;
+    *)
+      warn "Unexpected native XERJ LaunchAgent inspection status: ${native_status}"
+      failed=$((failed + 1))
+      ;;
+  esac
   if ! install_launchagent "${LAUNCHD_DIR}/org.omniroute.local.plist.template"; then
     failed=$((failed + 1))
   fi
   if [[ "${failed}" -ne 0 ]]; then
-    warn "${failed} LaunchAgent(s) could not be bootstrapped (missing runtime binary); install runtimes and re-run"
+    warn "${failed} LaunchAgent(s) could not be validated or bootstrapped; inspect errors above and re-run"
     return 1
   fi
 }
@@ -451,6 +584,31 @@ resolve_python_bin() {
     /opt/homebrew/bin/python3 \
     /usr/bin/python3; do
     if [[ -n "${cand}" && -x "${cand}" ]] && "${cand}" -I -c '' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_python_toml_bin() {
+  local cand=""
+  for cand in \
+    "${PYTHON_BIN:-}" \
+    "${HOME}/.local/share/mise/shims/python3" \
+    "${ROOT_DIR}/.venv/bin/python3" \
+    "${ROOT_DIR}/.venv/bin/python" \
+    "$(command -v python3 2>/dev/null || true)" \
+    /opt/homebrew/bin/python3 \
+    /usr/bin/python3; do
+    if [[ -n "${cand}" && -x "${cand}" ]] && "${cand}" -c '
+import sys
+sys.path = [p for p in sys.path if p != ""]
+try:
+    import tomllib
+except ImportError:
+    import tomli
+' >/dev/null 2>&1 </dev/null; then
       printf '%s' "${cand}"
       return 0
     fi
@@ -732,6 +890,229 @@ install_runtimes() {
   fi
 }
 
+migrate_managed_codebase_memory_paths() {
+  local old_cmd="${HOME}/.local/bin/codebase-memory-mcp"
+  local new_cmd="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
+  local codex_dst="${HOME}/.codex/config.toml"
+  local opencode_dst="${HOME}/.config/opencode/opencode.json"
+
+  if [[ -f "${codex_dst}" ]]; then
+    local py_toml=""
+    py_toml="$(resolve_python_toml_bin || true)"
+    if [[ -z "${py_toml}" ]]; then
+      die "Python TOML parser unavailable; cannot inspect/migrate ${codex_dst}"
+    fi
+    local codex_tmp=""
+    codex_tmp="$(mktemp)"
+    local codex_res=""
+    codex_res="$("${py_toml}" - "${codex_dst}" "${codex_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
+import copy, json, pathlib, re, sys
+
+sys.path = [p for p in sys.path if p != ""]
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
+
+src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
+raw = pathlib.Path(src_path).read_text(encoding="utf-8")
+try:
+    doc = tomllib.loads(raw)
+except Exception as exc:
+    print(f"ERR:invalid_toml:{type(exc).__name__}")
+    sys.exit(0)
+
+mcp_servers = doc.get("mcp_servers")
+if not isinstance(mcp_servers, dict):
+    print("UNCHANGED")
+    sys.exit(0)
+
+targets = []
+for srv in ("codebase-memory", "codebase-memory-mcp"):
+    entry = mcp_servers.get(srv)
+    if isinstance(entry, dict) and entry.get("command") == old_cmd:
+        targets.append(srv)
+
+if not targets:
+    print("UNCHANGED")
+    sys.exit(0)
+
+expected_doc = copy.deepcopy(doc)
+for srv in targets:
+    expected_doc["mcp_servers"][srv]["command"] = new_cmd
+
+new_toml_str = json.dumps(new_cmd)
+section_re = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
+cmd_line_re = re.compile(
+    r"^(\s*command\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|\x27[^\x27]*\x27)(\s*(?:#.*)?)$"
+)
+inline_srv_re = re.compile(
+    r"^(\s*(?:codebase-memory(?:-mcp)?|\"codebase-memory(?:-mcp)?\"|\x27codebase-memory(?:-mcp)?\x27)\s*=\s*\{)(.*)(\}\s*(?:#.*)?)$"
+)
+inline_cmd_re = re.compile(
+    r"(\bcommand\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|\x27[^\x27]*\x27)"
+)
+
+
+def parse_section_parts(header_body):
+    try:
+        parsed = tomllib.loads(f"[{header_body}]\n")
+    except Exception:
+        return ()
+    parts = []
+    cur = parsed
+    while isinstance(cur, dict) and len(cur) == 1:
+        k, v = next(iter(cur.items()))
+        parts.append(k)
+        cur = v
+    return tuple(parts)
+
+
+out_lines = []
+current_section = ()
+replaced = [0]
+for line in raw.splitlines(keepends=True):
+    nl = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+    body = line[:-len(nl)] if nl else line
+    msec = section_re.match(body)
+    if msec:
+        current_section = parse_section_parts(msec.group(1))
+        out_lines.append(line)
+        continue
+    if len(current_section) == 2 and current_section[0] == "mcp_servers" and current_section[1] in targets:
+        mcmd = cmd_line_re.match(body)
+        if mcmd:
+            try:
+                parsed_val = tomllib.loads(f"command = {mcmd.group(2)}\n").get("command")
+            except Exception:
+                parsed_val = None
+            if parsed_val == old_cmd:
+                out_lines.append(f"{mcmd.group(1)}{new_toml_str}{mcmd.group(3)}{nl}")
+                replaced[0] += 1
+                continue
+    elif current_section == ("mcp_servers",):
+        minl = inline_srv_re.match(body)
+        if minl:
+            inner = minl.group(2)
+
+            def _repl_inline(match):
+                try:
+                    pv = tomllib.loads(f"command = {match.group(2)}\n").get("command")
+                except Exception:
+                    pv = None
+                if pv == old_cmd:
+                    replaced[0] += 1
+                    return f"{match.group(1)}{new_toml_str}"
+                return match.group(0)
+
+            new_inner = inline_cmd_re.sub(_repl_inline, inner)
+            if new_inner != inner:
+                out_lines.append(f"{minl.group(1)}{new_inner}{minl.group(3)}{nl}")
+                continue
+    out_lines.append(line)
+
+new_raw = "".join(out_lines)
+try:
+    verified_doc = tomllib.loads(new_raw)
+except Exception as exc:
+    print(f"ERR:rewritten_toml_invalid:{type(exc).__name__}")
+    sys.exit(0)
+
+if replaced[0] == 0 or verified_doc != expected_doc:
+    print("ERR:codex_migration_verification_failed")
+    sys.exit(0)
+
+pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
+print("MIGRATED")
+PY
+)" || codex_res="ERR:python_failed"
+    if [[ "${codex_res}" == "MIGRATED" ]]; then
+      if [[ "${DRY_RUN}" == true ]]; then
+        rm -f "${codex_tmp}"
+        printf '[dry-run] migrate codebase-memory command in %s: %s -> %s\n' "${codex_dst}" "${old_cmd}" "${new_cmd}"
+      else
+        backup_if_diff "${codex_tmp}" "${codex_dst}"
+        mv "${codex_tmp}" "${codex_dst}"
+        log "Migrated managed codebase-memory command in ${codex_dst} -> ${new_cmd}"
+      fi
+    elif [[ "${codex_res}" == "UNCHANGED" ]]; then
+      rm -f "${codex_tmp}"
+    else
+      rm -f "${codex_tmp}"
+      die "Failed to inspect/migrate ${codex_dst}: ${codex_res}"
+    fi
+  fi
+
+  if [[ -f "${opencode_dst}" ]]; then
+    local py_bin=""
+    py_bin="$(resolve_python_bin || true)"
+    if [[ -z "${py_bin}" ]]; then
+      die "Python 3 unavailable; cannot inspect/migrate ${opencode_dst}"
+    fi
+    local oc_tmp=""
+    oc_tmp="$(mktemp)"
+    local oc_res=""
+    oc_res="$("${py_bin}" -I - "${opencode_dst}" "${oc_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
+import json, pathlib, sys
+
+src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
+try:
+    doc = json.loads(pathlib.Path(src_path).read_text(encoding="utf-8"))
+except Exception as exc:
+    print(f"ERR:invalid_json:{type(exc).__name__}")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("ERR:invalid_root_type")
+    sys.exit(0)
+
+mcp = doc.get("mcp")
+if mcp is None:
+    print("UNCHANGED")
+    sys.exit(0)
+if not isinstance(mcp, dict):
+    print("ERR:invalid_mcp_type")
+    sys.exit(0)
+
+changed = False
+for srv in ("codebase-memory", "codebase-memory-mcp"):
+    entry = mcp.get(srv)
+    if not isinstance(entry, dict):
+        continue
+    cmd = entry.get("command")
+    if isinstance(cmd, list) and cmd and cmd[0] == old_cmd:
+        entry["command"] = [new_cmd, *cmd[1:]]
+        changed = True
+    elif cmd == old_cmd:
+        entry["command"] = [new_cmd]
+        changed = True
+
+if not changed:
+    print("UNCHANGED")
+    sys.exit(0)
+
+pathlib.Path(tmp_path).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+print("MIGRATED")
+PY
+)" || oc_res="ERR:python_failed"
+    if [[ "${oc_res}" == "MIGRATED" ]]; then
+      if [[ "${DRY_RUN}" == true ]]; then
+        rm -f "${oc_tmp}"
+        printf '[dry-run] migrate codebase-memory command in %s: %s -> %s\n' "${opencode_dst}" "${old_cmd}" "${new_cmd}"
+      else
+        backup_if_diff "${oc_tmp}" "${opencode_dst}"
+        mv "${oc_tmp}" "${opencode_dst}"
+        log "Migrated managed codebase-memory command in ${opencode_dst} -> ${new_cmd}"
+      fi
+    elif [[ "${oc_res}" == "UNCHANGED" ]]; then
+      rm -f "${oc_tmp}"
+    else
+      rm -f "${oc_tmp}"
+      die "Failed to inspect/migrate ${opencode_dst}: ${oc_res}"
+    fi
+  fi
+}
+
 wire_charter_and_runtimes() {
   local charter_dst="${HOME}/.agents/CHARTER.md"
   if [[ "${DRY_RUN}" == true ]]; then
@@ -770,6 +1151,7 @@ wire_charter_and_runtimes() {
   render_template "${CORE_DIR}/runtime-configs/claude-settings.json" "${HOME}/.claude/settings.json" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/codex-config.toml.template" "${HOME}/.codex/config.toml" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/opencode.json.template" "${HOME}/.config/opencode/opencode.json" "${FORCE_RUNTIME_CONFIGS}"
+  migrate_managed_codebase_memory_paths
 }
 
 read_plugin_version() {

@@ -848,21 +848,17 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.symlink_to(fake_home / ".agents" / "skills")
 
-    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
-    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
-    mcp_cfg.write_text(
-        json.dumps(
-            {"mcpServers": {"codebase-memory-mcp": {"command": "c"}, "xerj": {"command": "x"}}}
-        )
-        + "\n",
+    # Approved loopback omniroute shim, pinned codebase-memory-mcp shim,
+    # and org.omniroute.local.plist must pass cleanly.
+    shims_dir = fake_home / ".local" / "share" / "mise" / "shims"
+    shims_dir.mkdir(parents=True, exist_ok=True)
+    (shims_dir / "omniroute").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    cbm_shim = shims_dir / "codebase-memory-mcp"
+    cbm_shim.write_text(
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
-    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
-    # Approved loopback omniroute shim and org.omniroute.local.plist must pass cleanly.
-    (fake_home / ".local" / "share" / "mise" / "shims").mkdir(parents=True, exist_ok=True)
-    (fake_home / ".local" / "share" / "mise" / "shims" / "omniroute").write_text(
-        "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
-    )
+    cbm_shim.chmod(0o755)
     (fake_home / "Library" / "LaunchAgents").mkdir(parents=True, exist_ok=True)
     (fake_home / "Library" / "LaunchAgents" / "org.omniroute.local.plist").write_text(
         "<plist/>", encoding="utf-8"
@@ -885,21 +881,30 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         "ast-grep",
         "gitleaks",
         "just",
-        "codebase-memory-mcp",
         "xerj",
         "agy",
         "zensical",
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        if cli_name == "codebase-memory-mcp":
-            cli_path.write_text(
-                "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
-                encoding="utf-8",
-            )
-        else:
-            cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
+
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mcp_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "codebase-memory-mcp": {"command": str(cbm_shim)},
+                    "xerj": {"command": str(mock_bin / "xerj")},
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
 
     proc = subprocess.run(
         [BASH_BIN, str(doctor_script), "--json"],
@@ -1019,16 +1024,13 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.symlink_to(fake_home / ".agents" / "skills")
 
-    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
-    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
-    mcp_cfg.write_text(
-        json.dumps(
-            {"mcpServers": {"codebase-memory-mcp": {"command": "c"}, "xerj": {"command": "x"}}}
-        )
-        + "\n",
+    cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
+    cbm_shim.parent.mkdir(parents=True, exist_ok=True)
+    cbm_shim.write_text(
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
-    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+    cbm_shim.chmod(0o755)
 
     mock_bin = tmp_path / "bin"
     mock_bin.mkdir()
@@ -1050,21 +1052,30 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         "ast-grep",
         "gitleaks",
         "just",
-        "codebase-memory-mcp",
         "xerj",
         "agy",
         "zensical",
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        if cli_name == "codebase-memory-mcp":
-            cli_path.write_text(
-                "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
-                encoding="utf-8",
-            )
-        else:
-            cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
+
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mcp_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "codebase-memory-mcp": {"command": str(cbm_shim)},
+                    "xerj": {"command": str(mock_bin / "xerj")},
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
     return fake_home, mock_bin
 
 
@@ -1412,11 +1423,15 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
     assert malformed_data["verdict"] == "FAIL"
     assert any("parse error" in f for f in malformed_data["failures"]), malformed_data["failures"]
 
-    # Clean rendered template (hooks unset) must pass cleanly.
+    # Clean rendered template (hooks unset) pointing at real fake_home executables must pass.
+    xerj_local = fake_home / ".local" / "bin" / "xerj"
+    xerj_local.parent.mkdir(parents=True, exist_ok=True)
+    xerj_local.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    xerj_local.chmod(0o755)
     rendered_tpl = (
         (REPO_ROOT / "core" / "runtime-configs" / "codex-config.toml.template")
         .read_text(encoding="utf-8")
-        .replace("__HOME__", "/Users/mac-sota-test")
+        .replace("__HOME__", str(fake_home))
     )
     codex_cfg.write_text(rendered_tpl, encoding="utf-8")
     proc_ok = subprocess.run(
@@ -2997,8 +3012,8 @@ def test_doctor_verifies_exact_codebase_memory_mcp_version(tmp_path: Path) -> No
     assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
     assert json.loads(proc_ok.stdout)["verdict"] == "PASS"
 
-    # Substring-only or mismatched version outputs fail closed.
-    cbm = mock_bin / "codebase-memory-mcp"
+    # Substring-only or mismatched version outputs fail closed on the configured mise shim.
+    cbm = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
     for bad_script in (
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.10\\n'\n",
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.11.0\\n'\n",
@@ -3026,11 +3041,18 @@ def test_doctor_verifies_exact_codebase_memory_mcp_version(tmp_path: Path) -> No
 def test_installer_preserves_native_org_xerj_node_over_org_xerj_local(tmp_path: Path) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
 
-    # Case 1: org.xerj.node.plist exists on disk -> preserve native, skip competing org.xerj.local.
+    # Case 1: valid org.xerj.node.plist on disk -> preserve native, skip org.xerj.local.
     home_plist = tmp_path / "home_plist"
     (home_plist / "Library" / "LaunchAgents").mkdir(parents=True)
-    (home_plist / "Library" / "LaunchAgents" / "org.xerj.node.plist").write_text(
-        "<plist/>", encoding="utf-8"
+    valid_native_plist = plistlib.dumps(
+        {
+            "Label": "org.xerj.node",
+            "ProgramArguments": [str(home_plist / ".local" / "bin" / "xerj"), "serve"],
+            "RunAtLoad": True,
+        }
+    )
+    (home_plist / "Library" / "LaunchAgents" / "org.xerj.node.plist").write_bytes(
+        valid_native_plist
     )
     mock_bin_unloaded = tmp_path / "bin_unloaded"
     mock_bin_unloaded.mkdir()
@@ -3057,7 +3079,7 @@ def test_installer_preserves_native_org_xerj_node_over_org_xerj_local(tmp_path: 
         text=True,
         check=True,
     )
-    assert "Detected upstream native XERJ LaunchAgent (org.xerj.node)" in res_plist.stdout
+    assert "Detected verified upstream native XERJ LaunchAgent (org.xerj.node)" in res_plist.stdout
     assert "org.xerj.local.plist" not in res_plist.stdout
     assert "org.omniroute.local.plist" in res_plist.stdout
 
@@ -3094,7 +3116,7 @@ def test_installer_preserves_native_org_xerj_node_over_org_xerj_local(tmp_path: 
         text=True,
         check=True,
     )
-    assert "Detected upstream native XERJ LaunchAgent (org.xerj.node)" in res_loaded.stdout
+    assert "Detected verified upstream native XERJ LaunchAgent (org.xerj.node)" in res_loaded.stdout
     assert "org.xerj.local.plist" not in res_loaded.stdout
     assert "org.omniroute.local.plist" in res_loaded.stdout
 
@@ -3256,3 +3278,749 @@ def test_doctor_keyless_xerj_and_fail_closed_unreadable_config_grep(tmp_path: Pa
             assert "Unable to scan" in proc_perm.stderr
         finally:
             unreadable_cfg.chmod(0o600)
+
+
+def _setup_non_dry_run_installer_env(
+    tmp_path: Path,
+    *,
+    mise_log: Path | None = None,
+    launchctl_state: Path | None = None,
+) -> tuple[Path, dict[str, str]]:
+    """Build an isolated offline $HOME with stub CLIs for non-dry-run installer tests."""
+    fake_home = tmp_path / "home"
+    local_bin = fake_home / ".local" / "bin"
+    shims_dir = fake_home / ".local" / "share" / "mise" / "shims"
+    local_bin.mkdir(parents=True, exist_ok=True)
+    shims_dir.mkdir(parents=True, exist_ok=True)
+
+    # Stub uname so non-dry-run installer passes Darwin/arm64 guards on Linux CI too.
+    (local_bin / "uname").write_text(
+        "#!/usr/bin/env bash\n"
+        'case "${1:-}" in\n'
+        '  -s) printf "Darwin\\n" ;;\n'
+        '  -m) printf "arm64\\n" ;;\n'
+        '  *) printf "Darwin\\n" ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    (local_bin / "uname").chmod(0o755)
+
+    # Stub mise: logs exact argv as JSON lines and creates the pinned codebase-memory-mcp shim.
+    py_exe = sys.executable
+    log_snippet = ""
+    if mise_log is not None:
+        log_path_json = json.dumps(str(mise_log))
+        log_snippet = (
+            f'"{py_exe}" -c '
+            "'import json, sys; "
+            f'open({log_path_json}, "a", encoding="utf-8")'
+            '.write(json.dumps(sys.argv[1:]) + "\\n")\''
+            ' "$@"\n'
+        )
+    (local_bin / "mise").write_text(
+        "#!/usr/bin/env bash\n" + log_snippet + 'if [ "${1:-}" = "reshim" ]; then\n'
+        '  mkdir -p "${HOME}/.local/share/mise/shims"\n'
+        "  cat > \"${HOME}/.local/share/mise/shims/codebase-memory-mcp\" <<'EOF'\n"
+        "#!/usr/bin/env bash\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\n"
+        "exit 0\n"
+        "EOF\n"
+        '  chmod 755 "${HOME}/.local/share/mise/shims/codebase-memory-mcp"\n'
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (local_bin / "mise").chmod(0o755)
+
+    (local_bin / "uv").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (local_bin / "uv").chmod(0o755)
+
+    (local_bin / "age-keygen").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "-o" ]; then\n'
+        '  printf "# mock age key\\nAGE-SECRET-KEY-MOCK\\n" > "$2"\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "${1:-}" = "-y" ]; then\n'
+        "  printf 'age1mockpublicrecipient000000000000000000000000000000000000000\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (local_bin / "age-keygen").chmod(0o755)
+
+    (local_bin / "xerj").write_text(
+        "#!/usr/bin/env bash\nprintf 'xerj v1.0.0-rc.105\\n'\nexit 0\n",
+        encoding="utf-8",
+    )
+    (local_bin / "xerj").chmod(0o755)
+
+    (shims_dir / "omniroute").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (shims_dir / "omniroute").chmod(0o755)
+
+    # Stub plutil using Python plistlib so plist validation works identically on macOS and Linux.
+    (local_bin / "plutil").write_text(
+        f"#!{py_exe}\n"
+        "import plistlib, sys\n"
+        'if len(sys.argv) >= 3 and sys.argv[1] == "-lint":\n'
+        "    try:\n"
+        '        with open(sys.argv[2], "rb") as fh:\n'
+        "            plistlib.load(fh)\n"
+        "        sys.exit(0)\n"
+        "    except Exception:\n"
+        "        sys.exit(1)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    (local_bin / "plutil").chmod(0o755)
+
+    if launchctl_state is not None:
+        (local_bin / "launchctl").write_text(
+            f"#!{py_exe}\n"
+            "import json, pathlib, plistlib, sys\n"
+            f"state_p = pathlib.Path({str(launchctl_state)!r})\n"
+            "loaded = (\n"
+            "    set(json.loads(state_p.read_text(encoding='utf-8')))\n"
+            "    if state_p.is_file()\n"
+            "    else set()\n"
+            ")\n"
+            "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+            "if cmd == 'print' and len(sys.argv) >= 3:\n"
+            "    label = sys.argv[2].rsplit('/', 1)[-1]\n"
+            "    sys.exit(0 if label in loaded else 113)\n"
+            "if cmd == 'bootstrap' and len(sys.argv) >= 4:\n"
+            "    with open(sys.argv[3], 'rb') as fh:\n"
+            "        doc = plistlib.load(fh)\n"
+            "    loaded.add(str(doc['Label']))\n"
+            "    state_p.write_text(json.dumps(sorted(loaded)), encoding='utf-8')\n"
+            "    sys.exit(0)\n"
+            "if cmd == 'bootout' and len(sys.argv) >= 3:\n"
+            "    if len(sys.argv) >= 4 and pathlib.Path(sys.argv[3]).is_file():\n"
+            "        with open(sys.argv[3], 'rb') as fh:\n"
+            "            label = str(plistlib.load(fh)['Label'])\n"
+            "    else:\n"
+            "        label = sys.argv[2].rsplit('/', 1)[-1]\n"
+            "    loaded.discard(label)\n"
+            "    state_p.write_text(json.dumps(sorted(loaded)), encoding='utf-8')\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        (local_bin / "launchctl").chmod(0o755)
+
+    py_dir = str(Path(py_exe).parent)
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{shims_dir}:{local_bin}:{py_dir}:/usr/bin:/bin",
+        "PYTHON_BIN": py_exe,
+    }
+    return fake_home, env
+
+
+def test_p1_1_doctor_xerj_health_ready_and_curl_exit_code(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+
+    # 1. Authenticated root `/` returns 401 while `/health/ready` returns 200 -> PASS.
+    (mock_bin / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        'url="${!#}"\n'
+        'if [ "${url}" = "http://127.0.0.1:9200/health/ready" ]; then\n'
+        "  printf '200'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf '401'\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "curl").chmod(0o755)
+    proc_ready = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ready.returncode == 0, proc_ready.stdout + proc_ready.stderr
+    assert json.loads(proc_ready.stdout)["verdict"] == "PASS"
+
+    # 2. HTTP 200 combined with curl transfer error (exit 18) MUST fail closed.
+    (mock_bin / "curl").write_text(
+        "#!/usr/bin/env bash\nprintf '200'\nexit 18\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "curl").chmod(0o755)
+    proc_rc18 = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_rc18.returncode != 0, proc_rc18.stdout
+    data_rc18 = json.loads(proc_rc18.stdout)
+    assert data_rc18["verdict"] == "FAIL"
+    assert any("curl_rc=18" in f for f in data_rc18["failures"]), data_rc18["failures"]
+
+    # 3. Non-ready 503 on /health/ready fails closed.
+    (mock_bin / "curl").write_text(
+        "#!/usr/bin/env bash\nprintf '503'\nexit 0\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "curl").chmod(0o755)
+    proc_503 = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_503.returncode != 0
+    assert json.loads(proc_503.stdout)["verdict"] == "FAIL"
+
+    # 4. Configured loopback transport (XERJ_URL) probes `<transport>/health/ready`,
+    #    and non-loopback XERJ_URL fails closed.
+    (mock_bin / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        'url="${!#}"\n'
+        'if [ "${url}" = "https://127.0.0.1:9201/health/ready" ]; then\n'
+        "  printf '200'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf '000'\n"
+        "exit 7\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "curl").chmod(0o755)
+    proc_tls = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={**env, "XERJ_URL": "https://127.0.0.1:9201"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_tls.returncode == 0, proc_tls.stdout + proc_tls.stderr
+    assert json.loads(proc_tls.stdout)["verdict"] == "PASS"
+
+    proc_nonloop = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={**env, "XERJ_URL": "http://example.com:9200"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_nonloop.returncode != 0
+    data_nonloop = json.loads(proc_nonloop.stdout)
+    assert any("non-loopback" in f for f in data_nonloop["failures"]), data_nonloop["failures"]
+
+
+def test_p1_2_doctor_claude_registry_container_types_and_env_key_bleed(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+    claude_cfg = fake_home / ".claude.json"
+
+    # 1. Neutral command with trading env key name (IBKR_CLIENT_ID / ALPACA_API_KEY) MUST fail
+    #    with BLEED:demo and NEVER emit the env value.
+    for env_key in ("IBKR_CLIENT_ID", "ALPACA_API_KEY"):
+        opaque_sentinel = "opaque-value-must-never-appear-in-logs-94821"
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "mcpServers": {
+                        "demo": {
+                            "command": "/usr/bin/env",
+                            "args": ["node", "neutral.js"],
+                            "env": {env_key: opaque_sentinel},
+                        }
+                    }
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0, f"Expected BLEED failure for {env_key}: {proc.stdout}"
+        data = json.loads(proc.stdout)
+        assert data["verdict"] == "FAIL"
+        assert any("BLEED:demo" in f for f in data["failures"]), data["failures"]
+        assert opaque_sentinel not in proc.stdout
+        assert opaque_sentinel not in proc.stderr
+
+    # 2. Invalid container / descriptor types (e.g. mcpServers as array) MUST fail closed.
+    for payload, expected_err in (
+        ({"mcpServers": []}, "ERR:invalid_mcpServers_type"),
+        ([], "ERR:invalid_root_type"),
+        ({"mcpServers": {"demo": ["not-an-object"]}}, "ERR:invalid_descriptor_type:demo"),
+        (
+            {"mcpServers": {"demo": {"command": "node", "env": ["not-a-dict"]}}},
+            "ERR:invalid_env_type:demo",
+        ),
+    ):
+        claude_cfg.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+        proc = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0, f"Expected fail-closed for {payload!r}: {proc.stdout}"
+        data = json.loads(proc.stdout)
+        assert data["verdict"] == "FAIL"
+        assert any(expected_err in f for f in data["failures"]), data["failures"]
+
+    # 3. Clean domain-neutral user-scope MCP entry passes cleanly.
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "docs-helper": {
+                        "command": "/usr/bin/env",
+                        "args": ["node"],
+                        "env": {"LOG_LEVEL": "info"},
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    proc_ok = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
+    assert json.loads(proc_ok.stdout)["verdict"] == "PASS"
+
+
+def test_p1_3_doctor_and_installer_runtime_commands_and_migration(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    # (a) Doctor must verify the configured mise shim, NOT merely another binary on PATH.
+    fake_home_a, mock_bin_a = _make_clean_doctor_fixture(tmp_path / "case_a", curl_code="200")
+    path_cbm = mock_bin_a / "codebase-memory-mcp"
+    path_cbm.write_text(
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        encoding="utf-8",
+    )
+    path_cbm.chmod(0o755)
+    (fake_home_a / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp").unlink()
+    proc_a = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={"HOME": str(fake_home_a), "PATH": f"{mock_bin_a}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_a.returncode != 0, proc_a.stdout
+    data_a = json.loads(proc_a.stdout)
+    assert data_a["verdict"] == "FAIL"
+    assert any("mise shim missing" in f for f in data_a["failures"]), data_a["failures"]
+
+    # (b) Upgrading from old stock `~/.local/bin/codebase-memory-mcp` migrates Codex & OpenCode
+    #     while preserving custom user settings, AND never overwrites custom user command overrides.
+    fake_home_b, env_b = _setup_non_dry_run_installer_env(tmp_path / "case_b")
+    old_cbm = f"{fake_home_b}/.local/bin/codebase-memory-mcp"
+    new_cbm = f"{fake_home_b}/.local/share/mise/shims/codebase-memory-mcp"
+
+    codex_cfg = fake_home_b / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+    codex_cfg.write_text(
+        "# User comment preserved\n"
+        'model = "owner-custom-model"\n\n'
+        "[mcp_servers.codebase-memory]\n"
+        f'command = "{old_cbm}"\n'
+        "args = []\n\n"
+        "[mcp_servers.xerj]\n"
+        f'command = "{fake_home_b}/.local/bin/xerj"\n'
+        'args = ["mcp", "--disable-feedback"]\n',
+        encoding="utf-8",
+    )
+    opencode_cfg = fake_home_b / ".config" / "opencode" / "opencode.json"
+    opencode_cfg.parent.mkdir(parents=True, exist_ok=True)
+    opencode_cfg.write_text(
+        json.dumps(
+            {
+                "model": "owner/custom-opencode-model",
+                "mcp": {
+                    "codebase-memory": {
+                        "type": "local",
+                        "command": [old_cbm],
+                        "enabled": True,
+                    },
+                    "xerj": {
+                        "type": "local",
+                        "command": [f"{fake_home_b}/.local/bin/xerj", "mcp"],
+                        "enabled": True,
+                    },
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    res_mig = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_b,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_mig.returncode == 0, res_mig.stdout + res_mig.stderr
+    codex_after_text = codex_cfg.read_text(encoding="utf-8")
+    assert "# User comment preserved" in codex_after_text
+    codex_after = tomllib.loads(codex_after_text)
+    assert codex_after["model"] == "owner-custom-model"
+    assert codex_after["mcp_servers"]["codebase-memory"]["command"] == new_cbm
+
+    opencode_after = json.loads(opencode_cfg.read_text(encoding="utf-8"))
+    assert opencode_after["model"] == "owner/custom-opencode-model"
+    assert opencode_after["mcp"]["codebase-memory"]["command"] == [new_cbm]
+
+    # Custom user command overrides MUST be preserved untouched on re-run.
+    custom_cbm = "/opt/owner-custom/bin/codebase-memory-mcp"
+    codex_cfg.write_text(
+        'model = "owner-custom-model"\n\n'
+        "[mcp_servers.codebase-memory]\n"
+        f'command = "{custom_cbm}"\n',
+        encoding="utf-8",
+    )
+    opencode_cfg.write_text(
+        json.dumps(
+            {
+                "model": "owner/custom-opencode-model",
+                "mcp": {
+                    "codebase-memory": {
+                        "type": "local",
+                        "command": [custom_cbm],
+                        "enabled": True,
+                    }
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res_preserve = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_b,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_preserve.returncode == 0, res_preserve.stdout + res_preserve.stderr
+    assert (
+        tomllib.loads(codex_cfg.read_text(encoding="utf-8"))["mcp_servers"]["codebase-memory"][
+            "command"
+        ]
+        == custom_cbm
+    )
+    assert json.loads(opencode_cfg.read_text(encoding="utf-8"))["mcp"]["codebase-memory"][
+        "command"
+    ] == [custom_cbm]
+
+    # (c) Doctor fails closed on malformed OpenCode JSON `{`, stale absent Codex/OpenCode command,
+    #     and XERJ exiting 73 under --without-launchd.
+    fake_home_c, mock_bin_c = _make_clean_doctor_fixture(tmp_path / "case_c", curl_code="200")
+    env_c = {"HOME": str(fake_home_c), "PATH": f"{mock_bin_c}:/usr/bin:/bin"}
+
+    oc_bad = fake_home_c / ".config" / "opencode" / "opencode.json"
+    oc_bad.parent.mkdir(parents=True, exist_ok=True)
+    oc_bad.write_text("{", encoding="utf-8")
+    proc_oc_bad = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env_c,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_oc_bad.returncode != 0, proc_oc_bad.stdout
+    data_oc_bad = json.loads(proc_oc_bad.stdout)
+    assert any(
+        "OpenCode config" in f and "JSONDecodeError" in f for f in data_oc_bad["failures"]
+    ), data_oc_bad["failures"]
+
+    # Valid OpenCode JSON pointing at absent ~/.local/bin/codebase-memory-mcp MUST fail doctor.
+    oc_bad.write_text(
+        json.dumps(
+            {
+                "mcp": {
+                    "codebase-memory": {
+                        "type": "local",
+                        "command": [f"{fake_home_c}/.local/bin/codebase-memory-mcp"],
+                        "enabled": True,
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    proc_oc_absent = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env_c,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_oc_absent.returncode != 0
+    assert any(
+        "Runtime MCP command unusable" in f and "opencode.json" in f
+        for f in json.loads(proc_oc_absent.stdout)["failures"]
+    )
+    oc_bad.unlink()
+
+    # Broken XERJ exiting 73 MUST fail closed under --without-launchd.
+    (mock_bin_c / "xerj").write_text("#!/usr/bin/env bash\nexit 73\n", encoding="utf-8")
+    (mock_bin_c / "xerj").chmod(0o755)
+    proc_xerj73 = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json", "--without-launchd"],
+        env=env_c,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_xerj73.returncode != 0, proc_xerj73.stdout
+    data_x73 = json.loads(proc_xerj73.stdout)
+    assert data_x73["verdict"] == "FAIL"
+    assert any("exited 73" in f for f in data_x73["failures"]), data_x73["failures"]
+
+
+def test_p1_4_launchd_fallback_to_native_retirement_and_malformed_native_plist(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    # 1. Fallback-to-native upgrade MUST bootout & retire org.xerj.local so only org.xerj.node runs.
+    state_file = tmp_path / "launchctl_loaded.json"
+    fake_home, env = _setup_non_dry_run_installer_env(
+        tmp_path / "upgrade", launchctl_state=state_file
+    )
+
+    res_fallback = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fallback.returncode == 0, res_fallback.stdout + res_fallback.stderr
+    loaded_step1 = set(json.loads(state_file.read_text(encoding="utf-8")))
+    assert loaded_step1 == {"org.xerj.local", "org.omniroute.local"}
+    fallback_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+    assert fallback_plist.is_file()
+
+    # Now add verified native org.xerj.node plist + loaded job, then re-run --with-launchd.
+    native_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.node.plist"
+    native_plist.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "org.xerj.node",
+                "ProgramArguments": [str(fake_home / ".local" / "bin" / "xerj"), "serve"],
+                "RunAtLoad": True,
+                "KeepAlive": True,
+            }
+        )
+    )
+    state_file.write_text(
+        json.dumps(sorted(loaded_step1 | {"org.xerj.node"})),
+        encoding="utf-8",
+    )
+
+    res_native = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_native.returncode == 0, res_native.stdout + res_native.stderr
+    loaded_step2 = set(json.loads(state_file.read_text(encoding="utf-8")))
+    assert loaded_step2 == {"org.xerj.node", "org.omniroute.local"}, loaded_step2
+    assert "org.xerj.local" not in loaded_step2
+    assert not fallback_plist.exists(), "org.xerj.local.plist must be removed from LaunchAgents/"
+    assert native_plist.is_file()
+
+    # 2. Malformed regular file org.xerj.node.plist with neither job loaded MUST fail loudly.
+    state_bad = tmp_path / "launchctl_bad.json"
+    fake_home_bad, env_bad = _setup_non_dry_run_installer_env(
+        tmp_path / "malformed", launchctl_state=state_bad
+    )
+    bad_plist = fake_home_bad / "Library" / "LaunchAgents" / "org.xerj.node.plist"
+    bad_plist.parent.mkdir(parents=True, exist_ok=True)
+    for bad_content in ("<plist/>", "not xml at all"):
+        bad_plist.write_text(bad_content, encoding="utf-8")
+        for extra_flags in (["--dry-run"], []):
+            res_bad = subprocess.run(
+                [
+                    BASH_BIN,
+                    str(installer),
+                    *extra_flags,
+                    "--with-launchd",
+                    "--skip-runtimes",
+                    "--skip-uv-sync",
+                    "--skip-doctor",
+                ],
+                env=env_bad,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_bad.returncode != 0, (
+                "Expected non-zero exit for malformed org.xerj.node.plist "
+                f"({bad_content!r}, flags={extra_flags})"
+            )
+            assert "malformed or unusable" in res_bad.stderr
+
+
+def test_p1_5_mise_use_canonical_pin_binding_and_parity_mutation_guard(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    mise_log = tmp_path / "mise_invocations.jsonl"
+    _fake_home, env = _setup_non_dry_run_installer_env(tmp_path / "non_dry", mise_log=mise_log)
+
+    # 1. Non-dry-run execution passes exact canonical `github:DeusData/codebase-memory-mcp@v0.12.1`
+    #    argument to `mise use -g`.
+    res = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    calls = [json.loads(line) for line in mise_log.read_text(encoding="utf-8").splitlines()]
+    assert ["use", "-g", "github:DeusData/codebase-memory-mcp@v0.12.1"] in calls, calls
+
+    # 2. Mutating ONLY the executable `mise use -g` line to v0.12.2 while leaving the canonical
+    #    readonly variable & dry-run echo untouched MUST fail BOTH check_upstream_drift.py and
+    #    verify_clean_install_layers.sh.
+    mutated_repo = tmp_path / "mutated_repo"
+    mutated_repo.mkdir()
+    for item in (
+        "UPSTREAM_MAP.toml",
+        "UPSTREAM.md",
+        ".github",
+        "mise.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "core",
+        "plugins",
+        "launchd",
+        "templates",
+        "docs",
+        "evals",
+    ):
+        (mutated_repo / item).symlink_to(REPO_ROOT / item)
+    mutated_scripts = mutated_repo / "scripts"
+    mutated_scripts.mkdir()
+    for script_p in (REPO_ROOT / "scripts").iterdir():
+        if script_p.name == "install-mac-foundation.sh":
+            orig = script_p.read_text(encoding="utf-8")
+            target = 'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"'
+            assert target in orig
+            mutated = orig.replace(
+                target,
+                'mise use -g "github:DeusData/codebase-memory-mcp@v0.12.2"',
+                1,
+            )
+            dst = mutated_scripts / script_p.name
+            dst.write_text(mutated, encoding="utf-8")
+            dst.chmod(0o755)
+        elif script_p.name in ("check_upstream_drift.py", "verify_clean_install_layers.sh"):
+            dst = mutated_scripts / script_p.name
+            shutil.copy2(script_p, dst)
+        else:
+            (mutated_scripts / script_p.name).symlink_to(script_p)
+
+    # Check scripts/check_upstream_drift.py rejects the mutated executable line.
+    res_drift = subprocess.run(
+        [
+            sys.executable,
+            str(mutated_scripts / "check_upstream_drift.py"),
+            "--check-parity",
+        ],
+        cwd=mutated_repo,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_drift.returncode != 0, (
+        "check_upstream_drift.py must fail on drifted executable mise use -g:\n"
+        f"{res_drift.stdout}\n{res_drift.stderr}"
+    )
+    assert "CODEBASE_MEMORY_MISE_SPEC" in (res_drift.stdout + res_drift.stderr)
+
+    # Check scripts/verify_clean_install_layers.sh rejects the mutated executable line.
+    # Strip agy from PATH so the test is strictly offline & deterministic regardless of host agy.
+    clean_env = {
+        "HOME": str(tmp_path / "clean_home"),
+        "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin",
+        "PYTHON_BIN": sys.executable,
+    }
+    res_layers = subprocess.run(
+        [BASH_BIN, str(mutated_scripts / "verify_clean_install_layers.sh")],
+        cwd=mutated_repo,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_layers.returncode != 0, (
+        "verify_clean_install_layers.sh must fail on drifted executable mise use -g:\n"
+        f"{res_layers.stdout}\n{res_layers.stderr}"
+    )
+    assert "CODEBASE_MEMORY_MISE_SPEC" in (res_layers.stdout + res_layers.stderr)

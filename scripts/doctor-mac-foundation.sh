@@ -24,6 +24,9 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
+readonly CODEBASE_MEMORY_VERSION="0.12.1"
+readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
+
 PASS_COUNT=0
 WARN_COUNT=0
 FAIL_COUNT=0
@@ -60,6 +63,24 @@ has_executable_bin() {
   local resolved=""
   resolved="$(type -P "${name}" 2>/dev/null || true)"
   [[ -n "${resolved}" && -f "${resolved}" && -x "${resolved}" ]]
+}
+
+resolve_xerj_bin() {
+  local canonical="${HOME}/.local/bin/xerj"
+  if [[ -e "${canonical}" || -L "${canonical}" ]]; then
+    if [[ -f "${canonical}" && -x "${canonical}" ]]; then
+      printf '%s' "${canonical}"
+      return 0
+    fi
+    return 1
+  fi
+  local resolved=""
+  resolved="$(type -P xerj 2>/dev/null || true)"
+  if [[ -n "${resolved}" && -f "${resolved}" && -x "${resolved}" ]]; then
+    printf '%s' "${resolved}"
+    return 0
+  fi
+  return 1
 }
 
 resolve_python() {
@@ -239,33 +260,118 @@ PY
   fi
 }
 
-# 2. Local Mac XERJ keyless loopback reachability (127.0.0.1:9200) — never reads admin keys or secrets
+# 2. Local Mac XERJ keyless loopback readiness probe (/health/ready) — never reads admin keys or secrets
 check_xerj_health() {
   if [[ "${REQUIRE_XERJ_LIVE}" != true ]]; then
-    if has_executable_bin xerj || { [[ -f "${HOME}/.local/bin/xerj" && -x "${HOME}/.local/bin/xerj" ]]; }; then
-      pass "Local Mac XERJ binary installed (live 127.0.0.1:9200 daemon probe skipped via --without-launchd)"
-    else
+    local xerj_bin=""
+    xerj_bin="$(resolve_xerj_bin || true)"
+    if [[ -z "${xerj_bin}" ]]; then
       fail "Local Mac XERJ binary missing or not executable (${HOME}/.local/bin/xerj)"
+      return 0
     fi
+    local xerj_rc=0
+    set +e
+    "${xerj_bin}" --version >/dev/null 2>&1 </dev/null
+    xerj_rc=$?
+    set -e
+    if [[ "${xerj_rc}" -eq 0 ]]; then
+      pass "Local Mac XERJ binary installed and runnable (${xerj_bin}; live loopback daemon probe skipped via --without-launchd)"
+    else
+      fail "Local Mac XERJ binary unusable (${xerj_bin} --version exited ${xerj_rc})"
+    fi
+    return 0
+  fi
+
+  local xerj_ready_url="http://127.0.0.1:9200/health/ready"
+  local global_mcp="${HOME}/.gemini/config/mcp_config.json"
+  if [[ -n "${PYTHON_BIN}" ]]; then
+    local resolved_url=""
+    local url_py_rc=0
+    set +e
+    resolved_url="$("${PYTHON_BIN}" -I - "${XERJ_URL:-}" "${global_mcp}" <<'PY'
+import json, pathlib, sys
+from urllib.parse import urlsplit
+
+env_url = sys.argv[1].strip()
+mcp_path = pathlib.Path(sys.argv[2])
+raw_url = env_url
+if not raw_url and mcp_path.is_file():
+    try:
+        doc = json.loads(mcp_path.read_text(encoding="utf-8"))
+        if isinstance(doc, dict):
+            servers = doc.get("mcpServers")
+            if isinstance(servers, dict):
+                xerj_cfg = servers.get("xerj")
+                if isinstance(xerj_cfg, dict):
+                    xerj_env = xerj_cfg.get("env")
+                    if isinstance(xerj_env, dict):
+                        cand = xerj_env.get("XERJ_URL")
+                        if isinstance(cand, str) and cand.strip():
+                            raw_url = cand.strip()
+    except Exception:
+        pass
+
+if not raw_url:
+    raw_url = "http://127.0.0.1:9200"
+
+parsed = urlsplit(raw_url)
+host = (parsed.hostname or "").lower()
+if (
+    parsed.scheme not in ("http", "https")
+    or host not in ("127.0.0.1", "localhost", "::1")
+    or parsed.username is not None
+    or parsed.password is not None
+    or parsed.query
+    or parsed.fragment
+):
+    print(f"INVALID:{raw_url}")
+    sys.exit(0)
+
+base_path = parsed.path.rstrip("/")
+if base_path.endswith("/health/ready"):
+    ready_path = base_path
+else:
+    ready_path = f"{base_path}/health/ready"
+print(f"OK:{parsed.scheme}://{parsed.netloc}{ready_path}")
+PY
+)"
+    url_py_rc=$?
+    set -e
+    if [[ "${url_py_rc}" -ne 0 || -z "${resolved_url}" ]]; then
+      fail "Failed to resolve configured XERJ transport URL (python exit=${url_py_rc})"
+      return 0
+    elif [[ "${resolved_url}" == INVALID:* ]]; then
+      fail "Configured XERJ transport is invalid or non-loopback: ${resolved_url#INVALID:}"
+      return 0
+    elif [[ "${resolved_url}" == OK:* ]]; then
+      xerj_ready_url="${resolved_url#OK:}"
+    else
+      fail "Unexpected XERJ transport resolver output: ${resolved_url}"
+      return 0
+    fi
+  elif [[ -n "${XERJ_URL:-}" ]]; then
+    fail "Python 3 interpreter missing; cannot validate custom XERJ_URL transport"
     return 0
   fi
 
   local http_code="000"
   local curl_rc=0
   set +e
-  http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:9200/ 2>/dev/null)"
+  http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${xerj_ready_url}" 2>/dev/null)"
   curl_rc=$?
   set -e
   if [[ -z "${http_code}" ]]; then
     http_code="000"
   fi
 
-  if [[ "${http_code}" == "200" ]]; then
-    pass "Local Mac XERJ healthy at http://127.0.0.1:9200/ (HTTP 200; keyless loopback probe)"
+  if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
+    pass "Local Mac XERJ ready at ${xerj_ready_url} (HTTP 200; keyless loopback probe)"
+  elif [[ "${curl_rc}" -ne 0 ]]; then
+    fail "Local Mac XERJ unreachable / curl transfer failed at ${xerj_ready_url} (HTTP ${http_code}, curl_rc=${curl_rc})"
   elif [[ "${http_code}" == "401" ]]; then
-    fail "Local Mac XERJ returned HTTP 401 at http://127.0.0.1:9200/ (keyless loopback probe; doctor never reads admin keys)"
+    fail "Local Mac XERJ returned HTTP 401 at ${xerj_ready_url} (keyless loopback probe; doctor never reads admin keys)"
   else
-    fail "Local Mac XERJ unreachable at http://127.0.0.1:9200/ (HTTP ${http_code}, curl_rc=${curl_rc})"
+    fail "Local Mac XERJ unreachable or not ready at ${xerj_ready_url} (HTTP ${http_code}, curl_rc=${curl_rc})"
   fi
 }
 
@@ -319,7 +425,7 @@ check_charter_and_hygiene() {
     fi
   fi
 
-  local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
+  local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|(^|[^[:alnum:]_.-])/home/[a-zA-Z0-9._-]+/'
   local sunset_regex='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
 
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
@@ -357,8 +463,10 @@ PY
   fi
 
   local claude_user_cfg="${HOME}/.claude.json"
-  if [[ -f "${claude_user_cfg}" ]]; then
-    if [[ ! -r "${claude_user_cfg}" ]]; then
+  if [[ -e "${claude_user_cfg}" || -L "${claude_user_cfg}" ]]; then
+    if [[ ! -f "${claude_user_cfg}" ]]; then
+      fail "Claude Code user-scope MCP registry is not a regular file: ${claude_user_cfg}"
+    elif [[ ! -r "${claude_user_cfg}" ]]; then
       fail "Claude Code user-scope MCP registry unreadable (permission denied): ${claude_user_cfg}"
     elif [[ -z "${PYTHON_BIN}" ]]; then
       fail "Python 3 interpreter missing; cannot validate Claude Code user-scope MCP registry (${claude_user_cfg})"
@@ -366,22 +474,68 @@ PY
       local claude_mcp_check=""
       claude_mcp_check="$("${PYTHON_BIN}" -I - "${claude_user_cfg}" <<'PY' || echo "ERR:python_failed"
 import json, re, sys
-bleed_re = re.compile(r"nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0", re.I)
-# Inspect strictly server names and non-secret structural fields; never read env/headers/tokens.
-safe_fields = ("command", "args", "url", "type")
+
+bleed_re = re.compile(
+    r"nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0|sota_data_root",
+    re.I,
+)
+# Inspect strictly server names, descriptor keys, non-secret structural values, and env/header
+# field NAMES only — never read or log env/header/secret values.
+safe_str_fields = ("command", "url", "type", "cwd", "transport", "description")
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
         doc = json.load(fh)
-    servers = doc.get("mcpServers", {}) if isinstance(doc, dict) else {}
-    if isinstance(servers, dict):
-        bad = []
-        for k, v in servers.items():
-            structural = {f: v.get(f) for f in safe_fields if f in v} if isinstance(v, dict) else v
-            if bleed_re.search(str(k)) or bleed_re.search(json.dumps(structural)):
-                bad.append(str(k))
-        if bad:
-            print("BLEED:" + ",".join(sorted(bad)))
+    if not isinstance(doc, dict):
+        print("ERR:invalid_root_type")
+        sys.exit(0)
+    if "mcpServers" not in doc:
+        print("OK")
+        sys.exit(0)
+    servers = doc["mcpServers"]
+    if not isinstance(servers, dict):
+        print("ERR:invalid_mcpServers_type")
+        sys.exit(0)
+    bad = []
+    for k, v in servers.items():
+        sname = str(k)
+        if not isinstance(v, dict):
+            print(f"ERR:invalid_descriptor_type:{sname}")
             sys.exit(0)
+        tokens = [sname]
+        for field_name in v.keys():
+            tokens.append(str(field_name))
+        for field in safe_str_fields:
+            if field in v:
+                val = v[field]
+                if not isinstance(val, str):
+                    print(f"ERR:invalid_field_type:{sname}.{field}")
+                    sys.exit(0)
+                tokens.append(val)
+        if "args" in v:
+            args_val = v["args"]
+            if not isinstance(args_val, list) or not all(isinstance(a, str) for a in args_val):
+                print(f"ERR:invalid_args_type:{sname}")
+                sys.exit(0)
+            tokens.extend(args_val)
+        if "env" in v:
+            env_val = v["env"]
+            if not isinstance(env_val, dict):
+                print(f"ERR:invalid_env_type:{sname}")
+                sys.exit(0)
+            # Only inspect env variable NAMES, never values.
+            tokens.extend(str(ek) for ek in env_val.keys())
+        if "headers" in v:
+            hdr_val = v["headers"]
+            if not isinstance(hdr_val, dict):
+                print(f"ERR:invalid_headers_type:{sname}")
+                sys.exit(0)
+            # Only inspect header NAMES, never values.
+            tokens.extend(str(hk) for hk in hdr_val.keys())
+        if any(bleed_re.search(tok) for tok in tokens):
+            bad.append(sname)
+    if bad:
+        print("BLEED:" + ",".join(sorted(bad)))
+        sys.exit(0)
     print("OK")
 except Exception as exc:
     print(f"ERR:{type(exc).__name__}")
@@ -525,6 +679,215 @@ PY
       else
         fail "Codex config (${codex_cfg}) parse error while checking features.hooks: ${codex_hooks_check}"
       fi
+    fi
+  fi
+
+  local opencode_cfg="${HOME}/.config/opencode/opencode.json"
+  if [[ -f "${opencode_cfg}" ]]; then
+    if [[ ! -r "${opencode_cfg}" ]]; then
+      fail "OpenCode config (${opencode_cfg}) unreadable (permission denied)"
+    elif [[ -z "${PYTHON_BIN}" ]]; then
+      fail "OpenCode config (${opencode_cfg}) cannot be validated: Python 3 interpreter unavailable"
+    else
+      local oc_check=""
+      local oc_py_rc=0
+      set +e
+      oc_check="$("${PYTHON_BIN}" -I - "${opencode_cfg}" <<'PY'
+import json, sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+    if not isinstance(doc, dict):
+        print("INVALID_TYPE:root expected object")
+        sys.exit(0)
+    if "mcp" in doc and not isinstance(doc["mcp"], dict):
+        print("INVALID_TYPE:mcp expected object")
+        sys.exit(0)
+    print("OK")
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+PY
+)"
+      oc_py_rc=$?
+      set -e
+      if [[ "${oc_py_rc}" -ne 0 ]]; then
+        fail "OpenCode config (${opencode_cfg}) check failed (python exit=${oc_py_rc})"
+      elif [[ "${oc_check}" == "OK" ]]; then
+        pass "OpenCode config (~/.config/opencode/opencode.json) is valid JSON"
+      else
+        fail "OpenCode config (${opencode_cfg}) invalid JSON or schema: ${oc_check}"
+      fi
+    fi
+  fi
+
+  if [[ -n "${PYTHON_BIN}" ]]; then
+    local rt_ok=false
+    local rt_rec=""
+    while IFS= read -r -d '' rt_rec; do
+      if [[ "${rt_rec}" == "OK" ]]; then
+        rt_ok=true
+      elif [[ "${rt_rec}" == PASS:* ]]; then
+        pass "${rt_rec#PASS:}"
+      elif [[ "${rt_rec}" == FAIL:* ]]; then
+        fail "${rt_rec#FAIL:}"
+      fi
+    done < <("${PYTHON_BIN}" - "${HOME}" "${PATH}" "${CODEBASE_MEMORY_VERSION_LINE}" "${global_mcp}" "${codex_cfg}" "${opencode_cfg}" 2>/dev/null <<'PY' || true
+import json, os, pathlib, shutil, subprocess, sys
+
+sys.path = [p for p in sys.path if p != ""]
+
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
+
+home_dir, path_env, expected_cbm_line, global_mcp_p, codex_p, opencode_p = sys.argv[1:7]
+
+
+def emit(kind, msg):
+    sys.stdout.write(f"{kind}:{msg}\0")
+
+
+def resolve_cmd(cmd):
+    c = cmd.strip()
+    if not c:
+        return None
+    if c.startswith("~/"):
+        c = os.path.join(home_dir, c[2:])
+    if "/" in c:
+        return c if (os.path.isfile(c) and os.access(c, os.X_OK)) else None
+    found = shutil.which(c, path=path_env)
+    return found if (found and os.path.isfile(found) and os.access(found, os.X_OK)) else None
+
+
+def verify_exec(label, srv_name, cmd):
+    if not isinstance(cmd, str) or not cmd.strip():
+        emit("FAIL", f"Runtime MCP command unusable ({label} / {srv_name}): missing or non-string command")
+        return False
+    exe = resolve_cmd(cmd)
+    if not exe:
+        emit("FAIL", f"Runtime MCP command unusable ({label} / {srv_name}): executable missing or not +x ({cmd})")
+        return False
+    try:
+        proc = subprocess.run(
+            [exe, "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception as exc:
+        emit("FAIL", f"Runtime MCP command unusable ({label} / {srv_name}): failed to invoke {exe} ({type(exc).__name__})")
+        return False
+    if srv_name in ("codebase-memory", "codebase-memory-mcp"):
+        lines = proc.stdout.splitlines()
+        if proc.returncode != 0 or expected_cbm_line not in lines:
+            emit(
+                "FAIL",
+                f"Runtime MCP command unusable ({label} / {srv_name}): {exe} failed exact version check "
+                f"(expected '{expected_cbm_line}', got rc={proc.returncode})",
+            )
+            return False
+    elif srv_name == "xerj":
+        if proc.returncode != 0:
+            emit(
+                "FAIL",
+                f"Runtime MCP command unusable ({label} / {srv_name}): {exe} --version exited {proc.returncode}",
+            )
+            return False
+    return True
+
+
+# 1. ~/.gemini/config/mcp_config.json (verify configured commands when JSON is valid)
+mcp_path = pathlib.Path(global_mcp_p)
+if mcp_path.is_file() and os.access(mcp_path, os.R_OK):
+    try:
+        doc = json.loads(mcp_path.read_text(encoding="utf-8"))
+        servers = doc.get("mcpServers") if isinstance(doc, dict) else None
+        if isinstance(servers, dict):
+            checked = 0
+            all_ok = True
+            for srv in ("codebase-memory", "codebase-memory-mcp", "xerj"):
+                if srv in servers:
+                    entry = servers[srv]
+                    checked += 1
+                    if not isinstance(entry, dict):
+                        emit("FAIL", f"Runtime MCP command unusable ({global_mcp_p} / {srv}): server entry is not an object")
+                        all_ok = False
+                    elif not verify_exec(global_mcp_p, srv, entry.get("command")):
+                        all_ok = False
+            if checked > 0 and all_ok:
+                emit("PASS", "Global MCP config (~/.gemini/config/mcp_config.json) configured executables verified")
+    except Exception:
+        pass
+
+# 2. ~/.codex/config.toml (verify configured mcp_servers commands if present)
+codex_path = pathlib.Path(codex_p)
+if codex_path.is_file() and os.access(codex_path, os.R_OK) and tomllib is not None:
+    try:
+        with open(codex_path, "rb") as fh:
+            cdoc = tomllib.load(fh)
+        if "mcp_servers" in cdoc:
+            cservers = cdoc["mcp_servers"]
+            if not isinstance(cservers, dict):
+                emit("FAIL", f"Codex config ({codex_p}) has invalid mcp_servers type (expected table)")
+            else:
+                checked = 0
+                all_ok = True
+                for srv in ("codebase-memory", "codebase-memory-mcp", "xerj"):
+                    if srv in cservers:
+                        entry = cservers[srv]
+                        checked += 1
+                        if not isinstance(entry, dict):
+                            emit("FAIL", f"Runtime MCP command unusable ({codex_p} / {srv}): server entry is not a table")
+                            all_ok = False
+                        elif not verify_exec(codex_p, srv, entry.get("command")):
+                            all_ok = False
+                if checked > 0 and all_ok:
+                    emit("PASS", "Codex config (~/.codex/config.toml) configured MCP executables verified")
+    except Exception:
+        pass
+
+# 3. ~/.config/opencode/opencode.json (verify configured mcp commands if present)
+oc_path = pathlib.Path(opencode_p)
+if oc_path.is_file() and os.access(oc_path, os.R_OK):
+    try:
+        odoc = json.loads(oc_path.read_text(encoding="utf-8"))
+        if isinstance(odoc, dict) and isinstance(odoc.get("mcp"), dict):
+            oservers = odoc["mcp"]
+            checked = 0
+            all_ok = True
+            for srv in ("codebase-memory", "codebase-memory-mcp", "xerj"):
+                if srv in oservers:
+                    entry = oservers[srv]
+                    checked += 1
+                    if not isinstance(entry, dict):
+                        emit("FAIL", f"Runtime MCP command unusable ({opencode_p} / {srv}): server entry is not an object")
+                        all_ok = False
+                    elif entry.get("enabled") is False:
+                        continue
+                    else:
+                        raw_cmd = entry.get("command")
+                        if not isinstance(raw_cmd, list) or not raw_cmd or not all(isinstance(x, str) for x in raw_cmd):
+                            emit("FAIL", f"Runtime MCP command unusable ({opencode_p} / {srv}): command must be a non-empty string list")
+                            all_ok = False
+                        elif not verify_exec(opencode_p, srv, raw_cmd[0]):
+                            all_ok = False
+            if checked > 0 and all_ok:
+                emit("PASS", "OpenCode config (~/.config/opencode/opencode.json) configured MCP executables verified")
+    except Exception:
+        pass
+
+sys.stdout.write("OK\0")
+PY
+    )
+    if [[ "${rt_ok}" != true ]]; then
+      fail "Runtime MCP executable verifier failed; refusing to assume configured commands are runnable"
     fi
   fi
 
@@ -740,27 +1103,46 @@ PY
 
 check_core_bins() {
   local bin
-  for bin in mise uv fnox age prek ruff ty ast-grep gitleaks just xerj; do
+  for bin in mise uv fnox age prek ruff ty ast-grep gitleaks just; do
     if has_executable_bin "${bin}"; then
       pass "CLI present: ${bin}"
     else
       fail "Required Layer-A CLI missing: ${bin}"
     fi
   done
-  if has_executable_bin "codebase-memory-mcp"; then
+
+  local xerj_bin=""
+  xerj_bin="$(resolve_xerj_bin || true)"
+  if [[ -n "${xerj_bin}" ]]; then
+    local xerj_rc=0
+    set +e
+    "${xerj_bin}" --version >/dev/null 2>&1 </dev/null
+    xerj_rc=$?
+    set -e
+    if [[ "${xerj_rc}" -eq 0 ]]; then
+      pass "CLI present & runnable: xerj (${xerj_bin})"
+    else
+      fail "Required Layer-A CLI unusable: xerj (${xerj_bin} --version exited ${xerj_rc})"
+    fi
+  else
+    fail "Required Layer-A CLI missing: xerj"
+  fi
+
+  local cbm_shim="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
+  if [[ -f "${cbm_shim}" && -x "${cbm_shim}" ]]; then
     local cbm_ver=""
     local cbm_rc=0
     set +e
-    cbm_ver="$(codebase-memory-mcp --version 2>/dev/null </dev/null)"
+    cbm_ver="$("${cbm_shim}" --version 2>/dev/null </dev/null)"
     cbm_rc=$?
     set -e
-    if [[ "${cbm_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "codebase-memory-mcp 0.12.1"; then
-      pass "CLI present & version pinned: codebase-memory-mcp 0.12.1"
+    if [[ "${cbm_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+      pass "CLI present & version pinned: ${CODEBASE_MEMORY_VERSION_LINE} (${cbm_shim})"
     else
-      fail "Layer-A CLI version mismatch for codebase-memory-mcp (expected exact 'codebase-memory-mcp 0.12.1', got rc=${cbm_rc})"
+      fail "Layer-A CLI version mismatch for codebase-memory-mcp (${cbm_shim}: expected exact '${CODEBASE_MEMORY_VERSION_LINE}', got rc=${cbm_rc})"
     fi
   else
-    fail "Required Layer-A CLI missing: codebase-memory-mcp"
+    fail "Required Layer-A mise shim missing or not executable: ${cbm_shim}"
   fi
   for bin in agy zensical skillevaluator; do
     if has_executable_bin "${bin}"; then
