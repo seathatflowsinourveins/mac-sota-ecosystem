@@ -17,7 +17,8 @@ readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451
 readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.3.13"
 readonly AGY_PRACTICE_COMMIT_SHA="4cf2fe2042e793fbbd6c1664f094a903b17cf9b5"
-readonly AGY_PRACTICE_PLUGIN_URL="https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/${AGY_PRACTICE_COMMIT_SHA}/plugins/agy-sota-practice"
+readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
+readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 
 WITH_RESEARCH=false
 WITH_LAUNCHD=false
@@ -387,15 +388,74 @@ setup_fnox_age() {
   fi
 }
 
+resolve_python_bin() {
+  local cand=""
+  for cand in \
+    "${PYTHON_BIN:-}" \
+    "$(command -v python3 2>/dev/null || true)" \
+    "${ROOT_DIR}/.venv/bin/python3" \
+    /opt/homebrew/bin/python3 \
+    /usr/bin/python3; do
+    if [[ -n "${cand}" && -x "${cand}" ]] && "${cand}" -I -c '' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 mise_tool_matches_version() {
   local tool_spec="$1"
   local bin_name="$2"
   local want_ver="$3"
-  local active_ver=""
+  local py_bin=""
+  local ls_json=""
+  local resolved_bin=""
   command -v mise >/dev/null 2>&1 || return 1
-  mise which "${bin_name}" >/dev/null 2>&1 </dev/null || return 1
-  active_ver="$(mise current "${tool_spec}" 2>/dev/null </dev/null | head -n 1 | tr -d '[:space:]')" || true
-  [[ "${active_ver}" == "${want_ver}" ]]
+  py_bin="$(resolve_python_bin)" || return 1
+  # Query global mise state from $HOME so local project mise.toml overrides or alternate
+  # Node-provided binaries cannot mask a missing or stale global npm: tool pin.
+  ls_json="$(cd "${HOME}" && mise ls --global --json "${tool_spec}" 2>/dev/null </dev/null)" || return 1
+  resolved_bin="$(cd "${HOME}" && mise which "${bin_name}" 2>/dev/null </dev/null | head -n 1)" || return 1
+  [[ -n "${ls_json}" && -n "${resolved_bin}" ]] || return 1
+
+  "${py_bin}" -I - "${ls_json}" "${resolved_bin}" "${want_ver}" "${bin_name}" <<'PY' >/dev/null 2>&1
+import json, os, pathlib, sys
+
+raw_json, resolved_bin, want_ver, bin_name = sys.argv[1:5]
+entries = json.loads(raw_json)
+if isinstance(entries, dict):
+    flat = []
+    for val in entries.values():
+        if isinstance(val, list):
+            flat.extend(val)
+    entries = flat
+if not isinstance(entries, list):
+    sys.exit(1)
+
+res_real = os.path.realpath(resolved_bin)
+if not (os.path.isfile(res_real) and os.access(res_real, os.X_OK)):
+    sys.exit(1)
+
+for entry in entries:
+    if not isinstance(entry, dict):
+        continue
+    if entry.get("installed") is not True:
+        continue
+    if str(entry.get("version", "")).strip() != want_ver:
+        continue
+    install_path = str(entry.get("install_path", "")).strip()
+    if not install_path:
+        continue
+    inst_real = os.path.realpath(install_path)
+    try:
+        pathlib.Path(res_real).relative_to(inst_real)
+    except ValueError:
+        continue
+    if pathlib.Path(res_real).name == bin_name or pathlib.Path(resolved_bin).name == bin_name:
+        sys.exit(0)
+sys.exit(1)
+PY
 }
 
 install_runtimes() {
@@ -477,55 +537,142 @@ wire_charter_and_runtimes() {
   render_template "${CORE_DIR}/runtime-configs/opencode.json.template" "${HOME}/.config/opencode/opencode.json" "${FORCE_RUNTIME_CONFIGS}"
 }
 
-install_core_plugins() {
-  local agy_practice_dir="${HOME}/.gemini/config/plugins/agy-sota-practice"
-  local agy_practice_stamp="${HOME}/.local/state/mac-sota/agy-sota-practice.commit-sha"
-  if command -v agy >/dev/null 2>&1; then
-    if [[ ! -d "${agy_practice_dir}" ]]; then
-      log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) from agy-sota-convergence..."
-      run_cmd agy plugin install "${AGY_PRACTICE_PLUGIN_URL}"
-      if [[ "${DRY_RUN}" != true ]]; then
-        printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}" > "${agy_practice_stamp}"
-      fi
-    else
-      local installed_ver=""
-      local installed_sha=""
-      if [[ -f "${agy_practice_dir}/plugin.json" ]] && command -v python3 >/dev/null 2>&1; then
-        installed_ver="$(python3 -I - "${agy_practice_dir}/plugin.json" <<'PY' 2>/dev/null || true
+read_plugin_version() {
+  local plugin_json="$1"
+  local py_bin=""
+  [[ -f "${plugin_json}" ]] || return 0
+  py_bin="$(resolve_python_bin)" || return 0
+  "${py_bin}" -I - "${plugin_json}" <<'PY' 2>/dev/null || true
 import json, sys
 try:
     print(str(json.load(open(sys.argv[1], encoding="utf-8")).get("version", "")).strip())
 except Exception:
     pass
 PY
-)"
+}
+
+install_agy_practice_plugin() {
+  local agy_practice_dir="${HOME}/.gemini/config/plugins/agy-sota-practice"
+  local backup_dir="${agy_practice_dir}.upgrade-bak"
+  local agy_practice_stamp="${HOME}/.local/state/mac-sota/agy-sota-practice.commit-sha"
+  local stamp_dir
+  stamp_dir="$(dirname "${agy_practice_stamp}")"
+
+  if ! command -v agy >/dev/null 2>&1; then
+    warn "agy CLI not in PATH; install agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA} later via local git checkout of ${AGY_PRACTICE_REPO_URL}"
+    return 0
+  fi
+
+  # Recover cleanly if an earlier upgrade was interrupted after moving the live plugin to backup.
+  local leftover_bak=""
+  if [[ -d "${backup_dir}" ]]; then
+    leftover_bak="${backup_dir}"
+  else
+    local cand=""
+    for cand in "${agy_practice_dir}".upgrade-bak.*; do
+      if [[ -d "${cand}" ]]; then
+        leftover_bak="${cand}"
+        break
       fi
-      if [[ -f "${agy_practice_stamp}" ]]; then
-        installed_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
+    done
+  fi
+
+  if [[ ! -d "${agy_practice_dir}" && -n "${leftover_bak}" ]]; then
+    warn "Detected interrupted agy-sota-practice upgrade (${leftover_bak}); restoring previous plugin before re-evaluating..."
+    if [[ "${DRY_RUN}" == true ]]; then
+      printf '[dry-run] recover interrupted upgrade: mv %s %s\n' "${leftover_bak}" "${agy_practice_dir}"
+    else
+      mv "${leftover_bak}" "${agy_practice_dir}"
+      leftover_bak=""
+    fi
+  fi
+
+  local installed_ver=""
+  local installed_sha=""
+  if [[ -d "${agy_practice_dir}" ]]; then
+    installed_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
+    if [[ -f "${agy_practice_stamp}" ]]; then
+      installed_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
+    fi
+    if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && "${installed_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+      if [[ -n "${leftover_bak}" && "${DRY_RUN}" != true ]]; then
+        rm -rf "${leftover_bak}"
       fi
-      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && "${installed_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
-        log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
+      log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
+      return 0
+    fi
+    log "Upgrading agy-sota-practice (${installed_ver:-unknown}@${installed_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+  else
+    log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] git fetch --depth 1 %s %s && verify rev-parse HEAD == %s && agy plugin validate --strict --json <tmp>/%s && agy plugin install <tmp>/%s\n' \
+      "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_SUBDIR}"
+    return 0
+  fi
+
+  (
+    tmpdir="$(mktemp -d)"
+    stamp_tmp=""
+    trap 'rm -rf "${tmpdir}"; [[ -n "${stamp_tmp}" && -f "${stamp_tmp}" ]] && rm -f "${stamp_tmp}"' EXIT
+
+    checkout_dir="${tmpdir}/agy-sota-convergence"
+    mkdir -p "${checkout_dir}"
+    git -C "${checkout_dir}" init --quiet
+    git -C "${checkout_dir}" fetch --quiet --depth 1 "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}"
+    git -C "${checkout_dir}" checkout --quiet FETCH_HEAD
+
+    actual_sha="$(git -C "${checkout_dir}" rev-parse HEAD)"
+    [[ "${actual_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]] || die "agy-sota-practice checkout SHA mismatch: got ${actual_sha}, expected ${AGY_PRACTICE_COMMIT_SHA}"
+
+    staged_plugin="${checkout_dir}/${AGY_PRACTICE_SUBDIR}"
+    [[ -d "${staged_plugin}" ]] || die "Staged plugin directory missing: ${staged_plugin}"
+
+    staged_ver="$(read_plugin_version "${staged_plugin}/plugin.json")"
+    [[ "${staged_ver}" == "${AGY_PRACTICE_VERSION}" ]] || die "Staged agy-sota-practice version mismatch: got ${staged_ver:-<empty>}, expected ${AGY_PRACTICE_VERSION}"
+
+    val_json="$(agy plugin validate --strict --json "${staged_plugin}")" || die "agy plugin validate --strict failed on staged ${staged_plugin}"
+    py_bin="$(resolve_python_bin)" || die "Python 3 interpreter missing; cannot parse agy plugin validate JSON"
+    "${py_bin}" -I -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get("findings") == [] else 1)' "${val_json}" \
+      || die "agy plugin validate --strict reported findings on staged ${staged_plugin}: ${val_json}"
+
+    mkdir -p "${stamp_dir}"
+    stamp_tmp="$(mktemp "${stamp_dir}/.agy-sota-practice.commit-sha.tmp.XXXXXX")"
+    printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}" > "${stamp_tmp}"
+
+    # Preserve backup until BOTH active plugin installation AND atomic stamp commit succeed.
+    active_backup="${leftover_bak}"
+    if [[ -d "${agy_practice_dir}" ]]; then
+      if [[ -z "${active_backup}" ]]; then
+        active_backup="${backup_dir}"
+        mv "${agy_practice_dir}" "${active_backup}"
       else
-        log "Upgrading agy-sota-practice (${installed_ver:-unknown}@${installed_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
-        if [[ "${DRY_RUN}" == true ]]; then
-          printf '[dry-run] upgrade agy-sota-practice: agy plugin install %s\n' "${AGY_PRACTICE_PLUGIN_URL}"
-        else
-          local backup_dir="${agy_practice_dir}.upgrade-bak.$$"
-          mv "${agy_practice_dir}" "${backup_dir}"
-          if agy plugin install "${AGY_PRACTICE_PLUGIN_URL}"; then
-            rm -rf "${backup_dir}"
-            printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}" > "${agy_practice_stamp}"
-          else
-            rm -rf "${agy_practice_dir}"
-            mv "${backup_dir}" "${agy_practice_dir}"
-            die "Failed to upgrade agy-sota-practice to ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}; restored previous copy"
-          fi
-        fi
+        rm -rf "${agy_practice_dir}"
       fi
     fi
-  else
-    warn "agy CLI not in PATH; install agy-sota-practice later via: agy plugin install ${AGY_PRACTICE_PLUGIN_URL}"
-  fi
+
+    if agy plugin install "${staged_plugin}" && [[ -d "${agy_practice_dir}" ]] && [[ ! -d "${agy_practice_stamp}" ]] && mv -f "${stamp_tmp}" "${agy_practice_stamp}"; then
+      stamp_tmp=""
+      if [[ -n "${active_backup}" && -d "${active_backup}" ]]; then
+        rm -rf "${active_backup}"
+      fi
+      for cand in "${agy_practice_dir}".upgrade-bak.*; do
+        [[ -d "${cand}" ]] && rm -rf "${cand}"
+      done
+      log "Installed & verified agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
+    else
+      rm -rf "${agy_practice_dir}"
+      if [[ -n "${active_backup}" && -d "${active_backup}" ]]; then
+        mv "${active_backup}" "${agy_practice_dir}"
+      fi
+      die "Failed to finalize agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}; restored previous copy"
+    fi
+  )
+}
+
+install_core_plugins() {
+  install_agy_practice_plugin
 
   local dst_plugin="${HOME}/.gemini/config/plugins/general-research-rag"
   log "Installing general-research-rag plugin -> ${dst_plugin}..."

@@ -1488,21 +1488,77 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     stamp_path = fake_home / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha"
     stamp_path.parent.mkdir(parents=True)
 
+    # Create mock install roots for npm:promptfoo, npm:omniroute, and a legacy node@26 binary.
+    pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
+    pf_bin = pf_inst / "node_modules" / ".bin" / "promptfoo"
+    pf_bin.parent.mkdir(parents=True)
+    pf_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    pf_bin.chmod(0o755)
+
+    pf_stale_inst = (
+        fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.125.0"
+    )
+    pf_stale_bin = pf_stale_inst / "node_modules" / ".bin" / "promptfoo"
+    pf_stale_bin.parent.mkdir(parents=True)
+    pf_stale_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    pf_stale_bin.chmod(0o755)
+
+    omni_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-omniroute" / "3.8.54"
+    omni_bin = omni_inst / "node_modules" / ".bin" / "omniroute"
+    omni_bin.parent.mkdir(parents=True)
+    omni_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    omni_bin.chmod(0o755)
+
+    legacy_node_omni = fake_home / ".local" / "share" / "mise" / "installs" / "node" / "26" / "bin"
+    legacy_node_omni.mkdir(parents=True)
+    legacy_omni_bin = legacy_node_omni / "omniroute"
+    legacy_omni_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    legacy_omni_bin.chmod(0o755)
+
     (mock_bin / "agy").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "agy").chmod(0o755)
     (mock_bin / "pi").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "pi").chmod(0o755)
 
-    def _write_mise(promptfoo_ver: str, omniroute_ver: str = "3.8.54") -> None:
+    def _write_mise(
+        *,
+        pf_global_ver: str,
+        pf_global_inst: Path,
+        pf_which_bin: Path,
+        omni_global_ver: str = "3.8.54",
+        omni_global_inst: Path = omni_inst,
+        omni_which_bin: Path = omni_bin,
+    ) -> None:
+        pf_json = json.dumps(
+            [{"version": pf_global_ver, "installed": True, "install_path": str(pf_global_inst)}]
+        )
+        omni_json = json.dumps(
+            [{"version": omni_global_ver, "installed": True, "install_path": str(omni_global_inst)}]
+        )
+        # Simulate a project mise.toml override when invoked outside $HOME ($PWD != $HOME):
+        # if the installer failed to query from $HOME, it would see 0.126.0 instead of global state.
         (mock_bin / "mise").write_text(
             "#!/usr/bin/env bash\n"
-            'if [ "${1:-}" = "which" ]; then exit 0; fi\n'
-            'if [ "${1:-}" = "current" ] && [ "${2:-}" = "npm:promptfoo" ]; then\n'
-            f'  printf "%s\\n" "{promptfoo_ver}"\n'
+            'if [ "${1:-}" = "ls" ] && [ "${2:-}" = "--global" ] && [ "${3:-}" = "--json" ]; then\n'
+            '  if [ "${4:-}" = "npm:promptfoo" ]; then\n'
+            f"    printf '%s\\n' '{pf_json}'\n"
+            "    exit 0\n"
+            "  fi\n"
+            '  if [ "${4:-}" = "npm:omniroute" ]; then\n'
+            f"    printf '%s\\n' '{omni_json}'\n"
+            "    exit 0\n"
+            "  fi\n"
+            "fi\n"
+            'if [ "${1:-}" = "which" ] && [ "${2:-}" = "promptfoo" ]; then\n'
+            '  if [ "${PWD}" != "${HOME}" ]; then\n'
+            f'    printf "%s\\n" "{pf_bin}"\n'
+            "  else\n"
+            f'    printf "%s\\n" "{pf_which_bin}"\n'
+            "  fi\n"
             "  exit 0\n"
             "fi\n"
-            'if [ "${1:-}" = "current" ] && [ "${2:-}" = "npm:omniroute" ]; then\n'
-            f'  printf "%s\\n" "{omniroute_ver}"\n'
+            'if [ "${1:-}" = "which" ] && [ "${2:-}" = "omniroute" ]; then\n'
+            f'  printf "%s\\n" "{omni_which_bin}"\n'
             "  exit 0\n"
             "fi\n"
             "exit 0\n",
@@ -1510,28 +1566,33 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         )
         (mock_bin / "mise").chmod(0o755)
 
-    env = {"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"}
+    py_dir = str(Path(sys.executable).parent)
+    env = {"HOME": str(fake_home), "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin"}
 
-    # 1. Stale agy-sota-practice (3.2.0) + older active promptfoo (0.125.0) must both upgrade.
+    # 1. Stale agy-sota-practice (3.2.0) + stale global promptfoo (0.125.0 masked by project PWD)
+    #    + alternate Node-provided omniroute binary must ALL trigger upgrades.
     (plugin_dir / "plugin.json").write_text(
         json.dumps({"name": "agy-sota-practice", "version": "3.2.0"}) + "\n",
         encoding="utf-8",
     )
-    _write_mise(promptfoo_ver="0.125.0")
+    _write_mise(
+        pf_global_ver="0.125.0",
+        pf_global_inst=pf_stale_inst,
+        pf_which_bin=pf_stale_bin,
+        omni_which_bin=legacy_omni_bin,
+    )
     res_stale = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
         check=True,
     )
     assert "[dry-run] mise use -g npm:promptfoo@0.126.0" in res_stale.stdout
-    assert "[dry-run] mise use -g npm:omniroute@3.8.54" not in res_stale.stdout
-    assert (
-        f"[dry-run] upgrade agy-sota-practice: agy plugin install "
-        f"https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/{pinned_sha}/plugins/agy-sota-practice"
-        in res_stale.stdout
-    )
+    assert "[dry-run] mise use -g npm:omniroute@3.8.54" in res_stale.stdout
+    assert "git fetch --depth 1" in res_stale.stdout
+    assert pinned_sha in res_stale.stdout
 
     # 2. Same plugin version (3.3.13) without commit stamp must still refresh (hotfix parity).
     (plugin_dir / "plugin.json").write_text(
@@ -1540,23 +1601,155 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     )
     res_unstamped = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
         check=True,
     )
-    assert "[dry-run] upgrade agy-sota-practice:" in res_unstamped.stdout
+    assert f"verify rev-parse HEAD == {pinned_sha}" in res_unstamped.stdout
 
-    # 3. Exact pinned version + matching commit stamp + pinned promptfoo must skip cleanly.
+    # 3. Exact pinned version + matching stamp + matching global npm: installs must skip cleanly.
     stamp_path.write_text(f"{pinned_sha}\n", encoding="utf-8")
-    _write_mise(promptfoo_ver="0.126.0")
+    _write_mise(
+        pf_global_ver="0.126.0",
+        pf_global_inst=pf_inst,
+        pf_which_bin=pf_bin,
+        omni_which_bin=omni_bin,
+    )
     res_current = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        cwd=REPO_ROOT,
         env=env,
         capture_output=True,
         text=True,
         check=True,
     )
     assert "[dry-run] mise use -g npm:promptfoo@0.126.0" not in res_current.stdout
-    assert "[dry-run] upgrade agy-sota-practice:" not in res_current.stdout
+    assert "[dry-run] mise use -g npm:omniroute@3.8.54" not in res_current.stdout
+    assert "git fetch --depth 1" not in res_current.stdout
     assert f"already at pinned {pinned_ver}@{pinned_sha}" in res_current.stdout
+
+
+def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    installer_src = installer.read_text(encoding="utf-8")
+    ver_match = re.search(r'AGY_PRACTICE_VERSION="([^"]+)"', installer_src)
+    assert ver_match is not None
+    pinned_ver = ver_match.group(1)
+
+    # Create a real local git repository containing plugins/agy-sota-practice at pinned_ver.
+    upstream_repo = tmp_path / "upstream_agy_repo"
+    plugin_src = upstream_repo / "plugins" / "agy-sota-practice"
+    plugin_src.mkdir(parents=True)
+    (plugin_src / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": pinned_ver}) + "\n",
+        encoding="utf-8",
+    )
+    (plugin_src / "sentinel.txt").write_text("new-release-payload\n", encoding="utf-8")
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.local",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.local",
+    }
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    subprocess.run([git_bin, "-C", str(upstream_repo), "init", "-q"], env=git_env, check=True)
+    subprocess.run([git_bin, "-C", str(upstream_repo), "add", "."], env=git_env, check=True)
+    subprocess.run(
+        [git_bin, "-C", str(upstream_repo), "commit", "-q", "-m", "seed plugin"],
+        env=git_env,
+        check=True,
+    )
+    commit_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    # Mock agy binary: validates local path and copies it into $HOME/.gemini/config/plugins/.
+    mock_bin = tmp_path / "mock_bin"
+    mock_bin.mkdir()
+    (mock_bin / "agy").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "validate" ]; then\n'
+        "  printf '{\"findings\":[]}\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "install" ]; then\n'
+        '  src="${3:?}"\n'
+        '  [ -d "${src}" ] || { echo "install target must be a local directory" >&2; exit 1; }\n'
+        '  dst="${HOME}/.gemini/config/plugins/agy-sota-practice"\n'
+        '  rm -rf "${dst}" && mkdir -p "${dst}" && cp -R "${src}/." "${dst}/"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "agy").chmod(0o755)
+
+    def _run_install_fn(fake_home: Path) -> subprocess.CompletedProcess[str]:
+        py_dir = str(Path(sys.executable).parent)
+        harness = (
+            "set -euo pipefail; "
+            f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
+            f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
+            f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
+            'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
+            'log() { printf "[log] %s\\n" "$*"; }; '
+            'warn() { printf "[warn] %s\\n" "$*" >&2; }; '
+            'die() { printf "[die] %s\\n" "$*" >&2; exit 1; }; '
+            f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
+            f'eval "$(sed -n "/^read_plugin_version()/,/^}}/p" "{installer}")"; '
+            f'eval "$(sed -n "/^install_agy_practice_plugin()/,/^}}/p" "{installer}")"; '
+            "install_agy_practice_plugin"
+        )
+        return subprocess.run(
+            [BASH_BIN, "-c", harness],
+            env={
+                "HOME": str(fake_home),
+                "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # Case 1: Stamp commit failure rolls back to previous 3.2.0 plugin cleanly.
+    home_fail = tmp_path / "home_stamp_fail"
+    live_fail = home_fail / ".gemini" / "config" / "plugins" / "agy-sota-practice"
+    live_fail.mkdir(parents=True)
+    (live_fail / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": "3.2.0"}) + "\n", encoding="utf-8"
+    )
+    (live_fail / "sentinel.txt").write_text("old-3.2.0-payload\n", encoding="utf-8")
+    # Make stamp target path an existing directory so atomic `mv stamp_tmp stamp` fails!
+    bad_stamp = home_fail / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha"
+    bad_stamp.mkdir(parents=True)
+    res_fail = _run_install_fn(home_fail)
+    assert res_fail.returncode != 0
+    assert "restored previous copy" in res_fail.stderr
+    assert (live_fail / "sentinel.txt").read_text(encoding="utf-8") == "old-3.2.0-payload\n"
+    assert not (
+        home_fail / ".gemini" / "config" / "plugins" / "agy-sota-practice.upgrade-bak"
+    ).exists()
+
+    # Case 2: Interrupted-swap recovery (missing live dir, leftover .upgrade-bak present)
+    # restores previous copy first, then completes upgrade and removes backup cleanly.
+    home_recover = tmp_path / "home_recover"
+    bak_dir = home_recover / ".gemini" / "config" / "plugins" / "agy-sota-practice.upgrade-bak"
+    bak_dir.mkdir(parents=True)
+    (bak_dir / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": "3.2.0"}) + "\n", encoding="utf-8"
+    )
+    (bak_dir / "sentinel.txt").write_text("interrupted-3.2.0\n", encoding="utf-8")
+    res_rec = _run_install_fn(home_recover)
+    assert res_rec.returncode == 0, f"stdout={res_rec.stdout}\nstderr={res_rec.stderr}"
+    assert "Detected interrupted agy-sota-practice upgrade" in res_rec.stderr
+    live_rec = home_recover / ".gemini" / "config" / "plugins" / "agy-sota-practice"
+    assert (live_rec / "sentinel.txt").read_text(encoding="utf-8") == "new-release-payload\n"
+    assert not bak_dir.exists()
+    stamp_rec = home_recover / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha"
+    assert stamp_rec.read_text(encoding="utf-8").strip() == commit_sha

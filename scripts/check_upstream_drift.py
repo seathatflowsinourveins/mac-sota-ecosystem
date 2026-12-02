@@ -421,9 +421,16 @@ def _query_github(repo: str, pinned: str, gh_bin: str | None) -> tuple[str, str]
     return "unknown", ""
 
 
-def _parse_utc_iso(raw: str) -> datetime | None:
+ISO_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$"
+)
+
+
+def _parse_utc_iso(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
     text = raw.strip()
-    if not text:
+    if not text or not ISO_DATETIME_RE.fullmatch(text):
         return None
     try:
         dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
@@ -435,7 +442,11 @@ def _parse_utc_iso(raw: str) -> datetime | None:
 
 
 def _format_utc_iso(dt: datetime) -> str:
-    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    utc_dt = dt.astimezone(UTC)
+    if utc_dt.microsecond:
+        frac = f"{utc_dt.microsecond:06d}".rstrip("0")
+        return f"{utc_dt.strftime('%Y-%m-%dT%H:%M:%S')}.{frac}Z"
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _query_pypi(pkg: str) -> tuple[str, str]:
@@ -522,7 +533,7 @@ def _normalize_gh_tag(tag: str) -> str:
 
 
 def _evaluate_cooldown(
-    published_at: str,
+    published_at: str | None,
     *,
     cooldown_days: int,
     now: datetime,
@@ -566,20 +577,16 @@ def run_online_checks(
         norm_pinned = pinned.lstrip("v")
         authoritative_latest: str | None = None
         published_at = ""
+        # Registry-backed pins (PyPI/npm) never fall back to GitHub tag/date when registry
+        # lookup fails or returns empty metadata; GitHub metadata stays informational only.
         if pypi_pkg:
             if latest_pypi and latest_pypi != "unknown":
                 authoritative_latest = latest_pypi
                 published_at = pypi_pub
-            elif latest_github and latest_github != "unknown":
-                authoritative_latest = _normalize_gh_tag(latest_github)
-                published_at = github_pub
         elif npm_pkg:
             if latest_npm and latest_npm != "unknown":
                 authoritative_latest = latest_npm
                 published_at = npm_pub
-            elif latest_github and latest_github != "unknown":
-                authoritative_latest = _normalize_gh_tag(latest_github)
-                published_at = github_pub
         elif latest_github and latest_github != "unknown":
             authoritative_latest = _normalize_gh_tag(latest_github)
             published_at = github_pub

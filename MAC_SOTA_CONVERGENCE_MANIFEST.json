@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 5387,
-      "sha256": "4853978b217972dcb73b0031a79969684c8854e041ff77e48935800ca95d9da3"
+      "bytes": 5654,
+      "sha256": "e6b0f7cc1ab4c8032decae89a77b7a64b5aec523cf85d20c7e96c850808f0016"
     }
   ],
   "plugins": [
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "61ce273e956b9174bf8d083e008fcc519957cddd8c1111411f23ffaf5b1c436d"
+      "sha256": "6ea67cd57d4fa56603395fc00515aea7a368f29837e10076386569fb87e57bb5"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -465,8 +465,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 5387,
-      "sha256": "4853978b217972dcb73b0031a79969684c8854e041ff77e48935800ca95d9da3"
+      "bytes": 5654,
+      "sha256": "e6b0f7cc1ab4c8032decae89a77b7a64b5aec523cf85d20c7e96c850808f0016"
     },
     {
       "path": "justfile",
@@ -655,8 +655,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 29285,
-      "sha256": "4cc217849b194e990deec30acaa3a7c08660a3211428cde0350c355194e37da5"
+      "bytes": 29499,
+      "sha256": "9b6ca8daf0abce071d59ae293d2e2f8c4b2dccd1fcf7d61a7229f02fcb4d493a"
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
@@ -670,8 +670,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 22474,
-      "sha256": "61ce273e956b9174bf8d083e008fcc519957cddd8c1111411f23ffaf5b1c436d"
+      "bytes": 27950,
+      "sha256": "6ea67cd57d4fa56603395fc00515aea7a368f29837e10076386569fb87e57bb5"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "a7b1e728a8c8ecdddd581c9c716d864ccc81b942e2b531bbfe2d54476798fe97"
+  "corpus_sha256": "f91ce7bf25c252382e9b8b3670b292c0c2763855433722f41e35dc0b421c1ba9"
 }

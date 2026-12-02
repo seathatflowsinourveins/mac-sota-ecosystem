@@ -946,3 +946,130 @@ def test_check_upstream_drift_filters_yanked_pypi_files_and_releases(
     assert by_name["pkg-mixed-yanked"]["cooldown_cleared"] is False
     assert by_name["pkg-urls-only"]["published_at"] == "2026-11-20T00:00:00Z"
     assert by_name["pkg-urls-only"]["cooldown_cleared"] is True
+
+
+def test_check_upstream_drift_registry_failures_fractional_seconds_and_none_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from scripts import check_upstream_drift
+
+    # [NB-2] None / non-str tolerance in timestamp & cooldown helpers
+    fixed_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    assert check_upstream_drift._parse_utc_iso(None) is None
+    assert check_upstream_drift._parse_utc_iso(123) is None
+    assert check_upstream_drift._parse_utc_iso("2026-11-25") is None
+    assert check_upstream_drift._evaluate_cooldown(None, cooldown_days=7, now=fixed_now) == (
+        None,
+        None,
+        "",
+    )
+
+    # [P2-3] Fractional seconds preserved (2026-11-25T00:00:00.999Z < 7d at Dec 2 00:00:00Z)
+    # and date-only strings rejected as unknown/untrusted.
+    age_frac, cleared_frac, clears_frac = check_upstream_drift._evaluate_cooldown(
+        "2026-11-25T00:00:00.999Z", cooldown_days=7, now=fixed_now
+    )
+    assert cleared_frac is False
+    assert age_frac == 6.99
+    assert clears_frac == "2026-12-02T00:00:00.999Z"
+
+    age_date_only, cleared_date_only, clears_date_only = check_upstream_drift._evaluate_cooldown(
+        "2026-11-25", cooldown_days=7, now=fixed_now
+    )
+    assert (age_date_only, cleared_date_only, clears_date_only) == (None, None, "")
+
+    # [P1-2] All 4 registry failure cases (npm empty, npm error, PyPI empty, PyPI error)
+    # with an old (>7d) GitHub release present must NEVER fall back to GitHub tag or date,
+    # PLUS fractional-second npm/PyPI timestamp preservation end-to-end.
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        if url.startswith("https://api.github.com/repos/"):
+            return {"tag_name": "v9.9.9", "published_at": "2026-11-01T00:00:00Z"}
+        if url == "https://registry.npmjs.org/npm-empty":
+            return {}
+        if url == "https://registry.npmjs.org/npm-error":
+            raise OSError("npm unreachable")
+        if url == "https://pypi.org/pypi/pypi-empty/json":
+            return {}
+        if url == "https://pypi.org/pypi/pypi-error/json":
+            raise OSError("pypi unreachable")
+        if url == "https://registry.npmjs.org/npm-frac":
+            return {
+                "dist-tags": {"latest": "2.0.0"},
+                "time": {"2.0.0": "2026-11-25T00:00:00.999Z"},
+            }
+        if url == "https://pypi.org/pypi/pypi-date-only/json":
+            return {
+                "info": {"version": "2.0.0"},
+                "releases": {"2.0.0": [{"upload_time_iso_8601": "2026-11-20"}]},
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+
+    rep = check_upstream_drift.run_online_checks(
+        {
+            "npm-empty": {
+                "layer": "M3",
+                "repo": "example/npm-empty",
+                "npm_package": "npm-empty",
+                "version": "1.0.0",
+            },
+            "npm-error": {
+                "layer": "M3",
+                "repo": "example/npm-error",
+                "npm_package": "npm-error",
+                "version": "1.0.0",
+            },
+            "pypi-empty": {
+                "layer": "M3",
+                "repo": "example/pypi-empty",
+                "pypi_package": "pypi-empty",
+                "version": "1.0.0",
+            },
+            "pypi-error": {
+                "layer": "M3",
+                "repo": "example/pypi-error",
+                "pypi_package": "pypi-error",
+                "version": "1.0.0",
+            },
+            "npm-frac": {
+                "layer": "M3",
+                "repo": "example/npm-frac",
+                "npm_package": "npm-frac",
+                "version": "1.0.0",
+            },
+            "pypi-date-only": {
+                "layer": "M3",
+                "repo": "example/pypi-date-only",
+                "pypi_package": "pypi-date-only",
+                "version": "1.0.0",
+            },
+        },
+        cooldown_days=7,
+        now=fixed_now,
+    )
+    assert rep["lookup_failed_count"] == 4
+    assert rep["drift_count"] == 2
+    assert rep["drift_ready_count"] == 0
+    assert rep["drift_cooldown_count"] == 1
+    assert rep["drift_unknown_count"] == 1
+
+    by_name = {item["name"]: item for item in rep["items"]}
+    for fail_key in ("npm-empty", "npm-error", "pypi-empty", "pypi-error"):
+        assert by_name[fail_key]["status"] == "lookup-failed"
+        assert by_name[fail_key]["latest_github"] == "v9.9.9"
+        assert by_name[fail_key]["published_at"] is None
+        assert by_name[fail_key]["cooldown_cleared"] is None
+
+    assert by_name["npm-frac"]["published_at"] == "2026-11-25T00:00:00.999Z"
+    assert by_name["npm-frac"]["cooldown_cleared"] is False
+    assert by_name["npm-frac"]["release_age_days"] == 6.99
+
+    assert by_name["pypi-date-only"]["status"] == "drift-available"
+    assert by_name["pypi-date-only"]["published_at"] is None
+    assert by_name["pypi-date-only"]["cooldown_cleared"] is None
