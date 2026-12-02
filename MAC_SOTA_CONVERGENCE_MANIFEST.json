@@ -140,8 +140,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 8480,
-      "sha256": "000f376cc52122e2b1f2e1dfd38934103d0be215adf9fb6737feb832e7e03e7b"
+      "bytes": 10410,
+      "sha256": "69fad1f74cfdcd0188f667fb871e747a6f28ea63b186efe05c68b67a8ad48cc2"
     },
     {
       "id": "ADR-0005",
@@ -296,7 +296,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "4abe63d969694f392de8006951eb4abf428fb192463f57aab406db40ae85700f"
+      "sha256": "d7c64fa36d8054f099165572413ecb4766d04eb4bb86e6ae73d1306030bdebb9"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -440,8 +440,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 8480,
-      "sha256": "000f376cc52122e2b1f2e1dfd38934103d0be215adf9fb6737feb832e7e03e7b"
+      "bytes": 10410,
+      "sha256": "69fad1f74cfdcd0188f667fb871e747a6f28ea63b186efe05c68b67a8ad48cc2"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -655,8 +655,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 23808,
-      "sha256": "4abe63d969694f392de8006951eb4abf428fb192463f57aab406db40ae85700f"
+      "bytes": 23893,
+      "sha256": "d7c64fa36d8054f099165572413ecb4766d04eb4bb86e6ae73d1306030bdebb9"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -744,5 +744,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "c3b5a8760e27ef04001a3e603beacfa6aaff7a039d6f717dad5025fa245e73c5"
+  "corpus_sha256": "b4aa6e38a63dc50b24d7ec584b6de347ac1871e90188501fe435d87dc07559fc"
 }

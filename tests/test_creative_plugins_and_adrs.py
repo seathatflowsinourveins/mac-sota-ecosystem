@@ -87,23 +87,56 @@ def test_all_eight_adrs_exist_and_conform_to_mac_adr_v1() -> None:
 
 def test_adr_0004_independent_omp_and_pi_rationale_parity() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
-    assert "forked `oh-my-pi` wrappers" not in adr0004
-    assert "forked oh-my-pi wrapper" not in adr0004.lower()
+    assert re.search(r"forked\s+`?oh-my-pi`?\s+wrappers?", adr0004, re.IGNORECASE) is None
+    for forbidden_claim in (
+        "core/project-trust.ts:189-200",
+        "calm semver",
+        "true air-gap kill switch",
+        "un-disableable headless daemon",
+        "un-disableable persistent services",
+        "loopback tcp is opt-in only via",
+    ):
+        assert forbidden_claim not in adr0004.lower(), (
+            f"ADR-0004.md contains debunked or overstated claim: {forbidden_claim}"
+        )
     for required_token in (
         "can1357/oh-my-pi",
         "v19.4.1",
+        "4d358eb9",
         "Unix domain socket",
         "OMP_DAEMON_TCP",
+        "crates/natives/src/ipc/mod.rs:242-247",
         "packages/utils/src/env.ts:290-293, 383-392",
         "main.ts:1862-1865",
+        "launch.enabled: false",
+        "launch/services.ts:350",
         "predict/foreign-history.ts:17-38",
+        "word-completion.ts:162-168",
+        "PI_CONFIG_FILES",
         "catalog.stencil.so",
+        "PI_BUILD_URL",
+        "cli/build-service.ts:32",
         "docs/bash-tool-runtime.md:52",
+        "`M1`/`M2`/`M5`/`M6`",
+        "`L2`/`L3`/`L5`/`L7`/`L8`",
         "earendil-works/pi",
         "v1.7.0",
+        "fb0fe823",
         "bounded conditional secondary peer",
-        "PI_OFFLINE=1",
         "SECURITY.md:50",
+        "docs/containerization.md:14",
+        "PI_OFFLINE=1",
+        "docs/environment-variables.md:84",
+        "src/cli/args.ts:394",
+        "src/core/settings-defaults.ts:65",
+        "docs/mcp.md:100",
+        'cacheWarming: "off"',
+        "core/project-trust.ts:79-90",
+        ".pi/skills/release.md:10",
+        "2026-06-08",
+        "SHA256SUMS",
+        "aqua:earendil-works/pi@1.7.0",
+        "top-10 contributor snapshot",
     ):
         assert required_token in adr0004, (
             f"ADR-0004.md missing verified rationale token: {required_token}"

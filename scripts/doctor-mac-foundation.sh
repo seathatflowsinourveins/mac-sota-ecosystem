@@ -580,7 +580,11 @@ check_core_bins() {
   if [[ -e "${HOME}/.local/share/mise/shims/qmd" || -e "${HOME}/.local/bin/qmd" ]]; then
     fail "Retired global shim present: qmd"
   fi
-  if [[ -e "${HOME}/.local/share/mise/shims/omp" || -e "${HOME}/.local/bin/omp" || -e "${HOME}/.local/npm-global/bin/omp" ]]; then
+  if has_executable_bin omp \
+    || [[ -e "${HOME}/.bun/bin/omp" \
+      || -e "${HOME}/.local/share/mise/shims/omp" \
+      || -e "${HOME}/.local/bin/omp" \
+      || -e "${HOME}/.local/npm-global/bin/omp" ]]; then
     fail "Excluded standalone peer harness present (see ADR-0004): omp"
   fi
   local rogue_plist
