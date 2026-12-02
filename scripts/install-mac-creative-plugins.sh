@@ -3,12 +3,12 @@
 #   - touchdesigner-sota-mcp (MIT Core default, disabled by default; optional --td-variant=embody|official)
 #   - creative-av-sota-mcp   (disabled by default; optional --with-blender-ableton)
 #
-# Safe to re-run; resolves & verifies `agy` BEFORE publishing into live AGY discovery
-# (~/.gemini/config/plugins/), parses/validates template JSON in a temp staging dir before
-# swapping destination, renders exact $HOME launcher paths safely via sys.argv, enforces zero
-# hardcoded Linux user-home leaks, sets chmod +x on bin/*.sh, enforces disabled state via native
-# `agy plugin disable` on both install and reinstall (rolling back and failing closed if disabled
-# state cannot be enforced), and runs `agy plugin validate --strict --json`.
+# Safe to re-run; resolves & preflights `agy` BEFORE touching live AGY discovery
+# (~/.gemini/config/plugins/), stages & validates both plugin trees (including
+# `agy plugin validate --strict --json`) BEFORE backing up or swapping any live directory,
+# backs up both existing live dirs before publishing, enforces disabled state via native
+# `agy plugin disable` + post-disable `agy plugin list --json`, and rolls back cleanly on any
+# error or SIGINT/SIGTERM before commit (`INSTALL_COMMITTED=1`).
 # Bash 3.2 compatible (macOS default /bin/bash).
 set -euo pipefail
 
@@ -125,18 +125,29 @@ sys.exit(0 if os.path.realpath(sys.argv[1]) == os.path.realpath(sys.argv[2]) els
 PY
 }
 
+ACTIVE_CHILD_PID=""
+
+run_interruptible() {
+  "$@" &
+  ACTIVE_CHILD_PID="$!"
+  local rc=0
+  wait "${ACTIVE_CHILD_PID}" || rc=$?
+  ACTIVE_CHILD_PID=""
+  return "${rc}"
+}
+
 verify_plugins_disabled_in_agy() {
   local agy_bin="$1"
   local python_bin="$2"
-  local list_json=""
-  if ! list_json="$("${agy_bin}" plugin list --json 2>/dev/null)"; then
+  local list_file="${STAGE_ROOT}/agy-plugin-list.json"
+  if ! run_interruptible "${agy_bin}" plugin list --json >"${list_file}" 2>/dev/null; then
     return 1
   fi
-  "${python_bin}" -I - "${list_json}" <<'PY'
-import json, sys
+  "${python_bin}" -I - "${list_file}" <<'PY'
+import json, pathlib, sys
 
 try:
-    entries = json.loads(sys.argv[1])
+    entries = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 except Exception:
     sys.exit(1)
 if not isinstance(entries, list):
@@ -206,36 +217,95 @@ fi
 
 mkdir -p "${TARGET_PLUGINS_DIR}"
 STAGE_ROOT="$(mktemp -d "${TARGET_PLUGINS_DIR}/.creative-plugins-stage.XXXXXX")"
-cleanup_stage() {
-  rm -rf "${STAGE_ROOT}"
-}
-trap cleanup_stage EXIT
+BACKUP_DIR="${STAGE_ROOT}/backups"
+mkdir -p "${BACKUP_DIR}"
 
 TD_DST="${TARGET_PLUGINS_DIR}/touchdesigner-sota-mcp"
 AV_DST="${TARGET_PLUGINS_DIR}/creative-av-sota-mcp"
 TD_STAGED="${STAGE_ROOT}/touchdesigner-sota-mcp"
 AV_STAGED="${STAGE_ROOT}/creative-av-sota-mcp"
-TD_BACKUP="${STAGE_ROOT}/backup.touchdesigner-sota-mcp"
-AV_BACKUP="${STAGE_ROOT}/backup.creative-av-sota-mcp"
-TD_SWAPPED=0
-AV_SWAPPED=0
-TD_HAD_BACKUP=0
-AV_HAD_BACKUP=0
+TD_BACKUP="${BACKUP_DIR}/touchdesigner-sota-mcp"
+AV_BACKUP="${BACKUP_DIR}/creative-av-sota-mcp"
+TD_HAD_ORIG=0
+AV_HAD_ORIG=0
+INSTALL_COMMITTED=0
 
-rollback_swapped_plugins() {
-  if (( AV_SWAPPED == 1 )); then
-    rm -rf "${AV_DST}"
-    if (( AV_HAD_BACKUP == 1 )) && [[ -e "${AV_BACKUP}" || -L "${AV_BACKUP}" ]]; then
-      mv "${AV_BACKUP}" "${AV_DST}" || true
+# Record pre-existing live presence BEFORE any backup or publication mutations.
+if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
+  TD_HAD_ORIG=1
+fi
+if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
+  AV_HAD_ORIG=1
+fi
+
+rollback_plugin() {
+  local dst_dir="$1"
+  local backup_dir="$2"
+  local had_orig="$3"
+
+  if [[ -e "${backup_dir}" || -L "${backup_dir}" ]]; then
+    if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
+      if ! rm -rf "${dst_dir}"; then
+        printf 'ERROR: rollback failed removing uncommitted plugin %s (backup preserved at %s)\n' "${dst_dir}" "${backup_dir}" >&2
+        return 1
+      fi
+    fi
+    if ! mv "${backup_dir}" "${dst_dir}"; then
+      printf 'ERROR: rollback failed restoring backup %s -> %s (backup preserved)\n' "${backup_dir}" "${dst_dir}" >&2
+      return 1
+    fi
+  elif (( had_orig == 0 )); then
+    if [[ -e "${dst_dir}" || -L "${dst_dir}" ]]; then
+      if ! rm -rf "${dst_dir}"; then
+        printf 'ERROR: rollback failed removing uncommitted fresh plugin %s\n' "${dst_dir}" >&2
+        return 1
+      fi
     fi
   fi
-  if (( TD_SWAPPED == 1 )); then
-    rm -rf "${TD_DST}"
-    if (( TD_HAD_BACKUP == 1 )) && [[ -e "${TD_BACKUP}" || -L "${TD_BACKUP}" ]]; then
-      mv "${TD_BACKUP}" "${TD_DST}" || true
-    fi
-  fi
+  return 0
 }
+
+cleanup_and_rollback() {
+  local exit_rc=$?
+  trap - EXIT INT TERM
+  if [[ -n "${ACTIVE_CHILD_PID}" ]]; then
+    kill -TERM "${ACTIVE_CHILD_PID}" 2>/dev/null || true
+    wait "${ACTIVE_CHILD_PID}" 2>/dev/null || true
+    ACTIVE_CHILD_PID=""
+  fi
+  local rollback_ok=1
+  if (( INSTALL_COMMITTED == 0 )); then
+    if ! rollback_plugin "${AV_DST}" "${AV_BACKUP}" "${AV_HAD_ORIG}"; then
+      rollback_ok=0
+    fi
+    if ! rollback_plugin "${TD_DST}" "${TD_BACKUP}" "${TD_HAD_ORIG}"; then
+      rollback_ok=0
+    fi
+  fi
+  if (( rollback_ok == 1 )); then
+    if [[ -n "${STAGE_ROOT}" && -d "${STAGE_ROOT}" ]]; then
+      rm -rf "${STAGE_ROOT}"
+    fi
+  else
+    printf 'ERROR: rollback incomplete; preserving non-empty backup directory at %s\n' "${BACKUP_DIR}" >&2
+  fi
+  return "${exit_rc}"
+}
+
+on_signal() {
+  local sig="$1"
+  local code="$2"
+  if [[ -n "${ACTIVE_CHILD_PID}" ]]; then
+    kill -"${sig}" "${ACTIVE_CHILD_PID}" 2>/dev/null || true
+    wait "${ACTIVE_CHILD_PID}" 2>/dev/null || true
+    ACTIVE_CHILD_PID=""
+  fi
+  exit "${code}"
+}
+
+trap cleanup_and_rollback EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
 
 # 1. Stage & render touchdesigner-sota-mcp before touching destination
 stage_plugin_tree "touchdesigner-sota-mcp" "${STAGE_ROOT}"
@@ -265,63 +335,50 @@ else
   render_plugin_dir_token "${AV_STAGED}/mcp_config.json.template" "${AV_STAGED}/mcp_config.json" "${AV_DST}" "${PYTHON_BIN}"
 fi
 
-# 3. Verify zero hardcoded Linux user-home leaks in staged plugins before swapping
+# 3. Verify zero hardcoded Linux user-home leaks in staged plugins before touching live dirs
 linux_home_leak="/home/""sota"
 if grep -rn "${linux_home_leak}" "${TD_STAGED}" "${AV_STAGED}" >/dev/null 2>&1; then
   printf 'ERROR: hardcoded Linux home path detected in staged creative plugins\n' >&2
   exit 1
 fi
 
-# 4. Atomically swap staged plugins into destination (with full rollback on any subsequent failure)
-if [[ -e "${TD_DST}" || -L "${TD_DST}" ]]; then
-  mv "${TD_DST}" "${TD_BACKUP}"
-  TD_HAD_BACKUP=1
-fi
-if ! mv "${TD_STAGED}" "${TD_DST}"; then
-  if (( TD_HAD_BACKUP == 1 )) && [[ -e "${TD_BACKUP}" || -L "${TD_BACKUP}" ]]; then
-    mv "${TD_BACKUP}" "${TD_DST}" || true
-  fi
-  printf 'ERROR: failed to install staged plugin into %s\n' "${TD_DST}" >&2
-  exit 1
-fi
-TD_SWAPPED=1
-
-if [[ -e "${AV_DST}" || -L "${AV_DST}" ]]; then
-  mv "${AV_DST}" "${AV_BACKUP}"
-  AV_HAD_BACKUP=1
-fi
-if ! mv "${AV_STAGED}" "${AV_DST}"; then
-  if (( AV_HAD_BACKUP == 1 )) && [[ -e "${AV_BACKUP}" || -L "${AV_BACKUP}" ]]; then
-    mv "${AV_BACKUP}" "${AV_DST}" || true
-  fi
-  rollback_swapped_plugins
-  printf 'ERROR: failed to install staged plugin into %s\n' "${AV_DST}" >&2
-  exit 1
-fi
-AV_SWAPPED=1
-
-# 5. Enforce & verify default-disabled lifecycle via native `agy plugin disable` on install & reinstall
-if (( IS_LIVE_TARGET == 1 )); then
-  if ! "${AGY_BIN}" plugin disable touchdesigner-sota-mcp \
-    || ! "${AGY_BIN}" plugin disable creative-av-sota-mcp \
-    || ! verify_plugins_disabled_in_agy "${AGY_BIN}" "${PYTHON_BIN}"; then
-    rollback_swapped_plugins
-    printf 'ERROR: failed to enforce disabled-by-default state via %s; rolled back live plugin publication in %s\n' "${AGY_BIN}" "${TARGET_PLUGINS_DIR}" >&2
-    exit 1
-  fi
-fi
-
-# 6. Run strict Antigravity plugin validation
+# 4. Run strict Antigravity plugin validation on BOTH staged directories BEFORE touching live dirs
 if (( SKIP_VALIDATE == 0 )); then
   if [[ -n "${AGY_BIN}" ]]; then
     printf 'Validating touchdesigner-sota-mcp (variant=%s)...\n' "${TD_VARIANT}"
-    "${AGY_BIN}" plugin validate --strict --json "${TD_DST}"
+    run_interruptible "${AGY_BIN}" plugin validate --strict --json "${TD_STAGED}"
     printf 'Validating creative-av-sota-mcp (with_blender_ableton=%s)...\n' "${WITH_BLENDER_ABLETON}"
-    "${AGY_BIN}" plugin validate --strict --json "${AV_DST}"
+    run_interruptible "${AGY_BIN}" plugin validate --strict --json "${AV_STAGED}"
   else
     printf 'WARN: agy CLI not found; skipped agy plugin validate --strict --json. Run manually after installing agy.\n' >&2
   fi
 fi
+
+# 5. Back up BOTH existing live plugin directories BEFORE publishing either staged directory
+if (( TD_HAD_ORIG == 1 )); then
+  mv "${TD_DST}" "${TD_BACKUP}"
+fi
+if (( AV_HAD_ORIG == 1 )); then
+  mv "${AV_DST}" "${AV_BACKUP}"
+fi
+
+# 6. Publish BOTH staged plugins into destination (EXIT/INT/TERM rollback stays active until commit)
+mv "${TD_STAGED}" "${TD_DST}"
+mv "${AV_STAGED}" "${AV_DST}"
+
+# 7. Enforce & verify default-disabled lifecycle via native `agy plugin disable` on install & reinstall
+if (( IS_LIVE_TARGET == 1 )); then
+  if ! run_interruptible "${AGY_BIN}" plugin disable touchdesigner-sota-mcp \
+    || ! run_interruptible "${AGY_BIN}" plugin disable creative-av-sota-mcp \
+    || ! verify_plugins_disabled_in_agy "${AGY_BIN}" "${PYTHON_BIN}"; then
+    printf 'ERROR: failed to enforce disabled-by-default state via %s; rolling back live plugin publication in %s\n' "${AGY_BIN}" "${TARGET_PLUGINS_DIR}" >&2
+    exit 1
+  fi
+fi
+
+# 8. Commit ONLY after publication, disable enforcement, and post-disable verification ALL succeed
+INSTALL_COMMITTED=1
+rm -rf "${BACKUP_DIR}"
 
 printf 'Installed creative plugins into %s:\n' "${TARGET_PLUGINS_DIR}"
 if (( IS_LIVE_TARGET == 1 )); then

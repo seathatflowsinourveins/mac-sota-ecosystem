@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -620,4 +621,196 @@ def test_creative_installer_rolls_back_when_agy_disable_fails(tmp_path: Path) ->
     assert "disabled=true" not in r_reinstall.stdout
     assert (td_dir / ".sentinel").read_text(encoding="utf-8") == "existing-td\n"
     assert (av_dir / ".sentinel").read_text(encoding="utf-8") == "existing-av\n"
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+
+def test_creative_installer_sigterm_during_agy_disable_rolls_back_fresh_install(
+    tmp_path: Path,
+) -> None:
+    """SIGTERM during agy plugin disable must roll back both fresh plugins cleanly."""
+    fake_home = tmp_path / "sigterm-home"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    marker = tmp_path / "disable_started"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then\n'
+        '  echo \'{"valid": true, "findings": []}\'; exit 0\n'
+        "fi\n"
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "disable" ]]; then\n'
+        f'  printf "started\\n" > "{marker}"\n'
+        "  exec sleep 30\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    env = {**os.environ, "HOME": str(fake_home)}
+
+    proc = subprocess.Popen(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not marker.exists() and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        assert marker.exists(), f"Installer exited before disable phase: rc={proc.poll()}"
+        proc.terminate()
+        stdout, stderr = proc.communicate(timeout=10)
+    except Exception:
+        proc.kill()
+        proc.wait(timeout=5)
+        raise
+
+    assert proc.returncode != 0, f"Expected non-zero exit after SIGTERM: {stdout}\n{stderr}"
+    assert "disabled=true" not in stdout
+    assert not (live_plugins / "touchdesigner-sota-mcp").exists()
+    assert not (live_plugins / "creative-av-sota-mcp").exists()
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    real_agy = _resolve_real_cli("agy")
+    if real_agy is not None:
+        probe = subprocess.run([real_agy, "--version"], capture_output=True, text=True, check=False)
+        if probe.returncode == 0:
+            listed = subprocess.run(
+                [real_agy, "plugin", "list", "--json"],
+                env={**os.environ, "HOME": str(fake_home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            entries = json.loads(listed.stdout)
+            enabled_creative = [
+                e["name"]
+                for e in entries
+                if e.get("name") in {"touchdesigner-sota-mcp", "creative-av-sota-mcp"}
+                and e.get("enabled") is True
+            ]
+            assert enabled_creative == [], (
+                f"Interrupted install leaked enabled creative plugins: {entries}"
+            )
+
+
+def test_creative_installer_0555_av_reinstall_failure_preserves_prior_td_plugin(
+    tmp_path: Path,
+) -> None:
+    """A 0555 Creative AV dir failing backup mv must restore prior TD plugin without leaking."""
+    if os.geteuid() == 0:
+        pytest.skip("root bypasses chmod 0555 permission checks")
+
+    fake_home = tmp_path / "ro-av-home"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then\n'
+        '  echo \'{"valid": true, "findings": []}\'; exit 0\n'
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    td_dir = live_plugins / "touchdesigner-sota-mcp"
+    av_dir = live_plugins / "creative-av-sota-mcp"
+    td_dir.mkdir(parents=True)
+    av_dir.mkdir(parents=True)
+    (td_dir / ".sentinel").write_text("prior-td\n", encoding="utf-8")
+    (av_dir / ".sentinel").write_text("prior-av\n", encoding="utf-8")
+
+    env = {**os.environ, "HOME": str(fake_home)}
+    av_dir.chmod(0o555)
+    try:
+        res = subprocess.run(
+            [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        av_dir.chmod(0o755)
+
+    assert res.returncode != 0, f"Expected reinstall failure on 0555 AV dir: {res.stdout}"
+    assert "disabled=true" not in res.stdout
+    assert (td_dir / ".sentinel").read_text(encoding="utf-8") == "prior-td\n"
+    assert not (td_dir / "mcp_config.json").exists()
+    assert (av_dir / ".sentinel").read_text(encoding="utf-8") == "prior-av\n"
+    assert not list(live_plugins.glob(".creative-plugins-stage.*"))
+
+    real_agy = _resolve_real_cli("agy")
+    if real_agy is not None:
+        probe = subprocess.run([real_agy, "--version"], capture_output=True, text=True, check=False)
+        if probe.returncode == 0:
+            listed = subprocess.run(
+                [real_agy, "plugin", "list", "--json"],
+                env={**os.environ, "HOME": str(fake_home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            entries = json.loads(listed.stdout)
+            enabled_creative = [
+                e["name"]
+                for e in entries
+                if e.get("name") in {"touchdesigner-sota-mcp", "creative-av-sota-mcp"}
+                and e.get("enabled") is True
+            ]
+            assert enabled_creative == [], (
+                f"Failed 0555 reinstall leaked enabled creative plugins: {entries}"
+            )
+
+
+def test_creative_installer_strict_validate_exit_75_preserves_prior_live_trees(
+    tmp_path: Path,
+) -> None:
+    """Strict validation failure (exit 75) must abort before touching live plugin trees."""
+    fake_home = tmp_path / "validate-75-home"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" == "--version" ]]; then echo "1.5.20"; exit 0; fi\n'
+        'if [[ "${1:-}" == "plugin" && "${2:-}" == "validate" ]]; then exit 75; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    live_plugins = fake_home / ".gemini" / "config" / "plugins"
+    td_dir = live_plugins / "touchdesigner-sota-mcp"
+    av_dir = live_plugins / "creative-av-sota-mcp"
+    td_dir.mkdir(parents=True)
+    av_dir.mkdir(parents=True)
+    (td_dir / ".sentinel").write_text("prior-td\n", encoding="utf-8")
+    (av_dir / ".sentinel").write_text("prior-av\n", encoding="utf-8")
+
+    res = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env={**os.environ, "HOME": str(fake_home)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 75, f"Expected exit 75 from strict validate: rc={res.returncode}"
+    assert "disabled=true" not in res.stdout
+    assert (td_dir / ".sentinel").read_text(encoding="utf-8") == "prior-td\n"
+    assert (av_dir / ".sentinel").read_text(encoding="utf-8") == "prior-av\n"
+    assert not (td_dir / "plugin.json").exists()
+    assert not (av_dir / "plugin.json").exists()
     assert not list(live_plugins.glob(".creative-plugins-stage.*"))
