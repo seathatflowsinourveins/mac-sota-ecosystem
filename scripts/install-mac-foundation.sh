@@ -15,7 +15,7 @@ readonly XERJ_TAG="v${XERJ_VERSION}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-readonly AGY_PRACTICE_COMMIT_SHA="f6a05f49ffa22aa72476ee1ee174d9047428ef51"
+readonly AGY_PRACTICE_COMMIT_SHA="4cf2fe2042e793fbbd6c1664f094a903b17cf9b5"
 readonly AGY_PRACTICE_PLUGIN_URL="https://github.com/seathatflowsinourveins/agy-sota-convergence/tree/${AGY_PRACTICE_COMMIT_SHA}/plugins/agy-sota-practice"
 
 WITH_RESEARCH=false
@@ -403,14 +403,17 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0) and pinned loopback OmniRoute (npm:omniroute@3.8.54)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), loopback OmniRoute (npm:omniroute@3.8.54), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
   fi
-  # Install OmniRoute via mise's Node-version-independent `npm:` backend (not `npm install -g`),
-  # so repo `mise.toml` (`node = "24"`) never breaks a global shim installed under `node@26`.
+  # Install OmniRoute and Promptfoo via mise's Node-version-independent `npm:` backend
+  # (not `npm install -g`), so repo `mise.toml` (`node = "24"`) never breaks global shims.
   if ! command -v mise >/dev/null 2>&1 || ! mise which omniroute >/dev/null 2>&1 </dev/null; then
     run_cmd mise use -g "npm:omniroute@3.8.54"
+  fi
+  if ! command -v mise >/dev/null 2>&1 || ! mise which promptfoo >/dev/null 2>&1 </dev/null; then
+    run_cmd mise use -g "npm:promptfoo@0.126.0"
   fi
   run_cmd mise reshim
   if [[ ! -f "${HOME}/.omniroute/storage.sqlite" ]]; then

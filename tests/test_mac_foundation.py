@@ -263,6 +263,7 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         assert excluded_tok not in res_install.stdout
     assert "aqua:earendil-works/pi@1.7.0" in res_install.stdout
     assert "omniroute@3.8.54" in res_install.stdout
+    assert "promptfoo@0.126.0" in res_install.stdout
     assert "mise reshim" in res_install.stdout
     assert "uv sync --locked --group research" in res_install.stdout
 

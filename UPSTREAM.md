@@ -1,6 +1,6 @@
 # Canonical Upstream Registry (M0–M7)
 
-As-of Date: `2026-11-30`
+As-of Date: `2026-12-01`
 Schema: `mac.upstream-map.v1`
 
 This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) and enforces 1:1 parity across `mise.toml`, `core/mise.config.toml`, `pyproject.toml`, `uv.lock`, `scripts/install-mac-foundation.sh`, `plugins/*/bin/*.sh`, and `.github/workflows/*.yml` via `scripts/check_upstream_drift.py --check-parity`.
@@ -29,6 +29,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M2** | `omniroute` | [cheaper-inference/OmniRoute](https://github.com/cheaper-inference/OmniRoute) | MIT | `3.8.54` | Loopback multi-model router (`127.0.0.1:20128`) |
 | **M3** | `inspect-ai` | [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai) | MIT | `0.3.292` | Reproducible agent evaluation framework (`evals/`) |
 | **M3** | `dspy` | [stanfordnlp/dspy](https://github.com/stanfordnlp/dspy) | MIT | `3.5.0` | Declarative prompt/module optimization library |
+| **M3** | `gepa` | [gepa-ai/gepa](https://github.com/gepa-ai/gepa) | MIT | `0.1.4` | Genetic-Pareto trace-reflective prompt & skill optimizer |
 | **M3** | `mlflow` | [mlflow/mlflow](https://github.com/mlflow/mlflow) | Apache-2.0 | `3.18.0` | Local experiment & eval trace portal (`127.0.0.1:5200`) |
 | **M3** | `optuna` | [optuna/optuna](https://github.com/optuna/optuna) | MIT | `5.1.0` | Hyperparameter & convergence search optimizer |
 | **M3** | `optuna-dashboard` | [optuna/optuna-dashboard](https://github.com/optuna/optuna-dashboard) | MIT | `0.21.0` | Loopback Optuna study dashboard (`127.0.0.1:8280`) |
@@ -37,6 +38,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M3** | `duckdb` | [duckdb/duckdb](https://github.com/duckdb/duckdb) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
 | **M3** | `pydantic` | [pydantic/pydantic](https://github.com/pydantic/pydantic) | MIT | `2.14.4` | Typed schema & data validation |
 | **M3** | `skillevaluator` | [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | Apache-2.0 | `1.2.1` | Skill quality/security/similarity evaluator |
+| **M3** | `promptfoo` | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | `0.126.0` | Automated CI adversarial prompt-injection red-teaming & agent eval CLI |
 | **M4** | `8beeeaaat/touchdesigner-mcp` | [8beeeaaat/touchdesigner-mcp](https://github.com/8beeeaaat/touchdesigner-mcp) | MIT | `2.3.0` | TouchDesigner loopback MCP bridge (`touchdesigner-mcp-server`) |
 | **M4** | `@bottobot/td-mcp` | [r-spring/touchdesigner-mcp-server](https://github.com/r-spring/touchdesigner-mcp-server) | MIT | `2.8.0` | TouchDesigner documentation & Python API MCP |
 | **M4** | `gokayfem/shader-skills` | [gokayfem/shader-skills](https://github.com/gokayfem/shader-skills) | MIT | `2026-11-28` | GLSL/shader authoring skill pack |
@@ -56,6 +58,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M6** | `osv-scanner` | [google/osv-scanner](https://github.com/google/osv-scanner) | Apache-2.0 | `2.7.1` | OSV lockfile vulnerability scanner (`uv.lock`) |
 | **M6** | `syft` | [anchore/syft](https://github.com/anchore/syft) | Apache-2.0 | `1.57.2` | CycloneDX SBOM generator |
 | **M6** | `shellcheck` | [koalaman/shellcheck](https://github.com/koalaman/shellcheck) | GPL-3.0-or-later | `0.11.0` | Static shell script analyzer (`scripts/` & `plugins/*/bin/`) |
+| **M6** | `actionlint` | [rhysd/actionlint](https://github.com/rhysd/actionlint) | MIT | `1.7.12` | Static GitHub Actions workflow syntax & expression linter |
 | **M6** | `pytest` | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) | MIT | `9.2.0` | Python unit & contract test runner |
 | **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.170.23` | Property-based fuzz testing library |
 | **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.4` | Strict static documentation & MADR 4.0 ADR site builder |

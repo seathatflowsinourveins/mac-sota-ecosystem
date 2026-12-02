@@ -34,6 +34,7 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "osv-scanner",
         "syft",
         "shellcheck",
+        "actionlint",
         "codebase-memory-mcp",
         "xerj",
         "context7",
@@ -50,12 +51,14 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "orca",
         "inspect-ai",
         "dspy",
+        "gepa",
         "mlflow",
         "optuna",
         "optuna-dashboard",
         "marimo",
         "zensical",
         "skillevaluator",
+        "promptfoo",
         "8beeeaaat/touchdesigner-mcp",
         "@bottobot/td-mcp",
         "gokayfem/shader-skills",
@@ -387,6 +390,7 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     assert 'install_args: "ast-grep ' in ci_text
     for required_cmd in (
         "ast-grep scan --config sgconfig.yml",
+        "actionlint",
         "sync_mac_manifest.py --check",
         "check_upstream_drift.py --check-parity",
         "verify_clean_install_layers.sh",
@@ -446,7 +450,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
         check=False,
     )
     assert proc_ok.returncode == 0, proc_ok.stderr + proc_ok.stdout
-    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=50" in proc_ok.stdout
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in proc_ok.stdout
 
     # Copy minimal full parity tree into tmp_path for negative mutation tests
     def _clone_parity_tree(dst: Path) -> None:
@@ -709,3 +713,66 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
     assert by_name["xerj"]["status"] == "drift-available"
     assert rep["ahead_count"] == 1
     assert rep["drift_count"] == 1
+
+
+def test_check_upstream_drift_cooldown_gate_and_pypi_publish_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from scripts import check_upstream_drift
+
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        if "api.github.com/repos/ahujasid/mcp-for-blender" in url:
+            raise OSError("no github releases")
+        if "api.github.com/repos/jdx/mise" in url:
+            return {"tag_name": "v2026.12.0", "published_at": "2026-11-22T00:00:00Z"}
+        if "pypi.org/pypi/mcp-for-blender/json" in url:
+            return {
+                "info": {"version": "2.4.1"},
+                "releases": {
+                    "2.4.1": [
+                        {"upload_time_iso_8601": "2026-12-01T07:29:26Z"},
+                        {"upload_time_iso_8601": "2026-12-01T07:30:10Z"},
+                    ]
+                },
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+
+    fixed_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    rep = check_upstream_drift.run_online_checks(
+        {
+            "mise": {"layer": "M0", "repo": "jdx/mise", "version": "2026.11.14"},
+            "mcp-for-blender": {
+                "layer": "M4",
+                "repo": "ahujasid/mcp-for-blender",
+                "pypi_package": "mcp-for-blender",
+                "version": "2.3.4",
+            },
+        },
+        cooldown_days=7,
+        now=fixed_now,
+    )
+    assert rep["cooldown_days"] == 7
+    assert rep["drift_count"] == 2
+    assert rep["drift_ready_count"] == 1
+    assert rep["drift_cooldown_count"] == 1
+
+    by_name = {item["name"]: item for item in rep["items"]}
+    assert by_name["mise"]["cooldown_cleared"] is True
+    assert by_name["mise"]["release_age_days"] == 10.0
+    assert by_name["mcp-for-blender"]["published_at"] == "2026-12-01T07:29:26Z"
+    assert by_name["mcp-for-blender"]["cooldown_cleared"] is False
+    assert by_name["mcp-for-blender"]["cooldown_clears_at"] == "2026-12-08T07:29:26Z"
+
+    md = check_upstream_drift.render_markdown(rep)
+    assert "Ready >=`7d`: `1`, In Cooldown: `1`" in md
+    assert "| `ready` |" in md
+    assert "| `wait (2026-12-08)` |" in md
+
+    assert check_upstream_drift.main(["--cooldown-days", "-1"]) == 2

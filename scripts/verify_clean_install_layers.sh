@@ -71,6 +71,7 @@ expected_mise_cli_winners = (
     "osv-scanner",
     "syft",
     "shellcheck",
+    "actionlint",
 )
 for tool in expected_mise_cli_winners:
     if tool not in mise_root.get("tools", {}):
@@ -97,6 +98,7 @@ research_dep_names = {
 expected_research_pkgs = {
     "inspect-ai",
     "dspy",
+    "gepa",
     "mlflow",
     "optuna",
     "optuna-dashboard",
@@ -123,7 +125,7 @@ for excluded_pin in ("oh-my-pi", "omp"):
             f"M2: excluded standalone peer harness `{excluded_pin}` (see ADR-0004) must not appear in UPSTREAM_MAP.toml [pins.*]"
         )
 
-for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "inspect-ai", "zensical"):
+for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "gepa", "inspect-ai", "zensical"):
     pin_ver = str(pins.get(py_pin, {}).get("version", "")).lstrip("v")
     lock_ver = locked_versions.get(py_pin, "")
     if not pin_ver:
@@ -141,6 +143,7 @@ expected_installer_tokens = [
     f'skillevaluator=={pins["skillevaluator"]["version"]}',
     f'aqua:earendil-works/pi@{pins["pi"]["version"]}',
     f'omniroute@{pins["omniroute"]["version"]}',
+    f'promptfoo@{pins["promptfoo"]["version"]}',
     "mise reshim",
 ]
 for token in expected_installer_tokens:

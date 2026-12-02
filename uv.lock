@@ -970,6 +970,7 @@ dev = [
 research = [
     { name = "dspy" },
     { name = "duckdb" },
+    { name = "gepa" },
     { name = "inspect-ai" },
     { name = "marimo" },
     { name = "mlflow" },
@@ -994,6 +995,7 @@ dev = [
 research = [
     { name = "dspy", specifier = ">=3.5.0" },
     { name = "duckdb", specifier = ">=2.0.1" },
+    { name = "gepa", specifier = ">=0.1.4" },
     { name = "inspect-ai", specifier = ">=0.3.292" },
     { name = "marimo", specifier = ">=0.26.0" },
     { name = "mlflow", specifier = ">=3.18.0" },
