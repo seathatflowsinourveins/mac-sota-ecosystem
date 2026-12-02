@@ -330,7 +330,7 @@ check_charter_and_hygiene() {
   fi
 
   local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|/home/[a-zA-Z0-9._-]+/'
-  local sunset_regex='gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6'
+  local sunset_regex='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
 
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
   if [[ ! -f "${global_mcp}" ]]; then
@@ -405,7 +405,7 @@ PY
       bleed_hits=$((bleed_hits + 1))
     fi
     if grep -qiE "${sunset_regex}" "${cfg}"; then
-      fail "Retiring 2026-11-30 model slug detected in ${cfg}"
+      fail "Sunset 2026-11-30 model slug detected in ${cfg} (banned from active slots)"
       sunset_hits=$((sunset_hits + 1))
     fi
   done
@@ -413,7 +413,7 @@ PY
     pass "Zero global trading/WSL2 bleed across Layer-A configs"
   fi
   if [[ "${sunset_hits}" -eq 0 ]]; then
-    pass "Zero retiring 2026-11-30 model slugs across global runtime configs"
+    pass "Zero 2026-11-30 sunset model slugs across global runtime configs"
   fi
 
   local codex_cfg="${HOME}/.codex/config.toml"
