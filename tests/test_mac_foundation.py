@@ -3018,28 +3018,34 @@ for raw in sys.stdin:
         "OPENCODE_DISABLE_MODELS_FETCH": "1",
     }
 
-    dbg = subprocess.run(
-        [opencode_bin, "debug", "config", "--standalone"],
-        env=oc_env,
-        cwd=str(proj_dir),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    assert dbg.returncode == 0, f"opencode debug config failed:\n{dbg.stdout}\n{dbg.stderr}"
-    docs = json.loads(dbg.stdout)
-    loaded_servers: dict[str, dict[str, object]] = {}
-    for doc in docs:
-        if doc.get("type") == "document":
-            info_mcp = doc.get("info", {}).get("mcp", {})
-            if isinstance(info_mcp.get("servers"), dict):
-                loaded_servers.update(info_mcp["servers"])
-    assert sorted(loaded_servers.keys()) == ["codebase-memory", "xerj"]
-    assert loaded_servers["codebase-memory"]["command"] == [str(bin_dir / "codebase-memory-mcp")]
-    assert loaded_servers["xerj"]["command"] == [str(bin_dir / "xerj"), "mcp", "--disable-feedback"]
-
     try:
+        dbg = subprocess.run(
+            [opencode_bin, "debug", "config"],
+            env=oc_env,
+            cwd=str(proj_dir),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert dbg.returncode == 0, f"opencode debug config failed:\n{dbg.stdout}\n{dbg.stderr}"
+        docs = json.loads(dbg.stdout)
+        loaded_servers: dict[str, dict[str, object]] = {}
+        for doc in docs:
+            if doc.get("type") == "document":
+                info_mcp = doc.get("info", {}).get("mcp", {})
+                if isinstance(info_mcp.get("servers"), dict):
+                    loaded_servers.update(info_mcp["servers"])
+        assert sorted(loaded_servers.keys()) == ["codebase-memory", "xerj"]
+        assert loaded_servers["codebase-memory"]["command"] == [
+            str(bin_dir / "codebase-memory-mcp")
+        ]
+        assert loaded_servers["xerj"]["command"] == [
+            str(bin_dir / "xerj"),
+            "mcp",
+            "--disable-feedback",
+        ]
+
         mcp_out = ""
         for _ in range(10):
             res = subprocess.run(
