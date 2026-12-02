@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-11-30"
+verified_date = "2026-12-01"
 
 [rules]
 platform_target = "darwin-arm64"
@@ -112,6 +112,7 @@ name = "Independent Research Convergence, Evals & Analytics"
 winners = [
   "inspect-ai",
   "dspy",
+  "gepa",
   "mlflow",
   "optuna",
   "optuna-dashboard",
@@ -120,6 +121,7 @@ winners = [
   "duckdb",
   "pydantic",
   "skillevaluator",
+  "promptfoo",
 ]
 rejected_overlaps = ["wandb", "clearml", "neptune", "deepeval", "streamlit", "gradio"]
 
@@ -158,6 +160,7 @@ winners = [
   "osv-scanner",
   "syft",
   "shellcheck",
+  "actionlint",
   "pytest",
   "hypothesis",
 ]
@@ -300,6 +303,13 @@ pypi_package = "dspy"
 version = "3.5.0"
 license = "MIT"
 
+[pins.gepa]
+layer = "M3"
+repo = "gepa-ai/gepa"
+pypi_package = "gepa"
+version = "0.1.4"
+license = "MIT"
+
 [pins.mlflow]
 layer = "M3"
 repo = "mlflow/mlflow"
@@ -355,6 +365,13 @@ repo = "NVIDIA/SkillEvaluator"
 pypi_package = "skillevaluator"
 version = "1.2.1"
 license = "Apache-2.0"
+
+[pins.promptfoo]
+layer = "M3"
+repo = "promptfoo/promptfoo"
+npm_package = "promptfoo"
+version = "0.126.0"
+license = "MIT"
 
 [pins."8beeeaaat/touchdesigner-mcp"]
 layer = "M4"
@@ -480,6 +497,12 @@ layer = "M6"
 repo = "koalaman/shellcheck"
 version = "0.11.0"
 license = "GPL-3.0-or-later"
+
+[pins.actionlint]
+layer = "M6"
+repo = "rhysd/actionlint"
+version = "1.7.12"
+license = "MIT"
 
 [pins.pytest]
 layer = "M6"

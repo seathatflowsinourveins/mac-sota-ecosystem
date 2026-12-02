@@ -34,6 +34,7 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "osv-scanner",
         "syft",
         "shellcheck",
+        "actionlint",
         "codebase-memory-mcp",
         "xerj",
         "context7",
@@ -50,12 +51,14 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
         "orca",
         "inspect-ai",
         "dspy",
+        "gepa",
         "mlflow",
         "optuna",
         "optuna-dashboard",
         "marimo",
         "zensical",
         "skillevaluator",
+        "promptfoo",
         "8beeeaaat/touchdesigner-mcp",
         "@bottobot/td-mcp",
         "gokayfem/shader-skills",
@@ -387,6 +390,7 @@ def test_github_workflows_and_dependabot_security_invariants() -> None:
     assert 'install_args: "ast-grep ' in ci_text
     for required_cmd in (
         "ast-grep scan --config sgconfig.yml",
+        "actionlint",
         "sync_mac_manifest.py --check",
         "check_upstream_drift.py --check-parity",
         "verify_clean_install_layers.sh",
@@ -446,7 +450,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
         check=False,
     )
     assert proc_ok.returncode == 0, proc_ok.stderr + proc_ok.stdout
-    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=50" in proc_ok.stdout
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in proc_ok.stdout
 
     # Copy minimal full parity tree into tmp_path for negative mutation tests
     def _clone_parity_tree(dst: Path) -> None:
@@ -709,3 +713,363 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
     assert by_name["xerj"]["status"] == "drift-available"
     assert rep["ahead_count"] == 1
     assert rep["drift_count"] == 1
+
+
+def test_check_upstream_drift_cooldown_reporting_and_registry_publish_times(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from scripts import check_upstream_drift
+
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        # (a) npm pin: old GitHub release (>7d), fresh npm time[<ver>] (<7d) -> NOT ready
+        if "api.github.com/repos/promptfoo/promptfoo" in url:
+            return {"tag_name": "0.127.0", "published_at": "2026-11-01T00:00:00Z"}
+        if url == "https://registry.npmjs.org/promptfoo":
+            return {
+                "dist-tags": {"latest": "0.127.0"},
+                "time": {
+                    "0.126.0": "2026-11-18T19:05:22.152Z",
+                    "0.127.0": "2026-11-30T12:00:00.000Z",
+                },
+            }
+        # (b) Exact 7.0d boundary (>=7d ready) vs 7d - 1s (NOT ready, floored < 7.0)
+        if "api.github.com/repos/jdx/mise" in url:
+            return {"tag_name": "v2026.12.0", "published_at": "2026-11-25T00:00:00Z"}
+        if "api.github.com/repos/astral-sh/uv" in url:
+            return {"tag_name": "0.13.12", "published_at": "2026-11-25T00:00:01Z"}
+        # (c) Unknown publish date on GitHub-only pin -> NOT ready, counted in drift_unknown_count
+        if "api.github.com/repos/FiloSottile/age" in url:
+            return {"tag_name": "v1.4.0", "published_at": ""}
+        # (d1) PyPI pin with no file times must NOT fall back to old GitHub date
+        if "api.github.com/repos/astral-sh/ty" in url:
+            return {"tag_name": "1.0.0", "published_at": "2026-11-01T00:00:00Z"}
+        if "pypi.org/pypi/ty/json" in url:
+            return {"info": {"version": "1.0.0"}, "releases": {"1.0.0": []}}
+        # (d2) PyPI pin with mixed timezone offsets picks chronological UTC min (not string min)
+        if "api.github.com/repos/ahujasid/mcp-for-blender" in url:
+            raise OSError("no github releases")
+        if "pypi.org/pypi/mcp-for-blender/json" in url:
+            return {
+                "info": {"version": "2.4.1"},
+                "releases": {
+                    "2.4.1": [
+                        # 09:00+05:00 == 04:00Z (earlier than 07:00Z despite "09" > "07")
+                        {"upload_time_iso_8601": "2026-12-01T09:00:00+05:00"},
+                        {"upload_time_iso_8601": "2026-12-01T07:00:00Z"},
+                    ]
+                },
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+
+    # Also verify naive `now` is normalized to UTC rather than local system timezone.
+    naive_now = datetime(2026, 12, 2, 0, 0)
+    aware_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    pins = {
+        "promptfoo": {
+            "layer": "M3",
+            "repo": "promptfoo/promptfoo",
+            "npm_package": "promptfoo",
+            "version": "0.126.0",
+        },
+        "mise": {"layer": "M0", "repo": "jdx/mise", "version": "2026.11.14"},
+        "uv": {"layer": "M0", "repo": "astral-sh/uv", "version": "0.13.10"},
+        "age": {"layer": "M0", "repo": "FiloSottile/age", "version": "1.3.2"},
+        "ty": {
+            "layer": "M6",
+            "repo": "astral-sh/ty",
+            "pypi_package": "ty",
+            "version": "0.0.113",
+        },
+        "mcp-for-blender": {
+            "layer": "M4",
+            "repo": "ahujasid/mcp-for-blender",
+            "pypi_package": "mcp-for-blender",
+            "version": "2.3.4",
+        },
+    }
+    rep = check_upstream_drift.run_online_checks(pins, cooldown_days=7, now=aware_now)
+    rep_naive = check_upstream_drift.run_online_checks(pins, cooldown_days=7, now=naive_now)
+    assert rep == rep_naive
+
+    assert rep["cooldown_days"] == 7
+    assert rep["drift_count"] == 6
+    assert rep["drift_ready_count"] == 1
+    assert rep["drift_cooldown_count"] == 3
+    assert rep["drift_unknown_count"] == 2
+    assert (
+        rep["drift_ready_count"] + rep["drift_cooldown_count"] + rep["drift_unknown_count"]
+        == rep["drift_count"]
+    )
+
+    by_name = {item["name"]: item for item in rep["items"]}
+
+    # (a) npm pin uses npm time[ver] (NOT old GitHub date)
+    assert by_name["promptfoo"]["published_at"] == "2026-11-30T12:00:00Z"
+    assert by_name["promptfoo"]["cooldown_cleared"] is False
+    assert by_name["promptfoo"]["cooldown_clears_at"] == "2026-12-07T12:00:00Z"
+
+    # (b) Exact 7.0d boundary vs 7d - 1s
+    assert by_name["mise"]["cooldown_cleared"] is True
+    assert by_name["mise"]["release_age_days"] == 7.0
+    assert by_name["uv"]["cooldown_cleared"] is False
+    assert by_name["uv"]["release_age_days"] == 6.99
+
+    # (c) Unknown publish date on GitHub pin -> None / NOT ready
+    assert by_name["age"]["published_at"] is None
+    assert by_name["age"]["cooldown_cleared"] is None
+    assert by_name["age"]["cooldown_clears_at"] is None
+
+    # (d1) PyPI pin with no file times -> None / NOT ready (zero fallback to old GitHub date)
+    assert by_name["ty"]["published_at"] is None
+    assert by_name["ty"]["cooldown_cleared"] is None
+
+    # (d2) PyPI mixed-offset chronological UTC minimum
+    assert by_name["mcp-for-blender"]["published_at"] == "2026-12-01T04:00:00Z"
+    assert by_name["mcp-for-blender"]["cooldown_cleared"] is False
+    assert by_name["mcp-for-blender"]["cooldown_clears_at"] == "2026-12-08T04:00:00Z"
+
+    md = check_upstream_drift.render_markdown(rep)
+    assert "Ready >=`7d`: `1`, In Cooldown: `3`, Unknown: `2`" in md
+    assert "| `ready` |" in md
+    assert "| `wait (2026-12-07)` |" in md
+    assert "| `wait (2026-12-08)` |" in md
+    assert "| `unknown` |" in md
+
+    assert check_upstream_drift.main(["--cooldown-days", "-1"]) == 2
+
+
+def test_check_upstream_drift_filters_yanked_pypi_files_and_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from scripts import check_upstream_drift
+
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        if url.startswith("https://api.github.com/repos/"):
+            raise OSError("skip github")
+        # 1. Wholly yanked via info.yanked=True even with an old file -> must stay unknown/not ready
+        if url == "https://pypi.org/pypi/pkg-info-yanked/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": True},
+                "releases": {
+                    "2.0.0": [{"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": False}]
+                },
+            }
+        # 2. All files in releases[ver] yanked=True -> must stay unknown/not ready
+        if url == "https://pypi.org/pypi/pkg-all-files-yanked/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": False},
+                "releases": {
+                    "2.0.0": [
+                        {"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": True},
+                        {"upload_time_iso_8601": "2026-11-10T00:00:00Z", "yanked": True},
+                    ]
+                },
+            }
+        # 3. Old yanked file + fresh usable file -> fresh date governs (NOT matured by yanked file)
+        if url == "https://pypi.org/pypi/pkg-mixed-yanked/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": False},
+                "releases": {
+                    "2.0.0": [
+                        {"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": True},
+                        {"upload_time_iso_8601": "2026-12-01T06:00:00Z", "yanked": False},
+                    ]
+                },
+            }
+        # 4. urls fallback when releases absent -> filters yanked files and picks UTC min
+        if url == "https://pypi.org/pypi/pkg-urls-only/json":
+            return {
+                "info": {"version": "2.0.0", "yanked": False},
+                "urls": [
+                    {"upload_time_iso_8601": "2026-11-01T00:00:00Z", "yanked": True},
+                    {"upload_time_iso_8601": "2026-11-20T00:00:00Z", "yanked": False},
+                ],
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+
+    fixed_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    rep = check_upstream_drift.run_online_checks(
+        {
+            "pkg-info-yanked": {
+                "layer": "M3",
+                "repo": "example/a",
+                "pypi_package": "pkg-info-yanked",
+                "version": "1.0.0",
+            },
+            "pkg-all-files-yanked": {
+                "layer": "M3",
+                "repo": "example/b",
+                "pypi_package": "pkg-all-files-yanked",
+                "version": "1.0.0",
+            },
+            "pkg-mixed-yanked": {
+                "layer": "M3",
+                "repo": "example/c",
+                "pypi_package": "pkg-mixed-yanked",
+                "version": "1.0.0",
+            },
+            "pkg-urls-only": {
+                "layer": "M3",
+                "repo": "example/d",
+                "pypi_package": "pkg-urls-only",
+                "version": "1.0.0",
+            },
+        },
+        cooldown_days=7,
+        now=fixed_now,
+    )
+    assert rep["drift_count"] == 4
+    assert rep["drift_ready_count"] == 1
+    assert rep["drift_cooldown_count"] == 1
+    assert rep["drift_unknown_count"] == 2
+
+    by_name = {item["name"]: item for item in rep["items"]}
+    assert by_name["pkg-info-yanked"]["published_at"] is None
+    assert by_name["pkg-info-yanked"]["cooldown_cleared"] is None
+    assert by_name["pkg-all-files-yanked"]["published_at"] is None
+    assert by_name["pkg-all-files-yanked"]["cooldown_cleared"] is None
+    assert by_name["pkg-mixed-yanked"]["published_at"] == "2026-12-01T06:00:00Z"
+    assert by_name["pkg-mixed-yanked"]["cooldown_cleared"] is False
+    assert by_name["pkg-urls-only"]["published_at"] == "2026-11-20T00:00:00Z"
+    assert by_name["pkg-urls-only"]["cooldown_cleared"] is True
+
+
+def test_check_upstream_drift_registry_failures_fractional_seconds_and_none_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from scripts import check_upstream_drift
+
+    # [NB-2] None / non-str tolerance in timestamp & cooldown helpers
+    fixed_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    assert check_upstream_drift._parse_utc_iso(None) is None
+    assert check_upstream_drift._parse_utc_iso(123) is None
+    assert check_upstream_drift._parse_utc_iso("2026-11-25") is None
+    assert check_upstream_drift._evaluate_cooldown(None, cooldown_days=7, now=fixed_now) == (
+        None,
+        None,
+        "",
+    )
+
+    # [P2-3] Fractional seconds preserved (2026-11-25T00:00:00.999Z < 7d at Dec 2 00:00:00Z)
+    # and date-only strings rejected as unknown/untrusted.
+    age_frac, cleared_frac, clears_frac = check_upstream_drift._evaluate_cooldown(
+        "2026-11-25T00:00:00.999Z", cooldown_days=7, now=fixed_now
+    )
+    assert cleared_frac is False
+    assert age_frac == 6.99
+    assert clears_frac == "2026-12-02T00:00:00.999Z"
+
+    age_date_only, cleared_date_only, clears_date_only = check_upstream_drift._evaluate_cooldown(
+        "2026-11-25", cooldown_days=7, now=fixed_now
+    )
+    assert (age_date_only, cleared_date_only, clears_date_only) == (None, None, "")
+
+    # [P1-2] All 4 registry failure cases (npm empty, npm error, PyPI empty, PyPI error)
+    # with an old (>7d) GitHub release present must NEVER fall back to GitHub tag or date,
+    # PLUS fractional-second npm/PyPI timestamp preservation end-to-end.
+    def _fake_get_json(
+        url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
+    ) -> Any:
+        if url.startswith("https://api.github.com/repos/"):
+            return {"tag_name": "v9.9.9", "published_at": "2026-11-01T00:00:00Z"}
+        if url == "https://registry.npmjs.org/npm-empty":
+            return {}
+        if url == "https://registry.npmjs.org/npm-error":
+            raise OSError("npm unreachable")
+        if url == "https://pypi.org/pypi/pypi-empty/json":
+            return {}
+        if url == "https://pypi.org/pypi/pypi-error/json":
+            raise OSError("pypi unreachable")
+        if url == "https://registry.npmjs.org/npm-frac":
+            return {
+                "dist-tags": {"latest": "2.0.0"},
+                "time": {"2.0.0": "2026-11-25T00:00:00.999Z"},
+            }
+        if url == "https://pypi.org/pypi/pypi-date-only/json":
+            return {
+                "info": {"version": "2.0.0"},
+                "releases": {"2.0.0": [{"upload_time_iso_8601": "2026-11-20"}]},
+            }
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
+
+    rep = check_upstream_drift.run_online_checks(
+        {
+            "npm-empty": {
+                "layer": "M3",
+                "repo": "example/npm-empty",
+                "npm_package": "npm-empty",
+                "version": "1.0.0",
+            },
+            "npm-error": {
+                "layer": "M3",
+                "repo": "example/npm-error",
+                "npm_package": "npm-error",
+                "version": "1.0.0",
+            },
+            "pypi-empty": {
+                "layer": "M3",
+                "repo": "example/pypi-empty",
+                "pypi_package": "pypi-empty",
+                "version": "1.0.0",
+            },
+            "pypi-error": {
+                "layer": "M3",
+                "repo": "example/pypi-error",
+                "pypi_package": "pypi-error",
+                "version": "1.0.0",
+            },
+            "npm-frac": {
+                "layer": "M3",
+                "repo": "example/npm-frac",
+                "npm_package": "npm-frac",
+                "version": "1.0.0",
+            },
+            "pypi-date-only": {
+                "layer": "M3",
+                "repo": "example/pypi-date-only",
+                "pypi_package": "pypi-date-only",
+                "version": "1.0.0",
+            },
+        },
+        cooldown_days=7,
+        now=fixed_now,
+    )
+    assert rep["lookup_failed_count"] == 4
+    assert rep["drift_count"] == 2
+    assert rep["drift_ready_count"] == 0
+    assert rep["drift_cooldown_count"] == 1
+    assert rep["drift_unknown_count"] == 1
+
+    by_name = {item["name"]: item for item in rep["items"]}
+    for fail_key in ("npm-empty", "npm-error", "pypi-empty", "pypi-error"):
+        assert by_name[fail_key]["status"] == "lookup-failed"
+        assert by_name[fail_key]["latest_github"] == "v9.9.9"
+        assert by_name[fail_key]["published_at"] is None
+        assert by_name[fail_key]["cooldown_cleared"] is None
+
+    assert by_name["npm-frac"]["published_at"] == "2026-11-25T00:00:00.999Z"
+    assert by_name["npm-frac"]["cooldown_cleared"] is False
+    assert by_name["npm-frac"]["release_age_days"] == 6.99
+
+    assert by_name["pypi-date-only"]["status"] == "drift-available"
+    assert by_name["pypi-date-only"]["published_at"] is None
+    assert by_name["pypi-date-only"]["cooldown_cleared"] is None

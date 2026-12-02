@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ import sys
 import tomllib
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -233,6 +235,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
         f"skillevaluator=={pins['skillevaluator']['version']}",
         f"aqua:earendil-works/pi@{pins['pi']['version']}",
         f"omniroute@{pins['omniroute']['version']}",
+        f"promptfoo@{pins['promptfoo']['version']}",
     )
     for tok in expected_installer_tokens:
         if tok not in installer_text:
@@ -418,7 +421,35 @@ def _query_github(repo: str, pinned: str, gh_bin: str | None) -> tuple[str, str]
     return "unknown", ""
 
 
-def _query_pypi(pkg: str) -> str:
+ISO_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?$"
+)
+
+
+def _parse_utc_iso(raw: Any) -> datetime | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or not ISO_DATETIME_RE.fullmatch(text):
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _format_utc_iso(dt: datetime) -> str:
+    utc_dt = dt.astimezone(UTC)
+    if utc_dt.microsecond:
+        frac = f"{utc_dt.microsecond:06d}".rstrip("0")
+        return f"{utc_dt.strftime('%Y-%m-%dT%H:%M:%S')}.{frac}Z"
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _query_pypi(pkg: str) -> tuple[str, str]:
     try:
         data = _https_get_json(f"https://pypi.org/pypi/{pkg}/json")
         if isinstance(data, dict):
@@ -426,7 +457,27 @@ def _query_pypi(pkg: str) -> str:
             if isinstance(info, dict):
                 ver = str(info.get("version", "")).strip()
                 if ver:
-                    return ver
+                    if info.get("yanked") is True:
+                        return ver, ""
+                    pub = ""
+                    files: Any = None
+                    releases = data.get("releases")
+                    if isinstance(releases, dict) and ver in releases:
+                        files = releases.get(ver)
+                    elif isinstance(data.get("urls"), list):
+                        files = data.get("urls")
+                    if isinstance(files, list):
+                        parsed_times = [
+                            dt
+                            for f in files
+                            if isinstance(f, dict)
+                            and f.get("yanked") is not True
+                            and isinstance(f.get("upload_time_iso_8601"), str)
+                            and (dt := _parse_utc_iso(f["upload_time_iso_8601"])) is not None
+                        ]
+                        if parsed_times:
+                            pub = _format_utc_iso(min(parsed_times))
+                    return ver, pub
     except (
         urllib.error.URLError,
         http.client.HTTPException,
@@ -435,17 +486,30 @@ def _query_pypi(pkg: str) -> str:
         ValueError,
     ):
         pass
-    return "unknown"
+    return "unknown", ""
 
 
-def _query_npm(pkg: str) -> str:
+def _query_npm(pkg: str) -> tuple[str, str]:
     try:
         encoded = pkg.replace("/", "%2F")
-        data = _https_get_json(f"https://registry.npmjs.org/{encoded}/latest")
+        data = _https_get_json(f"https://registry.npmjs.org/{encoded}")
         if isinstance(data, dict):
-            ver = str(data.get("version", "")).strip()
+            dist_tags = data.get("dist-tags")
+            ver = ""
+            if isinstance(dist_tags, dict):
+                ver = str(dist_tags.get("latest", "")).strip()
+            if not ver:
+                ver = str(data.get("version", "")).strip()
             if ver:
-                return ver
+                pub = ""
+                time_map = data.get("time")
+                if isinstance(time_map, dict):
+                    raw_ts = time_map.get(ver)
+                    if isinstance(raw_ts, str):
+                        parsed = _parse_utc_iso(raw_ts)
+                        if parsed is not None:
+                            pub = _format_utc_iso(parsed)
+                return ver, pub
     except (
         urllib.error.URLError,
         http.client.HTTPException,
@@ -454,7 +518,7 @@ def _query_npm(pkg: str) -> str:
         ValueError,
     ):
         pass
-    return "unknown"
+    return "unknown", ""
 
 
 def _normalize_gh_tag(tag: str) -> str:
@@ -468,7 +532,35 @@ def _normalize_gh_tag(tag: str) -> str:
     return t
 
 
-def run_online_checks(pins: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _evaluate_cooldown(
+    published_at: str | None,
+    *,
+    cooldown_days: int,
+    now: datetime,
+) -> tuple[float | None, bool | None, str]:
+    pub_dt = _parse_utc_iso(published_at)
+    if pub_dt is None:
+        return None, None, ""
+    age_delta = now - pub_dt
+    raw_days = age_delta.total_seconds() / 86400.0
+    # Floor to 2 decimals so an un-cleared release (age < cooldown_days) never rounds up to 7.0d.
+    age_days = math.floor(raw_days * 100.0) / 100.0
+    clears_at = _format_utc_iso(pub_dt + timedelta(days=cooldown_days))
+    return age_days, age_delta >= timedelta(days=cooldown_days), clears_at
+
+
+def run_online_checks(
+    pins: dict[str, dict[str, Any]],
+    *,
+    cooldown_days: int = 7,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    if now is None:
+        check_now = datetime.now(UTC)
+    elif now.tzinfo is None:
+        check_now = now.replace(tzinfo=UTC)
+    else:
+        check_now = now.astimezone(UTC)
     gh_bin = shutil.which("gh")
     items: list[dict[str, Any]] = []
     for key in sorted(pins.keys()):
@@ -478,26 +570,26 @@ def run_online_checks(pins: dict[str, dict[str, Any]]) -> dict[str, Any]:
         pypi_pkg = str(entry.get("pypi_package", "")).strip()
         npm_pkg = str(entry.get("npm_package", "")).strip()
 
-        latest_github, published_at = (
-            _query_github(repo, pinned, gh_bin) if repo else ("unknown", "")
-        )
-        latest_pypi = _query_pypi(pypi_pkg) if pypi_pkg else ""
-        latest_npm = _query_npm(npm_pkg) if npm_pkg else ""
+        latest_github, github_pub = _query_github(repo, pinned, gh_bin) if repo else ("unknown", "")
+        latest_pypi, pypi_pub = _query_pypi(pypi_pkg) if pypi_pkg else ("", "")
+        latest_npm, npm_pub = _query_npm(npm_pkg) if npm_pkg else ("", "")
 
         norm_pinned = pinned.lstrip("v")
         authoritative_latest: str | None = None
+        published_at = ""
+        # Registry-backed pins (PyPI/npm) never fall back to GitHub tag/date when registry
+        # lookup fails or returns empty metadata; GitHub metadata stays informational only.
         if pypi_pkg:
             if latest_pypi and latest_pypi != "unknown":
                 authoritative_latest = latest_pypi
-            elif latest_github and latest_github != "unknown":
-                authoritative_latest = _normalize_gh_tag(latest_github)
+                published_at = pypi_pub
         elif npm_pkg:
             if latest_npm and latest_npm != "unknown":
                 authoritative_latest = latest_npm
-            elif latest_github and latest_github != "unknown":
-                authoritative_latest = _normalize_gh_tag(latest_github)
+                published_at = npm_pub
         elif latest_github and latest_github != "unknown":
             authoritative_latest = _normalize_gh_tag(latest_github)
+            published_at = github_pub
 
         if authoritative_latest is None:
             status = "lookup-failed"
@@ -511,6 +603,10 @@ def run_online_checks(pins: dict[str, dict[str, Any]]) -> dict[str, Any]:
             else:
                 status = "current"
 
+        release_age_days, cooldown_cleared, cooldown_clears_at = _evaluate_cooldown(
+            published_at, cooldown_days=cooldown_days, now=check_now
+        )
+
         items.append(
             {
                 "name": key,
@@ -522,38 +618,69 @@ def run_online_checks(pins: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 "latest_github": latest_github,
                 "latest_pypi": latest_pypi or None,
                 "latest_npm": latest_npm or None,
-                "published_at": published_at,
+                "published_at": published_at or None,
+                "release_age_days": release_age_days,
+                "cooldown_cleared": cooldown_cleared,
+                "cooldown_clears_at": cooldown_clears_at or None,
                 "status": status,
             }
         )
 
     return {
         "schema": "mac.upstream-drift.v2",
+        "cooldown_days": cooldown_days,
         "checked_count": len(items),
         "current_count": sum(1 for r in items if r["status"] == "current"),
         "ahead_count": sum(1 for r in items if r["status"] == "ahead"),
         "drift_count": sum(1 for r in items if r["status"] == "drift-available"),
+        "drift_ready_count": sum(
+            1 for r in items if r["status"] == "drift-available" and r["cooldown_cleared"] is True
+        ),
+        "drift_cooldown_count": sum(
+            1 for r in items if r["status"] == "drift-available" and r["cooldown_cleared"] is False
+        ),
+        "drift_unknown_count": sum(
+            1 for r in items if r["status"] == "drift-available" and r["cooldown_cleared"] is None
+        ),
         "lookup_failed_count": sum(1 for r in items if r["status"] == "lookup-failed"),
         "items": items,
     }
 
 
 def render_markdown(report: dict[str, Any]) -> str:
+    cooldown_days = report.get("cooldown_days", 7)
+    drift_ready = report.get("drift_ready_count", 0)
+    drift_cooldown = report.get("drift_cooldown_count", 0)
+    drift_unknown = report.get("drift_unknown_count", 0)
     lines = [
         "### Weekly Upstream Release Drift Report",
         "",
         f"- Checked: `{report['checked_count']}` | Current: `{report['current_count']}` | "
-        f"Drift Available: `{report['drift_count']}` | "
+        f"Drift Available: `{report['drift_count']}` "
+        f"(Ready >=`{cooldown_days}d`: `{drift_ready}`, "
+        f"In Cooldown: `{drift_cooldown}`, Unknown: `{drift_unknown}`) | "
         f"Lookup Failed: `{report['lookup_failed_count']}`",
         "",
-        "| Package | Layer | Pinned | GitHub Latest | PyPI Latest | npm Latest | Status |",
-        "|---|---|---|---|---|---|---|",
+        "| Package | Layer | Pinned | GitHub Latest | PyPI Latest | npm Latest "
+        "| Published | Cooldown | Status |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for item in report["items"]:
+        pub_short = str(item.get("published_at") or "")[:10] or "-"
+        cleared = item.get("cooldown_cleared")
+        if item["status"] != "drift-available":
+            cd_cell = "-"
+        elif cleared is True:
+            cd_cell = "ready"
+        elif cleared is False:
+            clears_short = str(item.get("cooldown_clears_at") or "")[:10]
+            cd_cell = f"wait ({clears_short})" if clears_short else "wait"
+        else:
+            cd_cell = "unknown"
         lines.append(
             f"| `{item['name']}` | `{item['layer']}` | `{item['pinned']}` | "
             f"`{item['latest_github']}` | `{item['latest_pypi'] or '-'}` | "
-            f"`{item['latest_npm'] or '-'}` | `{item['status']}` |"
+            f"`{item['latest_npm'] or '-'}` | `{pub_short}` | `{cd_cell}` | `{item['status']}` |"
         )
     return "\n".join(lines) + "\n"
 
@@ -567,10 +694,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--online", action="store_true", help="Query live GitHub, PyPI, and npm endpoints"
     )
+    parser.add_argument(
+        "--cooldown-days",
+        type=int,
+        default=7,
+        help="Minimum release age in days to classify drift-available pins as ready (default: 7)",
+    )
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--markdown-out", type=Path, default=None)
-    parser.add_argument("--fail-on-drift", action="store_true")
+    parser.add_argument(
+        "--fail-on-drift",
+        action="store_true",
+        help="Exit 2 if any pin reports drift-available (regardless of cooldown status)",
+    )
     args = parser.parse_args(argv)
+
+    if args.cooldown_days < 0:
+        print("[FAIL] --cooldown-days must be >= 0", file=sys.stderr)
+        return 2
 
     if not args.check_parity and not args.online:
         args.check_parity = True
@@ -589,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
             for err in errors:
                 print(f"[FAIL] {err}", file=sys.stderr)
             return 1
-        report = run_online_checks(pins)
+        report = run_online_checks(pins, cooldown_days=args.cooldown_days)
         if args.json_out is not None:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
             args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

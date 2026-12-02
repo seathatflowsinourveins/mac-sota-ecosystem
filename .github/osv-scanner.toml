@@ -4,10 +4,5 @@
 
 [[IgnoredVulns]]
 id = "GHSA-w8v5-vhqr-4h9v"
-ignoreUntil = 2027-02-28
-reason = "Transitive dependency diskcache==5.6.3 via dspy (CVSS 5.2 Medium; no upstream fix version available as of 2026-11-28)."
-
-[[IgnoredVulns]]
-id = "PYSEC-2026-2447"
-ignoreUntil = 2027-02-28
-reason = "PySEC alias of GHSA-w8v5-vhqr-4h9v for diskcache==5.6.3 (CVSS 5.2 Medium; no upstream fix version available as of 2026-11-28)."
+effectiveUntil = 2027-02-28
+reason = "Mandatory transitive dependency diskcache==5.6.3 via dspy==3.5.0 (CVSS v4 5.2 Medium, local cache-write code-execution scope mitigated by dspy default restrict_pickle=True; no upstream patched version on PyPI as of 2026-12-01)."
