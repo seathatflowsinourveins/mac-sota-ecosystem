@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "1189e8588a05da0aeb9f5df36563c08bb2e1edd4681e9a1dcf0de6a36f0396f8"
+      "sha256": "3ec6d1627803377ea57fef73faf0fe37cf6905cbaae706a4d2a0ebb16d89b842"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 65319,
-      "sha256": "1189e8588a05da0aeb9f5df36563c08bb2e1edd4681e9a1dcf0de6a36f0396f8"
+      "bytes": 69110,
+      "sha256": "3ec6d1627803377ea57fef73faf0fe37cf6905cbaae706a4d2a0ebb16d89b842"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -750,5 +750,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "129caa869e8805adf545e6629c5210dd41683b6b11cf2ba8002f6a873dc2c4e6"
+  "corpus_sha256": "5193804c05b52968ae75c9d52686678dc27b647a7101eef2679d1fa4c148c5ac"
 }

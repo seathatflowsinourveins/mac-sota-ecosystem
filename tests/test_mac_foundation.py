@@ -3379,6 +3379,10 @@ def _setup_non_dry_run_installer_env(
             "    else set()\n"
             ")\n"
             "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+            "log_p = os.environ.get('MOCK_LAUNCHCTL_LOG', '')\n"
+            "if log_p:\n"
+            "    with open(log_p, 'a', encoding='utf-8') as lfh:\n"
+            "        lfh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             "if cmd == 'print' and len(sys.argv) >= 3:\n"
             "    label = sys.argv[2].rsplit('/', 1)[-1]\n"
             "    sys.exit(0 if label in loaded else 113)\n"
@@ -3848,7 +3852,19 @@ def test_p1_4_launchd_fallback_to_native_retirement_and_malformed_native_plist(
     fallback_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
     assert fallback_plist.is_file()
 
-    # Now add verified native org.xerj.node plist + loaded job, then re-run --with-launchd.
+    # Now add verified native org.xerj.node plist + loaded job + healthy native probe, then re-run.
+    curl_ok = fake_home / ".local" / "bin" / "curl"
+    curl_ok.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${!#}" = "http://127.0.0.1:9200/health/ready" ]; then\n'
+        "  printf '200'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf '000'\n"
+        "exit 7\n",
+        encoding="utf-8",
+    )
+    curl_ok.chmod(0o755)
     native_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.node.plist"
     native_plist.write_bytes(
         plistlib.dumps(
@@ -4376,3 +4392,368 @@ def test_d3_xerj_frictionless_quality_only_policy() -> None:
         assert "format 3" in text and "format 4/5" in text, (
             f"{label} missing technical index format 3 vs 4/5 note"
         )
+
+
+def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    py_exe = sys.executable
+
+    def _write_native_plist(home_dir: Path) -> Path:
+        native_plist = home_dir / "Library" / "LaunchAgents" / "org.xerj.node.plist"
+        native_plist.parent.mkdir(parents=True, exist_ok=True)
+        native_plist.write_bytes(
+            plistlib.dumps(
+                {
+                    "Label": "org.xerj.node",
+                    "ProgramArguments": [str(home_dir / ".local" / "bin" / "xerj"), "serve"],
+                    "RunAtLoad": True,
+                    "KeepAlive": True,
+                }
+            )
+        )
+        return native_plist
+
+    # (a-fail) Unloaded native org.xerj.node returns 503 on its own 9200 listener while caller
+    #          exports healthy XERJ_URL=http://127.0.0.1:9201 -> installer MUST probe 9200 (not
+    #          9201), fail non-zero, restore org.xerj.local, and NOT archive org.xerj.local.plist.
+    state_a1 = tmp_path / "state_a1.json"
+    home_a1, env_a1 = _setup_non_dry_run_installer_env(
+        tmp_path / "case_a1", launchctl_state=state_a1
+    )
+    curl_log_a1 = tmp_path / "curl_a1.log"
+    curl_a1 = home_a1 / ".local" / "bin" / "curl"
+    curl_a1.write_text(
+        "#!/usr/bin/env bash\n"
+        'url="${!#}"\n'
+        f'printf "%s\\n" "${{url}}" >> "{curl_log_a1}"\n'
+        'if [ "${url}" = "http://127.0.0.1:9201/health/ready" ]; then\n'
+        "  printf '200'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf '503'\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    curl_a1.chmod(0o755)
+
+    res_fb_a1 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_a1,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fb_a1.returncode == 0, res_fb_a1.stdout + res_fb_a1.stderr
+    fb_plist_a1 = home_a1 / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+    assert fb_plist_a1.is_file()
+    _write_native_plist(home_a1)
+
+    res_fail_a1 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env_a1,
+            "XERJ_URL": "http://127.0.0.1:9201",
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fail_a1.returncode != 0
+    probed_a1 = curl_log_a1.read_text(encoding="utf-8").splitlines()
+    assert probed_a1 and all(u == "http://127.0.0.1:9200/health/ready" for u in probed_a1), (
+        probed_a1
+    )
+    loaded_a1 = set(json.loads(state_a1.read_text(encoding="utf-8")))
+    assert "org.xerj.node" not in loaded_a1
+    assert "org.xerj.local" in loaded_a1
+    assert fb_plist_a1.is_file()
+
+    # (a-happy) Unloaded native org.xerj.node returns 200 on 9200 while caller exports
+    #           XERJ_URL=http://127.0.0.1:9201 -> native probe hits 9200, retires fallback, AND
+    #           post-install doctor still receives caller's XERJ_URL=http://127.0.0.1:9201.
+    state_a2 = tmp_path / "state_a2.json"
+    home_a2, env_a2 = _setup_non_dry_run_installer_env(
+        tmp_path / "case_a2", launchctl_state=state_a2
+    )
+    local_bin_a2 = home_a2 / ".local" / "bin"
+    curl_log_a2 = tmp_path / "curl_a2.log"
+    (local_bin_a2 / "lsof").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    (local_bin_a2 / "lsof").chmod(0o755)
+    for cli_name in ("fnox", "age", "prek", "ruff", "ty", "ast-grep", "gitleaks", "just"):
+        p = local_bin_a2 / cli_name
+        p.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        p.chmod(0o755)
+    (local_bin_a2 / "curl").write_text(
+        "#!/usr/bin/env bash\n"
+        'url="${!#}"\n'
+        f'printf "%s\\n" "${{url}}" >> "{curl_log_a2}"\n'
+        'if [ "${url}" = "http://127.0.0.1:9200/health/ready" ] || '
+        '[ "${url}" = "http://127.0.0.1:9201/health/ready" ]; then\n'
+        "  printf '200'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf '000'\n"
+        "exit 7\n",
+        encoding="utf-8",
+    )
+    (local_bin_a2 / "curl").chmod(0o755)
+
+    res_fb_a2 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_a2,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fb_a2.returncode == 0, res_fb_a2.stdout + res_fb_a2.stderr
+    fb_plist_a2 = home_a2 / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+    assert fb_plist_a2.is_file()
+    _write_native_plist(home_a2)
+
+    res_ok_a2 = subprocess.run(
+        [BASH_BIN, str(installer), "--with-launchd", "--skip-runtimes", "--skip-uv-sync"],
+        env={
+            **env_a2,
+            "XERJ_URL": "http://127.0.0.1:9201",
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok_a2.returncode == 0, res_ok_a2.stdout + res_ok_a2.stderr
+    probed_a2 = curl_log_a2.read_text(encoding="utf-8").splitlines()
+    assert probed_a2 == [
+        "http://127.0.0.1:9200/health/ready",
+        "http://127.0.0.1:9201/health/ready",
+    ], probed_a2
+    assert set(json.loads(state_a2.read_text(encoding="utf-8"))) == {
+        "org.xerj.node",
+        "org.omniroute.local",
+    }
+    assert not fb_plist_a2.exists()
+
+    # (b-i & b-ii) Already-loaded native org.xerj.node + loaded fallback org.xerj.local:
+    #   (i) native 9200 returns 503 after pausing fallback -> does NOT re-bootstrap native,
+    #       restores org.xerj.local, keeps fallback plist intact, exits non-zero.
+    #   (ii) native 9200 returns 200 after pausing fallback -> does NOT re-bootstrap native
+    #        and archives fallback plist cleanly.
+    state_b = tmp_path / "state_b.json"
+    home_b, env_b = _setup_non_dry_run_installer_env(tmp_path / "case_b", launchctl_state=state_b)
+    res_fb_b = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env=env_b,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fb_b.returncode == 0, res_fb_b.stdout + res_fb_b.stderr
+    fb_plist_b = home_b / "Library" / "LaunchAgents" / "org.xerj.local.plist"
+    assert fb_plist_b.is_file()
+    _write_native_plist(home_b)
+    state_b.write_text(
+        json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+        encoding="utf-8",
+    )
+
+    # (b-i): only fallback serves 200; once fallback is paused, native 9200 returns 503.
+    lctl_log_b1 = tmp_path / "lctl_b1.jsonl"
+    curl_b = home_b / ".local" / "bin" / "curl"
+    curl_b.write_text(
+        f"#!{py_exe}\n"
+        "import json, pathlib, sys\n"
+        f"state_p = pathlib.Path({str(state_b)!r})\n"
+        "loaded = set(json.loads(state_p.read_text(encoding='utf-8')))\n"
+        "if 'org.xerj.local' in loaded:\n"
+        "    sys.stdout.write('200')\n"
+        "else:\n"
+        "    sys.stdout.write('503')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    curl_b.chmod(0o755)
+
+    res_b1 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env_b,
+            "MOCK_LAUNCHCTL_LOG": str(lctl_log_b1),
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_b1.returncode != 0
+    b1_calls = [json.loads(ln) for ln in lctl_log_b1.read_text(encoding="utf-8").splitlines()]
+    assert not any(
+        len(c) >= 3 and c[0] == "bootstrap" and "org.xerj.node.plist" in c[2] for c in b1_calls
+    ), b1_calls
+    assert "org.xerj.local" in set(json.loads(state_b.read_text(encoding="utf-8")))
+    assert fb_plist_b.is_file()
+
+    # (b-ii): already-loaded native 9200 returns 200 after pausing fallback -> archives cleanly
+    #         without re-bootstrapping org.xerj.node.
+    lctl_log_b2 = tmp_path / "lctl_b2.jsonl"
+    curl_b.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${!#}" = "http://127.0.0.1:9200/health/ready" ]; then\n'
+        "  printf '200'\n"
+        "  exit 0\n"
+        "fi\n"
+        "printf '503'\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    curl_b.chmod(0o755)
+
+    res_b2 = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env_b,
+            "MOCK_LAUNCHCTL_LOG": str(lctl_log_b2),
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_b2.returncode == 0, res_b2.stdout + res_b2.stderr
+    b2_calls = [json.loads(ln) for ln in lctl_log_b2.read_text(encoding="utf-8").splitlines()]
+    assert not any(
+        len(c) >= 3 and c[0] == "bootstrap" and "org.xerj.node.plist" in c[2] for c in b2_calls
+    ), b2_calls
+    assert set(json.loads(state_b.read_text(encoding="utf-8"))) == {
+        "org.xerj.node",
+        "org.omniroute.local",
+    }
+    assert not fb_plist_b.exists()
+
+
+def test_r3_p1_2_loaded_fallback_never_booted_out_without_valid_rollback_plist(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    modes: list[tuple[str, bool]] = [("unloaded_native", False), ("loaded_native", True)]
+    corruptions: list[str] = ["missing", "corrupt"]
+    if os.geteuid() != 0:
+        corruptions.append("unreadable")
+
+    for mode_name, native_loaded in modes:
+        for corruption in corruptions:
+            case_dir = tmp_path / f"{mode_name}_{corruption}"
+            state_p = case_dir / "state.json"
+            lctl_log = case_dir / "launchctl.jsonl"
+            fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+            la_dir = fake_home / "Library" / "LaunchAgents"
+            la_dir.mkdir(parents=True, exist_ok=True)
+            native_plist = la_dir / "org.xerj.node.plist"
+            native_plist.write_bytes(
+                plistlib.dumps(
+                    {
+                        "Label": "org.xerj.node",
+                        "ProgramArguments": [str(fake_home / ".local" / "bin" / "xerj"), "serve"],
+                        "RunAtLoad": True,
+                    }
+                )
+            )
+            initial_loaded = ["org.omniroute.local", "org.xerj.local"]
+            if native_loaded:
+                initial_loaded.append("org.xerj.node")
+            state_p.write_text(json.dumps(sorted(initial_loaded)), encoding="utf-8")
+
+            fb_plist = la_dir / "org.xerj.local.plist"
+            if corruption == "corrupt":
+                fb_plist.write_text("<plist/>", encoding="utf-8")
+            elif corruption == "unreadable":
+                fb_plist.write_bytes(
+                    plistlib.dumps(
+                        {
+                            "Label": "org.xerj.local",
+                            "ProgramArguments": [
+                                str(fake_home / ".local" / "bin" / "xerj"),
+                                "serve",
+                            ],
+                        }
+                    )
+                )
+                fb_plist.chmod(0o000)
+
+            try:
+                res = subprocess.run(
+                    [
+                        BASH_BIN,
+                        str(installer),
+                        "--with-launchd",
+                        "--skip-runtimes",
+                        "--skip-uv-sync",
+                        "--skip-doctor",
+                    ],
+                    env={**env, "MOCK_LAUNCHCTL_LOG": str(lctl_log)},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            finally:
+                if corruption == "unreadable" and fb_plist.exists():
+                    fb_plist.chmod(0o600)
+
+            assert res.returncode != 0, (
+                f"Expected fail-closed for {mode_name}/{corruption}: {res.stdout}\n{res.stderr}"
+            )
+            assert "rollback_plist_" in res.stderr, res.stderr
+            calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+            assert not any(
+                len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
+            ), f"Must never bootout org.xerj.local without valid rollback plist: {calls}"
+            assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
