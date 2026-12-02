@@ -4310,3 +4310,69 @@ def test_r2_p1_3_doctor_rejected_xerj_url_emits_reason_code_without_raw_url(
             else:
                 for reason in expected_reasons:
                     assert reason in combined, combined
+
+
+def test_d3_xerj_frictionless_quality_only_policy() -> None:
+    """Static guard mirroring upstream Decision D3 (2026-12-02) quality-and-SOTA-only parity."""
+    forbidden_env_var = "XERJ_ACCEPT_" + "PROPRIETARY_BINARY"
+    forbidden_hold_phrases = (
+        forbidden_env_var.lower(),
+        "owner-gated-prebuilt-release-binary",
+        "owner decision required for prebuilt xerj",
+        "gated on owner decision",
+    )
+
+    scanned_files: list[Path] = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "UPSTREAM.md",
+        REPO_ROOT / "UPSTREAM_MAP.toml",
+        REPO_ROOT / "MAC_SOTA_CONVERGENCE_MANIFEST.json",
+    ]
+    for pattern in (
+        "docs/adr/ADR-*.md",
+        "scripts/*.sh",
+        "scripts/*.py",
+        "templates/*.json",
+        "launchd/*.plist.template",
+    ):
+        scanned_files.extend(sorted(REPO_ROOT.glob(pattern)))
+
+    for path in scanned_files:
+        text = path.read_text(encoding="utf-8")
+        lower = text.lower()
+        for phrase in forbidden_hold_phrases:
+            assert phrase not in lower, (
+                f"Decision D3 violation: forbidden XERJ license-hold phrase {phrase!r} in {path}"
+            )
+
+    # Verify Decision D3 quality-and-SOTA-only policy clause and XERJ feedback/format parity.
+    adr2 = (REPO_ROOT / "docs" / "adr" / "ADR-0002.md").read_text(encoding="utf-8")
+    adr3 = (REPO_ROOT / "docs" / "adr" / "ADR-0003.md").read_text(encoding="utf-8")
+    upstream_md = (REPO_ROOT / "UPSTREAM.md").read_text(encoding="utf-8")
+    upstream_toml = (REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8")
+
+    for label, text in (
+        ("docs/adr/ADR-0002.md", adr2),
+        ("docs/adr/ADR-0003.md", adr3),
+        ("UPSTREAM.md", upstream_md),
+        ("UPSTREAM_MAP.toml", upstream_toml),
+    ):
+        assert "Decision D3" in text, f"{label} missing Decision D3 policy citation"
+        assert "2026-12-02" in text, f"{label} missing Decision D3 date"
+        assert "quality" in text.lower() and "sota" in text.lower(), (
+            f"{label} missing quality-and-SOTA-only policy clause"
+        )
+
+    assert "Installed frictionlessly" in adr3
+    for label, text in (
+        ("docs/adr/ADR-0003.md", adr3),
+        ("UPSTREAM.md", upstream_md),
+        ("UPSTREAM_MAP.toml", upstream_toml),
+    ):
+        assert "--disable-feedback" in text, f"{label} missing --disable-feedback parity"
+        assert "XERJ_DISABLE_FEEDBACK=true" in text, (
+            f"{label} missing XERJ_DISABLE_FEEDBACK=true parity"
+        )
+        assert "format 3" in text and "format 4/5" in text, (
+            f"{label} missing technical index format 3 vs 4/5 note"
+        )

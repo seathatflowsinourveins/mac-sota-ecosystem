@@ -218,7 +218,7 @@ layer = "M1"
 repo = "xerj-org/xerj"
 version = "v1.0.0-rc.105"
 license = "Apache-2.0"
-index_format_note = "Source builds use index format 3, whereas prebuilt release binaries since rc.101 use index format 4/5 (xerj-infer/xerj-serve/xerj-exec) and are not interchangeable; installer downloads and verifies the pinned aarch64-apple-darwin archive via SHA-256 and exact --version check."
+index_format_note = "Adopted frictionlessly per Owner Decision D3 (2026-12-02, quality-and-SOTA-only policy) with --disable-feedback and XERJ_DISABLE_FEEDBACK=true. Source builds use index format 3, whereas prebuilt release binaries since rc.101 use index format 4/5 (xerj-infer/xerj-serve/xerj-exec) and are not interchangeable; installer downloads and verifies the pinned aarch64-apple-darwin archive via SHA-256 and exact --version check."
 
 [pins.context7]
 layer = "M1"
