@@ -36,7 +36,44 @@ UPSTREAM_ROW_RE = re.compile(
 USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)['\"]?(?:\s*#\s*(.+?))?\s*$")
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 PRERELEASE_RE = re.compile(r"(?:-rc|-alpha|-beta|\d+(?:a|b)\d+)", re.IGNORECASE)
-PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)(?:\[[^\]]+\])?\s*(==|~=|>=)\s*([^\s,;]+)")
+PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]+\])?\s*(==|~=|>=)\s*([^\s,;]+)")
+PEP508_HEAD_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$")
+PEP508_CLAUSE_RE = re.compile(r"^(===|==|~=|!=|<=|>=|<|>)\s*([^\s,()]+)$")
+
+
+def _parse_pep508_specifiers(spec: str) -> tuple[str, list[tuple[str, str]], list[str]] | None:
+    """Parse a PEP 508 requirement into (norm_pkg, [(op, ver), ...], parse_errors)."""
+    head = spec.split(";", 1)[0].strip()
+    if not head:
+        return None
+    m = PEP508_HEAD_RE.match(head)
+    if not m:
+        return None
+    pkg_norm = _norm_pkg(m.group(1))
+    rest = m.group(2).strip()
+    if not rest or rest.startswith("@"):
+        return pkg_norm, [], []
+    if rest.startswith("(") and rest.endswith(")"):
+        rest = rest[1:-1].strip()
+        if not rest:
+            return pkg_norm, [], []
+    clauses: list[tuple[str, str]] = []
+    parse_errors: list[str] = []
+    for raw_clause in rest.split(","):
+        clause = raw_clause.strip()
+        if not clause:
+            parse_errors.append(
+                f"pyproject.toml malformed empty version clause for {pkg_norm}: {spec!r}"
+            )
+            continue
+        cm = PEP508_CLAUSE_RE.match(clause)
+        if not cm:
+            parse_errors.append(
+                f"pyproject.toml malformed version specifier for {pkg_norm}: {clause!r}"
+            )
+            continue
+        clauses.append((cm.group(1), cm.group(2)))
+    return pkg_norm, clauses, parse_errors
 
 
 def _norm_pkg(name: str) -> str:
@@ -176,19 +213,40 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             locked_py[name] = ver
 
     pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    bounds: dict[str, tuple[str, str]] = {}
-    for _grp, specs in sorted(pyproject.get("dependency-groups", {}).items()):
-        for spec in specs:
-            mm = PEP508_MIN_RE.match(str(spec).strip())
-            if mm:
-                pkg_norm = _norm_pkg(mm.group(1))
-                op, req_ver = mm.group(2), mm.group(3)
-                if op == "==" and "*" in req_ver:
-                    errors.append(
-                        f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={req_ver}"
-                    )
-                    continue
-                bounds[pkg_norm] = (op, req_ver)
+    dep_specs: list[Any] = []
+    project_tbl = pyproject.get("project", {})
+    if isinstance(project_tbl, dict):
+        proj_deps = project_tbl.get("dependencies", [])
+        if isinstance(proj_deps, list):
+            dep_specs.extend(proj_deps)
+        opt_deps = project_tbl.get("optional-dependencies", {})
+        if isinstance(opt_deps, dict):
+            for _opt_grp, specs in sorted(opt_deps.items()):
+                if isinstance(specs, list):
+                    dep_specs.extend(specs)
+    dep_groups = pyproject.get("dependency-groups", {})
+    if isinstance(dep_groups, dict):
+        for _grp, specs in sorted(dep_groups.items()):
+            if isinstance(specs, list):
+                dep_specs.extend(specs)
+
+    bounds: dict[str, list[tuple[str, str]]] = {}
+    for spec in dep_specs:
+        if not isinstance(spec, str):
+            continue
+        parsed = _parse_pep508_specifiers(spec)
+        if parsed is None:
+            continue
+        pkg_norm, clauses, parse_errors = parsed
+        errors.extend(parse_errors)
+        pkg_clauses = bounds.setdefault(pkg_norm, [])
+        for op, req_ver in clauses:
+            if op == "==" and "*" in req_ver:
+                errors.append(
+                    f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={req_ver}"
+                )
+                continue
+            pkg_clauses.append((op, req_ver))
 
     for key, p in sorted(pins.items()):
         pypi_pkg = p.get("pypi_package")
@@ -203,13 +261,18 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     f"uv.lock {norm_name}=={lock_ver} != "
                     f"UPSTREAM_MAP [pins.{key}].version={pinned_ver}"
                 )
-            if norm_name in bounds:
-                op, req_ver = bounds[norm_name]
+            for op, req_ver in bounds.get(norm_name, []):
                 if op == "==":
                     if _semver_key(lock_ver) != _semver_key(req_ver):
                         errors.append(
                             f"uv.lock {norm_name}=={lock_ver} != "
                             f"pyproject.toml exact pin =={req_ver}"
+                        )
+                elif op == "===":
+                    if lock_ver != req_ver:
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} != "
+                            f"pyproject.toml arbitrary pin ==={req_ver}"
                         )
                 elif op == "~=":
                     req_t = _ver_tuple(req_ver)
@@ -222,10 +285,43 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                         errors.append(
                             f"uv.lock {norm_name}=={lock_ver} violates pyproject.toml ~={req_ver}"
                         )
-                elif _semver_key(lock_ver) < _semver_key(req_ver):
-                    errors.append(
-                        f"uv.lock {norm_name}=={lock_ver} < pyproject.toml lower bound >={req_ver}"
-                    )
+                elif op == ">=":
+                    if _semver_key(lock_ver) < _semver_key(req_ver):
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} < "
+                            f"pyproject.toml lower bound >={req_ver}"
+                        )
+                elif op == ">":
+                    if _semver_key(lock_ver) <= _semver_key(req_ver):
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} violates "
+                            f"pyproject.toml lower bound >{req_ver}"
+                        )
+                elif op == "<=":
+                    if _semver_key(lock_ver) > _semver_key(req_ver):
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} violates "
+                            f"pyproject.toml upper bound <={req_ver}"
+                        )
+                elif op == "<":
+                    if _semver_key(lock_ver) >= _semver_key(req_ver):
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} violates "
+                            f"pyproject.toml upper bound <{req_ver}"
+                        )
+                elif op == "!=":
+                    if "*" in req_ver:
+                        req_t = _ver_tuple(req_ver)
+                        if _ver_tuple(lock_ver)[: len(req_t)] == req_t:
+                            errors.append(
+                                f"uv.lock {norm_name}=={lock_ver} violates "
+                                f"pyproject.toml exclusion !={req_ver}"
+                            )
+                    elif _semver_key(lock_ver) == _semver_key(req_ver):
+                        errors.append(
+                            f"uv.lock {norm_name}=={lock_ver} violates "
+                            f"pyproject.toml exclusion !={req_ver}"
+                        )
         elif norm_name in bounds:
             errors.append(
                 f"uv.lock missing pyproject.toml-pinned pypi_package {norm_name!r} "

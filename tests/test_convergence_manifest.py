@@ -811,20 +811,44 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
     errs_exact, _ = check_upstream_drift.check_parity(t_exact)
     assert any("pyproject.toml exact pin ==0.17.5" in e for e in errs_exact), errs_exact
 
-    # Wildcard == pins (e.g. ruff==0.17.6.*, ruff==0.17.*) must fail closed
-    for wildcard_spec in ("ruff==0.17.6.*", "ruff==0.17.*"):
+    # Wildcard == pins (extras+whitespace, parenthesized, compound, and markers) must fail closed
+    for wildcard_spec, expected_pin in (
+        ("ruff==0.17.6.*", "ruff==0.17.6.*"),
+        ("ruff==0.17.*", "ruff==0.17.*"),
+        ("ruff [sample] == 0.17.*", "ruff==0.17.*"),
+        ("ruff (==0.17.6.*)", "ruff==0.17.6.*"),
+        ("ruff>=0.17.6, ==0.17.*", "ruff==0.17.*"),
+        ("ruff [sample] (>=0.17.6, ==0.17.*); python_version >= '3.13'", "ruff==0.17.*"),
+    ):
         pyproj.write_text(
             base_pyproj.replace('"ruff>=0.17.6"', f'"{wildcard_spec}"'),
             encoding="utf-8",
         )
         errs_wild, _ = check_upstream_drift.check_parity(t_exact)
-        assert any("wildcard exact pin" in e and wildcard_spec in e for e in errs_wild), errs_wild
+        assert any("wildcard exact pin" in e and expected_pin in e for e in errs_wild), (
+            f"Expected wildcard exact pin rejection for {wildcard_spec!r}; got {errs_wild}"
+        )
 
-    # Valid exact ==, >=, and ~= pins remain valid
+    # Compound specifier with mismatched exact == pin after passing >= fails closed
+    pyproj.write_text(
+        base_pyproj.replace('"ruff>=0.17.6"', '"ruff>=0.17.0, ==0.17.5"'),
+        encoding="utf-8",
+    )
+    errs_compound_bad, _ = check_upstream_drift.check_parity(t_exact)
+    assert any("pyproject.toml exact pin ==0.17.5" in e for e in errs_compound_bad), (
+        errs_compound_bad
+    )
+
+    # Valid exact ==, >=, ~=, extras+whitespace, parenthesized, compound, and marker pins pass
     for valid_spec, target_spec in (
         ("ruff==0.17.6", '"ruff>=0.17.6"'),
         ("ruff>=0.17.6", '"ruff>=0.17.6"'),
         ("ty~=0.0.113", '"ty>=0.0.113"'),
+        ("ruff [sample] == 0.17.6", '"ruff>=0.17.6"'),
+        ("ruff (==0.17.6)", '"ruff>=0.17.6"'),
+        ("ruff>=0.17.0, ==0.17.6", '"ruff>=0.17.6"'),
+        ("ruff>=0.17.0, <1.0", '"ruff>=0.17.6"'),
+        ("ruff [sample] (>=0.17.0, <1.0); python_version >= '3.13'", '"ruff>=0.17.6"'),
     ):
         pyproj.write_text(
             base_pyproj.replace(target_spec, f'"{valid_spec}"'),
