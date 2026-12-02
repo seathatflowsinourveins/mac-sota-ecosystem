@@ -19,6 +19,7 @@ osv-scanner = "2.7.1"
 syft = "1.57.2"
 shellcheck = "0.11.0"
 actionlint = "1.7.12"
+"github:DeusData/codebase-memory-mcp" = "v0.12.1"
 
 [env]
 PYTHONDONTWRITEBYTECODE = "1"

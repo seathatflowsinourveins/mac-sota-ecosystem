@@ -239,7 +239,7 @@ PY
   fi
 }
 
-# 2. Local Mac XERJ loopback health (127.0.0.1:9200) — never echoes admin.key
+# 2. Local Mac XERJ keyless loopback reachability (127.0.0.1:9200) — never reads admin keys or secrets
 check_xerj_health() {
   if [[ "${REQUIRE_XERJ_LIVE}" != true ]]; then
     if has_executable_bin xerj || { [[ -f "${HOME}/.local/bin/xerj" && -x "${HOME}/.local/bin/xerj" ]]; }; then
@@ -250,36 +250,22 @@ check_xerj_health() {
     return 0
   fi
 
-  local admin_key="${HOME}/.local/share/xerj/data/admin.key"
   local http_code="000"
-  if [[ -r "${admin_key}" ]]; then
-    if [[ -z "${PYTHON_BIN}" ]]; then
-      fail "Python 3 interpreter missing; cannot run authenticated XERJ probe at http://127.0.0.1:9200/"
-      return 0
-    fi
-    http_code="$("${PYTHON_BIN}" -I - "${admin_key}" <<'PY' || echo "000"
-import pathlib, sys, urllib.error, urllib.request
-key = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
-req = urllib.request.Request("http://127.0.0.1:9200/", headers={"Authorization": f"ApiKey {key}"})
-try:
-    with urllib.request.urlopen(req, timeout=2) as r:
-        print(r.status)
-except urllib.error.HTTPError as e:
-    print(e.code)
-except Exception:
-    print("000")
-PY
-)"
-  else
-    http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:9200/ 2>/dev/null || echo "000")"
+  local curl_rc=0
+  set +e
+  http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:9200/ 2>/dev/null)"
+  curl_rc=$?
+  set -e
+  if [[ -z "${http_code}" ]]; then
+    http_code="000"
   fi
 
   if [[ "${http_code}" == "200" ]]; then
-    pass "Local Mac XERJ healthy at http://127.0.0.1:9200/ (HTTP 200)"
+    pass "Local Mac XERJ healthy at http://127.0.0.1:9200/ (HTTP 200; keyless loopback probe)"
   elif [[ "${http_code}" == "401" ]]; then
-    fail "Local Mac XERJ authentication failed at http://127.0.0.1:9200/ (HTTP 401; verify ${admin_key})"
+    fail "Local Mac XERJ returned HTTP 401 at http://127.0.0.1:9200/ (keyless loopback probe; doctor never reads admin keys)"
   else
-    fail "Local Mac XERJ unreachable at http://127.0.0.1:9200/ (HTTP ${http_code})"
+    fail "Local Mac XERJ unreachable at http://127.0.0.1:9200/ (HTTP ${http_code}, curl_rc=${curl_rc})"
   fi
 }
 
@@ -288,6 +274,10 @@ check_charter_and_hygiene() {
   local charter="${HOME}/.agents/CHARTER.md"
   if [[ ! -f "${charter}" ]]; then
     fail "Canonical charter missing: ${charter}"
+    return 0
+  fi
+  if [[ ! -r "${charter}" ]]; then
+    fail "Canonical charter unreadable (permission denied): ${charter}"
     return 0
   fi
 
@@ -335,6 +325,8 @@ check_charter_and_hygiene() {
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
   if [[ ! -f "${global_mcp}" ]]; then
     fail "Required Layer-A global MCP config missing: ${global_mcp}"
+  elif [[ ! -r "${global_mcp}" ]]; then
+    fail "Required Layer-A global MCP config unreadable (permission denied): ${global_mcp}"
   elif [[ -z "${PYTHON_BIN}" ]]; then
     fail "Python 3 interpreter missing; cannot validate global MCP config (${global_mcp})"
   else
@@ -342,14 +334,19 @@ check_charter_and_hygiene() {
     mcp_check="$("${PYTHON_BIN}" -I - "${global_mcp}" <<'PY' || echo "ERR:python_failed"
 import json, sys
 try:
-    doc = json.load(open(sys.argv[1], encoding="utf-8"))
-    keys = sorted(doc.get("mcpServers", {}).keys())
-    if keys in (["codebase-memory", "xerj"], ["codebase-memory-mcp", "xerj"]):
-        print("OK")
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+    servers = doc.get("mcpServers", {}) if isinstance(doc, dict) else None
+    if not isinstance(servers, dict):
+        print("ERR:invalid_mcpServers_type")
     else:
-        print(f"DRIFT:{keys}")
+        keys = sorted(str(k) for k in servers.keys())
+        if keys in (["codebase-memory", "xerj"], ["codebase-memory-mcp", "xerj"]):
+            print("OK")
+        else:
+            print(f"DRIFT:{keys}")
 except Exception as exc:
-    print(f"ERR:{exc}")
+    print(f"ERR:{type(exc).__name__}")
 PY
 )"
     if [[ "${mcp_check}" == "OK" ]]; then
@@ -361,24 +358,33 @@ PY
 
   local claude_user_cfg="${HOME}/.claude.json"
   if [[ -f "${claude_user_cfg}" ]]; then
-    if [[ -z "${PYTHON_BIN}" ]]; then
+    if [[ ! -r "${claude_user_cfg}" ]]; then
+      fail "Claude Code user-scope MCP registry unreadable (permission denied): ${claude_user_cfg}"
+    elif [[ -z "${PYTHON_BIN}" ]]; then
       fail "Python 3 interpreter missing; cannot validate Claude Code user-scope MCP registry (${claude_user_cfg})"
     else
       local claude_mcp_check=""
       claude_mcp_check="$("${PYTHON_BIN}" -I - "${claude_user_cfg}" <<'PY' || echo "ERR:python_failed"
 import json, re, sys
 bleed_re = re.compile(r"nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0", re.I)
+# Inspect strictly server names and non-secret structural fields; never read env/headers/tokens.
+safe_fields = ("command", "args", "url", "type")
 try:
-    doc = json.load(open(sys.argv[1], encoding="utf-8"))
-    servers = doc.get("mcpServers", {})
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+    servers = doc.get("mcpServers", {}) if isinstance(doc, dict) else {}
     if isinstance(servers, dict):
-        bad = [k for k, v in servers.items() if bleed_re.search(str(k)) or bleed_re.search(json.dumps(v))]
+        bad = []
+        for k, v in servers.items():
+            structural = {f: v.get(f) for f in safe_fields if f in v} if isinstance(v, dict) else v
+            if bleed_re.search(str(k)) or bleed_re.search(json.dumps(structural)):
+                bad.append(str(k))
         if bad:
             print("BLEED:" + ",".join(sorted(bad)))
             sys.exit(0)
     print("OK")
 except Exception as exc:
-    print(f"ERR:{exc}")
+    print(f"ERR:{type(exc).__name__}")
 PY
 )"
       if [[ "${claude_mcp_check}" == "OK" ]]; then
@@ -390,7 +396,9 @@ PY
   fi
 
   local bleed_hits=0
+  local bleed_errors=0
   local sunset_hits=0
+  local sunset_errors=0
   local cfg
   for cfg in \
     "${HOME}/.agents/CHARTER.md" \
@@ -399,26 +407,51 @@ PY
     "${HOME}/.claude/settings.json" \
     "${HOME}/.codex/config.toml" \
     "${HOME}/.config/opencode/opencode.json"; do
-    [[ -f "${cfg}" ]] || continue
-    if grep -qiE "${bleed_regex}" "${cfg}"; then
+    [[ -e "${cfg}" || -L "${cfg}" ]] || continue
+    if [[ ! -f "${cfg}" ]]; then
+      fail "Layer-A config path is not a readable regular file: ${cfg}"
+      bleed_errors=$((bleed_errors + 1))
+      sunset_errors=$((sunset_errors + 1))
+      continue
+    fi
+    local bleed_rc=0
+    set +e
+    grep -qiE "${bleed_regex}" "${cfg}" 2>/dev/null
+    bleed_rc=$?
+    set -e
+    if [[ "${bleed_rc}" -eq 0 ]]; then
       fail "Global domain/host bleed detected in ${cfg}"
       bleed_hits=$((bleed_hits + 1))
+    elif [[ "${bleed_rc}" -ge 2 ]]; then
+      fail "Unable to scan ${cfg} for domain/host bleed (grep exit=${bleed_rc}; unreadable or error)"
+      bleed_errors=$((bleed_errors + 1))
     fi
-    if grep -qiE "${sunset_regex}" "${cfg}"; then
+
+    local sunset_rc=0
+    set +e
+    grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
+    sunset_rc=$?
+    set -e
+    if [[ "${sunset_rc}" -eq 0 ]]; then
       fail "Sunset 2026-11-30 model slug detected in ${cfg} (banned from active slots)"
       sunset_hits=$((sunset_hits + 1))
+    elif [[ "${sunset_rc}" -ge 2 ]]; then
+      fail "Unable to scan ${cfg} for 2026-11-30 sunset model slugs (grep exit=${sunset_rc}; unreadable or error)"
+      sunset_errors=$((sunset_errors + 1))
     fi
   done
-  if [[ "${bleed_hits}" -eq 0 ]]; then
+  if [[ "${bleed_hits}" -eq 0 && "${bleed_errors}" -eq 0 ]]; then
     pass "Zero global trading/WSL2 bleed across Layer-A configs"
   fi
-  if [[ "${sunset_hits}" -eq 0 ]]; then
+  if [[ "${sunset_hits}" -eq 0 && "${sunset_errors}" -eq 0 ]]; then
     pass "Zero 2026-11-30 sunset model slugs across global runtime configs"
   fi
 
   local codex_cfg="${HOME}/.codex/config.toml"
   if [[ -f "${codex_cfg}" ]]; then
-    if [[ -z "${PYTHON_BIN}" ]]; then
+    if [[ ! -r "${codex_cfg}" ]]; then
+      fail "Codex config (${codex_cfg}) unreadable (permission denied)"
+    elif [[ -z "${PYTHON_BIN}" ]]; then
       fail "Codex config (${codex_cfg}) cannot be validated: Python 3 interpreter unavailable"
     else
       local codex_hooks_check=""
@@ -443,7 +476,7 @@ try:
     with open(path, "rb") as fh:
         doc = tomllib.load(fh)
 except Exception as exc:
-    print(f"ERR:{exc}")
+    print(f"ERR:{type(exc).__name__}")
     sys.exit(0)
 
 if "features" not in doc:
@@ -707,13 +740,28 @@ PY
 
 check_core_bins() {
   local bin
-  for bin in mise uv fnox age prek ruff ty ast-grep gitleaks just codebase-memory-mcp xerj; do
+  for bin in mise uv fnox age prek ruff ty ast-grep gitleaks just xerj; do
     if has_executable_bin "${bin}"; then
       pass "CLI present: ${bin}"
     else
       fail "Required Layer-A CLI missing: ${bin}"
     fi
   done
+  if has_executable_bin "codebase-memory-mcp"; then
+    local cbm_ver=""
+    local cbm_rc=0
+    set +e
+    cbm_ver="$(codebase-memory-mcp --version 2>/dev/null </dev/null)"
+    cbm_rc=$?
+    set -e
+    if [[ "${cbm_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "codebase-memory-mcp 0.12.1"; then
+      pass "CLI present & version pinned: codebase-memory-mcp 0.12.1"
+    else
+      fail "Layer-A CLI version mismatch for codebase-memory-mcp (expected exact 'codebase-memory-mcp 0.12.1', got rc=${cbm_rc})"
+    fi
+  else
+    fail "Required Layer-A CLI missing: codebase-memory-mcp"
+  fi
   for bin in agy zensical skillevaluator; do
     if has_executable_bin "${bin}"; then
       pass "Optional/harness CLI present: ${bin}"

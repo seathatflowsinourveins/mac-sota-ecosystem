@@ -2,7 +2,7 @@
 
 1. **Tool Selection Without Overlap:**
    - **Source code AST, symbols & ADRs:** Use global `codebase-memory` and local `xerj` (`127.0.0.1:9200`).
-   - **Personal Markdown vaults, notes & meeting transcripts:** Use native local `xerj` (`xerj autoindex` + `xerj search`).
+   - **Curated domain-neutral reference corpus (global `127.0.0.1:9200`):** Use native local `xerj` (`xerj autoindex` + `xerj search`) strictly for curated domain-neutral documentation/ADRs (`0` domain-specific indices globally per `ADR-0002` + `ADR-0009`); route domain collections (creative/AV, private personal vaults, and project repos) to dedicated project-scoped indices/ports.
    - **Live version-specific framework/library API docs:** Use `rag-context7` (`resolve-library-id` -> `query-docs`) instead of guessing APIs from memory.
    - **Complex PDFs, academic papers, dense tables, formulas & OCR:** Use `rag-docling` (`DOCLING_MCP_CONVERSION_MODE=local`, Apple Silicon MPS).
    - **Lightweight everyday files (DOCX, XLSX, PPTX, CSV, EPUB) & quick URIs:** Use `rag-markitdown` (`convert_to_markdown`).

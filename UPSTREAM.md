@@ -14,8 +14,8 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
 | **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.50.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`) |
 | **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.3.2` | Modern file encryption backend for `fnox` |
-| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` |
-| **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon |
+| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` (`mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1` authoritative on macOS; 16 KB PyPI `uv tool` downloader shim documented as secondary alternative) |
+| **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon (`org.xerj.node`); **Disclosure:** Apache-2.0 covers public source only (format 3), whereas prebuilt release binaries since `rc.101` bundle Proprietary crates (`xerj-infer`/`xerj-serve`/`xerj-exec`, format 4/5; not interchangeable; host adoption gated on owner decision via `XERJ_ACCEPT_PROPRIETARY_BINARY=1`) |
 | **M1** | `context7` | [upstash/context7](https://github.com/upstash/context7) | MIT | `4.9.1` | Live upstream library documentation MCP |
 | **M1** | `docling-mcp` | [docling-project/docling-mcp](https://github.com/docling-project/docling-mcp) | MIT | `3.5.1` | Local document parsing & RAG MCP server |
 | **M1** | `markitdown-mcp` | [microsoft/markitdown](https://github.com/microsoft/markitdown) | MIT | `0.0.1a8` | File-to-Markdown conversion MCP server |
@@ -70,6 +70,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **Antigravity** | `first-party-cli-and-app` | `App 2.37.0 / agy CLI 1.5.20` | First-Party Proprietary (SDK `google-antigravity` Apache-2.0) | Interactive macOS GUI & CLI host; ecosystem plugins live off-repo under `~/.gemini/config/plugins/` and never mutate `~/.gemini/config/config.json`. |
 | **Claude Code** | `first-party-cli` | `2.1.332` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`); zero global trading MCPs. |
 | **TouchDesigner/TDMCP** | `vendor-scoped-optional-mcp` | `1.1.58 (TDMCPSkills 1.4.3)` | Derivative Shared Use License + TDMCP Tool ToU (`NOASSERTION` — Non-OSI) | Explicit owner opt-in variant only (`plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json`, loopback `127.0.0.1:13316`); default bundle uses strict MIT `8beeeaaat/touchdesigner-mcp` + `@bottobot/td-mcp`. |
+| **XERJ Prebuilt Release Binary** | `owner-gated-prebuilt-release-binary` | `v1.0.0-rc.105` | Public source `Apache-2.0` (format 3) vs Prebuilt binary `Proprietary` crates (`xerj-infer`/`xerj-serve`/`xerj-exec`, format 4/5) | Public source and prebuilt binary are not interchangeable; installer requires explicit `XERJ_ACCEPT_PROPRIETARY_BINARY=1` before downloading/replacing `~/.local/bin/xerj` and preserves existing binary, store, and native `org.xerj.node` service when unset. |
 
 ## Pinned GitHub Actions
 

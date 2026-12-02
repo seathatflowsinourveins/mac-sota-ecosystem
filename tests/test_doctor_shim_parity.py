@@ -84,7 +84,13 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        if cli_name == "codebase-memory-mcp":
+            cli_path.write_text(
+                "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+                encoding="utf-8",
+            )
+        else:
+            cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
     return fake_home, mock_bin
 

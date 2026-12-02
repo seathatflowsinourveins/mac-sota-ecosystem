@@ -11,8 +11,11 @@ PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 
 readonly MISE_VERSION_PIN="v2026.11.14"
+readonly CODEBASE_MEMORY_VERSION="0.12.1"
+readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
 readonly XERJ_VERSION="1.0.0-rc.105"
 readonly XERJ_TAG="v${XERJ_VERSION}"
+readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
@@ -41,7 +44,7 @@ and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
   --with-research          Run `uv sync --locked --group research` in repo root
-  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (org.xerj.local, org.omniroute.local; zero custom cron daemons)
+  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (preserves upstream org.xerj.node if present/loaded; org.xerj.local fallback + org.omniroute.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
@@ -51,6 +54,14 @@ Options:
   --skip-doctor            Skip doctor-mac-foundation.sh at the end
   --dry-run                Print planned actions without modifying $HOME
   -h, --help               Show this help message
+
+Environment:
+  XERJ_ACCEPT_PROPRIETARY_BINARY=1
+                           Explicit owner opt-in required before downloading or replacing the
+                           prebuilt XERJ v1.0.0-rc.105 release binary (bundles Proprietary crates
+                           xerj-infer/xerj-serve/xerj-exec, format 4/5; public source is Apache-2.0,
+                           format 3). When unset, any existing ~/.local/bin/xerj and local store
+                           are preserved untouched.
 EOF
 }
 
@@ -219,19 +230,26 @@ install_mise_toolchain() {
 
   local mise_dst="${HOME}/.config/mise/config.toml"
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] install %s -> %s && mise trust && mise install\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+    printf '[dry-run] install %s -> %s && mise trust && mise install && mise use -g github:DeusData/codebase-memory-mcp@v0.12.1 && mise reshim\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}"
   else
     backup_if_diff "${CORE_DIR}/mise.config.toml" "${mise_dst}"
     cp "${CORE_DIR}/mise.config.toml" "${mise_dst}"
     mise trust --quiet "${ROOT_DIR}/mise.toml" 2>/dev/null || true
     mise trust --quiet "${mise_dst}" 2>/dev/null || true
     mise install
+    mise use -g "github:DeusData/codebase-memory-mcp@v0.12.1"
+    mise reshim
+    if ! "${HOME}/.local/share/mise/shims/codebase-memory-mcp" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+      die "codebase-memory-mcp shim failed exact version check (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
+    fi
   fi
 }
 
 install_uv_tools_and_research() {
-  log "Installing pinned isolated uv tools (codebase-memory-mcp, zensical, skillevaluator)..."
-  run_cmd uv tool install --python 3.13 --force "codebase-memory-mcp==0.12.1"
+  # Note: codebase-memory-mcp is installed authoritatively via mise GitHub backend
+  # (`github:DeusData/codebase-memory-mcp@v0.12.1`); the 16 KB PyPI `uv tool` downloader
+  # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
+  log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
   run_cmd uv tool install --python 3.13 --force "skillevaluator==1.2.1"
 
@@ -267,14 +285,28 @@ install_uv_tools_and_research() {
 
 install_xerj_arm64() {
   local xerj_bin="${HOME}/.local/bin/xerj"
-  if [[ -x "${xerj_bin}" ]] && "${xerj_bin}" --version 2>/dev/null | grep -qF "${XERJ_TAG}"; then
-    log "xerj ${XERJ_TAG} already installed at ${xerj_bin}"
+  if [[ -x "${xerj_bin}" ]] && "${xerj_bin}" --version 2>/dev/null </dev/null | grep -Fxq "${XERJ_VERSION_LINE}"; then
+    log "xerj ${XERJ_TAG} already installed at ${xerj_bin} (exact version verified)"
     return 0
   fi
 
-  log "Downloading and verifying xerj ${XERJ_TAG} (aarch64-apple-darwin)..."
+  # Licensing disclosure (UPSTREAM_MAP.toml / ADR-0003 / agy-sota-convergence ADR-0009):
+  # Public XERJ source is Apache-2.0 (index format 3), whereas prebuilt release binaries
+  # since rc.101 bundle Proprietary crates (xerj-infer/xerj-serve/xerj-exec, format 4/5)
+  # and are not interchangeable. Require explicit owner opt-in before downloading/replacing.
+  if [[ "${XERJ_ACCEPT_PROPRIETARY_BINARY:-0}" != "1" ]]; then
+    if [[ -e "${xerj_bin}" ]]; then
+      log "Owner decision required for prebuilt xerj ${XERJ_TAG} release binary (bundles Proprietary crates xerj-infer/xerj-serve/xerj-exec, format 4/5; public source is Apache-2.0, format 3). Preserving existing ${xerj_bin} and local store; set XERJ_ACCEPT_PROPRIETARY_BINARY=1 to opt in to replacing it."
+    else
+      log "Owner decision required for prebuilt xerj ${XERJ_TAG} release binary (bundles Proprietary crates xerj-infer/xerj-serve/xerj-exec, format 4/5; public source is Apache-2.0, format 3). Skipping download and preserving local store; set XERJ_ACCEPT_PROPRIETARY_BINARY=1 to opt in."
+    fi
+    return 0
+  fi
+
+  log "Downloading and verifying xerj ${XERJ_TAG} (aarch64-apple-darwin, explicit XERJ_ACCEPT_PROPRIETARY_BINARY=1 opt-in)..."
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] curl %s && verify sha256=%s && extract -> %s\n' "${XERJ_URL}" "${XERJ_SHA256}" "${xerj_bin}"
+    printf '[dry-run] curl %s && verify sha256=%s && verify --version==%s && extract -> %s\n' \
+      "${XERJ_URL}" "${XERJ_SHA256}" "${XERJ_VERSION_LINE}" "${xerj_bin}"
     return 0
   fi
 
@@ -286,6 +318,10 @@ install_xerj_arm64() {
     tar -xzf "${tmpdir}/${XERJ_TARBALL}" -C "${tmpdir}"
     extracted="$(find "${tmpdir}" -maxdepth 3 -type f -name xerj | head -n 1)"
     [[ -n "${extracted}" ]] || die "xerj binary missing from release archive ${XERJ_TARBALL}"
+    chmod 755 "${extracted}"
+    if ! "${extracted}" --version 2>/dev/null </dev/null | grep -Fxq "${XERJ_VERSION_LINE}"; then
+      die "Extracted xerj binary failed exact version check (expected '${XERJ_VERSION_LINE}')"
+    fi
     install -m 755 "${extracted}" "${xerj_bin}"
   )
   log "Installed verified xerj: $("${xerj_bin}" --version)"
@@ -338,23 +374,40 @@ PY
   log "Loaded LaunchAgent ${label}"
 }
 
+xerj_native_service_present() {
+  if [[ -f "${HOME}/Library/LaunchAgents/org.xerj.node.plist" ]]; then
+    return 0
+  fi
+  if command -v launchctl >/dev/null 2>&1; then
+    local uid_num
+    uid_num="$(id -u)"
+    if launchctl print "gui/${uid_num}/org.xerj.node" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 install_launchagents() {
   if [[ "${WITH_LAUNCHD}" != true ]]; then
-    log "Skipping LaunchAgent installation (pass --with-launchd to install org.xerj.local and org.omniroute.local)"
+    log "Skipping LaunchAgent installation (pass --with-launchd to install loopback LaunchAgents: org.omniroute.local + org.xerj.local fallback when native org.xerj.node is absent)"
     return 0
   fi
   local failed=0
-  # Load strictly native loopback LaunchAgents (org.xerj.local + org.omniroute.local).
+  # Preserve upstream native org.xerj.node on 127.0.0.1:9200 whenever present or loaded;
+  # only bootstrap the fallback org.xerj.local template when org.xerj.node is absent.
   # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
-  log "Installing loopback-only LaunchAgents (org.xerj.local, org.omniroute.local)..."
-  local tpl
-  for tpl in \
-    "${LAUNCHD_DIR}/org.xerj.local.plist.template" \
-    "${LAUNCHD_DIR}/org.omniroute.local.plist.template"; do
-    if ! install_launchagent "${tpl}"; then
+  log "Installing loopback-only LaunchAgents (preserving native org.xerj.node if present; org.omniroute.local)..."
+  if xerj_native_service_present; then
+    log "Detected upstream native XERJ LaunchAgent (org.xerj.node); preserving it on 127.0.0.1:9200 and skipping competing org.xerj.local bootstrap"
+  else
+    if ! install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"; then
       failed=$((failed + 1))
     fi
-  done
+  fi
+  if ! install_launchagent "${LAUNCHD_DIR}/org.omniroute.local.plist.template"; then
+    failed=$((failed + 1))
+  fi
   if [[ "${failed}" -ne 0 ]]; then
     warn "${failed} LaunchAgent(s) could not be bootstrapped (missing runtime binary); install runtimes and re-run"
     return 1

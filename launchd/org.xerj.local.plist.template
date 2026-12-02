@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Fallback LaunchAgent template for local XERJ on 127.0.0.1:9200.
+     Upstream native `org.xerj.node` (installed via `xerj service install`) is authoritative
+     on 127.0.0.1:9200; scripts/install-mac-foundation.sh preserves `org.xerj.node` and must NOT
+     bootstrap this competing `org.xerj.local` label when `org.xerj.node` is present or loaded. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>

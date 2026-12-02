@@ -72,6 +72,7 @@ expected_mise_cli_winners = (
     "syft",
     "shellcheck",
     "actionlint",
+    "github:DeusData/codebase-memory-mcp",
 )
 for tool in expected_mise_cli_winners:
     if tool not in mise_root.get("tools", {}):
@@ -138,7 +139,7 @@ for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "gepa", "inspect-
 # 3. M1/M2: install-mac-foundation.sh pins match UPSTREAM_MAP.toml + zero retired global npm installs
 expected_installer_tokens = [
     f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
-    f'codebase-memory-mcp=={pins["codebase-memory-mcp"]["version"]}',
+    f'github:DeusData/codebase-memory-mcp@v{pins["codebase-memory-mcp"]["version"]}',
     f'zensical=={pins["zensical"]["version"]}',
     f'skillevaluator=={pins["skillevaluator"]["version"]}',
     f'aqua:earendil-works/pi@{pins["pi"]["version"]}',

@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-01",
+  "as_of": "2026-12-02",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -94,7 +94,8 @@
     },
     "orca_server": {
       "version_pin": "1.4.285",
-      "wsl_alignment_note": "Mac-SOTA is live at 1.4.285; Noesis-WSL-SOTA aligns to 1.4.285 post-close.",
+      "wsl_verification_status": "remote_wsl_windows_owner_verification_outstanding_as_of_2026-12-02",
+      "wsl_alignment_note": "Target 1.4.285: Mac-SOTA verified live at 1.4.285; remote Noesis-WSL-SOTA / Windows owner verification outstanding as of 2026-12-02.",
       "port": 6768,
       "environment_name": "Noesis-WSL-SOTA",
       "legacy_environment_alias": "noesis",

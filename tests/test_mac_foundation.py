@@ -106,8 +106,10 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
         "ruff",
         "ty",
         "ast-grep",
+        "github:DeusData/codebase-memory-mcp",
     ):
         assert req_tool in mise_root["tools"]
+    assert mise_root["tools"]["github:DeusData/codebase-memory-mcp"] == "v0.12.1"
 
     tomllib.loads((REPO_ROOT / "core" / "fnox.toml.template").read_text(encoding="utf-8"))
     codex_cfg = tomllib.loads(
@@ -137,10 +139,17 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert not (REPO_ROOT / "core" / "runtime-configs" / "omp-models.yml.template").exists()
     assert not (REPO_ROOT / "core" / "runtime-configs" / "omp-mcp.json.template").exists()
 
+    assert codex_cfg["mcp_servers"]["codebase-memory"]["command"] == (
+        "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
+    )
+
     mcp_global = json.loads(
         (REPO_ROOT / "core" / "mcp_config.global.json.template").read_text(encoding="utf-8")
     )
     assert sorted(mcp_global["mcpServers"].keys()) == ["codebase-memory", "xerj"]
+    assert mcp_global["mcpServers"]["codebase-memory"]["command"] == (
+        "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
+    )
 
     agy_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "antigravity-cli-settings.json").read_text(
@@ -159,11 +168,14 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert claude_cfg["permissions"]["defaultMode"] == "auto"
     assert claude_cfg["skipDangerousModePermissionPrompt"] is True
 
-    json.loads(
+    opencode_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "opencode.json.template").read_text(
             encoding="utf-8"
         )
     )
+    assert opencode_cfg["mcp"]["codebase-memory"]["command"] == [
+        "__HOME__/.local/share/mise/shims/codebase-memory-mcp"
+    ]
 
     for path in (REPO_ROOT / "core").rglob("*"):
         if not path.is_file():
@@ -243,7 +255,7 @@ def test_general_research_rag_plugin_schema_and_fail_closed_launchers() -> None:
         assert res_doc.returncode == 78, f"Expected exit 78 for {bad_doc_url}"
 
 
-def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
+def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     owned_scripts = [
         REPO_ROOT / "scripts" / "install-mac-foundation.sh",
         REPO_ROOT / "scripts" / "doctor-mac-foundation.sh",
@@ -255,6 +267,19 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
         text = script.read_text(encoding="utf-8")
         assert not FORBIDDEN_LINUX_HOME_RE.search(text), f"Hardcoded Linux home in {script}"
 
+    # Stub launchctl so native host org.xerj.node does not mask fallback LaunchAgent dry-run smoke.
+    smoke_home = tmp_path / "smoke_home"
+    smoke_home.mkdir()
+    smoke_bin = tmp_path / "smoke_bin"
+    smoke_bin.mkdir()
+    (smoke_bin / "launchctl").write_text("#!/usr/bin/env bash\nexit 113\n", encoding="utf-8")
+    (smoke_bin / "launchctl").chmod(0o755)
+    smoke_env = {
+        **os.environ,
+        "HOME": str(smoke_home),
+        "PATH": f"{smoke_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+    }
+
     res_install = subprocess.run(
         [
             BASH_BIN,
@@ -264,12 +289,14 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke() -> None:
             "--with-launchd",
             "--skip-doctor",
         ],
+        env=smoke_env,
         capture_output=True,
         text=True,
         check=True,
     )
     assert "org.xerj.local.plist" in res_install.stdout
     assert "org.omniroute.local.plist" in res_install.stdout
+    assert "github:DeusData/codebase-memory-mcp@v0.12.1" in res_install.stdout
     for retired_tok in ("com.mac-sota.", "@tobilu/qmd"):
         assert retired_tok not in res_install.stdout
     for excluded_tok in ("@oh-my-pi/pi-coding-agent",):
@@ -865,7 +892,13 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        if cli_name == "codebase-memory-mcp":
+            cli_path.write_text(
+                "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+                encoding="utf-8",
+            )
+        else:
+            cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
     proc = subprocess.run(
@@ -889,9 +922,13 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
 
 def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    mock_bin = tmp_path / "mock_bin"
+    mock_bin.mkdir()
+    (mock_bin / "launchctl").write_text("#!/usr/bin/env bash\nexit 113\n", encoding="utf-8")
+    (mock_bin / "launchctl").chmod(0o755)
     env = {
         "HOME": str(tmp_path),
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": f"{mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
     }
 
     res_help = subprocess.run(
@@ -1020,7 +1057,13 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        if cli_name == "codebase-memory-mcp":
+            cli_path.write_text(
+                "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+                encoding="utf-8",
+            )
+        else:
+            cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
     return fake_home, mock_bin
 
@@ -1435,6 +1478,15 @@ def test_orca_yaml_and_gitignore_agent_state() -> None:
     orca_cfg = yaml.safe_load(orca_path.read_text(encoding="utf-8"))
     assert orca_cfg["setupAgentStartupPolicy"] == "wait-for-setup"
     assert orca_cfg["scripts"]["setup"] == "uv sync --locked --inexact --group dev"
+    archive_cmd = orca_cfg["scripts"].get("archive", "")
+    assert isinstance(archive_cmd, str) and archive_cmd.strip(), (
+        "orca.yaml scripts.archive must be a nonempty worktree-local cleanup action"
+    )
+    assert ".." not in archive_cmd
+    assert "~" not in archive_cmd
+    assert "$HOME" not in archive_cmd
+    assert not any(tok.startswith("/") for tok in archive_cmd.split())
+    assert ".venv" in archive_cmd
 
     gitignore_lines = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert ".omc/" in gitignore_lines
@@ -2857,3 +2909,350 @@ def test_sunset_matchers_and_doctor_reject_effective_aliases_and_allow_controls(
     assert "[PASS] Zero 2026-11-30 sunset model slugs across global runtime configs" in (
         proc_text.stdout
     )
+
+
+def test_installer_xerj_exact_version_and_owner_opt_in_gate(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    def _run_xerj_install(
+        home_dir: Path, *, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = {
+            "HOME": str(home_dir),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        }
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--dry-run",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    # 1. Missing binary with XERJ_ACCEPT_PROPRIETARY_BINARY unset skips download fail-closed.
+    home_missing = tmp_path / "home_missing"
+    home_missing.mkdir()
+    res_missing = _run_xerj_install(home_missing)
+    assert "Owner decision required for prebuilt xerj v1.0.0-rc.105" in res_missing.stdout
+    assert "XERJ_ACCEPT_PROPRIETARY_BINARY=1" in res_missing.stdout
+    assert "github.com/xerj-org/xerj/releases/download" not in res_missing.stdout
+
+    # 2. Missing binary with explicit XERJ_ACCEPT_PROPRIETARY_BINARY=1 plans verified download.
+    res_optin = _run_xerj_install(home_missing, extra_env={"XERJ_ACCEPT_PROPRIETARY_BINARY": "1"})
+    assert "github.com/xerj-org/xerj/releases/download/v1.0.0-rc.105" in res_optin.stdout
+    assert "verify --version==xerj v1.0.0-rc.105" in res_optin.stdout
+
+    # 3. Substring-only version match (e.g. rc.1050) must NOT match; default preserves binary.
+    home_sub = tmp_path / "home_substring"
+    xerj_sub = home_sub / ".local" / "bin" / "xerj"
+    xerj_sub.parent.mkdir(parents=True)
+    xerj_sub.write_text("#!/usr/bin/env bash\nprintf 'xerj v1.0.0-rc.1050\\n'\n", encoding="utf-8")
+    xerj_sub.chmod(0o755)
+    res_sub_default = _run_xerj_install(home_sub)
+    assert "already installed" not in res_sub_default.stdout
+    assert "Preserving existing" in res_sub_default.stdout
+    assert "github.com/xerj-org/xerj/releases/download" not in res_sub_default.stdout
+
+    res_sub_optin = _run_xerj_install(home_sub, extra_env={"XERJ_ACCEPT_PROPRIETARY_BINARY": "1"})
+    assert "already installed" not in res_sub_optin.stdout
+    assert "github.com/xerj-org/xerj/releases/download/v1.0.0-rc.105" in res_sub_optin.stdout
+
+    # 4. Exact full-line match ('xerj v1.0.0-rc.105') skips download without needing opt-in.
+    home_exact = tmp_path / "home_exact"
+    xerj_exact = home_exact / ".local" / "bin" / "xerj"
+    xerj_exact.parent.mkdir(parents=True)
+    xerj_exact.write_text("#!/usr/bin/env bash\nprintf 'xerj v1.0.0-rc.105\\n'\n", encoding="utf-8")
+    xerj_exact.chmod(0o755)
+    res_exact = _run_xerj_install(home_exact)
+    assert "already installed" in res_exact.stdout
+    assert "exact version verified" in res_exact.stdout
+    assert "github.com/xerj-org/xerj/releases/download" not in res_exact.stdout
+
+
+def test_doctor_verifies_exact_codebase_memory_mcp_version(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+
+    # Exact pinned output passes.
+    proc_ok = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
+    assert json.loads(proc_ok.stdout)["verdict"] == "PASS"
+
+    # Substring-only or mismatched version outputs fail closed.
+    cbm = mock_bin / "codebase-memory-mcp"
+    for bad_script in (
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.10\\n'\n",
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.11.0\\n'\n",
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1-dirty\\n'\n",
+        "#!/usr/bin/env bash\nexit 1\n",
+    ):
+        cbm.write_text(bad_script, encoding="utf-8")
+        cbm.chmod(0o755)
+        proc_bad = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode != 0, f"doctor must fail for {bad_script!r}"
+        bad_data = json.loads(proc_bad.stdout)
+        assert bad_data["verdict"] == "FAIL"
+        assert any(
+            "Layer-A CLI version mismatch for codebase-memory-mcp" in f
+            for f in bad_data["failures"]
+        ), bad_data["failures"]
+
+
+def test_installer_preserves_native_org_xerj_node_over_org_xerj_local(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    # Case 1: org.xerj.node.plist exists on disk -> preserve native, skip competing org.xerj.local.
+    home_plist = tmp_path / "home_plist"
+    (home_plist / "Library" / "LaunchAgents").mkdir(parents=True)
+    (home_plist / "Library" / "LaunchAgents" / "org.xerj.node.plist").write_text(
+        "<plist/>", encoding="utf-8"
+    )
+    mock_bin_unloaded = tmp_path / "bin_unloaded"
+    mock_bin_unloaded.mkdir()
+    (mock_bin_unloaded / "launchctl").write_text(
+        "#!/usr/bin/env bash\nexit 113\n", encoding="utf-8"
+    )
+    (mock_bin_unloaded / "launchctl").chmod(0o755)
+
+    res_plist = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--dry-run",
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            "HOME": str(home_plist),
+            "PATH": f"{mock_bin_unloaded}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Detected upstream native XERJ LaunchAgent (org.xerj.node)" in res_plist.stdout
+    assert "org.xerj.local.plist" not in res_plist.stdout
+    assert "org.omniroute.local.plist" in res_plist.stdout
+
+    # Case 2: org.xerj.node is loaded in launchd -> preserve native, skip competing org.xerj.local.
+    home_loaded = tmp_path / "home_loaded"
+    home_loaded.mkdir()
+    mock_bin_loaded = tmp_path / "bin_loaded"
+    mock_bin_loaded.mkdir()
+    (mock_bin_loaded / "launchctl").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "print" ] && [[ "${2:-}" == */org.xerj.node ]]; then\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    (mock_bin_loaded / "launchctl").chmod(0o755)
+
+    res_loaded = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--dry-run",
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            "HOME": str(home_loaded),
+            "PATH": f"{mock_bin_loaded}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Detected upstream native XERJ LaunchAgent (org.xerj.node)" in res_loaded.stdout
+    assert "org.xerj.local.plist" not in res_loaded.stdout
+    assert "org.omniroute.local.plist" in res_loaded.stdout
+
+    # Case 3: org.xerj.node absent and unloaded -> fallback org.xerj.local is planned.
+    res_fallback = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--dry-run",
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            "HOME": str(home_loaded),
+            "PATH": f"{mock_bin_unloaded}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "org.xerj.local.plist" in res_fallback.stdout
+    assert "org.omniroute.local.plist" in res_fallback.stdout
+
+
+def test_v343_orca_target_status_and_domain_neutral_global_rag_scoping() -> None:
+    for rel in (
+        "docs/adr/ADR-0007.md",
+        "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
+        "templates/host_registry.dual_machine.json",
+        "templates/noesis_federation_contract.json",
+    ):
+        txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "post-close" not in txt.lower(), f"Stale post-close claim in {rel}"
+        assert "2026-12-02" in txt, f"Missing dated 2026-12-02 verification residual in {rel}"
+        assert "owner verification outstanding" in txt.lower(), (
+            f"Missing remote owner verification residual in {rel}"
+        )
+
+    rag_skill = (
+        REPO_ROOT / "plugins" / "general-research-rag" / "skills" / "local-rag-ingest" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    rag_rules = (REPO_ROOT / "plugins" / "general-research-rag" / "rules" / "AGENTS.md").read_text(
+        encoding="utf-8"
+    )
+    for forbidden in ("~/Notes", "audio shader architecture"):
+        assert forbidden not in rag_skill, f"Broad domain bleed example {forbidden!r} in SKILL.md"
+    assert "project-scoped" in rag_skill.lower()
+    assert "curated domain-neutral" in rag_skill.lower()
+    assert "project-scoped" in rag_rules.lower()
+    assert "curated domain-neutral" in rag_rules.lower()
+
+
+def test_doctor_keyless_xerj_and_fail_closed_unreadable_config_grep(tmp_path: Path) -> None:
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    doctor_src = doctor_script.read_text(encoding="utf-8")
+    assert "admin.key" not in doctor_src, "doctor must never read XERJ admin.key"
+
+    # 1. Even if an unreadable admin.key exists in ~/.local/share/xerj/data, keyless probe passes.
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path / "keyless", curl_code="200")
+    admin_key = fake_home / ".local" / "share" / "xerj" / "data" / "admin.key"
+    admin_key.parent.mkdir(parents=True, exist_ok=True)
+    admin_key.write_text("dummy-placeholder-not-read\n", encoding="utf-8")
+    admin_key.chmod(0o000)
+    try:
+        proc_keyless = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env={
+                "HOME": str(fake_home),
+                "PATH": f"{mock_bin}:/usr/bin:/bin",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_keyless.returncode == 0, proc_keyless.stdout + proc_keyless.stderr
+        assert json.loads(proc_keyless.stdout)["verdict"] == "PASS"
+    finally:
+        admin_key.chmod(0o600)
+
+    # 2. Simulate grep exit status >= 2 on a config file: must FAIL closed and NEVER print [PASS].
+    fake_home2, mock_bin2 = _make_clean_doctor_fixture(tmp_path / "grep_err", curl_code="200")
+    claude_settings = fake_home2 / ".claude" / "settings.json"
+    claude_settings.parent.mkdir(parents=True, exist_ok=True)
+    claude_settings.write_text('{"permissions": {"defaultMode": "auto"}}\n', encoding="utf-8")
+
+    real_grep = shutil.which("grep") or "/usr/bin/grep"
+    mock_grep = mock_bin2 / "grep"
+    mock_grep.write_text(
+        "#!/usr/bin/env bash\n"
+        'for arg in "$@"; do\n'
+        f'  if [ "$arg" = "{claude_settings}" ]; then exit 2; fi\n'
+        "done\n"
+        f'exec "{real_grep}" "$@"\n',
+        encoding="utf-8",
+    )
+    mock_grep.chmod(0o755)
+
+    env_err = {
+        "HOME": str(fake_home2),
+        "PATH": f"{mock_bin2}:/usr/bin:/bin",
+    }
+    proc_err_text = subprocess.run(
+        [BASH_BIN, str(doctor_script)],
+        env=env_err,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_err_text.returncode != 0
+    assert "[PASS] Zero global trading/WSL2 bleed across Layer-A configs" not in (
+        proc_err_text.stdout
+    )
+    assert "[PASS] Zero 2026-11-30 sunset model slugs across global runtime configs" not in (
+        proc_err_text.stdout
+    )
+    assert "Unable to scan" in proc_err_text.stderr
+    assert "grep exit=2" in proc_err_text.stderr
+
+    proc_err_json = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env_err,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_err_json.returncode != 0
+    err_data = json.loads(proc_err_json.stdout)
+    assert err_data["verdict"] == "FAIL"
+    assert any("grep exit=2" in f for f in err_data["failures"]), err_data["failures"]
+
+    # 3. Real permission-denied chmod 000 config file (when non-root) also fails closed.
+    if os.geteuid() != 0:
+        fake_home3, mock_bin3 = _make_clean_doctor_fixture(tmp_path / "chmod000", curl_code="200")
+        unreadable_cfg = fake_home3 / ".claude" / "settings.json"
+        unreadable_cfg.parent.mkdir(parents=True, exist_ok=True)
+        unreadable_cfg.write_text('{"permissions": {"defaultMode": "auto"}}\n', encoding="utf-8")
+        unreadable_cfg.chmod(0o000)
+        try:
+            proc_perm = subprocess.run(
+                [BASH_BIN, str(doctor_script)],
+                env={
+                    "HOME": str(fake_home3),
+                    "PATH": f"{mock_bin3}:/usr/bin:/bin",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc_perm.returncode != 0
+            assert "[PASS] Zero global trading/WSL2 bleed across Layer-A configs" not in (
+                proc_perm.stdout
+            )
+            assert (
+                "[PASS] Zero 2026-11-30 sunset model slugs across global runtime configs"
+                not in (proc_perm.stdout)
+            )
+            assert "Unable to scan" in proc_perm.stderr
+        finally:
+            unreadable_cfg.chmod(0o600)

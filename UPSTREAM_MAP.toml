@@ -80,6 +80,13 @@ version = "1.1.58 (TDMCPSkills 1.4.3)"
 license_class = "Derivative Shared Use License + TDMCP Tool ToU (NOASSERTION — Non-OSI)"
 boundary = "Explicit owner opt-in variant only (plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json, loopback 127.0.0.1:13316); default bundle uses strict MIT 8beeeaaat/touchdesigner-mcp + @bottobot/td-mcp."
 
+[[non_osi_opt_in_boundaries.entries]]
+name = "XERJ Prebuilt Release Binary"
+kind = "owner-gated-prebuilt-release-binary"
+version = "v1.0.0-rc.105"
+license_class = "Public source Apache-2.0 (format 3) vs Prebuilt release binary Proprietary crates xerj-infer/xerj-serve/xerj-exec since rc.101 (format 4/5)"
+boundary = "Public Apache-2.0 source (format 3) and prebuilt release binary (format 4/5) are not interchangeable; host download/replacement requires explicit owner opt-in (XERJ_ACCEPT_PROPRIETARY_BINARY=1) and preserves existing ~/.local/bin/xerj, local store, and native org.xerj.node LaunchAgent when unset."
+
 # ---------------------------------------------------------------------------
 # Disjoint OSI Upstream Layer Map (M0-M7)
 # Strictly zero intra-layer and zero cross-layer duplicate winners.
@@ -208,7 +215,8 @@ license = "BSD-3-Clause"
 [pins.codebase-memory-mcp]
 layer = "M1"
 repo = "DeusData/codebase-memory-mcp"
-pypi_package = "codebase-memory-mcp"
+mise_tool = "github:DeusData/codebase-memory-mcp"
+secondary_pypi_shim = "codebase-memory-mcp"
 version = "0.12.1"
 license = "MIT"
 
@@ -217,6 +225,9 @@ layer = "M1"
 repo = "xerj-org/xerj"
 version = "v1.0.0-rc.105"
 license = "Apache-2.0"
+source_license = "Apache-2.0 (public source only, index format 3; not interchangeable with prebuilt release binary)"
+release_binary_license = "Proprietary (bundles xerj-infer/xerj-serve/xerj-exec crates since rc.101, index format 4/5; host adoption gated on owner decision)"
+owner_opt_in_env = "XERJ_ACCEPT_PROPRIETARY_BINARY=1"
 
 [pins.context7]
 layer = "M1"

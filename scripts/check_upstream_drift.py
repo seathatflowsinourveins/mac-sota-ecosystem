@@ -647,14 +647,24 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     core_mise_tools = tomllib.loads(core_mise_path.read_text(encoding="utf-8")).get("tools", {})
     if mise_tools != core_mise_tools:
         errors.append("mise.toml [tools] != core/mise.config.toml [tools]")
+    mise_alias_to_pin: dict[str, str] = {}
+    for pin_key, pin_entry in pins.items():
+        mise_alias = str(pin_entry.get("mise_tool", "")).strip()
+        if mise_alias:
+            mise_alias_to_pin[mise_alias] = pin_key
+            if mise_alias not in mise_tools:
+                errors.append(
+                    f"mise.toml missing UPSTREAM_MAP [pins.{pin_key}] mise_tool {mise_alias!r}"
+                )
     for tool_name, tool_ver in sorted(mise_tools.items()):
         if tool_name in ("python", "node"):
             continue
-        if tool_name not in pins:
+        pin_key = mise_alias_to_pin.get(tool_name, tool_name)
+        if pin_key not in pins:
             errors.append(f"mise.toml tool {tool_name!r} missing from UPSTREAM_MAP.toml [pins.*]")
             continue
-        if str(tool_ver) != str(pins[tool_name].get("version", "")):
-            expected_ver = pins[tool_name].get("version")
+        expected_ver = str(pins[pin_key].get("version", ""))
+        if str(tool_ver).lstrip("v") != expected_ver.lstrip("v"):
             errors.append(
                 f"mise.toml {tool_name}={tool_ver!r} != UPSTREAM_MAP.toml {expected_ver!r}"
             )
@@ -804,7 +814,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     expected_installer_tokens = (
         f'MISE_VERSION_PIN="v{pins["mise"]["version"]}"',
         f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
-        f"codebase-memory-mcp=={pins['codebase-memory-mcp']['version']}",
+        f"github:DeusData/codebase-memory-mcp@v{pins['codebase-memory-mcp']['version']}",
         f"zensical=={pins['zensical']['version']}",
         f"skillevaluator=={pins['skillevaluator']['version']}",
         f"aqua:earendil-works/pi@{pins['pi']['version']}",
