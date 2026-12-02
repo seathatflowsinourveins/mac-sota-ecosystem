@@ -561,6 +561,40 @@ check_agy_plugins() {
 }
 
 # 5. Core CLI pins
+shim_present_in_dirs() {
+  local target_name="$1"
+  shift
+  local sdir ent base lower stem
+  for sdir in "$@"; do
+    [[ -d "${sdir}" ]] || continue
+    for ent in "${sdir}"/*; do
+      if [[ ! -e "${ent}" && ! -L "${ent}" ]]; then
+        continue
+      fi
+      if [[ -d "${ent}" ]]; then
+        continue
+      fi
+      base="${ent##*/}"
+      lower="${base}"
+      if [[ "${base}" == *[[:upper:]]* ]]; then
+        lower="$(printf '%s' "${base}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+      fi
+      case "${lower}" in
+        *.cmd|*.ps1|*.exe|*.bat|*.sh)
+          stem="${lower%.*}"
+          ;;
+        *)
+          stem="${lower}"
+          ;;
+      esac
+      if [[ "${stem}" == "${target_name}" ]]; then
+        return 0
+      fi
+    done
+  done
+  return 1
+}
+
 check_core_bins() {
   local bin
   for bin in mise uv fnox age prek ruff ty ast-grep gitleaks just codebase-memory-mcp xerj; do
@@ -577,14 +611,21 @@ check_core_bins() {
       warn "Harness CLI not found in PATH: ${bin}"
     fi
   done
-  if [[ -e "${HOME}/.local/share/mise/shims/qmd" || -e "${HOME}/.local/bin/qmd" ]]; then
-    fail "Retired global shim present: qmd"
-  fi
+  local shim
+  for shim in qmd omc omx muse dsh; do
+    if shim_present_in_dirs "${shim}" \
+      "${HOME}/.local/share/mise/shims" \
+      "${HOME}/.local/bin" \
+      "${HOME}/.local/npm-global/bin"; then
+      fail "Retired global shim present: ${shim}"
+    fi
+  done
   if has_executable_bin omp \
-    || [[ -e "${HOME}/.bun/bin/omp" \
-      || -e "${HOME}/.local/share/mise/shims/omp" \
-      || -e "${HOME}/.local/bin/omp" \
-      || -e "${HOME}/.local/npm-global/bin/omp" ]]; then
+    || shim_present_in_dirs omp \
+      "${HOME}/.bun/bin" \
+      "${HOME}/.local/share/mise/shims" \
+      "${HOME}/.local/bin" \
+      "${HOME}/.local/npm-global/bin"; then
     fail "Excluded standalone peer harness present (see ADR-0004): omp"
   fi
   local rogue_plist
