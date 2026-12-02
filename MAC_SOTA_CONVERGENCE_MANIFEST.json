@@ -655,8 +655,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 44241,
-      "sha256": "efa9ef65a9e023c9e9182cbae17dd28c4abed4932c3c9d6ea6429bb2ae9d970f"
+      "bytes": 51388,
+      "sha256": "4ad3f3336c8e47831f8837f5cc8aec01ed5ddc8040facb2f4abaec4663b1d164"
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "8284b75460357a9eddd1db33b1f8c4a079a511e7d9b0a38cf4bca1feb392924c"
+  "corpus_sha256": "1957e734f23fef27a5af565f51e4a1427ce5aab20f84910086c623d5225d43c4"
 }

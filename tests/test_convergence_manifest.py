@@ -950,6 +950,832 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
     assert rep["drift_count"] == 1
 
 
+def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from packaging.markers import Marker
+    from packaging.specifiers import Specifier
+    from packaging.version import Version
+    from scripts import check_upstream_drift
+
+    def _clone_parity_tree(dst: Path) -> None:
+        for rel in (
+            "UPSTREAM_MAP.toml",
+            "UPSTREAM.md",
+            "mise.toml",
+            "core/mise.config.toml",
+            "pyproject.toml",
+            "uv.lock",
+            "scripts/install-mac-foundation.sh",
+            ".github/workflows/ci.yml",
+            ".github/workflows/weekly-upstream-drift.yml",
+        ):
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        for sh_file in (REPO_ROOT / "plugins").glob("*/bin/*.sh"):
+            rel_sh = sh_file.relative_to(REPO_ROOT)
+            target = dst / rel_sh
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    t_tree = tmp_path / "parity_tree"
+    _clone_parity_tree(t_tree)
+    pyproj = t_tree / "pyproject.toml"
+    base_pyproj = pyproj.read_text(encoding="utf-8")
+
+    # Separate synthetic tree where locked ruff has a PEP 440 local version label
+    t_local = tmp_path / "local_ver_tree"
+    _clone_parity_tree(t_local)
+    for rel, old, new in (
+        ("UPSTREAM_MAP.toml", 'version = "0.17.6"', 'version = "0.17.6+vendor.1"'),
+        ("UPSTREAM.md", "`0.17.6`", "`0.17.6+vendor.1`"),
+        ("mise.toml", 'ruff = "0.17.6"', 'ruff = "0.17.6+vendor.1"'),
+        ("core/mise.config.toml", 'ruff = "0.17.6"', 'ruff = "0.17.6+vendor.1"'),
+        (
+            "uv.lock",
+            'name = "ruff"\nversion = "0.17.6"',
+            'name = "ruff"\nversion = "0.17.6+vendor.1"',
+        ),
+    ):
+        p = t_local / rel
+        p.write_text(p.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+    local_pyproj = t_local / "pyproject.toml"
+    local_base_pyproj = local_pyproj.read_text(encoding="utf-8")
+
+    cur_minor = f"{sys.version_info.major}.{sys.version_info.minor}"
+    other_minor = f"{sys.version_info.major}.{sys.version_info.minor + 1}"
+
+    assert check_upstream_drift._HAS_PACKAGING is True
+    for use_packaging in (True, False):
+        monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", use_packaging)
+        mode = "packaging" if use_packaging else "stdlib"
+
+        # 1. Optional-dependencies extra marker context (extra == '<name>' vs base '' & dep-groups)
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nlint = [\"ruff<0.1; extra == 'lint'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_opt_active), (mode, errs_opt_active)
+
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nlint = [\"ruff<0.1; extra == 'other'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_opt_inactive == [], (mode, errs_opt_inactive)
+
+        # PEP 685 extra name normalization (my_lint <-> My-Lint)
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nmy_lint = [\"ruff<0.1; extra == 'My-Lint'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_norm, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_opt_norm), (mode, errs_opt_norm)
+
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\nlint = [\"ruff>=0.17.6; extra == 'lint'\"]\n",
+            encoding="utf-8",
+        )
+        errs_opt_ok, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_opt_ok == [], (mode, errs_opt_ok)
+
+        # Base [project.dependencies] evaluates with extra == ''
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                "dependencies = [\"ruff<0.1; extra == 'lint'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_base_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_base_inactive == [], (mode, errs_base_inactive)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                "dependencies = [\"ruff<0.1; extra == ''\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_base_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_base_active), (mode, errs_base_active)
+
+        # PEP 735 [dependency-groups] evaluates with extra == '' (not an optional extra)
+        pyproj.write_text(
+            base_pyproj.replace(
+                '"ruff>=0.17.6",',
+                '"ruff>=0.17.6",\n    "ruff<0.1; extra == \'dev\'",',
+            ),
+            encoding="utf-8",
+        )
+        errs_depgrp_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_depgrp_inactive == [], (mode, errs_depgrp_inactive)
+
+        # 2. Version-prefix markers (python_full_version == '3.13.*' and != '3.13.*')
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version == '{cur_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_eq_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_pfx_eq_active), (mode, errs_pfx_eq_active)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version != '{cur_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_ne_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_pfx_ne_inactive == [], (mode, errs_pfx_ne_inactive)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version == '{other_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_other_inactive, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_pfx_other_inactive == [], (mode, errs_pfx_other_inactive)
+
+        pyproj.write_text(
+            base_pyproj.replace(
+                "dependencies = []",
+                f"dependencies = [\"ruff<0.1; python_full_version != '{other_minor}.*'\"]",
+            ),
+            encoding="utf-8",
+        )
+        errs_pfx_other_active, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_pfx_other_active), (
+            mode,
+            errs_pfx_other_active,
+        )
+
+        # Combined optional-extra + version-prefix marker
+        combo_marker = f"extra == 'lint' and python_full_version == '{cur_minor}.*'"
+        pyproj.write_text(
+            base_pyproj
+            + "\n[project.optional-dependencies]\n"
+            + f'lint = ["ruff<0.1; {combo_marker}"]\n',
+            encoding="utf-8",
+        )
+        errs_combo, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("upper bound <0.1" in e for e in errs_combo), (mode, errs_combo)
+
+        # 3. Local version labels (e.g., ==0.17.6+vendor.1)
+        pyproj.write_text(
+            base_pyproj.replace('"ruff>=0.17.6"', '"ruff==0.17.6+vendor.1"'),
+            encoding="utf-8",
+        )
+        errs_local_miss, _ = check_upstream_drift.check_parity(t_tree)
+        assert any("exact pin ==0.17.6+vendor.1" in e for e in errs_local_miss), (
+            mode,
+            errs_local_miss,
+        )
+
+        pyproj.write_text(
+            base_pyproj.replace('"ruff>=0.17.6"', '"ruff>=0.17.0,!=0.17.6+vendor.1"'),
+            encoding="utf-8",
+        )
+        errs_local_ne_ok, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_local_ne_ok == [], (mode, errs_local_ne_ok)
+
+        pyproj.write_text(
+            base_pyproj.replace('"ruff>=0.17.6"', '"ruff>=0.17.6+vendor.1"'),
+            encoding="utf-8",
+        )
+        errs_local_ordered_bad, _ = check_upstream_drift.check_parity(t_tree)
+        assert errs_local_ordered_bad, (
+            f"[{mode}] Expected ordered local specifier >=0.17.6+vendor.1 to fail"
+        )
+
+        for local_pass_spec in (
+            "ruff==0.17.6+vendor.1",
+            "ruff==0.17.6+VENDOR_1",
+            "ruff==0.17.6",
+            "ruff>=0.17.0,!=0.17.6+vendor.2",
+        ):
+            local_pyproj.write_text(
+                local_base_pyproj.replace('"ruff>=0.17.6"', f'"{local_pass_spec}"'),
+                encoding="utf-8",
+            )
+            errs_lp, _ = check_upstream_drift.check_parity(t_local)
+            assert errs_lp == [], f"[{mode}] Expected {local_pass_spec!r} to pass; got {errs_lp}"
+
+        for local_fail_spec in (
+            "ruff==0.17.6+vendor.2",
+            "ruff>=0.17.0,!=0.17.6+vendor.1",
+            "ruff>=0.17.0,!=0.17.6+VENDOR-1",
+            "ruff>=0.17.0,!=0.17.6",
+        ):
+            local_pyproj.write_text(
+                local_base_pyproj.replace('"ruff>=0.17.6"', f'"{local_fail_spec}"'),
+                encoding="utf-8",
+            )
+            errs_lf, _ = check_upstream_drift.check_parity(t_local)
+            assert errs_lf, f"[{mode}] Expected {local_fail_spec!r} to fail"
+
+        # 4. Compatible-release dev/pre/post prefixes (e.g., ~=0.17.0.dev1)
+        for compat_pass_spec in (
+            "ruff~=0.17.0.dev1",
+            "ruff~=0.17.6.dev1",
+            "ruff~=0.17.6.0.dev1",
+            "ruff~=0.17.0a1",
+            "ruff~=0.17.0.post1",
+            "ruff~=0.17.dev1",
+        ):
+            pyproj.write_text(
+                base_pyproj.replace('"ruff>=0.17.6"', f'"{compat_pass_spec}"'),
+                encoding="utf-8",
+            )
+            errs_cp, _ = check_upstream_drift.check_parity(t_tree)
+            assert errs_cp == [], f"[{mode}] Expected {compat_pass_spec!r} to pass; got {errs_cp}"
+
+        for compat_fail_spec in (
+            "ruff~=0.16.0.dev1",
+            "ruff~=0.17.7.dev1",
+            "ruff~=0.17.5.0.dev1",
+            "ruff~=1.dev1",
+        ):
+            pyproj.write_text(
+                base_pyproj.replace('"ruff>=0.17.6"', f'"{compat_fail_spec}"'),
+                encoding="utf-8",
+            )
+            errs_cf, _ = check_upstream_drift.check_parity(t_tree)
+            assert errs_cf, f"[{mode}] Expected {compat_fail_spec!r} to fail"
+
+    monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", True)
+
+    # 5. Direct differential parity: stdlib fallback == upstream packaging across PEP 440/508 matrix
+    marker_cases = (
+        "python_full_version == '3.13.*'",
+        "python_full_version != '3.13.*'",
+        "python_full_version == '3.12.*'",
+        "python_full_version != '3.12.*'",
+        "python_full_version == '3.13.0.*'",
+        "python_full_version == '3.13.18.*'",
+        "python_version == '3.*'",
+        "python_version != '3.*'",
+        "'3.13.*' == python_full_version",
+        "'3.13.*' != python_full_version",
+        "'3.13' <= python_version",
+        "extra == 'lint'",
+        "extra != 'lint'",
+        "extra == 'My_Extra'",
+        "extra == ''",
+        "extra == 'lint' and python_full_version == '3.13.*'",
+    )
+    for fv in ("3.13.18", "3.13.0", "3.13.0rc1", "3.13.0.dev1", "3.13.0+local", "3.12.9"):
+        pv = ".".join(fv.split(".")[:2])
+        for extra_val in ("", "lint", "my-extra", "My_Extra"):
+            env = {"python_full_version": fv, "python_version": pv}
+            for expr in marker_cases:
+                expected = Marker(expr).evaluate({**env, "extra": extra_val})
+                actual = check_upstream_drift._eval_stdlib_marker(expr, extra=extra_val, env=env)
+                assert actual is expected, (
+                    f"Marker mismatch for {expr!r} (fv={fv!r}, extra={extra_val!r}): "
+                    f"stdlib={actual} != packaging={expected}"
+                )
+
+    spec_cases = (
+        ("==", "0.17.6+vendor.1"),
+        ("==", "0.17.6+VENDOR_1"),
+        ("==", "0.17.6"),
+        ("!=", "0.17.6+vendor.1"),
+        ("!=", "0.17.6"),
+        ("!=", "0.17.*"),
+        ("!=", "0.17.0.*"),
+        ("~=", "0.17.0.dev1"),
+        ("~=", "0.17.dev1"),
+        ("~=", "0.17.0a1"),
+        ("~=", "0.17.0.post1"),
+        ("~=", "0.17.0.post1.dev1"),
+        ("~=", "0.17.0.0.dev1"),
+        ("~=", "1!0.17.0.dev1"),
+    )
+    cand_versions = (
+        "0.16.9",
+        "0.17.0.dev0",
+        "0.17.0.dev1",
+        "0.17.0.dev2",
+        "0.17.0a1",
+        "0.17.0",
+        "0.17.0.post1",
+        "0.17.6",
+        "0.17.6+vendor.1",
+        "0.17.6+VENDOR-1",
+        "0.17.6+vendor.2",
+        "0.17.7",
+        "0.18.0.dev1",
+        "0.18.0",
+        "1!0.17.6",
+        "1!0.18.0",
+    )
+    for op, req_ver in spec_cases:
+        sp = Specifier(f"{op}{req_ver}")
+        for cand in cand_versions:
+            expected = sp.contains(Version(cand), prereleases=True)
+            actual = check_upstream_drift._stdlib_clause_satisfied(cand, op, req_ver)
+            assert actual is expected, (
+                f"Specifier mismatch for {op}{req_ver} vs {cand}: "
+                f"stdlib={actual} != packaging={expected}"
+            )
+
+
+def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from packaging.markers import Marker
+    from packaging.specifiers import InvalidSpecifier, Specifier
+    from scripts import check_upstream_drift
+
+    script_path = str(REPO_ROOT / "scripts" / "check_upstream_drift.py")
+
+    def _clone_parity_tree(dst: Path, *, ruff_version: str | None = None) -> None:
+        for rel in (
+            "UPSTREAM_MAP.toml",
+            "UPSTREAM.md",
+            "mise.toml",
+            "core/mise.config.toml",
+            "pyproject.toml",
+            "uv.lock",
+            "scripts/install-mac-foundation.sh",
+            ".github/workflows/ci.yml",
+            ".github/workflows/weekly-upstream-drift.yml",
+        ):
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        for sh_file in (REPO_ROOT / "plugins").glob("*/bin/*.sh"):
+            rel_sh = sh_file.relative_to(REPO_ROOT)
+            target = dst / rel_sh
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
+        if ruff_version is not None:
+            for rel, old, new in (
+                ("UPSTREAM_MAP.toml", 'version = "0.17.6"', f'version = "{ruff_version}"'),
+                ("UPSTREAM.md", "`0.17.6`", f"`{ruff_version}`"),
+                ("mise.toml", 'ruff = "0.17.6"', f'ruff = "{ruff_version}"'),
+                ("core/mise.config.toml", 'ruff = "0.17.6"', f'ruff = "{ruff_version}"'),
+                (
+                    "uv.lock",
+                    'name = "ruff"\nversion = "0.17.6"',
+                    f'name = "ruff"\nversion = "{ruff_version}"',
+                ),
+            ):
+                p = dst / rel
+                p.write_text(p.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+
+    def _assert_cli_parity(repo_dir: Path, *, expect_rc: int, label: str) -> None:
+        # Run BOTH canonical uv packaging backend AND real bare `python3 -S` (no site-packages)
+        pkg_proc = subprocess.run(
+            [sys.executable, script_path, "--check-parity", "--repo-root", str(repo_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        bare_proc = subprocess.run(
+            [sys.executable, "-S", script_path, "--check-parity", "--repo-root", str(repo_dir)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert pkg_proc.returncode == expect_rc, (
+            f"[packaging] {label}: expected rc={expect_rc}, got {pkg_proc.returncode}\n"
+            f"stdout={pkg_proc.stdout}\nstderr={pkg_proc.stderr}"
+        )
+        assert bare_proc.returncode == expect_rc, (
+            f"[python3 -S] {label}: expected rc={expect_rc}, got {bare_proc.returncode}\n"
+            f"stdout={bare_proc.stdout}\nstderr={bare_proc.stderr}"
+        )
+
+    # [P1-1] Malformed candidate/locked versions fail closed (zero digit-extraction fallback)
+    for case_name, bad_lock, spec in (
+        ("bad_local_dots", "1.2.5+bad..1", "ruff~=1.2.0rc1"),
+        ("broken_prefix", "broken1.2", "ruff~=1.2"),
+        ("broken_ne", "broken1.2", "ruff!=1.2"),
+    ):
+        d = tmp_path / f"p1_1_{case_name}"
+        _clone_parity_tree(d, ruff_version=bad_lock)
+        pp = d / "pyproject.toml"
+        pp.write_text(
+            pp.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', f'"{spec}"'),
+            encoding="utf-8",
+        )
+        _assert_cli_parity(d, expect_rc=1, label=f"P1-1 {case_name}")
+
+    # [P1-5] Arbitrary equality ('===') compares ORIGINAL raw lock string (case-insensitive)
+    d_arb = tmp_path / "p1_5_arbitrary"
+    _clone_parity_tree(d_arb, ruff_version="1.2+abc-1")
+    pp_arb = d_arb / "pyproject.toml"
+    base_arb = pp_arb.read_text(encoding="utf-8")
+    pp_arb.write_text(
+        base_arb.replace('"ruff>=0.17.6"', '"ruff===1.2+abc.1"'),
+        encoding="utf-8",
+    )
+    _assert_cli_parity(d_arb, expect_rc=1, label="P1-5 raw 1.2+abc-1 fails ===1.2+abc.1")
+    pp_arb.write_text(
+        base_arb.replace('"ruff>=0.17.6"', '"ruff===1.2+ABC-1"'),
+        encoding="utf-8",
+    )
+    _assert_cli_parity(d_arb, expect_rc=0, label="P1-5 raw 1.2+abc-1 passes ===1.2+ABC-1")
+
+    # [P1-3] Strict PEP 440 exclusive ordered bounds (< and >) + same-release local exclusions
+    for case_name, lock_ver, spec in (
+        ("lt_excludes_same_release_pre", "1.2rc1", "ruff>=1.0,<1.2"),
+        ("gt_excludes_same_release_post", "1.2.post1", "ruff>1.2"),
+        ("gt_excludes_same_release_local", "1.2+local", "ruff>1.2"),
+        ("lt_excludes_same_release_local", "1.2+local", "ruff<1.2"),
+    ):
+        d = tmp_path / f"p1_3_{case_name}"
+        _clone_parity_tree(d, ruff_version=lock_ver)
+        pp = d / "pyproject.toml"
+        pp.write_text(
+            pp.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', f'"{spec}"'),
+            encoding="utf-8",
+        )
+        _assert_cli_parity(d, expect_rc=1, label=f"P1-3 {case_name}")
+
+    # [P1-2], [P1-4], [P2-6], [P2-7] CLI parity under BOTH packaging AND bare `python3 -S`
+    d_mk = tmp_path / "markers_and_ascii"
+    _clone_parity_tree(d_mk)
+    pp_mk = d_mk / "pyproject.toml"
+    base_mk = pp_mk.read_text(encoding="utf-8")
+
+    # [P1-2] Unknown identifier, invalid '<>', bad tokens, dangling ';', undefined comparison
+    for label, dep_line in (
+        ("unknown_ident", "ruff<0.1; extra_typo == 'dev'"),
+        ("invalid_ltgt", "ruff<0.1; python_version <> '3.12'"),
+        ("bad_tokens", "ruff<0.1; python_version == '3.13' @@@"),
+        ("unclosed_paren", "ruff<0.1; (python_version == '3.13'"),
+        ("dangling_semicolon_spec", "ruff>=0.17.6;"),
+        ("dangling_semicolon_bare", "ruff;"),
+        ("no_env_var", "ruff<0.1; 'a' == 'b'"),
+        ("undefined_op_nonver", "ruff<0.1; os_name ~= 'posix'"),
+        ("undefined_op_badver", "ruff<0.1; python_version ~= '3.13oops'"),
+        ("nonver_ne_oops", "ruff<0.1; python_version != '3.13oops'"),
+        ("unicode_digits_ge", "ruff>=\uff10.\uff11\uff17.\uff16"),
+        ("unicode_digits_prefix", "ruff==\uff10.\uff11\uff17.*"),
+    ):
+        pp_mk.write_text(
+            base_mk.replace("dependencies = []", f'dependencies = ["{dep_line}"]'),
+            encoding="utf-8",
+        )
+        _assert_cli_parity(d_mk, expect_rc=1, label=f"fail-closed {label}")
+
+    # [P1-2] os.name alias on POSIX inside active dev extra & [P2-6] extra whitespace preservation
+    for label, extra_line, expect_rc in (
+        ("os_dot_name_active_fail", "ruff<0.1; os.name == 'posix' and extra == 'dev'", 1),
+        ("os_dot_name_active_pass", "ruff>=0.17.6; os.name == 'posix' and extra == 'dev'", 0),
+        ("extra_ws_ne_active_fail", "ruff<0.1; extra != ' dev '", 1),
+        ("extra_ws_eq_inactive_pass", "ruff<0.1; extra == ' dev '", 0),
+    ):
+        pp_mk.write_text(
+            base_mk + f'\n[project.optional-dependencies]\ndev = ["{extra_line}"]\n',
+            encoding="utf-8",
+        )
+        _assert_cli_parity(d_mk, expect_rc=expect_rc, label=label)
+
+    # [P1-4] Non-PEP-440 RHS equality & non-version '<' match packaging (inactive -> exit 0)
+    for label, dep_line in (
+        ("pyver_eq_oops_false", "ruff<0.1; python_version == '3.13oops'"),
+        ("os_name_lt_false", "ruff<0.1; os_name < 'z'"),
+    ):
+        pp_mk.write_text(
+            base_mk.replace("dependencies = []", f'dependencies = ["{dep_line}"]'),
+            encoding="utf-8",
+        )
+        _assert_cli_parity(d_mk, expect_rc=0, label=label)
+
+    # [P1-4] platform_release numeric version comparison (25.1.0 >= '9.0' is True, not str False!)
+    monkeypatch.setattr(check_upstream_drift.platform, "release", lambda: "25.1.0")
+    pp_mk.write_text(
+        base_mk.replace(
+            "dependencies = []",
+            "dependencies = [\"ruff<0.1; platform_release >= '9.0'\"]",
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", False)
+    errs_plat_rel, _ = check_upstream_drift.check_parity(d_mk)
+    assert any("upper bound <0.1" in e for e in errs_plat_rel), errs_plat_rel
+    monkeypatch.setattr(check_upstream_drift, "_HAS_PACKAGING", True)
+
+    # Full differential matrix against packaging 26.4 (specifiers + markers)
+    ops = ("==", "!=", "~=", ">=", ">", "<=", "<", "===")
+    req_vers = (
+        "1.2",
+        "1.2.0",
+        "1.2a1",
+        "1.2rc1",
+        "1.2.dev1",
+        "1.2.post1",
+        "1.2a1.post1",
+        "1.2.post1.dev1",
+        "1.2.0rc1",
+        "1.2.*",
+        "1.2.0.*",
+        "1.2+abc.1",
+        "1.2+ABC-1",
+        "1",
+        "1.2.5+bad..1",
+        "broken1.2",
+        "\uff10.\uff11\uff17.\uff16",
+        "",
+        "foo bar",
+    )
+    cands = (
+        "1.1.9",
+        "1.2.dev0",
+        "1.2.dev1",
+        "1.2a1",
+        "1.2a1+loc",
+        "1.2a1.post1",
+        "1.2rc1",
+        "1.2",
+        "1.2+loc",
+        "1.2+abc-1",
+        "1.2+abc.1",
+        "1.2.post0",
+        "1.2.post1.dev0",
+        "1.2.post1",
+        "1.2.post1+loc",
+        "1.2.post2.dev0",
+        "1.2.1.dev0",
+        "1.2.1",
+        "1.3.dev0",
+        "1.2.5+bad..1",
+        "broken1.2",
+        "\uff10.\uff11\uff17.\uff16",
+        " 1.2 ",
+    )
+    for op in ops:
+        for rv in req_vers:
+            try:
+                sp = Specifier(f"{op}{rv}")
+                pkg_valid = True
+            except InvalidSpecifier:
+                sp = None
+                pkg_valid = False
+            assert check_upstream_drift._is_valid_pep440_specifier(op, rv) is pkg_valid, (op, rv)
+            if sp is not None:
+                for cand in cands:
+                    expected = sp.contains(cand, prereleases=True)
+                    actual = check_upstream_drift._stdlib_clause_satisfied(cand, op, rv)
+                    assert actual is expected, (op, rv, cand, actual, expected)
+
+    diff_markers = (
+        "platform_release >= '9.0'",
+        "platform_release < '9.0'",
+        "platform_release == '25.*'",
+        "platform_release >= '6.0'",
+        "platform_release != '6.0'",
+        "platform_release == '6.8.0-45-generic'",
+        "'generic' in platform_release",
+        "python_version != '3.13oops'",
+        "python_version == '3.13oops'",
+        "python_version < '3.13oops'",
+        "python_version <= '3.13oops'",
+        "python_version ~= '3.13oops'",
+        "python_version === '3.13oops'",
+        "python_version === ''",
+        "'3.13oops' != python_version",
+        "os.name == 'posix'",
+        "os_name < 'z'",
+        "os_name <= 'posix'",
+        "os_name ~= 'posix'",
+        "os_name === 'posix'",
+        "extra != ' dev '",
+        "extra == ' dev '",
+        "extra_typo == 'dev'",
+        "python_version <> '3.12'",
+        "python_version == '3.13' @@@",
+        "'a' == 'b'",
+        "os_name == 'posix' or os_name ~= 'posix'",
+    )
+    diff_envs = (
+        {
+            "python_version": "3.13",
+            "python_full_version": "3.13.18",
+            "platform_release": "25.1.0",
+            "os_name": "posix",
+        },
+        {
+            "python_version": "3.13",
+            "python_full_version": "3.13.0rc1",
+            "platform_release": "6.8.0-45-generic",
+            "os_name": "posix",
+        },
+    )
+    for env in diff_envs:
+        for extra_val in ("", "dev", " dev "):
+            for expr in diff_markers:
+                try:
+                    pkg_res: tuple[str, bool | None] = (
+                        "OK",
+                        Marker(expr).evaluate({**env, "extra": extra_val}),
+                    )
+                except Exception:
+                    pkg_res = ("ERR", None)
+                try:
+                    std_res: tuple[str, bool | None] = (
+                        "OK",
+                        check_upstream_drift._eval_stdlib_marker(expr, extra=extra_val, env=env),
+                    )
+                except ValueError:
+                    std_res = ("ERR", None)
+                assert std_res == pkg_res, (expr, extra_val, env, std_res, pkg_res)
+
+
+def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
+    tmp_path: Path,
+) -> None:
+    script_path = str(REPO_ROOT / "scripts" / "check_upstream_drift.py")
+
+    def _clone_parity_tree(dst: Path, *, ruff_version: str | None = None) -> None:
+        for rel in (
+            "UPSTREAM_MAP.toml",
+            "UPSTREAM.md",
+            "mise.toml",
+            "core/mise.config.toml",
+            "pyproject.toml",
+            "uv.lock",
+            "scripts/install-mac-foundation.sh",
+            ".github/workflows/ci.yml",
+            ".github/workflows/weekly-upstream-drift.yml",
+        ):
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        for sh_file in (REPO_ROOT / "plugins").glob("*/bin/*.sh"):
+            rel_sh = sh_file.relative_to(REPO_ROOT)
+            target = dst / rel_sh
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
+        if ruff_version is not None:
+            for rel, old, new in (
+                (
+                    "UPSTREAM_MAP.toml",
+                    'version = "0.17.6"',
+                    f"version = {json.dumps(ruff_version)}",
+                ),
+                ("UPSTREAM.md", "`0.17.6`", f"`{ruff_version}`"),
+                ("mise.toml", 'ruff = "0.17.6"', f"ruff = {json.dumps(ruff_version)}"),
+                ("core/mise.config.toml", 'ruff = "0.17.6"', f"ruff = {json.dumps(ruff_version)}"),
+                (
+                    "uv.lock",
+                    'name = "ruff"\nversion = "0.17.6"',
+                    f'name = "ruff"\nversion = {json.dumps(ruff_version)}',
+                ),
+            ):
+                p = dst / rel
+                p.write_text(p.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
+
+    def _run_both_backends(
+        repo_dir: Path, *, expect_rc: int, label: str, expect_stderr: str | None = None
+    ) -> None:
+        for tag, cmd in (
+            (
+                "packaging",
+                [sys.executable, script_path, "--check-parity", "--repo-root", str(repo_dir)],
+            ),
+            (
+                "python3 -S",
+                [sys.executable, "-S", script_path, "--check-parity", "--repo-root", str(repo_dir)],
+            ),
+        ):
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            assert proc.returncode == expect_rc, (
+                f"[{tag}] {label}: expected rc={expect_rc}, got {proc.returncode}\n"
+                f"stdout={proc.stdout}\nstderr={proc.stderr}"
+            )
+            if expect_stderr is not None:
+                assert expect_stderr in proc.stderr, (
+                    f"[{tag}] {label}: expected {expect_stderr!r} in stderr; got:\n{proc.stderr}"
+                )
+
+    d_mk = tmp_path / "r2_markers"
+    _clone_parity_tree(d_mk)
+    pp_mk = d_mk / "pyproject.toml"
+    base_mk = pp_mk.read_text(encoding="utf-8")
+
+    # [P1-1] Marker lexical whitespace: strictly ASCII [ \t] (reject NBSP & LF/CR; allow tabs)
+    for label, dep_line, expect_rc in (
+        (
+            "nbsp_between_clauses",
+            "ruff>=0.17.6; os_name == 'posix'\u00a0and python_version >= '3.13'",
+            1,
+        ),
+        ("nbsp_leading_edge", "ruff>=0.17.6;\u00a0os_name == 'posix'", 1),
+        ("nbsp_in_not_in", "ruff>=0.17.6; 'z' not\u00a0in os_name", 1),
+        (
+            "newline_between_clauses",
+            "ruff>=0.17.6; os_name == 'posix'\nand python_version >= '3.13'",
+            1,
+        ),
+        ("cr_between_clauses", "ruff>=0.17.6; os_name == 'posix'\rand python_version >= '3.13'", 1),
+        ("newline_leading_edge", "ruff>=0.17.6;\nos_name == 'posix'", 1),
+        ("newline_trailing_edge", "ruff>=0.17.6; os_name == 'posix'\n", 1),
+        ("newline_in_not_in", "ruff>=0.17.6; 'z' not\nin os_name", 1),
+        ("valid_tabs_pass", "ruff>=0.17.6;\tos_name\t==\t'posix'\tand\t'z'\tnot\tin\tos_name", 0),
+        (
+            "valid_tabs_active_fail",
+            "ruff<0.1;\tos_name\t==\t'posix'\tand\t'z'\tnot\tin\tos_name",
+            1,
+        ),
+    ):
+        pp_mk.write_text(
+            base_mk.replace("dependencies = []", f"dependencies = [{json.dumps(dep_line)}]"),
+            encoding="utf-8",
+        )
+        _run_both_backends(d_mk, expect_rc=expect_rc, label=f"P1-1 {label}")
+
+    # [P1-2] Quoted marker string literals: decode valid escapes via ast.literal_eval, reject bad
+    for label, dep_line, expect_rc in (
+        ("valid_hex_escape_rhs_pass", r"ruff>=0.17.6; os_name == '\x70osix'", 0),
+        ("valid_hex_escape_rhs_active_fail", r"ruff<0.1; os_name == '\x70osix'", 1),
+        ("valid_hex_escape_lhs_pass", r"ruff>=0.17.6; '\x70osix' == os_name", 0),
+        ("valid_hex_escape_lhs_active_fail", r"ruff<0.1; '\x70osix' == os_name", 1),
+        ("malformed_escape_rhs", r"ruff>=0.17.6; os_name == '\xZ1'", 1),
+        ("malformed_escape_lhs", r"ruff>=0.17.6; '\xZ1' == os_name", 1),
+        ("embedded_lf_rhs", "ruff>=0.17.6; os_name == 'line\nbreak'", 1),
+        ("embedded_lf_lhs", "ruff>=0.17.6; 'line\nbreak' == os_name", 1),
+        ("embedded_cr_rhs", "ruff>=0.17.6; os_name == 'line\rbreak'", 1),
+        ("dangling_backslash_quote", r"ruff>=0.17.6; os_name == 'posix\'", 1),
+    ):
+        pp_mk.write_text(
+            base_mk.replace("dependencies = []", f"dependencies = [{json.dumps(dep_line)}]"),
+            encoding="utf-8",
+        )
+        _run_both_backends(d_mk, expect_rc=expect_rc, label=f"P1-2 {label}")
+
+    # [P1-3] Marker '===' operand validation (reject whitespace, ';', ')'; allow ',', '(')
+    for label, dep_line, expect_rc in (
+        ("marker_arb_semicolon", "ruff>=0.17.6; python_version === '3;13'", 1),
+        ("marker_arb_rparen", "ruff>=0.17.6; python_version === '3)13'", 1),
+        ("marker_arb_space", "ruff>=0.17.6; python_version === '3 13'", 1),
+        ("marker_arb_comma_valid_inactive", "ruff<0.1; python_version === '3,13'", 0),
+        ("marker_arb_lparen_valid_inactive", "ruff<0.1; python_version === '3(13'", 0),
+    ):
+        pp_mk.write_text(
+            base_mk.replace("dependencies = []", f"dependencies = [{json.dumps(dep_line)}]"),
+            encoding="utf-8",
+        )
+        _run_both_backends(d_mk, expect_rc=expect_rc, label=f"P1-3 {label}")
+
+    # [P1-4] Preserve raw uv.lock version whitespace for pin comparison & === arbitrary equality
+    for label, padded_ver in (("trailing_space", "0.17.6 "), ("leading_space", " 0.17.6")):
+        # (a) uv.lock-only whitespace drift fails BOTH UPSTREAM_MAP pin AND ruff===0.17.6
+        d_ws = tmp_path / f"p1_4_{label}"
+        _clone_parity_tree(d_ws)
+        lock_p = d_ws / "uv.lock"
+        lock_p.write_text(
+            lock_p.read_text(encoding="utf-8").replace(
+                'name = "ruff"\nversion = "0.17.6"',
+                f'name = "ruff"\nversion = {json.dumps(padded_ver)}',
+                1,
+            ),
+            encoding="utf-8",
+        )
+        pp_ws = d_ws / "pyproject.toml"
+        pp_ws.write_text(
+            pp_ws.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', '"ruff===0.17.6"'),
+            encoding="utf-8",
+        )
+        _run_both_backends(
+            d_ws,
+            expect_rc=1,
+            label=f"P1-4 {label} arbitrary ===0.17.6",
+            expect_stderr="arbitrary pin ===0.17.6",
+        )
+
+    # [P2-5] Allow '(' in arbitrary '===' requirement token boundary (reject ')')
+    d_lparen = tmp_path / "p2_5_lparen"
+    _clone_parity_tree(d_lparen, ruff_version="build(1")
+    pp_lp = d_lparen / "pyproject.toml"
+    base_lp = pp_lp.read_text(encoding="utf-8")
+    for label, req_spec, expect_rc in (
+        ("arb_lparen_bare", "ruff===build(1", 0),
+        ("arb_lparen_wrapped", "ruff(===build(1)", 0),
+        ("arb_rparen_invalid", "ruff===build(1)", 1),
+    ):
+        pp_lp.write_text(
+            base_lp.replace('"ruff>=0.17.6"', json.dumps(req_spec)),
+            encoding="utf-8",
+        )
+        _run_both_backends(d_lparen, expect_rc=expect_rc, label=f"P2-5 {label}")
+
+
 def test_check_upstream_drift_cooldown_reporting_and_registry_publish_times(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
