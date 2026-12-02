@@ -38,7 +38,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M3** | `duckdb` | [duckdb/duckdb](https://github.com/duckdb/duckdb) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
 | **M3** | `pydantic` | [pydantic/pydantic](https://github.com/pydantic/pydantic) | MIT | `2.14.4` | Typed schema & data validation |
 | **M3** | `skillevaluator` | [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | Apache-2.0 | `1.2.1` | Skill quality/security/similarity evaluator |
-| **M3** | `promptfoo` | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | `0.126.0` | Automated CI adversarial prompt-injection red-teaming & agent eval CLI |
+| **M3** | `promptfoo` | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | `0.126.0` | Local/interactive adversarial prompt-injection red-teaming & agent eval CLI |
 | **M4** | `8beeeaaat/touchdesigner-mcp` | [8beeeaaat/touchdesigner-mcp](https://github.com/8beeeaaat/touchdesigner-mcp) | MIT | `2.3.0` | TouchDesigner loopback MCP bridge (`touchdesigner-mcp-server`) |
 | **M4** | `@bottobot/td-mcp` | [r-spring/touchdesigner-mcp-server](https://github.com/r-spring/touchdesigner-mcp-server) | MIT | `2.8.0` | TouchDesigner documentation & Python API MCP |
 | **M4** | `gokayfem/shader-skills` | [gokayfem/shader-skills](https://github.com/gokayfem/shader-skills) | MIT | `2026-11-28` | GLSL/shader authoring skill pack |

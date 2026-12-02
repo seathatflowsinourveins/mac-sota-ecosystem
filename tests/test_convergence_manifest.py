@@ -715,7 +715,7 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
     assert rep["drift_count"] == 1
 
 
-def test_check_upstream_drift_cooldown_gate_and_pypi_publish_time(
+def test_check_upstream_drift_cooldown_reporting_and_registry_publish_times(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from datetime import UTC, datetime
@@ -725,17 +725,41 @@ def test_check_upstream_drift_cooldown_gate_and_pypi_publish_time(
     def _fake_get_json(
         url: str, headers: dict[str, str] | None = None, timeout: float = 15.0
     ) -> Any:
+        # (a) npm pin: old GitHub release (>7d), fresh npm time[<ver>] (<7d) -> NOT ready
+        if "api.github.com/repos/promptfoo/promptfoo" in url:
+            return {"tag_name": "0.127.0", "published_at": "2026-11-01T00:00:00Z"}
+        if url == "https://registry.npmjs.org/promptfoo":
+            return {
+                "dist-tags": {"latest": "0.127.0"},
+                "time": {
+                    "0.126.0": "2026-11-18T19:05:22.152Z",
+                    "0.127.0": "2026-11-30T12:00:00.000Z",
+                },
+            }
+        # (b) Exact 7.0d boundary (>=7d ready) vs 7d - 1s (NOT ready, floored < 7.0)
+        if "api.github.com/repos/jdx/mise" in url:
+            return {"tag_name": "v2026.12.0", "published_at": "2026-11-25T00:00:00Z"}
+        if "api.github.com/repos/astral-sh/uv" in url:
+            return {"tag_name": "0.13.12", "published_at": "2026-11-25T00:00:01Z"}
+        # (c) Unknown publish date on GitHub-only pin -> NOT ready, counted in drift_unknown_count
+        if "api.github.com/repos/FiloSottile/age" in url:
+            return {"tag_name": "v1.4.0", "published_at": ""}
+        # (d1) PyPI pin with no file times must NOT fall back to old GitHub date
+        if "api.github.com/repos/astral-sh/ty" in url:
+            return {"tag_name": "1.0.0", "published_at": "2026-11-01T00:00:00Z"}
+        if "pypi.org/pypi/ty/json" in url:
+            return {"info": {"version": "1.0.0"}, "releases": {"1.0.0": []}}
+        # (d2) PyPI pin with mixed timezone offsets picks chronological UTC min (not string min)
         if "api.github.com/repos/ahujasid/mcp-for-blender" in url:
             raise OSError("no github releases")
-        if "api.github.com/repos/jdx/mise" in url:
-            return {"tag_name": "v2026.12.0", "published_at": "2026-11-22T00:00:00Z"}
         if "pypi.org/pypi/mcp-for-blender/json" in url:
             return {
                 "info": {"version": "2.4.1"},
                 "releases": {
                     "2.4.1": [
-                        {"upload_time_iso_8601": "2026-12-01T07:29:26Z"},
-                        {"upload_time_iso_8601": "2026-12-01T07:30:10Z"},
+                        # 09:00+05:00 == 04:00Z (earlier than 07:00Z despite "09" > "07")
+                        {"upload_time_iso_8601": "2026-12-01T09:00:00+05:00"},
+                        {"upload_time_iso_8601": "2026-12-01T07:00:00Z"},
                     ]
                 },
             }
@@ -744,35 +768,78 @@ def test_check_upstream_drift_cooldown_gate_and_pypi_publish_time(
     monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
     monkeypatch.setattr(check_upstream_drift, "_https_get_json", _fake_get_json)
 
-    fixed_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
-    rep = check_upstream_drift.run_online_checks(
-        {
-            "mise": {"layer": "M0", "repo": "jdx/mise", "version": "2026.11.14"},
-            "mcp-for-blender": {
-                "layer": "M4",
-                "repo": "ahujasid/mcp-for-blender",
-                "pypi_package": "mcp-for-blender",
-                "version": "2.3.4",
-            },
+    # Also verify naive `now` is normalized to UTC rather than local system timezone.
+    naive_now = datetime(2026, 12, 2, 0, 0)
+    aware_now = datetime(2026, 12, 2, 0, 0, tzinfo=UTC)
+    pins = {
+        "promptfoo": {
+            "layer": "M3",
+            "repo": "promptfoo/promptfoo",
+            "npm_package": "promptfoo",
+            "version": "0.126.0",
         },
-        cooldown_days=7,
-        now=fixed_now,
-    )
+        "mise": {"layer": "M0", "repo": "jdx/mise", "version": "2026.11.14"},
+        "uv": {"layer": "M0", "repo": "astral-sh/uv", "version": "0.13.10"},
+        "age": {"layer": "M0", "repo": "FiloSottile/age", "version": "1.3.2"},
+        "ty": {
+            "layer": "M6",
+            "repo": "astral-sh/ty",
+            "pypi_package": "ty",
+            "version": "0.0.113",
+        },
+        "mcp-for-blender": {
+            "layer": "M4",
+            "repo": "ahujasid/mcp-for-blender",
+            "pypi_package": "mcp-for-blender",
+            "version": "2.3.4",
+        },
+    }
+    rep = check_upstream_drift.run_online_checks(pins, cooldown_days=7, now=aware_now)
+    rep_naive = check_upstream_drift.run_online_checks(pins, cooldown_days=7, now=naive_now)
+    assert rep == rep_naive
+
     assert rep["cooldown_days"] == 7
-    assert rep["drift_count"] == 2
+    assert rep["drift_count"] == 6
     assert rep["drift_ready_count"] == 1
-    assert rep["drift_cooldown_count"] == 1
+    assert rep["drift_cooldown_count"] == 3
+    assert rep["drift_unknown_count"] == 2
+    assert (
+        rep["drift_ready_count"] + rep["drift_cooldown_count"] + rep["drift_unknown_count"]
+        == rep["drift_count"]
+    )
 
     by_name = {item["name"]: item for item in rep["items"]}
+
+    # (a) npm pin uses npm time[ver] (NOT old GitHub date)
+    assert by_name["promptfoo"]["published_at"] == "2026-11-30T12:00:00Z"
+    assert by_name["promptfoo"]["cooldown_cleared"] is False
+    assert by_name["promptfoo"]["cooldown_clears_at"] == "2026-12-07T12:00:00Z"
+
+    # (b) Exact 7.0d boundary vs 7d - 1s
     assert by_name["mise"]["cooldown_cleared"] is True
-    assert by_name["mise"]["release_age_days"] == 10.0
-    assert by_name["mcp-for-blender"]["published_at"] == "2026-12-01T07:29:26Z"
+    assert by_name["mise"]["release_age_days"] == 7.0
+    assert by_name["uv"]["cooldown_cleared"] is False
+    assert by_name["uv"]["release_age_days"] == 6.99
+
+    # (c) Unknown publish date on GitHub pin -> None / NOT ready
+    assert by_name["age"]["published_at"] is None
+    assert by_name["age"]["cooldown_cleared"] is None
+    assert by_name["age"]["cooldown_clears_at"] is None
+
+    # (d1) PyPI pin with no file times -> None / NOT ready (zero fallback to old GitHub date)
+    assert by_name["ty"]["published_at"] is None
+    assert by_name["ty"]["cooldown_cleared"] is None
+
+    # (d2) PyPI mixed-offset chronological UTC minimum
+    assert by_name["mcp-for-blender"]["published_at"] == "2026-12-01T04:00:00Z"
     assert by_name["mcp-for-blender"]["cooldown_cleared"] is False
-    assert by_name["mcp-for-blender"]["cooldown_clears_at"] == "2026-12-08T07:29:26Z"
+    assert by_name["mcp-for-blender"]["cooldown_clears_at"] == "2026-12-08T04:00:00Z"
 
     md = check_upstream_drift.render_markdown(rep)
-    assert "Ready >=`7d`: `1`, In Cooldown: `1`" in md
+    assert "Ready >=`7d`: `1`, In Cooldown: `3`, Unknown: `2`" in md
     assert "| `ready` |" in md
+    assert "| `wait (2026-12-07)` |" in md
     assert "| `wait (2026-12-08)` |" in md
+    assert "| `unknown` |" in md
 
     assert check_upstream_drift.main(["--cooldown-days", "-1"]) == 2

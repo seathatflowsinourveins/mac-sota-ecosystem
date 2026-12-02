@@ -82,6 +82,13 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     mise_root = tomllib.loads((REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))
     mise_core = tomllib.loads((REPO_ROOT / "core" / "mise.config.toml").read_text(encoding="utf-8"))
     assert mise_root["tools"] == mise_core["tools"]
+    assert mise_root["env"] == mise_core["env"]
+    for env_key in (
+        "PROMPTFOO_DISABLE_TELEMETRY",
+        "PROMPTFOO_DISABLE_UPDATE",
+        "PROMPTFOO_DISABLE_REMOTE_GENERATION",
+    ):
+        assert mise_root["env"].get(env_key) == "1"
     for req_tool in (
         "python",
         "node",
@@ -663,8 +670,11 @@ def test_round15_plane2_pin_timeout_studio_ports_and_launchd_doctor(tmp_path: Pa
     installer_text = (REPO_ROOT / "scripts" / "install-mac-foundation.sh").read_text(
         encoding="utf-8"
     )
-    assert re.search(r'AGY_PRACTICE_COMMIT_SHA="[0-9a-f]{40}"', installer_text)
+    sha_match = re.search(r'AGY_PRACTICE_COMMIT_SHA="([0-9a-f]{40})"', installer_text)
+    assert sha_match is not None
     assert "tree/main" not in installer_text
+    adr0004_text = (REPO_ROOT / "docs" / "adr" / "ADR-0004.md").read_text(encoding="utf-8")
+    assert f"agy-sota-convergence@{sha_match.group(1)[:8]}" in adr0004_text
 
     # model_router_probe.sh enforces ADR-0004 1.5s timeout ceiling and blocks studio ports.
     probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"

@@ -16,7 +16,7 @@ bootstrap-full:
 doctor:
     bash scripts/doctor-mac-foundation.sh
 
-# Full local verification suite (fmt, lint, typecheck, ast-grep, manifest, layers, docs, shellcheck, pytest, gitleaks)
+# Full local verification suite (fmt, lint, typecheck, ast-grep, manifest, layers, docs, shellcheck, actionlint, pytest, gitleaks)
 check:
     uv run --no-sync ruff format --check tests scripts evals
     uv run --no-sync ruff check tests scripts evals

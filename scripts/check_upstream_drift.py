@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -420,6 +421,23 @@ def _query_github(repo: str, pinned: str, gh_bin: str | None) -> tuple[str, str]
     return "unknown", ""
 
 
+def _parse_utc_iso(raw: str) -> datetime | None:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _format_utc_iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _query_pypi(pkg: str) -> tuple[str, str]:
     try:
         data = _https_get_json(f"https://pypi.org/pypi/{pkg}/json")
@@ -433,13 +451,15 @@ def _query_pypi(pkg: str) -> tuple[str, str]:
                     if isinstance(releases, dict):
                         files = releases.get(ver)
                         if isinstance(files, list):
-                            times = [
-                                str(f["upload_time_iso_8601"])
+                            parsed_times = [
+                                dt
                                 for f in files
-                                if isinstance(f, dict) and f.get("upload_time_iso_8601")
+                                if isinstance(f, dict)
+                                and isinstance(f.get("upload_time_iso_8601"), str)
+                                and (dt := _parse_utc_iso(f["upload_time_iso_8601"])) is not None
                             ]
-                            if times:
-                                pub = min(times)
+                            if parsed_times:
+                                pub = _format_utc_iso(min(parsed_times))
                     return ver, pub
     except (
         urllib.error.URLError,
@@ -452,14 +472,27 @@ def _query_pypi(pkg: str) -> tuple[str, str]:
     return "unknown", ""
 
 
-def _query_npm(pkg: str) -> str:
+def _query_npm(pkg: str) -> tuple[str, str]:
     try:
         encoded = pkg.replace("/", "%2F")
-        data = _https_get_json(f"https://registry.npmjs.org/{encoded}/latest")
+        data = _https_get_json(f"https://registry.npmjs.org/{encoded}")
         if isinstance(data, dict):
-            ver = str(data.get("version", "")).strip()
+            dist_tags = data.get("dist-tags")
+            ver = ""
+            if isinstance(dist_tags, dict):
+                ver = str(dist_tags.get("latest", "")).strip()
+            if not ver:
+                ver = str(data.get("version", "")).strip()
             if ver:
-                return ver
+                pub = ""
+                time_map = data.get("time")
+                if isinstance(time_map, dict):
+                    raw_ts = time_map.get(ver)
+                    if isinstance(raw_ts, str):
+                        parsed = _parse_utc_iso(raw_ts)
+                        if parsed is not None:
+                            pub = _format_utc_iso(parsed)
+                return ver, pub
     except (
         urllib.error.URLError,
         http.client.HTTPException,
@@ -468,7 +501,7 @@ def _query_npm(pkg: str) -> str:
         ValueError,
     ):
         pass
-    return "unknown"
+    return "unknown", ""
 
 
 def _normalize_gh_tag(tag: str) -> str:
@@ -488,19 +521,14 @@ def _evaluate_cooldown(
     cooldown_days: int,
     now: datetime,
 ) -> tuple[float | None, bool | None, str]:
-    if not published_at:
+    pub_dt = _parse_utc_iso(published_at)
+    if pub_dt is None:
         return None, None, ""
-    try:
-        pub_dt = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
-    except ValueError:
-        return None, None, ""
-    if pub_dt.tzinfo is None:
-        pub_dt = pub_dt.replace(tzinfo=UTC)
     age_delta = now - pub_dt
-    age_days = round(age_delta.total_seconds() / 86400.0, 2)
-    clears_at = (
-        (pub_dt + timedelta(days=cooldown_days)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    )
+    raw_days = age_delta.total_seconds() / 86400.0
+    # Floor to 2 decimals so an un-cleared release (age < cooldown_days) never rounds up to 7.0d.
+    age_days = math.floor(raw_days * 100.0) / 100.0
+    clears_at = _format_utc_iso(pub_dt + timedelta(days=cooldown_days))
     return age_days, age_delta >= timedelta(days=cooldown_days), clears_at
 
 
@@ -510,7 +538,12 @@ def run_online_checks(
     cooldown_days: int = 7,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    check_now = (now or datetime.now(UTC)).astimezone(UTC)
+    if now is None:
+        check_now = datetime.now(UTC)
+    elif now.tzinfo is None:
+        check_now = now.replace(tzinfo=UTC)
+    else:
+        check_now = now.astimezone(UTC)
     gh_bin = shutil.which("gh")
     items: list[dict[str, Any]] = []
     for key in sorted(pins.keys()):
@@ -522,24 +555,28 @@ def run_online_checks(
 
         latest_github, github_pub = _query_github(repo, pinned, gh_bin) if repo else ("unknown", "")
         latest_pypi, pypi_pub = _query_pypi(pypi_pkg) if pypi_pkg else ("", "")
-        latest_npm = _query_npm(npm_pkg) if npm_pkg else ""
+        latest_npm, npm_pub = _query_npm(npm_pkg) if npm_pkg else ("", "")
 
         norm_pinned = pinned.lstrip("v")
         authoritative_latest: str | None = None
-        published_at = github_pub
+        published_at = ""
         if pypi_pkg:
             if latest_pypi and latest_pypi != "unknown":
                 authoritative_latest = latest_pypi
-                published_at = pypi_pub or github_pub
+                published_at = pypi_pub
             elif latest_github and latest_github != "unknown":
                 authoritative_latest = _normalize_gh_tag(latest_github)
+                published_at = github_pub
         elif npm_pkg:
             if latest_npm and latest_npm != "unknown":
                 authoritative_latest = latest_npm
+                published_at = npm_pub
             elif latest_github and latest_github != "unknown":
                 authoritative_latest = _normalize_gh_tag(latest_github)
+                published_at = github_pub
         elif latest_github and latest_github != "unknown":
             authoritative_latest = _normalize_gh_tag(latest_github)
+            published_at = github_pub
 
         if authoritative_latest is None:
             status = "lookup-failed"
@@ -568,10 +605,10 @@ def run_online_checks(
                 "latest_github": latest_github,
                 "latest_pypi": latest_pypi or None,
                 "latest_npm": latest_npm or None,
-                "published_at": published_at,
+                "published_at": published_at or None,
                 "release_age_days": release_age_days,
                 "cooldown_cleared": cooldown_cleared,
-                "cooldown_clears_at": cooldown_clears_at,
+                "cooldown_clears_at": cooldown_clears_at or None,
                 "status": status,
             }
         )
@@ -589,6 +626,9 @@ def run_online_checks(
         "drift_cooldown_count": sum(
             1 for r in items if r["status"] == "drift-available" and r["cooldown_cleared"] is False
         ),
+        "drift_unknown_count": sum(
+            1 for r in items if r["status"] == "drift-available" and r["cooldown_cleared"] is None
+        ),
         "lookup_failed_count": sum(1 for r in items if r["status"] == "lookup-failed"),
         "items": items,
     }
@@ -598,12 +638,14 @@ def render_markdown(report: dict[str, Any]) -> str:
     cooldown_days = report.get("cooldown_days", 7)
     drift_ready = report.get("drift_ready_count", 0)
     drift_cooldown = report.get("drift_cooldown_count", 0)
+    drift_unknown = report.get("drift_unknown_count", 0)
     lines = [
         "### Weekly Upstream Release Drift Report",
         "",
         f"- Checked: `{report['checked_count']}` | Current: `{report['current_count']}` | "
         f"Drift Available: `{report['drift_count']}` "
-        f"(Ready >=`{cooldown_days}d`: `{drift_ready}`, In Cooldown: `{drift_cooldown}`) | "
+        f"(Ready >=`{cooldown_days}d`: `{drift_ready}`, "
+        f"In Cooldown: `{drift_cooldown}`, Unknown: `{drift_unknown}`) | "
         f"Lookup Failed: `{report['lookup_failed_count']}`",
         "",
         "| Package | Layer | Pinned | GitHub Latest | PyPI Latest | npm Latest "
@@ -643,11 +685,15 @@ def main(argv: list[str] | None = None) -> int:
         "--cooldown-days",
         type=int,
         default=7,
-        help="Minimum release age in days before marking drift ready (default: 7)",
+        help="Minimum release age in days to classify drift-available pins as ready (default: 7)",
     )
     parser.add_argument("--json-out", type=Path, default=None)
     parser.add_argument("--markdown-out", type=Path, default=None)
-    parser.add_argument("--fail-on-drift", action="store_true")
+    parser.add_argument(
+        "--fail-on-drift",
+        action="store_true",
+        help="Exit 2 if any pin reports drift-available (regardless of cooldown status)",
+    )
     args = parser.parse_args(argv)
 
     if args.cooldown_days < 0:
