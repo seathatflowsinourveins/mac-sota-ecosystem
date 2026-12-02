@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 11718,
-      "sha256": "3abedcd6f4fcb847915c9ad114355f0513e96dc61ab4959040c1508b41deaa21"
+      "bytes": 11898,
+      "sha256": "171558b042c5974ce2b2a4d784183d675c898b37ad377208ddbb7238ff8b35b8"
     },
     {
       "id": "ADR-0005",
@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "e4f87daef4945ad155085b70a4a3ada2b7945bea1aa02c53dfe42167f3b2b5e4"
+      "sha256": "5a921e99cd78a6d1ce38b906a473d106d2cc2dbb711dfcc52e602739dedcc72f"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -421,12 +421,12 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 10840,
-      "sha256": "5a7c1bb8c721ce328ff363e40fc5d2350058c21c7ebd62fd8a17c24f5aa3445d"
+      "sha256": "7953230629793ed1db3a416df843681b461af9d8e26b98e686ffdfc16acd8558"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 11896,
-      "sha256": "b5b37d2eb58cb81c99f4916c4eb04e74ba64756e144c9a71439f575fcfc31512"
+      "sha256": "06b1886153e55e21e1adea0f4262cd65a166d2a373cf17bbfee715e48a7d5e5a"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -445,8 +445,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 11718,
-      "sha256": "3abedcd6f4fcb847915c9ad114355f0513e96dc61ab4959040c1508b41deaa21"
+      "bytes": 11898,
+      "sha256": "171558b042c5974ce2b2a4d784183d675c898b37ad377208ddbb7238ff8b35b8"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -660,8 +660,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 27899,
-      "sha256": "e4f87daef4945ad155085b70a4a3ada2b7945bea1aa02c53dfe42167f3b2b5e4"
+      "bytes": 28019,
+      "sha256": "5a921e99cd78a6d1ce38b906a473d106d2cc2dbb711dfcc52e602739dedcc72f"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -705,8 +705,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 21481,
-      "sha256": "08307f4dc36c7dee2307fa05ab5486150a192a114e24436a0a94e0fb381f2906"
+      "bytes": 21559,
+      "sha256": "ee67a73c980e903db42c71c977b55987b7226562b34292f3bb8bf8221bedc57f"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "347b1e2a828c09e9707e8433ba6e29f351edc140a1c11c80f5b939cae4bd5ead"
+  "corpus_sha256": "8284b75460357a9eddd1db33b1f8c4a079a511e7d9b0a38cf4bca1feb392924c"
 }

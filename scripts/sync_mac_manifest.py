@@ -62,10 +62,11 @@ _WILDCARD_BIND_RE = re.compile(r"(?:^|[\s=\"'(>])0\.0\.0\.0(?:[\s\"'/<,:)]|$)")
 _RETIRING_MODEL_RE = re.compile(
     r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
     r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"(?:gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|"
     r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
     r"gpt[-_ ]?oss[-_ ]?120b|"
     r"(?:claude[-_ ]?)?(?:sonnet|opus)[-_ ]?4[._-]6|"
-    r"claude[-_ ]?4[._-]6)\b",
+    r"claude[-_ ]?4[._-]6)(?:\b|_)",
     re.IGNORECASE,
 )
 
