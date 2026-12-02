@@ -20,8 +20,14 @@ BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/
 WILDCARD_BIND = ".".join(["0"] * 4)
 
 SUNSET_RE = re.compile(
-    r"gemini-3\.8-flash|Gemini 3\.8 Flash|Gemini 4 Argon|gemini-4-argon|"
-    r"gpt-oss-120b|GPT-OSS-120b|claude-(?:sonnet|opus)-4\.6|Claude (?:Sonnet|Opus) 4\.6"
+    r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
+    r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"(?:gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gpt[-_ ]?oss[-_ ]?120b|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus)[-_ ]?4[._-]6|"
+    r"claude[-_ ]?4[._-]6)(?:\b|_)",
+    re.IGNORECASE,
 )
 TRADING_BLEED_RE = re.compile(
     r"nautilus-engine|edgartools|alpaca-sota|tradingview-sota|quant-research-sota|"
@@ -2753,3 +2759,101 @@ def test_installer_agy_practice_term_signal_races_preserve_payload_and_stamp_agr
     assert res_retry3.returncode == 0, f"stdout={res_retry3.stdout}\nstderr={res_retry3.stderr}"
     assert (live3 / "sentinel.txt").read_text(encoding="utf-8") == "new-release-payload\n"
     assert stamp3.read_text(encoding="utf-8").strip() == commit_sha
+
+
+def test_sunset_matchers_and_doctor_reject_effective_aliases_and_allow_controls(
+    tmp_path: Path,
+) -> None:
+    banned_aliases = (
+        "gemini-pro-orchestrator-argon",
+        "Orchestrator (Argon)",
+        "gemini_3_8_flash",
+        "gemini_3_8_flash_high",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-argon-high",
+        "argon-high",
+        "gpt-oss-120b",
+        "claude-sonnet-4.6",
+        "claude-opus-4.6",
+        "Claude Sonnet 4.6",
+        "Claude Opus 4.6",
+        "claude-4.6",
+    )
+    allowed_controls = (
+        "gemini-pro-orchestrator-neon",
+        "Orchestrator (Neon)",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-carbon",
+        "claude-sonnet-5.5",
+        "claude-opus-5.5",
+        "argon2id",
+    )
+
+    for alias in banned_aliases:
+        assert SUNSET_RE.search(alias), f"SUNSET_RE must reject banned alias: {alias!r}"
+    for control in allowed_controls:
+        assert not SUNSET_RE.search(control), (
+            f"SUNSET_RE false-positived on allowed control: {control!r}"
+        )
+
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+    agy_cfg = fake_home / ".gemini" / "antigravity-cli" / "settings.json"
+    agy_cfg.parent.mkdir(parents=True, exist_ok=True)
+
+    for alias in (
+        "gemini-pro-orchestrator-argon",
+        "Orchestrator (Argon)",
+        "gemini_3_8_flash",
+        "gemini_3_8_flash_high",
+        "gemini-3.8-flash",
+    ):
+        agy_cfg.write_text(json.dumps({"defaultModel": alias}) + "\n", encoding="utf-8")
+        proc_bad = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode != 0, f"doctor must fail on banned alias {alias!r}"
+        bad_data = json.loads(proc_bad.stdout)
+        assert bad_data["verdict"] == "FAIL"
+        assert any("Sunset 2026-11-30 model slug detected" in f for f in bad_data["failures"]), (
+            f"Missing sunset failure for {alias!r}: {bad_data['failures']}"
+        )
+
+    agy_cfg.write_text(
+        json.dumps({"allowedModels": list(allowed_controls)}) + "\n",
+        encoding="utf-8",
+    )
+    proc_ok = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, f"stdout={proc_ok.stdout}\nstderr={proc_ok.stderr}"
+    ok_data = json.loads(proc_ok.stdout)
+    assert ok_data["verdict"] == "PASS"
+    assert ok_data["fail_count"] == 0
+    assert ok_data["failures"] == []
+
+    proc_text = subprocess.run(
+        [BASH_BIN, str(doctor_script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_text.returncode == 0, f"stdout={proc_text.stdout}\nstderr={proc_text.stderr}"
+    assert "[PASS] Zero 2026-11-30 sunset model slugs across global runtime configs" in (
+        proc_text.stdout
+    )

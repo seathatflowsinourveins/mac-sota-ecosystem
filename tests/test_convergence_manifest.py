@@ -234,10 +234,30 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
     broker_file.unlink()
 
-    # Retiring 2026-11-30 model slug fails closed.
+    # Effective 2026-11-30 sunset model slugs & Orchestrator Argon aliases fail closed.
     sunset_file = core_dir / "models.yml"
-    sunset_file.write_text("model: gemini-3.8-flash\n", encoding="utf-8")
-    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0
+    for banned_alias in (
+        "gemini-pro-orchestrator-argon",
+        "Orchestrator (Argon)",
+        "gemini_3_8_flash",
+        "gemini_3_8_flash_high",
+        "gemini-3.8-flash",
+    ):
+        sunset_file.write_text(f"model: {banned_alias}\n", encoding="utf-8")
+        assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) != 0, (
+            f"sync_mac_manifest --check must reject banned alias {banned_alias!r}"
+        )
+    # Non-retiring frontier controls pass cleanly without false positives.
+    sunset_file.write_text(
+        "models:\n"
+        "  - gemini-pro-orchestrator-neon\n"
+        "  - Orchestrator (Neon)\n"
+        "  - gemini-4-neon\n"
+        "  - gemini-4-hydrogen\n"
+        "  - argon2id\n",
+        encoding="utf-8",
+    )
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) == 0
     sunset_file.unlink()
 
     # Retired custom com.mac-sota.* LaunchAgent fails closed.
