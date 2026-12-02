@@ -401,7 +401,7 @@ if label != "org.xerj.node":
     print(f"INVALID:unexpected_label:{label!r}")
     sys.exit(0)
 # Apple launchd.plist(5): Program takes precedence over ProgramArguments[0], and launchd
-# executes the exact raw path string without trimming leading/trailing whitespace.
+# executes the exact raw absolute path string without trimming leading/trailing whitespace.
 if "Program" in doc:
     prog = doc["Program"]
     if (
@@ -411,6 +411,8 @@ if "Program" in doc:
         or "\n" in prog
         or "\r" in prog
         or "\x00" in prog
+        or not prog.startswith("/")
+        or not os.path.isabs(prog)
     ):
         print("INVALID:invalid_program")
         sys.exit(0)
@@ -436,8 +438,10 @@ else:
         or "\n" in exe
         or "\r" in exe
         or "\x00" in exe
+        or not exe.startswith("/")
+        or not os.path.isabs(exe)
     ):
-        print("INVALID:empty_or_whitespace_executable")
+        print("INVALID:empty_relative_or_whitespace_executable")
         sys.exit(0)
 if not dry_run and not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
     print(f"INVALID:native executable missing or not +x ({exe})")
@@ -679,7 +683,7 @@ if doc.get("Label") != "org.xerj.local":
     sys.exit(0)
 
 # Apple launchd.plist(5) precedence: Program takes precedence over ProgramArguments[0], and
-# launchd executes the exact unmodified path string without trimming whitespace.
+# launchd executes the exact unmodified absolute path string without trimming whitespace.
 if "Program" in doc:
     prog = doc["Program"]
     if (
@@ -689,6 +693,8 @@ if "Program" in doc:
         or "\n" in prog
         or "\r" in prog
         or "\x00" in prog
+        or not prog.startswith("/")
+        or not os.path.isabs(prog)
     ):
         print("INVALID:rollback_plist_invalid_program")
         sys.exit(0)
@@ -714,6 +720,8 @@ else:
         or "\n" in exe
         or "\r" in exe
         or "\x00" in exe
+        or not exe.startswith("/")
+        or not os.path.isabs(exe)
     ):
         print("INVALID:rollback_plist_unusable_executable")
         sys.exit(0)
@@ -851,8 +859,10 @@ transition_to_native_xerj() {
   fi
 
   local native_ok=false
+  local native_bootstrapped_by_us=false
   if [[ "${mode}" == "bootstrap" ]]; then
     if launchctl bootstrap "gui/${uid_num}" "${native_plist}" 2>/dev/null; then
+      native_bootstrapped_by_us=true
       if probe_xerj_job_ready "${uid_num}" "${native_label}" "${native_ready_url}"; then
         native_ok=true
       fi
@@ -865,11 +875,11 @@ transition_to_native_xerj() {
 
   if [[ "${native_ok}" != true ]]; then
     warn "Native XERJ LaunchAgent ${native_label} failed readiness verification at ${native_ready_url}"
-    # Unload unready native ONLY when we bootstrapped it ourselves or when we paused an active
-    # fallback that must be restored on port 9200; never kill an already-loaded warming-up native
-    # job when fallback was merely dormant on disk.
+    # Unload unready native ONLY when THIS invocation successfully bootstrapped it OR when we
+    # paused an active fallback that must be restored on port 9200; never kill an already-loaded
+    # or concurrently-registered native job when fallback was merely dormant on disk.
     local should_bootout_native=false
-    if [[ "${mode}" == "bootstrap" || "${fallback_was_paused}" == true ]]; then
+    if [[ "${native_bootstrapped_by_us}" == true || "${fallback_was_paused}" == true ]]; then
       should_bootout_native=true
     fi
     if [[ "${should_bootout_native}" == true ]]; then
@@ -883,7 +893,7 @@ transition_to_native_xerj() {
         fi
       fi
     else
-      warn "Leaving already-loaded native LaunchAgent ${native_label} running (fallback ${fallback_label} was not paused); dormant fallback plist was not retired"
+      warn "Leaving native LaunchAgent ${native_label} untouched (not bootstrapped by this invocation and fallback ${fallback_label} was not paused); dormant fallback plist was not retired"
     fi
     if [[ "${fallback_was_paused}" == true ]]; then
       if launchctl bootstrap "gui/${uid_num}" "${fallback_plist}" 2>/dev/null && probe_xerj_job_ready "${uid_num}" "${fallback_label}" "${fallback_ready_url}"; then

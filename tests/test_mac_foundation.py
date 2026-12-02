@@ -5713,6 +5713,326 @@ def test_r5_p1_4_reject_whitespace_padded_program_and_argv0_without_strip(
         assert fb_plist.is_file()
 
 
+def test_r6_p1_1_native_ownership_tracked_only_on_bootstrap_success(tmp_path: Path) -> None:
+    """R6 P1-1: bootout org.xerj.node only if THIS run bootstrapped it or paused fallback."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    py_exe = sys.executable
+
+    def _install_concurrent_race_launchctl(fake_home: Path, state_p: Path, lctl_log: Path) -> None:
+        """Mock launchctl where bootstrapping org.xerj.node simulates concurrent exit 5."""
+        lctl = fake_home / ".local" / "bin" / "launchctl"
+        lctl.write_text(
+            f"#!{py_exe}\n"
+            "import json, pathlib, sys\n"
+            f"state_p = pathlib.Path({str(state_p)!r})\n"
+            f"log_p = pathlib.Path({str(lctl_log)!r})\n"
+            "args = sys.argv[1:]\n"
+            "with log_p.open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(args) + '\\n')\n"
+            "loaded = set(json.loads(state_p.read_text(encoding='utf-8')))\n"
+            "cmd = args[0] if args else ''\n"
+            "if cmd == 'print':\n"
+            "    label = args[1].rsplit('/', 1)[-1]\n"
+            "    sys.exit(0 if label in loaded else 113)\n"
+            "if cmd == 'bootstrap':\n"
+            "    plist_path = args[2]\n"
+            "    if plist_path.endswith('org.xerj.node.plist'):\n"
+            "        loaded.add('org.xerj.node')\n"
+            "        state_p.write_text(json.dumps(sorted(loaded)), encoding='utf-8')\n"
+            "        sys.exit(5)\n"
+            "    label = pathlib.Path(plist_path).stem\n"
+            "    loaded.add(label)\n"
+            "    state_p.write_text(json.dumps(sorted(loaded)), encoding='utf-8')\n"
+            "    sys.exit(0)\n"
+            "if cmd == 'bootout':\n"
+            "    target = ' '.join(args[1:])\n"
+            "    for lbl in list(loaded):\n"
+            "        if lbl in target:\n"
+            "            loaded.discard(lbl)\n"
+            "    state_p.write_text(json.dumps(sorted(loaded)), encoding='utf-8')\n"
+            "    sys.exit(0)\n"
+            "sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        lctl.chmod(0o755)
+
+    # Subcase A: bootstrap exits 5 (concurrent healthy launcher) + dormant fallback ->
+    #            fail non-zero AND perform ZERO bootout calls on org.xerj.node.
+    case_a = tmp_path / "race_dormant_fallback"
+    state_a = case_a / "state.json"
+    lctl_a = case_a / "launchctl.jsonl"
+    home_a, env_a = _setup_non_dry_run_installer_env(case_a, launchctl_state=state_a)
+    _install_concurrent_race_launchctl(home_a, state_a, lctl_a)
+    la_a = home_a / "Library" / "LaunchAgents"
+    la_a.mkdir(parents=True, exist_ok=True)
+    xerj_a = str(home_a / ".local" / "bin" / "xerj")
+    fb_a = la_a / "org.xerj.local.plist"
+    fb_a.write_bytes(plistlib.dumps({"Label": "org.xerj.local", "ProgramArguments": [xerj_a]}))
+    (la_a / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_a]})
+    )
+    state_a.write_text(json.dumps(["org.omniroute.local"]), encoding="utf-8")
+
+    res_a = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={**env_a, "XERJ_READY_RETRIES": "2", "XERJ_READY_INTERVAL": "0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_a.returncode != 0
+    calls_a = [json.loads(ln) for ln in lctl_a.read_text(encoding="utf-8").splitlines()]
+    assert not any(
+        len(c) >= 2 and c[0] == "bootout" and "org.xerj.node" in " ".join(c) for c in calls_a
+    ), f"Must NOT bootout org.xerj.node after bootstrap exit 5 when fallback dormant: {calls_a}"
+    loaded_a = set(json.loads(state_a.read_text(encoding="utf-8")))
+    assert "org.xerj.node" in loaded_a
+    assert "org.xerj.local" not in loaded_a
+    assert fb_a.is_file()
+
+    # Subcase B: bootstrap succeeds (rc=0) then readiness fails (503) + dormant fallback ->
+    #            DOES bootout the failed org.xerj.node job this invocation started.
+    case_b = tmp_path / "owned_bootstrap_unready"
+    state_b = case_b / "state.json"
+    lctl_b = case_b / "launchctl.jsonl"
+    home_b, env_b = _setup_non_dry_run_installer_env(case_b, launchctl_state=state_b)
+    (home_b / ".local" / "bin" / "curl").write_text(
+        "#!/usr/bin/env bash\nprintf '503'\nexit 0\n", encoding="utf-8"
+    )
+    (home_b / ".local" / "bin" / "curl").chmod(0o755)
+    la_b = home_b / "Library" / "LaunchAgents"
+    la_b.mkdir(parents=True, exist_ok=True)
+    xerj_b = str(home_b / ".local" / "bin" / "xerj")
+    fb_b = la_b / "org.xerj.local.plist"
+    fb_b.write_bytes(plistlib.dumps({"Label": "org.xerj.local", "ProgramArguments": [xerj_b]}))
+    (la_b / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_b]})
+    )
+    state_b.write_text(json.dumps(["org.omniroute.local"]), encoding="utf-8")
+
+    res_b = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={
+            **env_b,
+            "MOCK_LAUNCHCTL_LOG": str(lctl_b),
+            "XERJ_READY_RETRIES": "2",
+            "XERJ_READY_INTERVAL": "0",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_b.returncode != 0
+    calls_b = [json.loads(ln) for ln in lctl_b.read_text(encoding="utf-8").splitlines()]
+    assert any(
+        len(c) >= 2 and c[0] == "bootout" and "org.xerj.node" in " ".join(c) for c in calls_b
+    ), f"Must bootout failed org.xerj.node that THIS invocation bootstrapped: {calls_b}"
+    assert "org.xerj.node" not in set(json.loads(state_b.read_text(encoding="utf-8")))
+    assert fb_b.is_file()
+
+    # Subcase C: bootstrap exits 5 + active fallback was paused -> DOES bootout org.xerj.node,
+    #            restores org.xerj.local, and verifies HTTP 200.
+    case_c = tmp_path / "race_paused_fallback"
+    state_c = case_c / "state.json"
+    lctl_c = case_c / "launchctl.jsonl"
+    home_c, env_c = _setup_non_dry_run_installer_env(case_c, launchctl_state=state_c)
+    _install_concurrent_race_launchctl(home_c, state_c, lctl_c)
+    curl_c = home_c / ".local" / "bin" / "curl"
+    curl_c.write_text(
+        f"#!{py_exe}\n"
+        "import json, pathlib, sys\n"
+        f"state_p = pathlib.Path({str(state_c)!r})\n"
+        "loaded = set(json.loads(state_p.read_text(encoding='utf-8')))\n"
+        "if 'org.xerj.local' in loaded and 'org.xerj.node' not in loaded:\n"
+        "    sys.stdout.write('200')\n"
+        "else:\n"
+        "    sys.stdout.write('503')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    curl_c.chmod(0o755)
+    la_c = home_c / "Library" / "LaunchAgents"
+    la_c.mkdir(parents=True, exist_ok=True)
+    xerj_c = str(home_c / ".local" / "bin" / "xerj")
+    fb_c = la_c / "org.xerj.local.plist"
+    fb_c.write_bytes(plistlib.dumps({"Label": "org.xerj.local", "ProgramArguments": [xerj_c]}))
+    (la_c / "org.xerj.node.plist").write_bytes(
+        plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_c]})
+    )
+    state_c.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+
+    res_c = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer),
+            "--with-launchd",
+            "--skip-runtimes",
+            "--skip-uv-sync",
+            "--skip-doctor",
+        ],
+        env={**env_c, "XERJ_READY_RETRIES": "2", "XERJ_READY_INTERVAL": "0"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_c.returncode != 0
+    calls_c = [json.loads(ln) for ln in lctl_c.read_text(encoding="utf-8").splitlines()]
+    bootout_n = [
+        idx
+        for idx, c in enumerate(calls_c)
+        if len(c) >= 2 and c[0] == "bootout" and "org.xerj.node" in " ".join(c)
+    ]
+    restore_fb = [
+        idx
+        for idx, c in enumerate(calls_c)
+        if len(c) >= 3 and c[0] == "bootstrap" and "org.xerj.local.plist" in c[2]
+    ]
+    assert bootout_n and restore_fb and bootout_n[0] < restore_fb[0], calls_c
+    loaded_c = set(json.loads(state_c.read_text(encoding="utf-8")))
+    assert "org.xerj.node" not in loaded_c
+    assert "org.xerj.local" in loaded_c
+    assert "Restored working fallback LaunchAgent org.xerj.local" in res_c.stderr
+    assert "verified HTTP 200" in res_c.stderr
+    assert fb_c.is_file()
+
+
+def test_r6_p1_2_reject_relative_executable_paths_regardless_of_cwd(tmp_path: Path) -> None:
+    """R6 P1-2: reject relative Program/ProgramArguments[0] even if executable exists in cwd."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    cases: tuple[tuple[str, str, object, object], ...] = (
+        (
+            "native_dot_rel_program",
+            "malformed or unusable",
+            lambda _exe: {
+                "Label": "org.xerj.node",
+                "Program": "./rel-xerj",
+                "ProgramArguments": ["xerj"],
+            },
+            lambda exe: {"Label": "org.xerj.local", "ProgramArguments": [exe]},
+        ),
+        (
+            "native_bare_rel_program",
+            "malformed or unusable",
+            lambda _exe: {
+                "Label": "org.xerj.node",
+                "Program": "rel-xerj",
+                "ProgramArguments": ["xerj"],
+            },
+            lambda exe: {"Label": "org.xerj.local", "ProgramArguments": [exe]},
+        ),
+        (
+            "native_dot_rel_argv0",
+            "malformed or unusable",
+            lambda _exe: {"Label": "org.xerj.node", "ProgramArguments": ["./rel-xerj"]},
+            lambda exe: {"Label": "org.xerj.local", "ProgramArguments": [exe]},
+        ),
+        (
+            "native_bare_rel_argv0",
+            "malformed or unusable",
+            lambda _exe: {"Label": "org.xerj.node", "ProgramArguments": ["rel-xerj"]},
+            lambda exe: {"Label": "org.xerj.local", "ProgramArguments": [exe]},
+        ),
+        (
+            "fallback_dot_rel_program",
+            "rollback_plist_invalid_program",
+            lambda exe: {"Label": "org.xerj.node", "ProgramArguments": [exe]},
+            lambda _exe: {
+                "Label": "org.xerj.local",
+                "Program": "./rel-xerj",
+                "ProgramArguments": ["xerj"],
+            },
+        ),
+        (
+            "fallback_bare_rel_program",
+            "rollback_plist_invalid_program",
+            lambda exe: {"Label": "org.xerj.node", "ProgramArguments": [exe]},
+            lambda _exe: {
+                "Label": "org.xerj.local",
+                "Program": "rel-xerj",
+                "ProgramArguments": ["xerj"],
+            },
+        ),
+        (
+            "fallback_dot_rel_argv0",
+            "rollback_plist_unusable_executable",
+            lambda exe: {"Label": "org.xerj.node", "ProgramArguments": [exe]},
+            lambda _exe: {"Label": "org.xerj.local", "ProgramArguments": ["./rel-xerj"]},
+        ),
+        (
+            "fallback_bare_rel_argv0",
+            "rollback_plist_unusable_executable",
+            lambda exe: {"Label": "org.xerj.node", "ProgramArguments": [exe]},
+            lambda _exe: {"Label": "org.xerj.local", "ProgramArguments": ["rel-xerj"]},
+        ),
+    )
+
+    for case_name, expected_err, native_fn, fb_fn in cases:
+        case_dir = tmp_path / case_name
+        run_cwd = case_dir / "cwd"
+        run_cwd.mkdir(parents=True, exist_ok=True)
+        rel_bin = run_cwd / "rel-xerj"
+        rel_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        rel_bin.chmod(0o755)
+
+        state_p = case_dir / "state.json"
+        lctl_log = case_dir / "launchctl.jsonl"
+        fake_home, env = _setup_non_dry_run_installer_env(case_dir, launchctl_state=state_p)
+        curl_bin = fake_home / ".local" / "bin" / "curl"
+        curl_bin.write_text("#!/usr/bin/env bash\nprintf '200'\nexit 0\n", encoding="utf-8")
+        curl_bin.chmod(0o755)
+
+        la_dir = fake_home / "Library" / "LaunchAgents"
+        la_dir.mkdir(parents=True, exist_ok=True)
+        xerj_exe = str(fake_home / ".local" / "bin" / "xerj")
+        assert callable(native_fn) and callable(fb_fn)
+        native_doc = native_fn(xerj_exe)
+        fb_doc = fb_fn(xerj_exe)
+        assert isinstance(native_doc, dict) and isinstance(fb_doc, dict)
+        (la_dir / "org.xerj.node.plist").write_bytes(plistlib.dumps(native_doc))
+        fb_plist = la_dir / "org.xerj.local.plist"
+        fb_plist.write_bytes(plistlib.dumps(fb_doc))
+        state_p.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+
+        res = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer),
+                "--with-launchd",
+                "--skip-runtimes",
+                "--skip-uv-sync",
+                "--skip-doctor",
+            ],
+            cwd=str(run_cwd),
+            env={**env, "MOCK_LAUNCHCTL_LOG": str(lctl_log)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, f"{case_name} unexpectedly succeeded from cwd={run_cwd}"
+        assert expected_err in res.stderr, f"{case_name}: stderr={res.stderr}"
+        calls = [json.loads(ln) for ln in lctl_log.read_text(encoding="utf-8").splitlines()]
+        assert not any(
+            len(c) >= 2 and c[0] == "bootout" and "org.xerj.local" in " ".join(c) for c in calls
+        ), f"{case_name}: must NOT bootout org.xerj.local on relative path: {calls}"
+        assert "org.xerj.local" in set(json.loads(state_p.read_text(encoding="utf-8")))
+        assert fb_plist.is_file()
+
+
 def _resolve_real_cli(name: str) -> str | None:
     """Resolve an installed CLI binary, unwrapping mise shims for isolated HOME tests."""
     mise_bin = shutil.which("mise")
