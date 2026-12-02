@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 11342,
-      "sha256": "82d13de00c5f039fc4d101d9379046ff4782eb7a830cdb3e189144001ba17011"
+      "bytes": 11718,
+      "sha256": "3abedcd6f4fcb847915c9ad114355f0513e96dc61ab4959040c1508b41deaa21"
     },
     {
       "id": "ADR-0005",
@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "34d74423e1142e2bd6c604a3d59829a2e8445b66e2a05742b831703fd69593a5"
+      "sha256": "54aaccbd10314b81bef0314c56a2e1df8e388d85bc048fed39f10664e5d2c360"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "83e32d07ddadefd866c10f767069dcccebd15f89c4da04514c0486ff99ce1ff3"
+      "sha256": "a1d7a901610fd01019acd2b7b2cd7aea790a85f187ff525795b828e5292c15a4"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -445,8 +445,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 11342,
-      "sha256": "82d13de00c5f039fc4d101d9379046ff4782eb7a830cdb3e189144001ba17011"
+      "bytes": 11718,
+      "sha256": "3abedcd6f4fcb847915c9ad114355f0513e96dc61ab4959040c1508b41deaa21"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -660,8 +660,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 26412,
-      "sha256": "34d74423e1142e2bd6c604a3d59829a2e8445b66e2a05742b831703fd69593a5"
+      "bytes": 27929,
+      "sha256": "54aaccbd10314b81bef0314c56a2e1df8e388d85bc048fed39f10664e5d2c360"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -670,8 +670,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 34244,
-      "sha256": "83e32d07ddadefd866c10f767069dcccebd15f89c4da04514c0486ff99ce1ff3"
+      "bytes": 39212,
+      "sha256": "a1d7a901610fd01019acd2b7b2cd7aea790a85f187ff525795b828e5292c15a4"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -749,5 +749,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "f530447890fff2bf8d22adf54c2dda6a7c5330ff3745a63933b9662eade1c009"
+  "corpus_sha256": "8d9cc1861b3209bb60e6faa5af949eb2a21c3a93eb423fb5d48cdcbd27fca78c"
 }

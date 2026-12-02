@@ -1922,6 +1922,13 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         "    exit 0\n"
         "    ;;\n"
         "  reshim)\n"
+        f'    mkdir -p "{fake_home}/.local/share/mise/shims"\n'
+        f'    if [ -x "{npm_omni_bin}" ]; then\n'
+        f'      ln -sfn "{mock_bin}/mise" "{fake_home}/.local/share/mise/shims/omniroute"\n'
+        "    fi\n"
+        f'    if [ -x "{npm_pf_bin}" ]; then\n'
+        f'      ln -sfn "{mock_bin}/mise" "{fake_home}/.local/share/mise/shims/promptfoo"\n'
+        "    fi\n"
         "    exit 0\n"
         "    ;;\n"
         "  ls)\n"
@@ -2029,3 +2036,344 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
     assert res_stuck.returncode != 0
     assert "still does not resolve to pinned npm:promptfoo@0.126.0" in res_stuck.stderr
     assert "npm uninstall -g promptfoo" in res_stuck.stderr
+
+
+def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_backup(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    installer_src = installer.read_text(encoding="utf-8")
+    ver_match = re.search(r'AGY_PRACTICE_VERSION="([^"]+)"', installer_src)
+    assert ver_match is not None
+    pinned_ver = ver_match.group(1)
+
+    upstream_repo = tmp_path / "upstream_agy_repo"
+    plugin_src = upstream_repo / "plugins" / "agy-sota-practice"
+    plugin_src.mkdir(parents=True)
+    (plugin_src / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": pinned_ver}) + "\n",
+        encoding="utf-8",
+    )
+    (plugin_src / "sentinel.txt").write_text("new-release-payload\n", encoding="utf-8")
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.local",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.local",
+    }
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    subprocess.run([git_bin, "-C", str(upstream_repo), "init", "-q"], env=git_env, check=True)
+    subprocess.run([git_bin, "-C", str(upstream_repo), "add", "."], env=git_env, check=True)
+    subprocess.run(
+        [git_bin, "-C", str(upstream_repo), "commit", "-q", "-m", "seed plugin"],
+        env=git_env,
+        check=True,
+    )
+    commit_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    py_dir = str(Path(sys.executable).parent)
+
+    def _run_with_agy(fake_home: Path, agy_script: str) -> subprocess.CompletedProcess[str]:
+        mock_bin = fake_home / "_mock_bin"
+        mock_bin.mkdir(parents=True, exist_ok=True)
+        agy_path = mock_bin / "agy"
+        agy_path.write_text(agy_script, encoding="utf-8")
+        agy_path.chmod(0o755)
+        harness = (
+            "set -euo pipefail; "
+            f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
+            f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
+            f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
+            'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
+            'log() { printf "[log] %s\\n" "$*"; }; '
+            'warn() { printf "[warn] %s\\n" "$*" >&2; }; '
+            'die() { printf "[die] %s\\n" "$*" >&2; exit 1; }; '
+            f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
+            f'eval "$(sed -n "/^read_plugin_version()/,/^}}/p" "{installer}")"; '
+            f'eval "$(sed -n "/^install_agy_practice_plugin()/,/^}}/p" "{installer}")"; '
+            "install_agy_practice_plugin"
+        )
+        return subprocess.run(
+            [BASH_BIN, "-c", harness],
+            env={"HOME": str(fake_home), "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # Case 1: Entry has live plugin (v3.2.5) AND a stale .upgrade-bak (v3.0.0).
+    # When `agy plugin install` fails mid-copy, rollback MUST restore the exact v3.2.5 entry
+    # plugin (never the stale v3.0.0 backup) and release the lock cleanly.
+    home_install_fail = tmp_path / "home_install_fail"
+    plugins_root = home_install_fail / ".gemini" / "config" / "plugins"
+    live_dir = plugins_root / "agy-sota-practice"
+    live_dir.mkdir(parents=True)
+    (live_dir / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": "3.2.5"}) + "\n", encoding="utf-8"
+    )
+    (live_dir / "sentinel.txt").write_text("entry-live-3.2.5\n", encoding="utf-8")
+    (live_dir / "entry-only.txt").write_text("must-survive-rollback\n", encoding="utf-8")
+
+    stale_bak = plugins_root / "agy-sota-practice.upgrade-bak"
+    stale_bak.mkdir(parents=True)
+    (stale_bak / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": "3.0.0"}) + "\n", encoding="utf-8"
+    )
+    (stale_bak / "sentinel.txt").write_text("stale-older-backup-3.0.0\n", encoding="utf-8")
+
+    failing_install_agy = (
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "validate" ]; then\n'
+        "  printf '{\"findings\":[]}\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "install" ]; then\n'
+        '  dst="${HOME}/.gemini/config/plugins/agy-sota-practice"\n'
+        '  mkdir -p "${dst}" && printf "partial-corrupt\\n" > "${dst}/sentinel.txt"\n'
+        "  exit 1\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    res_install_fail = _run_with_agy(home_install_fail, failing_install_agy)
+    assert res_install_fail.returncode != 0
+    assert "restored previous copy" in res_install_fail.stderr
+    assert (live_dir / "sentinel.txt").read_text(encoding="utf-8") == "entry-live-3.2.5\n"
+    assert (live_dir / "entry-only.txt").read_text(encoding="utf-8") == "must-survive-rollback\n"
+    assert not (
+        home_install_fail / ".local" / "state" / "mac-sota" / "agy-sota-practice.lock"
+    ).exists()
+
+    # Case 2: Stamp failure with both live plugin AND stale .upgrade-bak.* also restores
+    # the exact entry plugin directory, never the stale backup.
+    home_stamp_fail = tmp_path / "home_stamp_fail_with_stale"
+    plugins_root2 = home_stamp_fail / ".gemini" / "config" / "plugins"
+    live_dir2 = plugins_root2 / "agy-sota-practice"
+    live_dir2.mkdir(parents=True)
+    (live_dir2 / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": "3.2.9"}) + "\n", encoding="utf-8"
+    )
+    (live_dir2 / "sentinel.txt").write_text("entry-live-3.2.9\n", encoding="utf-8")
+    stale_bak2 = plugins_root2 / "agy-sota-practice.upgrade-bak.12345.1"
+    stale_bak2.mkdir(parents=True)
+    (stale_bak2 / "sentinel.txt").write_text("stale-tokenized-backup\n", encoding="utf-8")
+    # Force stamp move to fail by placing a directory at the stamp file path.
+    (home_stamp_fail / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha").mkdir(
+        parents=True
+    )
+
+    succeeding_install_agy = (
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "validate" ]; then\n'
+        "  printf '{\"findings\":[]}\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "install" ]; then\n'
+        '  src="${3:?}"\n'
+        '  dst="${HOME}/.gemini/config/plugins/agy-sota-practice"\n'
+        '  rm -rf "${dst}" && mkdir -p "${dst}" && cp -R "${src}/." "${dst}/"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    res_stamp_fail = _run_with_agy(home_stamp_fail, succeeding_install_agy)
+    assert res_stamp_fail.returncode != 0
+    assert (live_dir2 / "sentinel.txt").read_text(encoding="utf-8") == "entry-live-3.2.9\n"
+    assert not (
+        home_stamp_fail / ".local" / "state" / "mac-sota" / "agy-sota-practice.lock"
+    ).exists()
+
+    # Case 3: Staging validation failure leaves exact entry plugin untouched and releases lock.
+    home_stage_fail = tmp_path / "home_stage_fail"
+    live_dir3 = home_stage_fail / ".gemini" / "config" / "plugins" / "agy-sota-practice"
+    live_dir3.mkdir(parents=True)
+    (live_dir3 / "plugin.json").write_text(
+        json.dumps({"name": "agy-sota-practice", "version": "3.2.5"}) + "\n", encoding="utf-8"
+    )
+    (live_dir3 / "sentinel.txt").write_text("entry-before-stage-fail\n", encoding="utf-8")
+    failing_validate_agy = (
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "plugin" ] && [ "${2:-}" = "validate" ]; then\n'
+        '  printf \'{"findings":[{"severity":"HIGH"}]}\\n\'\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    res_stage_fail = _run_with_agy(home_stage_fail, failing_validate_agy)
+    assert res_stage_fail.returncode != 0
+    assert (live_dir3 / "sentinel.txt").read_text(encoding="utf-8") == "entry-before-stage-fail\n"
+    assert not (
+        home_stage_fail / ".local" / "state" / "mac-sota" / "agy-sota-practice.lock"
+    ).exists()
+
+
+def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path_shadows(
+    tmp_path: Path,
+) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    fake_home = tmp_path / "home"
+    mock_bin = fake_home / ".local" / "bin"
+    mock_bin.mkdir(parents=True)
+    shims_dir = fake_home / ".local" / "share" / "mise" / "shims"
+    shims_dir.mkdir(parents=True)
+    npm_omni_inst = (
+        fake_home / ".local" / "share" / "mise" / "installs" / "npm-omniroute" / "3.8.54"
+    )
+    npm_omni_bin = npm_omni_inst / "node_modules" / ".bin" / "omniroute"
+    npm_omni_bin.parent.mkdir(parents=True)
+    npm_omni_bin.write_text("#!/usr/bin/env bash\necho omni-3.8.54\n", encoding="utf-8")
+    npm_omni_bin.chmod(0o755)
+
+    npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
+    npm_pf_bin = npm_pf_inst / "node_modules" / ".bin" / "promptfoo"
+    npm_pf_bin.parent.mkdir(parents=True)
+    npm_pf_bin.write_text("#!/usr/bin/env bash\necho pf-0.126.0\n", encoding="utf-8")
+    npm_pf_bin.chmod(0o755)
+
+    # Pre-seed omniroute storage so setup isn't needed in this focused CLI resolution test.
+    (fake_home / ".omniroute").mkdir(parents=True)
+    (fake_home / ".omniroute" / "storage.sqlite").write_text("", encoding="utf-8")
+
+    (mock_bin / "pi").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (mock_bin / "pi").chmod(0o755)
+    (mock_bin / "agy").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (mock_bin / "agy").chmod(0o755)
+
+    # Mock mise ALREADY reports pinned npm:omniroute@3.8.54 and npm:promptfoo@0.126.0 via `ls`
+    # and `which`, simulating a host where mise itself is converged yet PATH still has stale bins.
+    skip_reshim_flag = tmp_path / "skip_reshim.flag"
+    (mock_bin / "mise").write_text(
+        "#!/usr/bin/env bash\n"
+        'case "${1:-}" in\n'
+        "  reshim)\n"
+        f'    if [ ! -f "{skip_reshim_flag}" ]; then\n'
+        f'      mkdir -p "{shims_dir}"\n'
+        f'      ln -sfn "{mock_bin}/mise" "{shims_dir}/omniroute"\n'
+        f'      ln -sfn "{mock_bin}/mise" "{shims_dir}/promptfoo"\n'
+        "    fi\n"
+        "    exit 0\n"
+        "    ;;\n"
+        "  ls)\n"
+        '    if [ "${4:-}" = "npm:omniroute" ]; then\n'
+        '      printf \'[{"version":"3.8.54","installed":true,'
+        f'"install_path":"{npm_omni_inst}"}}]\\n\'\n'
+        '    elif [ "${4:-}" = "npm:promptfoo" ]; then\n'
+        '      printf \'[{"version":"0.126.0","installed":true,'
+        f'"install_path":"{npm_pf_inst}"}}]\\n\'\n'
+        "    else\n"
+        "      printf '[]\\n'\n"
+        "    fi\n"
+        "    exit 0\n"
+        "    ;;\n"
+        "  which)\n"
+        '    if [ "${2:-}" = "omniroute" ]; then\n'
+        f'      printf "%s\\n" "{npm_omni_bin}"; exit 0\n'
+        "    fi\n"
+        '    if [ "${2:-}" = "promptfoo" ]; then\n'
+        f'      printf "%s\\n" "{npm_pf_bin}"; exit 0\n'
+        "    fi\n"
+        "    exit 1\n"
+        "    ;;\n"
+        "esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "mise").chmod(0o755)
+
+    py_dir = str(Path(sys.executable).parent)
+    harness = (
+        "set -euo pipefail; "
+        f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
+        "SKIP_RUNTIMES=false; WITH_AGY_CLI=false; "
+        'log() { printf "[log] %s\\n" "$*"; }; '
+        'warn() { printf "[warn] %s\\n" "$*" >&2; }; '
+        'die() { printf "[die] %s\\n" "$*" >&2; exit 1; }; '
+        'run_cmd() { "$@"; }; '
+        f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
+        f'eval "$(sed -n "/^mise_tool_matches_version()/,/^}}/p" "{installer}")"; '
+        f'eval "$(sed -n "/^verify_or_evict_shadowed_npm_tool()/,/^}}/p" "{installer}")"; '
+        f'eval "$(sed -n "/^install_runtimes()/,/^}}/p" "{installer}")"; '
+        "install_runtimes; "
+        'printf "RESOLVED_OMNI=%s\\n" "$(type -P omniroute)"; '
+        'printf "RESOLVED_PF=%s\\n" "$(type -P promptfoo)"'
+    )
+
+    # Case 1: Stale Node bin directory ahead of mise/shims in INITIAL_PATH is evicted via its
+    # adjacent npm, and post-apply unqualified omniroute/promptfoo resolve to mise shims.
+    stale_node_bin = tmp_path / "node_26_bin"
+    stale_node_bin.mkdir()
+    (stale_node_bin / "omniroute").write_text("#!/usr/bin/env bash\necho stale\n", encoding="utf-8")
+    (stale_node_bin / "omniroute").chmod(0o755)
+    (stale_node_bin / "promptfoo").write_text("#!/usr/bin/env bash\necho stale\n", encoding="utf-8")
+    (stale_node_bin / "promptfoo").chmod(0o755)
+    evict_log = tmp_path / "path_evict.log"
+    (stale_node_bin / "npm").write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{evict_log}"\n'
+        'if [ "${1:-}" = "uninstall" ] && [ "${2:-}" = "-g" ] && [ -n "${3:-}" ]; then\n'
+        f'  rm -f "{stale_node_bin}/${{3}}"\n'
+        "  exit 0\n"
+        "fi\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    (stale_node_bin / "npm").chmod(0o755)
+
+    res_evict = subprocess.run(
+        [BASH_BIN, "-c", harness],
+        env={
+            "HOME": str(fake_home),
+            "INITIAL_PATH": f"{stale_node_bin}:{shims_dir}:{mock_bin}:{py_dir}:/usr/bin:/bin",
+            "PATH": f"{shims_dir}:{stale_node_bin}:{mock_bin}:{py_dir}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_evict.returncode == 0, f"stdout={res_evict.stdout}\nstderr={res_evict.stderr}"
+    assert "uninstall -g omniroute" in evict_log.read_text(encoding="utf-8")
+    assert "uninstall -g promptfoo" in evict_log.read_text(encoding="utf-8")
+    assert not (stale_node_bin / "omniroute").exists()
+    assert not (stale_node_bin / "promptfoo").exists()
+    assert f"RESOLVED_OMNI={shims_dir}/omniroute" in res_evict.stdout
+    assert f"RESOLVED_PF={shims_dir}/promptfoo" in res_evict.stdout
+
+    # Case 2: Non-evictable shadowing binary ahead of mise/shims in caller PATH fails closed.
+    rogue_bin = tmp_path / "rogue_bin"
+    rogue_bin.mkdir()
+    (rogue_bin / "promptfoo").write_text("#!/usr/bin/env bash\necho rogue\n", encoding="utf-8")
+    (rogue_bin / "promptfoo").chmod(0o755)
+    res_rogue = subprocess.run(
+        [BASH_BIN, "-c", harness],
+        env={
+            "HOME": str(fake_home),
+            "INITIAL_PATH": f"{rogue_bin}:{shims_dir}:{mock_bin}:{py_dir}:/usr/bin:/bin",
+            "PATH": f"{shims_dir}:{mock_bin}:{py_dir}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_rogue.returncode != 0
+    assert f"shadowing binary {rogue_bin}/promptfoo" in res_rogue.stderr
+
+    # Case 3: Missing shim after reshim (post-apply unqualified CLI unresolved) fails closed.
+    (shims_dir / "omniroute").unlink()
+    (shims_dir / "promptfoo").unlink()
+    skip_reshim_flag.write_text("1\n", encoding="utf-8")
+    res_missing_shim = subprocess.run(
+        [BASH_BIN, "-c", harness],
+        env={
+            "HOME": str(fake_home),
+            "INITIAL_PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin",
+            "PATH": f"{shims_dir}:{mock_bin}:{py_dir}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_missing_shim.returncode != 0
+    assert "Post-apply unqualified omniroute (<unresolved>)" in res_missing_shim.stderr

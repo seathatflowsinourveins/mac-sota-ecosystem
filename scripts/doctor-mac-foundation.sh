@@ -562,13 +562,9 @@ check_agy_plugins() {
 
 # 5. Core CLI pins
 check_retired_shims_and_excluded_harnesses() {
-  local omp_on_path="0"
-  if has_executable_bin omp; then
-    omp_on_path="1"
-  fi
   if [[ -z "${PYTHON_BIN}" ]]; then
     fail "Python 3 interpreter missing; cannot verify retired shims and excluded harnesses"
-    if [[ "${omp_on_path}" == "1" ]]; then
+    if has_executable_bin omp; then
       fail "Excluded standalone peer harness present (see ADR-0004): omp"
     fi
     return 0
@@ -582,16 +578,27 @@ check_retired_shims_and_excluded_harnesses() {
     elif [[ "${rec}" == FAIL:* ]]; then
       fail "${rec#FAIL:}"
     fi
-  done < <("${PYTHON_BIN}" -I - "${HOME}" "${omp_on_path}" 2>/dev/null <<'PY' || true
+  done < <("${PYTHON_BIN}" -I - "${HOME}" "${PATH}" 2>/dev/null <<'PY' || true
 import os, pathlib, stat, sys
 
 home = pathlib.Path(sys.argv[1])
-omp_found = sys.argv[2] == "1"
+path_env = sys.argv[2]
 
 retired_order = ("qmd", "omc", "omx", "muse", "dsh")
 retired_names = frozenset(retired_order)
 excluded_names = frozenset(("omp",))
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
+forbidden_filenames = frozenset((
+    "config.json",
+    "mcp_config.json",
+    "settings.json",
+    "mcp_oauth_tokens.json",
+    "auth.json",
+    ".git-credentials",
+    ".netrc",
+    "_netrc",
+))
+forbidden_path_parts = frozenset(("upstream", ".ssh", ".aws", ".docker", ".kube", ".gnupg"))
 
 # Matches agy-sota-convergence scripts/audit_ecosystem_hygiene.py plus ~/.bun/bin for omp.
 scan_specs = (
@@ -604,8 +611,55 @@ scan_specs = (
 retired_found = set()
 unreadable = []
 
+
+def matches_forbidden(cand):
+    ncf = cand.name.casefold()
+    return (
+        ncf.startswith(".env")
+        or ncf in forbidden_filenames
+        or any(part.casefold() in forbidden_path_parts for part in cand.parts)
+    )
+
+
+def is_eligible_dir(path):
+    if matches_forbidden(path):
+        return False
+    try:
+        return not matches_forbidden(path.resolve(strict=False))
+    except (OSError, RuntimeError) as exc:
+        err = getattr(exc, "strerror", None) or type(exc).__name__
+        unreadable.append((str(path), str(err)))
+        return False
+
+
+omp_found = False
+for raw_dir in path_env.split(os.pathsep):
+    if not raw_dir:
+        continue
+    pdir = pathlib.Path(raw_dir)
+    if matches_forbidden(pdir):
+        continue
+    try:
+        if matches_forbidden(pdir.resolve(strict=False)):
+            continue
+    except (OSError, RuntimeError):
+        continue
+    cand_omp = pdir / "omp"
+    if os.path.isfile(cand_omp) and os.access(cand_omp, os.X_OK):
+        if not matches_forbidden(cand_omp):
+            try:
+                if not matches_forbidden(cand_omp.resolve(strict=False)):
+                    omp_found = True
+                    break
+            except (OSError, RuntimeError):
+                omp_found = True
+                break
+
+
 for rel_dir, check_retired, check_excluded in scan_specs:
     sdir = home / rel_dir
+    if not is_eligible_dir(sdir):
+        continue
     try:
         st = os.stat(sdir)
     except FileNotFoundError:

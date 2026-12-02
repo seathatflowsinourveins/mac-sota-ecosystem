@@ -250,3 +250,70 @@ def test_doctor_preserves_trailing_newline_filenames_without_false_positive(tmp_
     assert data["verdict"] == "PASS"
     assert data["fail_count"] == 0
     assert data["failures"] == []
+
+
+@pytest.mark.parametrize(
+    "rel_dir",
+    [
+        ".local/share/mise/shims",
+        ".local/bin",
+        ".local/npm-global/bin",
+        ".bun/bin",
+    ],
+)
+def test_doctor_skips_scan_dir_symlink_resolving_into_upstream(
+    tmp_path: Path, rel_dir: str
+) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    upstream_bin = tmp_path / "upstream" / "vendor-bin"
+    upstream_bin.mkdir(parents=True)
+    for name in ("qmd", "omp", "omc.sh"):
+        f = upstream_bin / name
+        f.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        f.chmod(0o755)
+
+    scan_link = fake_home / rel_dir
+    scan_link.parent.mkdir(parents=True, exist_ok=True)
+    scan_link.symlink_to(upstream_bin)
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc == 0, f"Scan dir symlink resolving inside upstream/ was falsely flagged: {data}"
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["failures"] == []
+
+
+def test_doctor_still_flags_scan_dir_symlink_outside_forbidden_boundaries(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    custom_bin = tmp_path / "custom-user-bin"
+    custom_bin.mkdir(parents=True)
+    for name in ("qmd", "omp"):
+        f = custom_bin / name
+        f.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        f.chmod(0o755)
+
+    scan_link = fake_home / ".local" / "bin"
+    scan_link.parent.mkdir(parents=True, exist_ok=True)
+    scan_link.symlink_to(custom_bin)
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0
+    assert data["verdict"] == "FAIL"
+    assert "Retired global shim present: qmd" in data["failures"]
+    assert EXPECTED_OMP_FAILURE in data["failures"]
+
+
+def test_doctor_fails_closed_on_symlink_loop_scan_dir(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    loop_a = fake_home / ".local" / "bin"
+    loop_b = fake_home / ".local" / "bin-loop-target"
+    loop_a.parent.mkdir(parents=True, exist_ok=True)
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0, f"Symlink loop scan dir unexpectedly passed: {data}"
+    assert data["verdict"] == "FAIL"
+    assert any(
+        "Unreadable shim scan directory" in msg and str(loop_a) in msg for msg in data["failures"]
+    ), f"Missing symlink-loop unreadable failure in {data['failures']}"
