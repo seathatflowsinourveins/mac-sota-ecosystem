@@ -368,8 +368,22 @@ install_launchagent() {
     warn "Failed to render LaunchAgent plist ${plist_dst}"
     return 1
   fi
+  local is_disabled="false"
+  if python3 -I - "${tpl}" <<'PY' >/dev/null 2>&1
+import plistlib, sys
+with open(sys.argv[1], "rb") as fh:
+    doc = plistlib.load(fh)
+sys.exit(0 if isinstance(doc, dict) and doc.get("Disabled") is True else 1)
+PY
+  then
+    is_disabled="true"
+  fi
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
+    if [[ "${is_disabled}" == true ]]; then
+      printf '[dry-run] plutil -lint %s (disabled before launch; skipping launchctl bootstrap for %s)\n' "${plist_dst}" "${label}"
+    else
+      printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
+    fi
     return 0
   fi
   if command -v plutil >/dev/null 2>&1; then
@@ -377,6 +391,15 @@ install_launchagent() {
       warn "Refusing to bootstrap ${label}: plutil -lint failed for ${plist_dst}"
       return 1
     fi
+  fi
+  local uid_num
+  uid_num="$(id -u)"
+  if [[ "${is_disabled}" == true ]]; then
+    if command -v launchctl >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
+    fi
+    log "Staged disabled LaunchAgent ${label} at ${plist_dst} (disabled before launch; skipping launchctl bootstrap)"
+    return 0
   fi
   local prog_bin
   prog_bin="$(python3 - "${plist_dst}" <<'PY'
@@ -394,8 +417,6 @@ PY
     warn "Refusing to bootstrap ${label}: executable missing or not +x (${prog_bin:-<empty>}); run mise reshim or install runtime first"
     return 1
   fi
-  local uid_num
-  uid_num="$(id -u)"
   launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
   if ! launchctl bootstrap "gui/${uid_num}" "${plist_dst}"; then
     warn "Failed to bootstrap LaunchAgent ${label} via launchctl"

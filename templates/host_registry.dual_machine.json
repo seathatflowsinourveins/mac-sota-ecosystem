@@ -159,8 +159,8 @@
           "name": "bifrost-local",
           "version": "transports/v2.7.0",
           "bind": "127.0.0.1:8080",
-          "manager": "LaunchAgent org.bifrost.local",
-          "notes": "Loopback-only Apache-2.0 maximhq/bifrost v2.7.0 local Ollama/vLLM & MCP gateway (SHA-256-verified native Darwin arm64 transport); direct cloud providers and consumer-OAuth proxying disabled; interactive CLIs preserve native OAuth."
+          "manager": "LaunchAgent org.bifrost.local (staged Disabled=true / not bootstrapped on v2.7.0)",
+          "notes": "Staged disabled before launch on pinned maximhq/bifrost transports/v2.7.0 (zero admitted gateway inference; SHA-256-verified binary and offline local Ollama/vLLM config validation only) pending an upstream release-supported control to disable the independently registered Codex WebSocket relay (/chatgpt_passthrough/backend-api/codex/responses). Active local embeddings/inference run directly on ollama-local (127.0.0.1:11434) and interactive CLIs preserve native OAuth."
         },
         {
           "name": "ollama-local",

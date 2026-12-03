@@ -1,12 +1,9 @@
 #!/usr/bin/python3 -I
-"""Start the pinned transport with only approved local gateway backends."""
+"""Validate local-only Bifrost config and fail closed before launching v2.7.0."""
 
-import fcntl
 import hashlib
 import json
-import os
 import re
-import secrets
 import sys
 from pathlib import Path
 
@@ -37,6 +34,15 @@ OLLAMA = {
     "ollama_key_config": {"url": "http://127.0.0.1:11434"},
 }
 DISABLED_CLOUD_PROVIDERS = frozenset({"openai", "anthropic"})
+LAUNCH_DISABLED_REASON = (
+    "pinned maximhq/bifrost transports/v2.7.0 (d979e72f205e5ae445002af5cd60d37ee09d22da) "
+    "is disabled before launch: it unconditionally registers "
+    "/chatgpt_passthrough/backend-api/codex/responses (WSCodexPassthroughHandler) and "
+    "NewChatGPTPassthroughRouter without a release-supported disablement control or pre-dial "
+    "provider allowlist check; zero gateway inference is admitted on v2.7.0 — use direct local "
+    "Ollama (http://127.0.0.1:11434), direct local vLLM (http://127.0.0.1:8000), and native CLI "
+    "logins until an upstream release adds a supported control to disable the Codex relay"
+)
 
 
 def unique_fields(pairs):
@@ -73,7 +79,6 @@ def check_config(path):
         or not providers
     ):
         raise ValueError("invalid gateway config or empty provider list")
-    env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
     for name, provider in providers.items():
         if name == "ollama":
             key = OLLAMA
@@ -90,7 +95,7 @@ def check_config(path):
             raise ValueError("unapproved gateway provider")
         if json.dumps(provider, sort_keys=True) != json.dumps({"keys": [key]}, sort_keys=True):
             raise ValueError("unexpected route, credential reference, or provider option")
-    return {**BASE, "providers": providers}, env
+    return {**BASE, "providers": providers}
 
 
 def main():
@@ -102,6 +107,8 @@ def main():
                 out.write("\n")
         check_config(config)
         return
+    if sys.argv[1:] == ["--check-admission"]:
+        raise ValueError(LAUNCH_DISABLED_REASON)
     transport = Path(__file__).parent / "bifrost-http"
     if (
         len(sys.argv) != 7
@@ -109,7 +116,7 @@ def main():
         or sys.argv[5:] != ["-app-dir", str(config.parent)]
     ):
         raise ValueError("invalid launch arguments")
-    doc, env = check_config(config)
+    check_config(config)
     expected = transport.with_suffix(".sha256").read_text().strip()
     digest = hashlib.sha256()
     with transport.open("rb") as src:
@@ -117,36 +124,7 @@ def main():
             digest.update(block)
     if digest.hexdigest() != expected:
         raise ValueError("Bifrost transport SHA-256 mismatch")
-    # The OSS admin setup lock requires a config store. Give each start a fresh
-    # store, so a previous provider, plugin or MCP OAuth row cannot be merged in.
-    # Keep the lock through exec; a second instance must never reset a running DB.
-    state = Path.home() / ".local/state/mac-sota/bifrost-session"
-    state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock_path = state / ".managed-session"
-    if (
-        state.is_symlink()
-        or lock_path.is_symlink()
-        or (not lock_path.exists() and any(state.iterdir()))
-    ):
-        raise ValueError("unmanaged Bifrost session directory")
-    with lock_path.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.set_inheritable(lock.fileno(), True)
-        os.umask(0o077)
-        os.chdir(state)
-        for name in (
-            "config.db",
-            "config.db-shm",
-            "config.db-wal",
-            "config.db-journal",
-            "config.json",
-        ):
-            Path(name).unlink(missing_ok=True)
-        with Path("config.json").open("x") as out:
-            json.dump(doc, out)
-        env["BIFROST_SETUP_TOKEN"] = secrets.token_urlsafe(32)
-        args = [str(transport), *sys.argv[1:6], str(state)]
-        os.execve(transport, args, env)  # noqa: S606
+    raise ValueError(LAUNCH_DISABLED_REASON)
 
 
 if __name__ == "__main__":

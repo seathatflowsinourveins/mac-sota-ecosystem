@@ -53,7 +53,7 @@ def test_charter_within_strict_budget_and_domain_neutral() -> None:
 def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
         "org.xerj.local.plist.template": ("org.xerj.local", True, True),
-        "org.bifrost.local.plist.template": ("org.bifrost.local", True, True),
+        "org.bifrost.local.plist.template": ("org.bifrost.local", True, False),
     }
     launchd_dir = REPO_ROOT / "launchd"
     found = sorted(p.name for p in launchd_dir.glob("*.plist.template"))
@@ -75,6 +75,9 @@ def test_launchd_plist_valid_xml_and_loopback_only() -> None:
             assert parsed.get("KeepAlive") is True
             assert parsed.get("ThrottleInterval") == 30
         if expected_label == "org.bifrost.local":
+            assert parsed.get("Disabled") is True
+            assert parsed.get("RunAtLoad") is False
+            assert parsed.get("KeepAlive") is False
             args = parsed["ProgramArguments"]
             assert args == [
                 "__HOME__/.local/share/mac-sota/bifrost/v2.7.0/launch_bifrost.py",
@@ -136,6 +139,8 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
     assert local_models["routing"]["consumer_oauth_proxy_banned"] is True
     assert local_models["endpoints"]["local_bifrost"]["loopback_only"] is True
+    assert local_models["endpoints"]["local_bifrost"]["launch_admitted"] is False
+    assert local_models["endpoints"]["local_bifrost"]["admitted_gateway_inference"] is False
     assert local_models["endpoints"]["local_bifrost"]["local_backends_only"] is True
     assert local_models["endpoints"]["local_bifrost"]["direct_cloud_providers_allowed"] is False
     assert local_models["endpoints"]["local_bifrost"]["consumer_oauth_proxy_allowed"] is False
@@ -3845,7 +3850,7 @@ def test_p1_4_launchd_fallback_to_native_retirement_and_malformed_native_plist(
     )
     assert res_fallback.returncode == 0, res_fallback.stdout + res_fallback.stderr
     loaded_step1 = set(json.loads(state_file.read_text(encoding="utf-8")))
-    assert loaded_step1 == {"org.xerj.local", "org.bifrost.local"}
+    assert loaded_step1 == {"org.xerj.local"}
     fallback_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
     assert fallback_plist.is_file()
 
@@ -3894,7 +3899,7 @@ def test_p1_4_launchd_fallback_to_native_retirement_and_malformed_native_plist(
     )
     assert res_native.returncode == 0, res_native.stdout + res_native.stderr
     loaded_step2 = set(json.loads(state_file.read_text(encoding="utf-8")))
-    assert loaded_step2 == {"org.xerj.node", "org.bifrost.local"}, loaded_step2
+    assert loaded_step2 == {"org.xerj.node"}, loaded_step2
     assert "org.xerj.local" not in loaded_step2
     assert not fallback_plist.exists(), "org.xerj.local.plist must be removed from LaunchAgents/"
     assert native_plist.is_file()
@@ -4098,10 +4103,7 @@ def test_r2_p1_1_unloaded_native_plist_loads_verifies_and_rolls_back_fallback(
         check=False,
     )
     assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
-    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {
-        "org.xerj.local",
-        "org.bifrost.local",
-    }
+    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {"org.xerj.local"}
     fb_plist_ok = home_ok / "Library" / "LaunchAgents" / "org.xerj.local.plist"
     assert fb_plist_ok.is_file()
 
@@ -4122,10 +4124,7 @@ def test_r2_p1_1_unloaded_native_plist_loads_verifies_and_rolls_back_fallback(
         check=False,
     )
     assert res_switch.returncode == 0, res_switch.stdout + res_switch.stderr
-    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.bifrost.local",
-    }
+    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {"org.xerj.node"}
     assert not fb_plist_ok.exists()
     assert native_ok.is_file()
 
@@ -4173,10 +4172,7 @@ def test_r2_p1_1_unloaded_native_plist_loads_verifies_and_rolls_back_fallback(
         check=False,
     )
     assert res_bf_fail.returncode != 0
-    assert set(json.loads(state_boot_fail.read_text(encoding="utf-8"))) == {
-        "org.xerj.local",
-        "org.bifrost.local",
-    }
+    assert set(json.loads(state_boot_fail.read_text(encoding="utf-8"))) == {"org.xerj.local"}
     assert fb_plist_bf.is_file(), "org.xerj.local.plist must stay intact after failed native switch"
 
     # (c) Native bootstrap succeeds but readiness probe fails -> unloads native, restores
@@ -4550,10 +4546,7 @@ def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
         "http://127.0.0.1:9200/health/ready",
         "http://127.0.0.1:9201/health/ready",
     ], probed_a2
-    assert set(json.loads(state_a2.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.bifrost.local",
-    }
+    assert set(json.loads(state_a2.read_text(encoding="utf-8"))) == {"org.xerj.node"}
     assert not fb_plist_a2.exists()
 
     # (b-i & b-ii) Already-loaded native org.xerj.node + loaded fallback org.xerj.local:
@@ -4673,10 +4666,7 @@ def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
     assert not any(
         len(c) >= 3 and c[0] == "bootstrap" and "org.xerj.node.plist" in c[2] for c in b2_calls
     ), b2_calls
-    assert set(json.loads(state_b.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.bifrost.local",
-    }
+    assert set(json.loads(state_b.read_text(encoding="utf-8"))) == {"org.xerj.node"}
     assert not fb_plist_b.exists()
 
 
@@ -5289,10 +5279,7 @@ def test_r4_p1_3_launchd_program_precedence_over_program_arguments(tmp_path: Pat
         check=False,
     )
     assert res2.returncode == 0, res2.stdout + res2.stderr
-    assert set(json.loads(state2.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.bifrost.local",
-    }
+    assert set(json.loads(state2.read_text(encoding="utf-8"))) == {"org.xerj.node"}
 
     # 3. Native plist with invalid/missing Program + valid ProgramArguments[0] -> rejected loudly.
     case3 = tmp_path / "native_bad_program"

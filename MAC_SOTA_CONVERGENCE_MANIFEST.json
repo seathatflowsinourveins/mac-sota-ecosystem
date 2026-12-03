@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 13350,
-      "sha256": "ef8077953312ed4c6938beef5a02a7328d623dd53a7e95f557e803030195c123"
+      "bytes": 15110,
+      "sha256": "8815db66267674c9aa9f24208daa0222eaa3aab33af2d7b0a9fb37aeed724f12"
     },
     {
       "id": "ADR-0005",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 6149,
-      "sha256": "16bf097ad4b8bcb74297c5985ad339d80ff20dc154b75b676f94144211a9780c"
+      "bytes": 6830,
+      "sha256": "68d515c624f7a4fa75028ecf5f55289edcdf3d5e559ab7e294a8c52c44cd1d0d"
     }
   ],
   "plugins": [
@@ -241,8 +241,8 @@
       "label": "org.bifrost.local",
       "path": "launchd/org.bifrost.local.plist.template",
       "wildcard_bind": false,
-      "bytes": 861,
-      "sha256": "a5cb172e4911167d421eacd88231eef136ac3e5cb908f1e07bfc4933ae7c5bb4"
+      "bytes": 895,
+      "sha256": "85819ee4fb5bd963034f994db278b22b6fd9324379bde83289feaa4fd0b42c13"
     },
     {
       "label": "org.xerj.local",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "aa186b84b8a1d04ae8733b309b3cf6f58ad621d3195c3a1103cf3454f73ad972"
+      "sha256": "607f9921ac3eecd86246421db6bab6a4520e53dd9eba64ec0a9b1bf1e26261be"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -335,7 +335,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "d97eed7a19c3a1f6b2e59423801cd51636811f7001b9ee3ef471a27a7521dc31"
+      "sha256": "e09e22fa9a7fbdf0fb9ee5c2cbed5bbfaa20fd294d6fe37a0768d509d2c55923"
     }
   ],
   "mise_tools": {
@@ -421,8 +421,8 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 11504,
-      "sha256": "f8748888baf8daf5dbb47c931f4e77db161ac9a866254bb7da7ba9d6d979ec21"
+      "bytes": 11548,
+      "sha256": "1572368cf20393a5706173e82a31b1d6f4ff5124f617b6a3f84caae64b63b342"
     },
     {
       "path": "UPSTREAM_MAP.toml",
@@ -446,8 +446,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 13350,
-      "sha256": "ef8077953312ed4c6938beef5a02a7328d623dd53a7e95f557e803030195c123"
+      "bytes": 15110,
+      "sha256": "8815db66267674c9aa9f24208daa0222eaa3aab33af2d7b0a9fb37aeed724f12"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -466,8 +466,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 6149,
-      "sha256": "16bf097ad4b8bcb74297c5985ad339d80ff20dc154b75b676f94144211a9780c"
+      "bytes": 6830,
+      "sha256": "68d515c624f7a4fa75028ecf5f55289edcdf3d5e559ab7e294a8c52c44cd1d0d"
     },
     {
       "path": "justfile",
@@ -476,8 +476,8 @@
     },
     {
       "path": "launchd/org.bifrost.local.plist.template",
-      "bytes": 861,
-      "sha256": "a5cb172e4911167d421eacd88231eef136ac3e5cb908f1e07bfc4933ae7c5bb4"
+      "bytes": 895,
+      "sha256": "85819ee4fb5bd963034f994db278b22b6fd9324379bde83289feaa4fd0b42c13"
     },
     {
       "path": "launchd/org.xerj.local.plist.template",
@@ -671,18 +671,18 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 77318,
-      "sha256": "aa186b84b8a1d04ae8733b309b3cf6f58ad621d3195c3a1103cf3454f73ad972"
+      "bytes": 78093,
+      "sha256": "607f9921ac3eecd86246421db6bab6a4520e53dd9eba64ec0a9b1bf1e26261be"
     },
     {
       "path": "scripts/launch_bifrost.py",
-      "bytes": 6060,
-      "sha256": "41a6ad7b899056c4d53de0499195dac3dda0a25bad8738f9034a22d7b4c321e1"
+      "bytes": 5457,
+      "sha256": "2f0d5e56b474b0634588c6782156303c0c82368aa6fd03aac61280e2fa4f2d93"
     },
     {
       "path": "scripts/migrate_omniroute.py",
-      "bytes": 9181,
-      "sha256": "e1bfb9b11330dcc21e7af2c877122aa576eaff98ee6b7c5be5384c51743690b5"
+      "bytes": 10610,
+      "sha256": "2192ab43265aed6fc472ddb2cc8444e276628f170c9b3a4964c2719ec0bf8970"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -721,8 +721,8 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 14448,
-      "sha256": "d97eed7a19c3a1f6b2e59423801cd51636811f7001b9ee3ef471a27a7521dc31"
+      "bytes": 14845,
+      "sha256": "e09e22fa9a7fbdf0fb9ee5c2cbed5bbfaa20fd294d6fe37a0768d509d2c55923"
     },
     {
       "path": "sgconfig.yml",
@@ -731,8 +731,8 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 10262,
-      "sha256": "f6d6d5614c0dce9b7b47fbab1e5a707bced2bcd9ef63d8e795c45d70edd96420"
+      "bytes": 10554,
+      "sha256": "5e5ea81488417c0c90fd9edf9b7d867359cecb01b14e92a6e5f057b263530b6f"
     },
     {
       "path": "templates/noesis_federation_contract.json",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "9088bd481b3b4d1a528ebe710c1dc9402fd6d07f24e157ff88fa9b107cf304fe"
+  "corpus_sha256": "d440f171dcf2a722ab9460efe053de7e53facd32bee4394901077bcd6d0bb549"
 }

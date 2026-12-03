@@ -1,4 +1,4 @@
-"""Exercise the gateway via the rendered launchd arguments with an isolated home."""
+"""Exercise Bifrost provisioning, pre-launch refusal, migration gating, and local controls."""
 
 import hashlib
 import json
@@ -9,6 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts/install-mac-foundation.sh"
+MIGRATE_SCRIPT = ROOT / "scripts/migrate_omniroute.py"
+ROUTER_PROBE = ROOT / "scripts/model_router_probe.sh"
 FAKE = (
     b'#!/bin/sh\n/usr/bin/env > "$HOME/transport-env"\n'
     b'printf "%s\\n" "$@" > "$HOME/transport-args"\n'
@@ -56,7 +58,70 @@ def launch(home, env=None):
     )
 
 
-def test_verified_transport_is_atomic_and_starts_offline(tmp_path):
+def _setup_legacy_omniroute_home(tmp_path):
+    old = "org.omniroute.local"
+    agents = tmp_path / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    plist = agents / f"{old}.plist"
+    original = (
+        (ROOT / "tests/fixtures/retired-omniroute.plist")
+        .read_text()
+        .replace("__HOME__", str(tmp_path))
+    )
+    plist.write_text(original)
+    shim = tmp_path / ".local/share/mise/shims/omniroute"
+    shim.parent.mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    mise = bin_dir / "mise"
+    mise.write_text("#!/bin/sh\nexit 0\n")
+    mise.chmod(0o755)
+    shim.symlink_to(mise)
+    config = tmp_path / ".config/mise/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('[tools]\n"npm:omniroute" = "3.8.54"\nother = "1"\n')
+    store = tmp_path / ".local/share/mise/installs/npm-omniroute/3.8.54"
+    pkg = store / "node_modules/omniroute/package.json"
+    pkg.parent.mkdir(parents=True)
+    pkg.write_text('{"name":"omniroute","version":"3.8.54"}')
+    (tmp_path / old).touch()
+    ctl = bin_dir / "launchctl"
+    ctl.write_text("""#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/launchctl.log"
+label=${2##*/}
+case "$1" in
+ print) test -f "$HOME/$label" || exit 113
+   echo " path = $HOME/Library/LaunchAgents/$label.plist"
+   echo " program = $HOME/.local/share/mise/shims/omniroute"
+   echo ' pid = 123';;
+ bootstrap) name=${3##*/}; touch "$HOME/${name%.plist}";;
+ bootout) rm -f "$HOME/$label"
+   if test "$label" = org.omniroute.local && test -f "$HOME/lose-new"; then
+     rm -f "$HOME/org.bifrost.local"
+   fi;;
+esac
+""")
+    ctl.chmod(0o755)
+    (bin_dir / "lsof").write_text("#!/bin/sh\necho p123\necho n127.0.0.1:8080\n")
+    (bin_dir / "lsof").chmod(0o755)
+    (bin_dir / "curl").write_text('#!/bin/sh\ntest -f "$HOME/healthy" && echo 200\n')
+    (bin_dir / "curl").chmod(0o755)
+    return {
+        "old": old,
+        "agents": agents,
+        "plist": plist,
+        "original": original,
+        "shim": shim,
+        "bin_dir": bin_dir,
+        "mise": mise,
+        "config": config,
+        "store": store,
+        "pkg": pkg,
+        "ctl": ctl,
+    }
+
+
+def test_verified_transport_is_atomic_and_refuses_launch_before_exec(tmp_path):
     digest = hashlib.sha256(FAKE).hexdigest()
     setup = run_installer(
         tmp_path,
@@ -68,22 +133,26 @@ def test_verified_transport_is_atomic_and_starts_offline(tmp_path):
     binary = tmp_path / ".local/share/mac-sota/bifrost/v2.7.0/bifrost-http"
     assert binary.read_bytes() == FAKE
     (tmp_path / "bin/curl").unlink()
-    result = launch(tmp_path, {"CLAUDE_CODE_OAUTH_TOKEN": "dummy-consumer-token"})
-    assert result.returncode == 0, result.stderr
-    assert "dummy-consumer-token" not in (tmp_path / "transport-env").read_text()
-    assert (tmp_path / "transport-args").read_text().splitlines() == [
-        "-host",
-        "127.0.0.1",
-        "-port",
-        "8080",
-        "-app-dir",
-        str(tmp_path / ".local/state/mac-sota/bifrost-session"),
-    ]
+
+    config = tmp_path / ".config/bifrost/config.json"
+    before_config = config.read_bytes()
+    result = launch(tmp_path)
+    assert result.returncode != 0
+    assert "transports/v2.7.0" in result.stderr
+    assert "/chatgpt_passthrough/backend-api/codex/responses" in result.stderr
+    assert "WSCodexPassthroughHandler" in result.stderr
+    assert config.read_bytes() == before_config
+    assert not (tmp_path / "transport-args").exists()
+    assert not (tmp_path / "transport-env").exists()
+    assert not (tmp_path / ".local/state/mac-sota/bifrost-session/config.json").exists()
+
+    # Corrupt binary is still rejected before exec with SHA-256 mismatch.
     binary.write_bytes(b"previous broken executable")
-    (tmp_path / "transport-args").unlink()
     corrupt = launch(tmp_path)
     assert corrupt.returncode != 0 and "SHA-256 mismatch" in corrupt.stderr
     assert not (tmp_path / "transport-args").exists()
+
+    # Wrong-byte download fails atomically without replacing existing bytes.
     bad = run_installer(
         tmp_path, "install_bifrost_transport", fixture_digest=digest, fetch=b"wrong bytes"
     )
@@ -91,7 +160,7 @@ def test_verified_transport_is_atomic_and_starts_offline(tmp_path):
     assert binary.read_bytes() == b"previous broken executable"
 
 
-def test_launch_allows_local_backends_and_refuses_invalid_routes(tmp_path):
+def test_local_config_validation_and_invalid_route_refusal(tmp_path):
     digest = hashlib.sha256(FAKE).hexdigest()
     setup = run_installer(tmp_path, "ensure_dirs; configure_bifrost", fixture_digest=digest)
     assert setup.returncode == 0, setup.stderr
@@ -115,13 +184,21 @@ def test_launch_allows_local_backends_and_refuses_invalid_routes(tmp_path):
     }
     doc["providers"]["vllm"] = {"keys": [vllm]}
     config.write_text(json.dumps(doc))
+    before_valid = config.read_bytes()
+
+    # Positive local configuration control: --configure accepts Ollama + vLLM offline.
     reconfigure = run_installer(tmp_path, "configure_bifrost", fixture_digest=digest)
     assert reconfigure.returncode == 0, reconfigure.stderr
+    assert config.read_bytes() == before_valid
+
+    # Launch refuses before exec even for valid local Ollama + vLLM config on pinned v2.7.0.
     result = launch(tmp_path)
-    assert result.returncode == 0, result.stderr
-    session_config = tmp_path / ".local/state/mac-sota/bifrost-session/config.json"
-    session_doc = json.loads(session_config.read_text())
-    assert set(session_doc["providers"]) == {"ollama", "vllm"}
+    assert result.returncode != 0
+    assert "disabled before launch" in result.stderr
+    assert config.read_bytes() == before_valid
+    assert not (tmp_path / "transport-args").exists()
+    assert not (tmp_path / ".local/state/mac-sota/bifrost-session/config.json").exists()
+
     for invalid in [
         {**doc, "providers": {}},
         {**doc, "client": {"allow_direct_keys": True}},
@@ -159,8 +236,13 @@ def test_launch_allows_local_backends_and_refuses_invalid_routes(tmp_path):
         },
     ]:
         config.write_text(json.dumps(invalid))
-        (tmp_path / "transport-args").unlink(missing_ok=True)
-        assert launch(tmp_path).returncode != 0
+        before_invalid = config.read_bytes()
+        cfg_bad = run_installer(tmp_path, "configure_bifrost", fixture_digest=digest)
+        assert cfg_bad.returncode != 0
+        assert config.read_bytes() == before_invalid
+        launch_bad = launch(tmp_path)
+        assert launch_bad.returncode != 0
+        assert config.read_bytes() == before_invalid
         assert not (tmp_path / "transport-args").exists()
 
 
@@ -230,7 +312,7 @@ def test_disabled_direct_cloud_opt_ins_fail_closed_offline(tmp_path):
         assert not session_config.exists()
         assert not network_log.exists()
 
-    # Local-only positive control after removing disabled cloud entries.
+    # Local-only positive configuration control after removing disabled cloud entries.
     local_only = {
         **base_doc,
         "providers": {
@@ -250,67 +332,208 @@ def test_disabled_direct_cloud_opt_ins_fail_closed_offline(tmp_path):
         },
     }
     config.write_text(json.dumps(local_only, indent=2) + "\n")
+    before_local = config.read_bytes()
     ok_cfg = run_installer(tmp_path, "configure_bifrost", fixture_digest=digest)
     assert ok_cfg.returncode == 0, ok_cfg.stderr
-    ok_launch = launch(tmp_path, {"PATH": f"{tmp_path / 'bin'}:{os.defpath}"})
-    assert ok_launch.returncode == 0, ok_launch.stderr
-    assert (tmp_path / "transport-args").exists()
-    active_providers = set(json.loads(session_config.read_text())["providers"])
-    assert active_providers == {"ollama", "vllm"}
+    assert config.read_bytes() == before_local
+    # Launch still refuses before exec on pinned v2.7.0 due to the unadmitted Codex relay.
+    denied_launch = launch(tmp_path, {"PATH": f"{tmp_path / 'bin'}:{os.defpath}"})
+    assert denied_launch.returncode != 0
+    assert "/chatgpt_passthrough/backend-api/codex/responses" in denied_launch.stderr
+    assert config.read_bytes() == before_local
+    assert not (tmp_path / "transport-args").exists()
+    assert not session_config.exists()
     assert not network_log.exists()
 
 
-def test_migrate_managed_job_only_after_replacement_is_ready(tmp_path):
-    old = "org.omniroute.local"
-    new = "org.bifrost.local"
-    agents = tmp_path / "Library/LaunchAgents"
-    agents.mkdir(parents=True)
-    plist = agents / f"{old}.plist"
-    original = (
-        (ROOT / "tests/fixtures/retired-omniroute.plist")
-        .read_text()
-        .replace("__HOME__", str(tmp_path))
+def test_denied_codex_relay_install_restart_and_direct_local_backend_offline(tmp_path):
+    digest = hashlib.sha256(FAKE).hexdigest()
+    setup = run_installer(tmp_path, "ensure_dirs; configure_bifrost", fixture_digest=digest)
+    assert setup.returncode == 0, setup.stderr
+
+    # 1. Admission check fails closed and LaunchAgent template prevents launchd retry loops.
+    launcher = tmp_path / ".local/share/mac-sota/bifrost/v2.7.0/launch_bifrost.py"
+    admit = subprocess.run(
+        [str(launcher), "--check-admission"],
+        env={"HOME": str(tmp_path), "PATH": os.defpath},
+        capture_output=True,
+        text=True,
     )
-    plist.write_text(original)
-    shim = tmp_path / ".local/share/mise/shims/omniroute"
-    shim.parent.mkdir(parents=True)
+    assert admit.returncode != 0
+    assert "/chatgpt_passthrough/backend-api/codex/responses" in admit.stderr
+
+    # 2. Normal install/upgrade stages disabled plist, boots out prior job, never bootstraps.
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    mise = bin_dir / "mise"
-    mise.write_text("#!/bin/sh\nexit 0\n")
-    mise.chmod(0o755)
-    shim.symlink_to(mise)
-    config = tmp_path / ".config/mise/config.toml"
-    config.parent.mkdir(parents=True)
-    config.write_text('[tools]\n"npm:omniroute" = "3.8.54"\nother = "1"\n')
-    store = tmp_path / ".local/share/mise/installs/npm-omniroute/3.8.54"
-    pkg = store / "node_modules/omniroute/package.json"
-    pkg.parent.mkdir(parents=True)
-    pkg.write_text('{"name":"omniroute","version":"3.8.54"}')
-    (tmp_path / old).touch()
-    ctl = bin_dir / "launchctl"
-    ctl.write_text("""#!/bin/sh
-label=${2##*/}
-case "$1" in
- print) test -f "$HOME/$label" || exit 113
-   echo " path = $HOME/Library/LaunchAgents/$label.plist"
-   echo " program = $HOME/.local/share/mise/shims/omniroute"
-   echo ' pid = 123';;
- bootstrap) name=${3##*/}; touch "$HOME/${name%.plist}";;
- bootout) rm "$HOME/$label"
-   if test "$label" = org.omniroute.local && test -f "$HOME/lose-new"; then
-     rm -f "$HOME/org.bifrost.local"
-   fi;;
-esac
-""")
-    ctl.chmod(0o755)
-    (bin_dir / "lsof").write_text("#!/bin/sh\necho p123\necho n127.0.0.1:8080\n")
-    (bin_dir / "lsof").chmod(0o755)
-    (bin_dir / "curl").write_text('#!/bin/sh\ntest -f "$HOME/healthy" && echo 200\n')
-    (bin_dir / "curl").chmod(0o755)
+    bin_dir.mkdir(exist_ok=True)
+    lctl_log = tmp_path / "lctl.log"
+    (bin_dir / "launchctl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{lctl_log}"\nexit 0\n')
+    (bin_dir / "launchctl").chmod(0o755)
+    stage_res = run_installer(
+        tmp_path,
+        'install_launchagent "$LAUNCHD_DIR/org.bifrost.local.plist.template"',
+        fixture_digest=digest,
+    )
+    assert stage_res.returncode == 0, stage_res.stderr
+    rendered_plist = tmp_path / "Library/LaunchAgents/org.bifrost.local.plist"
+    parsed = plistlib.loads(rendered_plist.read_bytes())
+    assert parsed["Disabled"] is True
+    assert parsed["RunAtLoad"] is False
+    assert parsed["KeepAlive"] is False
+    lctl_calls = lctl_log.read_text().splitlines()
+    assert any(call.startswith("bootout ") and "org.bifrost.local" in call for call in lctl_calls)
+    assert not any(call.startswith("bootstrap ") for call in lctl_calls)
+
+    # 3. Direct-backend positive control: with Bifrost :8080 disabled, router probe selects direct
+    #    local Ollama (:11434) when available and native_oauth offline, with zero outbound calls.
+    probe_bin = tmp_path / "probe-bin"
+    probe_bin.mkdir()
+    probe_urls = tmp_path / "probe-urls.log"
+    ollama_up = tmp_path / "ollama-up"
+    (probe_bin / "curl").write_text(
+        "#!/bin/sh\n"
+        "for last; do :; done\n"
+        f'printf "%s\\n" "$last" >> "{probe_urls}"\n'
+        'case "$last" in\n'
+        "  http://127.0.0.1:11434/api/tags)\n"
+        f'    if [ -f "{ollama_up}" ]; then printf "200"; else printf "000"; fi;;\n'
+        '  http://127.0.0.1:8080/health) printf "000";;\n'
+        '  *) echo "unexpected outbound URL: $last" >&2; exit 99;;\n'
+        "esac\n"
+    )
+    (probe_bin / "curl").chmod(0o755)
+    probe_env = {"HOME": str(tmp_path), "PATH": f"{probe_bin}:{os.defpath}"}
+
+    ollama_up.touch()
+    res_ollama = subprocess.run(
+        ["/bin/bash", str(ROUTER_PROBE)],
+        env=probe_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    doc_ollama = json.loads(res_ollama.stdout)
+    assert doc_ollama["active_route"] == "local_ollama"
+    assert doc_ollama["active_endpoint"] == "http://127.0.0.1:11434"
+    assert doc_ollama["interactive_native_oauth_preserved"] is True
+    assert doc_ollama["consumer_oauth_proxy_banned"] is True
+
+    ollama_up.unlink()
+    res_native = subprocess.run(
+        ["/bin/bash", str(ROUTER_PROBE)],
+        env=probe_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    doc_native = json.loads(res_native.stdout)
+    assert doc_native["active_route"] == "native_oauth"
+    assert doc_native["active_endpoint"] is None
+    assert doc_native["interactive_native_oauth_preserved"] is True
+
+    seen_urls = set(probe_urls.read_text().splitlines())
+    assert seen_urls == {"http://127.0.0.1:8080/health", "http://127.0.0.1:11434/api/tags"}
+
+
+def test_migrate_refuses_unadmitted_replacement_even_with_healthy_endpoint(tmp_path):
+    fx = _setup_legacy_omniroute_home(tmp_path)
+    digest = hashlib.sha256(FAKE).hexdigest()
+    assert (
+        run_installer(tmp_path, "ensure_dirs; configure_bifrost", fixture_digest=digest).returncode
+        == 0
+    )
+    bifrost_cfg = tmp_path / ".config/bifrost/config.json"
+    before_bifrost_cfg = bifrost_cfg.read_bytes()
+    before_mise_cfg = fx["config"].read_bytes()
+    before_legacy_plist = fx["plist"].read_bytes()
+    (tmp_path / "healthy").touch()
+
+    # 1. Real installer migration path refuses because org.bifrost.local.plist is disabled.
+    res = run_installer(tmp_path, "WITH_LAUNCHD=true; migrate_legacy_gateway")
+    assert res.returncode != 0
+    assert "disabled before launch" in res.stderr
+    assert not (fx["agents"] / "org.bifrost.local.plist").exists()
+    assert not (tmp_path / "launchctl.log").exists()
+    assert fx["plist"].read_bytes() == before_legacy_plist
+    assert fx["config"].read_bytes() == before_mise_cfg
+    assert bifrost_cfg.read_bytes() == before_bifrost_cfg
+    assert fx["shim"].is_symlink() and fx["pkg"].exists() and (tmp_path / fx["old"]).exists()
+
+    # 2. Even a synthetic enabled plist pointing at the real v2.7.0 launch_bifrost.py is refused
+    #    by --check-admission, regardless of a healthy /health endpoint.
+    enabled_plist = tmp_path / "enabled-v270.plist"
+    enabled_plist.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": "org.bifrost.local",
+                "ProgramArguments": [
+                    str(tmp_path / ".local/share/mac-sota/bifrost/v2.7.0/launch_bifrost.py"),
+                    "-host",
+                    "127.0.0.1",
+                    "-port",
+                    "8080",
+                    "-app-dir",
+                    str(tmp_path / ".config/bifrost"),
+                ],
+                "RunAtLoad": True,
+                "KeepAlive": True,
+            }
+        )
+    )
+    direct = subprocess.run(
+        ["/usr/bin/python3", "-I", str(MIGRATE_SCRIPT), str(enabled_plist)],
+        env={"HOME": str(tmp_path), "PATH": f"{fx['bin_dir']}:{os.defpath}"},
+        capture_output=True,
+        text=True,
+    )
+    assert direct.returncode != 0
+    assert "/chatgpt_passthrough/backend-api/codex/responses" in direct.stderr
+    assert not (fx["agents"] / "org.bifrost.local.plist").exists()
+    assert not (tmp_path / "launchctl.log").exists()
+    assert fx["plist"].read_bytes() == before_legacy_plist
+    assert fx["config"].read_bytes() == before_mise_cfg
+    assert bifrost_cfg.read_bytes() == before_bifrost_cfg
+    assert fx["shim"].is_symlink() and fx["pkg"].exists() and (tmp_path / fx["old"]).exists()
+
+
+def test_migrate_managed_job_only_after_replacement_is_ready(tmp_path):
+    """Preserve previously approved transactional cutover and rollback for admitted replacements."""
+    fx = _setup_legacy_omniroute_home(tmp_path)
+    old = fx["old"]
+    new = "org.bifrost.local"
+    agents = fx["agents"]
+    plist = fx["plist"]
+    original = fx["original"]
+    shim = fx["shim"]
+    mise = fx["mise"]
+    config = fx["config"]
+    store = fx["store"]
+    pkg = fx["pkg"]
+    ctl = fx["ctl"]
+
+    # Synthetic admitted replacement fixture (passes --check-admission) exercises transactional
+    # verification, rollback, and idempotency without admitting v2.7.0.
+    admitted_launcher = tmp_path / "admitted_launcher.sh"
+    admitted_launcher.write_text("#!/bin/sh\nexit 0\n")
+    admitted_launcher.chmod(0o755)
+    replacement = tmp_path / "admitted-replacement.plist"
+    replacement.write_bytes(
+        plistlib.dumps(
+            {
+                "Label": new,
+                "ProgramArguments": [str(admitted_launcher)],
+                "RunAtLoad": True,
+                "KeepAlive": True,
+            }
+        )
+    )
 
     def migrate():
-        return run_installer(tmp_path, "WITH_LAUNCHD=true; migrate_legacy_gateway")
+        return subprocess.run(
+            ["/usr/bin/python3", "-I", str(MIGRATE_SCRIPT), str(replacement)],
+            env={"HOME": str(tmp_path), "PATH": f"{fx['bin_dir']}:{os.defpath}"},
+            capture_output=True,
+            text=True,
+        )
 
     assert run_installer(tmp_path, "migrate_legacy_gateway").returncode != 0
     # An edited plist and a mismatched shim are each preserved.

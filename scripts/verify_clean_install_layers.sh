@@ -267,8 +267,14 @@ for tpl in plists:
             errors.append(f"M6: {tpl.name} KeepAlive agent missing ThrottleInterval >= 10 (got {ti!r})")
     if ".".join(["0"] * 4) in rendered:
         errors.append(f"M6: {tpl.name} contains wildcard bind")
-    if tpl.name == "org.bifrost.local.plist.template" and bifrost_transport_tag not in rendered:
-        errors.append(f"M6: {tpl.name} missing pinned Bifrost transport version {bifrost_transport_tag}")
+    if tpl.name == "org.bifrost.local.plist.template":
+        if bifrost_transport_tag not in rendered:
+            errors.append(f"M6: {tpl.name} missing pinned Bifrost transport version {bifrost_transport_tag}")
+        if bifrost_transport_tag == "v2.7.0":
+            if doc.get("Disabled") is not True or doc.get("RunAtLoad") is not False or doc.get("KeepAlive") is not False:
+                errors.append(
+                    f"M6: {tpl.name} must stay Disabled=true, RunAtLoad=false, KeepAlive=false for pinned v2.7.0 until upstream adds a Codex relay disablement control"
+                )
 
 # 6. M5/M7: Cross-layer forbidden broker port parity across contract, scripts & evals + 8 ADRs
 contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))

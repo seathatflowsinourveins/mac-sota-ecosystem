@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -144,7 +145,36 @@ def global_config_update():
     return path, b"".join(output) if output != lines else None
 
 
+def check_replacement_admitted(rendered):
+    doc = plistlib.loads(rendered.read_bytes())
+    if not isinstance(doc, dict):
+        raise ValueError("replacement plist must be a dictionary")
+    if doc.get("Disabled") is True or doc.get("RunAtLoad") is not True:
+        raise ValueError(
+            "replacement gateway org.bifrost.local is disabled before launch "
+            "(pinned maximhq/bifrost transports/v2.7.0 lacks a release-supported control "
+            "to disable the Codex WebSocket relay); refusing migration and preserving state"
+        )
+    args = doc.get("ProgramArguments") or []
+    launcher = Path(args[0]) if args and isinstance(args[0], str) else None
+    if launcher is None or not launcher.is_file() or not os.access(launcher, os.X_OK):
+        raise ValueError(
+            "replacement gateway launcher missing or not executable; "
+            "refusing migration and preserving existing state"
+        )
+    probe = subprocess.run(
+        [str(launcher), "--check-admission"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout).strip() or "replacement gateway failed admission"
+        raise ValueError(f"{detail}; refusing migration and preserving existing state")
+
+
 def migrate(rendered, archive):
+    check_replacement_admitted(rendered)
     check_plist(OLD, {LEGACY_SHA})
     new_bytes = rendered.read_bytes()
     new_hash = hashlib.sha256(
@@ -221,13 +251,15 @@ def migrate(rendered, archive):
 
 
 def main():
+    rendered = Path(sys.argv[1])
+    check_replacement_admitted(rendered)
     state = HOME / ".local/state/mac-sota/retired-launchagents"
     state.mkdir(parents=True, exist_ok=True)
     with (state / ".gateway.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         archive = Path(tempfile.mkdtemp(prefix="omniroute-", dir=state))
         try:
-            migrate(Path(sys.argv[1]), archive)
+            migrate(rendered, archive)
         except BaseException:
             print(f"Migration recovery directory: {archive}", file=sys.stderr)
             raise
