@@ -623,8 +623,11 @@ def test_installer_persists_ollama_caps_preserves_unrelated_keys_and_rolls_back(
     assert st_drift_fail["loaded"] is False
     assert "Recovery failed for local.knowledge.ollama after reload failure" in r_drift_fail.stderr
 
-    # 4. Prior unloaded state preservation: updating an unloaded plist persists caps and never
-    #    bootstraps or boots out the service.
+    # 4. Prior unloaded state preservation (fresh home with no pending recovery marker):
+    #    updating an unloaded plist persists caps and never bootstraps or boots out the service.
+    (home / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json").unlink(
+        missing_ok=True
+    )
     _write_ollama_plist(
         home,
         ollama_bin,
@@ -972,4 +975,543 @@ def test_ollama_rollback_rejects_mismatched_service_identity_honestly(tmp_path: 
     res = _run_installer_fn(tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin)
     assert res.returncode != 0
     assert plist_path.read_bytes() == orig_bytes
-    assert "Recovery failed for local.knowledge.ollama after reload failure" in res.stderr
+    assert "Recovery aborted for local.knowledge.ollama after reload failure" in res.stderr
+    assert "FOREIGN_OWNER" in res.stderr
+    assert (home / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json").is_file()
+
+
+def test_ollama_rollback_verifies_original_endpoint_and_persists_unresolved_recovery(
+    tmp_path: Path,
+) -> None:
+    """P1-1: reject healthy alternate port on 503 original; keep unresolved failure visible."""
+    py_exe = sys.executable
+
+    # --- (a) 503 on original live endpoint (:11434) while saved plist alternate (:11435) is 200 ---
+    home_a, mock_bin_a, _ = _make_doctor_home(tmp_path / "case_alt_port")
+    ollama_a = home_a / ".local" / "opt" / "ollama" / "ollama"
+    ollama_a.parent.mkdir(parents=True)
+    ollama_a.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_a.chmod(0o755)
+    plist_a = _write_ollama_plist(
+        home_a,
+        ollama_a,
+        env_vars={
+            "OLLAMA_HOST": "127.0.0.1:11435",
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_KEEP_ALIVE": "2m",
+            "OLLAMA_NUM_PARALLEL": "1",
+        },
+    )
+    st_a = tmp_path / "st_a.json"
+    st_a.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_a),
+                "program": str(ollama_a),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+                "bootstrap_rcs": [1, 0],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (mock_bin_a / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, pathlib, plistlib, sys",
+                f"sp = pathlib.Path({str(st_a)!r})",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if not st['loaded']:",
+                "        sys.exit(113)",
+                "    print('  path = ' + st['path'])",
+                "    print('  program = ' + st['program'])",
+                "    print('  environment = {')",
+                "    for k, v in sorted(st['env'].items()):",
+                "        print(f'    {k} => {v}')",
+                "    print('  }')",
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    st['loaded'] = False",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    rc = st['bootstrap_rcs'].pop(0) if st['bootstrap_rcs'] else 0",
+                "    if rc == 0:",
+                "        doc = plistlib.loads(pathlib.Path(sys.argv[3]).read_bytes())",
+                "        st['loaded'] = True",
+                "        st['path'] = sys.argv[3]",
+                "        st['program'] = doc['ProgramArguments'][0]",
+                "        st['env'] = dict(doc.get('EnvironmentVariables', {}))",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(rc)",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (mock_bin_a / "launchctl").chmod(0o755)
+    # Alternate :11435 is healthy (200), original live :11434 returns 503.
+    (mock_bin_a / "curl").write_text(
+        f"#!{py_exe}\nimport sys\nurl = sys.argv[-1]\n"
+        "if '/health/ready' in url or ':11435/' in url:\n"
+        "    sys.stdout.write('200')\n"
+        "else:\n"
+        "    sys.stdout.write('503')\n",
+        encoding="utf-8",
+    )
+    (mock_bin_a / "curl").chmod(0o755)
+
+    r_alt = _run_installer_fn(
+        tmp_path / "case_alt_port",
+        home_a,
+        "configure_ollama_resource_caps",
+        extra_bin=mock_bin_a,
+    )
+    assert r_alt.returncode != 0
+    assert "Recovered local.knowledge.ollama" not in r_alt.stderr
+    assert "Recovery failed for local.knowledge.ollama" in r_alt.stderr
+    assert "http://127.0.0.1:11434/api/tags" in r_alt.stderr
+    marker_a = home_a / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json"
+    assert marker_a.is_file()
+    marker_a_doc = json.loads(marker_a.read_text(encoding="utf-8"))
+    assert marker_a_doc["original_ready_url"] == "http://127.0.0.1:11434/api/tags"
+
+    # Doctor must fail while unresolved recovery marker exists (even though :11435 is loaded).
+    doc_a = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env={"HOME": str(home_a), "PATH": f"{mock_bin_a}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doc_a.returncode != 0
+    assert any(
+        "unresolved rollback recovery state" in f for f in json.loads(doc_a.stdout)["failures"]
+    )
+
+    # --- (b) Both bootstraps fail -> prior job absent -> repeated install & doctor both fail ->
+    #     verified recovery clears marker -> clean unloaded-at-entry home exits 0 ---
+    home_b, mock_bin_b, _ = _make_doctor_home(tmp_path / "case_pending")
+    ollama_b = home_b / ".local" / "opt" / "ollama" / "ollama"
+    ollama_b.parent.mkdir(parents=True)
+    ollama_b.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_b.chmod(0o755)
+    plist_b = _write_ollama_plist(
+        home_b,
+        ollama_b,
+        env_vars={
+            "OLLAMA_HOST": "127.0.0.1:11434",
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_KEEP_ALIVE": "2m",
+            "OLLAMA_NUM_PARALLEL": "1",
+        },
+    )
+    st_b = tmp_path / "st_b.json"
+    st_b.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_b),
+                "program": str(ollama_b),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+                "bootstrap_rcs": [1, 1, 1, 0],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (mock_bin_b / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, pathlib, plistlib, sys",
+                f"sp = pathlib.Path({str(st_b)!r})",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if not st['loaded']:",
+                "        sys.exit(113)",
+                "    print('  path = ' + st['path'])",
+                "    print('  program = ' + st['program'])",
+                "    print('  environment = {')",
+                "    for k, v in sorted(st['env'].items()):",
+                "        print(f'    {k} => {v}')",
+                "    print('  }')",
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    st['loaded'] = False",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    rc = st['bootstrap_rcs'].pop(0) if st['bootstrap_rcs'] else 0",
+                "    if rc == 0:",
+                "        doc = plistlib.loads(pathlib.Path(sys.argv[3]).read_bytes())",
+                "        st['loaded'] = True",
+                "        st['path'] = sys.argv[3]",
+                "        st['program'] = doc['ProgramArguments'][0]",
+                "        st['env'] = dict(doc.get('EnvironmentVariables', {}))",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(rc)",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (mock_bin_b / "launchctl").chmod(0o755)
+    marker_b = home_b / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json"
+
+    # Run 1: both bootstraps fail -> prior job absent and recovery marker recorded.
+    r_b1 = _run_installer_fn(
+        tmp_path / "case_pending", home_b, "configure_ollama_resource_caps", extra_bin=mock_bin_b
+    )
+    assert r_b1.returncode != 0
+    assert json.loads(st_b.read_text(encoding="utf-8"))["loaded"] is False
+    assert marker_b.is_file()
+
+    # Run 2: repeated install with prior job absent and bootstrap still failing MUST fail (not 0).
+    r_b2 = _run_installer_fn(
+        tmp_path / "case_pending", home_b, "configure_ollama_resource_caps", extra_bin=mock_bin_b
+    )
+    assert r_b2.returncode != 0
+    assert marker_b.is_file()
+
+    # Doctor with prior job absent MUST fail while recovery marker persists.
+    doc_b_fail = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env={"HOME": str(home_b), "PATH": f"{mock_bin_b}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doc_b_fail.returncode != 0
+    assert any(
+        "unresolved rollback recovery state" in f for f in json.loads(doc_b_fail.stdout)["failures"]
+    )
+
+    # Run 3: bootstrap succeeds and original endpoint verifies HTTP 200 -> clears marker & passes.
+    r_b3 = _run_installer_fn(
+        tmp_path / "case_pending", home_b, "configure_ollama_resource_caps", extra_bin=mock_bin_b
+    )
+    assert r_b3.returncode == 0, r_b3.stdout + r_b3.stderr
+    assert json.loads(st_b.read_text(encoding="utf-8"))["loaded"] is True
+    assert not marker_b.exists()
+
+    doc_b_ok = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env={"HOME": str(home_b), "PATH": f"{mock_bin_b}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doc_b_ok.returncode == 0, doc_b_ok.stdout + doc_b_ok.stderr
+    assert json.loads(doc_b_ok.stdout)["verdict"] == "PASS"
+
+    # --- (c) Job genuinely unloaded at entry (no recovery marker) stays unloaded and passes ---
+    home_c, mock_bin_c, _ = _make_doctor_home(tmp_path / "case_unloaded")
+    ollama_c = home_c / ".local" / "opt" / "ollama" / "ollama"
+    ollama_c.parent.mkdir(parents=True)
+    ollama_c.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_c.chmod(0o755)
+    plist_c = _write_ollama_plist(
+        home_c,
+        ollama_c,
+        env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_CONTEXT_LENGTH": "8192"},
+    )
+    log_c = tmp_path / "case_unloaded" / "launchctl.log"
+    (mock_bin_c / "launchctl").write_text(
+        f'#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "{log_c}"\nexit 113\n',
+        encoding="utf-8",
+    )
+    (mock_bin_c / "launchctl").chmod(0o755)
+    r_c = _run_installer_fn(
+        tmp_path / "case_unloaded", home_c, "configure_ollama_resource_caps", extra_bin=mock_bin_c
+    )
+    assert r_c.returncode == 0, r_c.stdout + r_c.stderr
+    assert not (home_c / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json").exists()
+    ops_c = log_c.read_text(encoding="utf-8").splitlines()
+    assert not any(op.startswith(("bootout ", "bootstrap ")) for op in ops_c), ops_c
+    assert plistlib.loads(plist_c.read_bytes())["EnvironmentVariables"]["OLLAMA_KEEP_ALIVE"] == "2m"
+    doc_c = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env={"HOME": str(home_c), "PATH": f"{mock_bin_c}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doc_c.returncode == 0, doc_c.stdout + doc_c.stderr
+    assert json.loads(doc_c.stdout)["verdict"] == "PASS"
+
+
+def test_ollama_live_drift_rollback_preserves_foreign_owner_and_restores_ours(
+    tmp_path: Path,
+) -> None:
+    """P1-2: verify ownership before any rollback bootout; preserve foreign/unestablished owner."""
+    py_exe = sys.executable
+
+    # --- (a) Foreign same-label registration introduced after failed live-drift bootstrap ---
+    home_f = tmp_path / "case_foreign" / "home"
+    home_f.mkdir(parents=True)
+    bin_f = tmp_path / "case_foreign" / "bin"
+    bin_f.mkdir()
+    ollama_f = home_f / ".local" / "opt" / "ollama" / "ollama"
+    ollama_f.parent.mkdir(parents=True)
+    ollama_f.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_f.chmod(0o755)
+    plist_f = _write_ollama_plist(
+        home_f,
+        ollama_f,
+        env_vars={
+            "OLLAMA_HOST": "127.0.0.1:11434",
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_KEEP_ALIVE": "2m",
+            "OLLAMA_NUM_PARALLEL": "1",
+        },
+    )
+    orig_bytes_f = plist_f.read_bytes()
+    foreign_plist = "/other/owner/Library/LaunchAgents/local.knowledge.ollama.plist"
+    foreign_prog = "/other/owner/bin/ollama"
+    st_f = tmp_path / "st_f.json"
+    st_f.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_f),
+                "program": str(ollama_f),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+                "foreign_introduced": False,
+                "foreign_booted_out": False,
+                "foreign_ready": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (bin_f / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, pathlib, sys",
+                f"sp = pathlib.Path({str(st_f)!r})",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if not st['loaded']:",
+                "        sys.exit(113)",
+                "    print('  path = ' + st['path'])",
+                "    print('  program = ' + st['program'])",
+                "    print('  environment = {')",
+                "    for k, v in sorted(st['env'].items()):",
+                "        print(f'    {k} => {v}')",
+                "    print('  }')",
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    if st['foreign_introduced'] and st['loaded']:",
+                "        st['foreign_booted_out'] = True",
+                "    st['loaded'] = False",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    if not st['foreign_introduced']:",
+                "        st['foreign_introduced'] = True",
+                "        st['loaded'] = True",
+                f"        st['path'] = {foreign_plist!r}",
+                f"        st['program'] = {foreign_prog!r}",
+                "        st['env'] = {'OLLAMA_HOST': '127.0.0.1:11434'}",
+                "        sp.write_text(json.dumps(st), encoding='utf-8')",
+                "        sys.exit(1)",
+                "    sys.exit(1)",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bin_f / "launchctl").chmod(0o755)
+    (bin_f / "curl").write_text(
+        f"#!{py_exe}\nimport json, pathlib, sys\n"
+        f"st = json.loads(pathlib.Path({str(st_f)!r}).read_text(encoding='utf-8'))\n"
+        "sys.stdout.write('200' if st['loaded'] and st['foreign_ready'] else '503')\n",
+        encoding="utf-8",
+    )
+    (bin_f / "curl").chmod(0o755)
+
+    r_f = _run_installer_fn(
+        tmp_path / "case_foreign", home_f, "configure_ollama_resource_caps", extra_bin=bin_f
+    )
+    assert r_f.returncode != 0
+    assert plist_f.read_bytes() == orig_bytes_f
+    st_f_after = json.loads(st_f.read_text(encoding="utf-8"))
+    assert st_f_after["foreign_booted_out"] is False
+    assert st_f_after["loaded"] is True
+    assert st_f_after["path"] == foreign_plist
+    assert st_f_after["program"] == foreign_prog
+    assert "FOREIGN_OWNER" in r_f.stderr
+    assert "preserving existing registration without bootout" in r_f.stderr
+    assert (home_f / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json").is_file()
+    # Foreign owner's registration still answers readiness probe cleanly.
+    p_foreign = subprocess.run(
+        [str(bin_f / "curl"), "http://127.0.0.1:11434/api/tags"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert p_foreign.stdout == "200"
+
+    # --- (b) Unestablished ownership during rollback preserves registration without bootout ---
+    home_u = tmp_path / "case_unest" / "home"
+    home_u.mkdir(parents=True)
+    bin_u = tmp_path / "case_unest" / "bin"
+    bin_u.mkdir()
+    ollama_u = home_u / ".local" / "opt" / "ollama" / "ollama"
+    ollama_u.parent.mkdir(parents=True)
+    ollama_u.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_u.chmod(0o755)
+    plist_u = _write_ollama_plist(
+        home_u,
+        ollama_u,
+        env_vars={
+            "OLLAMA_HOST": "127.0.0.1:11434",
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_KEEP_ALIVE": "2m",
+            "OLLAMA_NUM_PARALLEL": "1",
+        },
+    )
+    st_u = tmp_path / "st_u.json"
+    st_u.write_text(
+        json.dumps({"phase": 0, "bootout_after_fail": False}),
+        encoding="utf-8",
+    )
+    (bin_u / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, pathlib, sys",
+                f"sp = pathlib.Path({str(st_u)!r})",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if st['phase'] == 0:",
+                f"        print('  path = {plist_u}')",
+                f"        print('  program = {ollama_u}')",
+                "        print('  environment = {\\n    OLLAMA_KEEP_ALIVE => 5m\\n  }')",
+                "        sys.exit(0)",
+                "    if st['phase'] == 1:",
+                "        sys.exit(113)",
+                "    print('  state = running')",  # missing path/program -> UNESTABLISHED
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    if st['phase'] >= 2:",
+                "        st['bootout_after_fail'] = True",
+                "    else:",
+                "        st['phase'] = 1",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    st['phase'] = 2",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(1)",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bin_u / "launchctl").chmod(0o755)
+    (bin_u / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (bin_u / "curl").chmod(0o755)
+    r_u = _run_installer_fn(
+        tmp_path / "case_unest", home_u, "configure_ollama_resource_caps", extra_bin=bin_u
+    )
+    assert r_u.returncode != 0
+    assert json.loads(st_u.read_text(encoding="utf-8"))["bootout_after_fail"] is False
+    assert "UNESTABLISHED" in r_u.stderr
+
+    # --- (c) Positive live-drift rollback case restores our original job cleanly ---
+    home_p = tmp_path / "case_pos" / "home"
+    home_p.mkdir(parents=True)
+    bin_p = tmp_path / "case_pos" / "bin"
+    bin_p.mkdir()
+    ollama_p = home_p / ".local" / "opt" / "ollama" / "ollama"
+    ollama_p.parent.mkdir(parents=True)
+    ollama_p.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_p.chmod(0o755)
+    plist_p = _write_ollama_plist(
+        home_p,
+        ollama_p,
+        env_vars={
+            "OLLAMA_HOST": "127.0.0.1:11434",
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_KEEP_ALIVE": "2m",
+            "OLLAMA_NUM_PARALLEL": "1",
+        },
+    )
+    orig_bytes_p = plist_p.read_bytes()
+    st_p = tmp_path / "st_p.json"
+    st_p.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_p),
+                "program": str(ollama_p),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+                "bootstrap_rcs": [1, 0],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (bin_p / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, pathlib, plistlib, sys",
+                f"sp = pathlib.Path({str(st_p)!r})",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if not st['loaded']:",
+                "        sys.exit(113)",
+                "    print('  path = ' + st['path'])",
+                "    print('  program = ' + st['program'])",
+                "    print('  environment = {')",
+                "    for k, v in sorted(st['env'].items()):",
+                "        print(f'    {k} => {v}')",
+                "    print('  }')",
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    st['loaded'] = False",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    rc = st['bootstrap_rcs'].pop(0) if st['bootstrap_rcs'] else 0",
+                "    if rc == 0:",
+                "        doc = plistlib.loads(pathlib.Path(sys.argv[3]).read_bytes())",
+                "        st['loaded'] = True",
+                "        st['path'] = sys.argv[3]",
+                "        st['program'] = doc['ProgramArguments'][0]",
+                "        st['env'] = dict(doc.get('EnvironmentVariables', {}))",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(rc)",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bin_p / "launchctl").chmod(0o755)
+    (bin_p / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (bin_p / "curl").chmod(0o755)
+
+    r_p = _run_installer_fn(
+        tmp_path / "case_pos", home_p, "configure_ollama_resource_caps", extra_bin=bin_p
+    )
+    assert r_p.returncode != 0
+    assert plist_p.read_bytes() == orig_bytes_p
+    st_p_after = json.loads(st_p.read_text(encoding="utf-8"))
+    assert st_p_after["loaded"] is True
+    assert st_p_after["path"] == str(plist_p)
+    assert st_p_after["program"] == str(ollama_p)
+    assert "Recovered local.knowledge.ollama after reload failure" in r_p.stderr
+    assert not (home_p / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json").exists()

@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "41751ffc30484cb29b39b99fc4b935fa9f5bf39c7cbf06b61fd8e3c943b0abf1"
+      "sha256": "4e611a671ff4cfde3d8c2405bbc29b6a0df9fb72eba4dba146b30a80ce1e4644"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "9aa503b6e5d1dbd33cdcba23e1fc0508ce44a03fe5dd7dfaf70932323612e9aa"
+      "sha256": "4ab1a4a0cc77c4a0a3ff9649dc998455a7ea995b639dd040aa45b9558d7d6c17"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -661,8 +661,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 54010,
-      "sha256": "41751ffc30484cb29b39b99fc4b935fa9f5bf39c7cbf06b61fd8e3c943b0abf1"
+      "bytes": 55020,
+      "sha256": "4e611a671ff4cfde3d8c2405bbc29b6a0df9fb72eba4dba146b30a80ce1e4644"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 95637,
-      "sha256": "9aa503b6e5d1dbd33cdcba23e1fc0508ce44a03fe5dd7dfaf70932323612e9aa"
+      "bytes": 109179,
+      "sha256": "4ab1a4a0cc77c4a0a3ff9649dc998455a7ea995b639dd040aa45b9558d7d6c17"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "1624be373c79f2abb63530325913be851bfaceae33c8f43b3cab3c5926a86fe5"
+  "corpus_sha256": "fa1dad3facb0cb8f92f163ed5406063bd0b0d69f734a80f07c2cf860cb4888db"
 }

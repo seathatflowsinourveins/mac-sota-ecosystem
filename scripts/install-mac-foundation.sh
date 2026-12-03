@@ -353,6 +353,148 @@ configure_codebase_memory_caps() {
   done
 }
 
+check_launchd_service_ownership() {
+  local uid_num="$1"
+  local label="$2"
+  local expected_plist="$3"
+  local expected_program="$4"
+  local print_out=""
+  local print_rc=0
+  set +e
+  print_out="$(launchctl print "gui/${uid_num}/${label}" 2>&1)"
+  print_rc=$?
+  set -e
+  if [[ "${print_rc}" -ne 0 ]]; then
+    if [[ "${print_rc}" -eq 113 ]] || printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+      printf 'ABSENT'
+    else
+      printf 'UNKNOWN_ERROR'
+    fi
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'UNESTABLISHED'
+    return 0
+  fi
+  printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import os, sys
+
+want_plist, want_prog = sys.argv[1:3]
+loaded_path = None
+loaded_prog = None
+for line in sys.stdin.read().splitlines():
+    s = line.strip()
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+if not loaded_path or not loaded_prog:
+    print("UNESTABLISHED")
+elif (
+    os.path.realpath(loaded_path) == os.path.realpath(want_plist)
+    and os.path.realpath(loaded_prog) == os.path.realpath(want_prog)
+):
+    print("OWNED")
+else:
+    print("FOREIGN_OWNER")
+' "${expected_plist}" "${expected_program}" 2>/dev/null || printf 'UNESTABLISHED'
+}
+
+write_ollama_recovery_pending() {
+  local plist_path="$1"
+  local prog_path="$2"
+  local orig_url="$3"
+  local target_url="$4"
+  local reason="$5"
+  local state_dir="${HOME}/.local/state/mac-sota"
+  local marker="${state_dir}/ollama-recovery-pending.json"
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  mkdir -p "${state_dir}"
+  local tmp_marker=""
+  tmp_marker="$(mktemp "${state_dir}/.ollama-recovery-pending.tmp.XXXXXX")"
+  if [[ -n "${py_bin}" ]]; then
+    "${py_bin}" -I - "${tmp_marker}" "${plist_path}" "${prog_path}" "${orig_url}" "${target_url}" "${reason}" <<'PY'
+import json, pathlib, sys
+tmp_p, plist_p, prog_p, orig_u, target_u, reason = sys.argv[1:7]
+payload = {
+    "schema_version": "mac-sota.ollama-recovery-pending.v1",
+    "label": "local.knowledge.ollama",
+    "plist_path": plist_p,
+    "program": prog_p,
+    "original_ready_url": orig_u,
+    "target_ready_url": target_u,
+    "reason": reason,
+}
+pathlib.Path(tmp_p).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+  else
+    printf '{"schema_version":"mac-sota.ollama-recovery-pending.v1","label":"local.knowledge.ollama","reason":"%s"}\n' "${reason}" > "${tmp_marker}"
+  fi
+  mv -f "${tmp_marker}" "${marker}"
+}
+
+read_ollama_recovery_pending() {
+  local marker="${HOME}/.local/state/mac-sota/ollama-recovery-pending.json"
+  if [[ ! -e "${marker}" && ! -L "${marker}" ]]; then
+    printf 'NONE'
+    return 0
+  fi
+  if [[ -L "${marker}" || ! -f "${marker}" || ! -r "${marker}" ]]; then
+    printf 'CORRUPT:unreadable_or_symlink'
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'CORRUPT:python3_unavailable'
+    return 0
+  fi
+  "${py_bin}" -I - "${marker}" <<'PY' 2>/dev/null || printf 'CORRUPT:parse_failed'
+import json, os, sys
+from urllib.parse import urlsplit
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+except Exception as exc:
+    print(f"CORRUPT:{type(exc).__name__}")
+    sys.exit(0)
+if not isinstance(doc, dict) or doc.get("label") != "local.knowledge.ollama":
+    print("CORRUPT:invalid_marker_schema")
+    sys.exit(0)
+plist_p = str(doc.get("plist_path", "")).strip()
+prog_p = str(doc.get("program", "")).strip()
+orig_u = str(doc.get("original_ready_url", "")).strip()
+reason = str(doc.get("reason", "")).strip() or "unresolved"
+if not plist_p or not prog_p or not orig_u or not os.path.isabs(plist_p) or not os.path.isabs(prog_p):
+    print("CORRUPT:missing_fields")
+    sys.exit(0)
+try:
+    parsed = urlsplit(orig_u)
+    _ = parsed.port
+except ValueError:
+    print("CORRUPT:invalid_url")
+    sys.exit(0)
+if parsed.scheme != "http" or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+    print("CORRUPT:non_loopback_url")
+    sys.exit(0)
+if any("|" in s or "\n" in s for s in (plist_p, prog_p, orig_u, reason)):
+    print("CORRUPT:invalid_chars")
+    sys.exit(0)
+print(f"PENDING|{plist_p}|{prog_p}|{orig_u}|{reason}")
+PY
+}
+
+clear_ollama_recovery_pending() {
+  local marker="${HOME}/.local/state/mac-sota/ollama-recovery-pending.json"
+  if [[ -e "${marker}" || -L "${marker}" ]]; then
+    rm -f "${marker}"
+  fi
+}
+
 verify_launchd_service_identity() {
   local print_out="$1"
   local expected_plist="${2:-}"
@@ -586,8 +728,36 @@ PY
   local py_payload="${py_res#*:}"
   local ready_url="${py_payload%%|*}"
   local ollama_exe="${py_payload#*|}"
+
+  local recovery_pending=false
+  local pending_plist="${ollama_plist}"
+  local pending_prog="${ollama_exe}"
+  local pending_orig_url="${ready_url}"
+  local pending_reason=""
+  local marker_res=""
+  marker_res="$(read_ollama_recovery_pending)"
+  if [[ "${marker_res}" == CORRUPT:* ]]; then
+    rm -f "${tmp_plist}"
+    warn "Unreadable or corrupt Ollama recovery marker (${marker_res#CORRUPT:}); refusing to hide unresolved recovery state"
+    return 1
+  elif [[ "${marker_res}" == PENDING\|* ]]; then
+    recovery_pending=true
+    local rest="${marker_res#PENDING|}"
+    pending_plist="${rest%%|*}"
+    rest="${rest#*|}"
+    pending_prog="${rest%%|*}"
+    rest="${rest#*|}"
+    pending_orig_url="${rest%%|*}"
+    pending_reason="${rest#*|}"
+  fi
+
   if [[ "${py_res}" == DRY_RUN:* ]]; then
     rm -f "${tmp_plist}"
+    if [[ "${recovery_pending}" == true ]]; then
+      printf '[dry-run] unresolved Ollama recovery pending (original_ready_url=%s; reason=%s)\n' \
+        "${pending_orig_url}" "${pending_reason}"
+      return 1
+    fi
     printf '[dry-run] persist OLLAMA_MAX_LOADED_MODELS=%s OLLAMA_KEEP_ALIVE=%s OLLAMA_NUM_PARALLEL=%s in %s (preserving unrelated keys)\n' \
       "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" "${ollama_plist}"
     return 0
@@ -597,11 +767,21 @@ PY
   uid_num="$(id -u)"
   local was_loaded=false
   local live_state="UNLOADED"
+  local orig_plist="${ollama_plist}"
+  local orig_prog="${ollama_exe}"
+  local orig_ready_url="${ready_url}"
   if [[ "${DRY_RUN}" != true ]] && command -v launchctl >/dev/null 2>&1; then
     local print_out=""
-    if print_out="$(launchctl print "gui/${uid_num}/${ollama_label}" 2>/dev/null)"; then
-      live_state="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+    local print_rc=0
+    set +e
+    print_out="$(launchctl print "gui/${uid_num}/${ollama_label}" 2>&1)"
+    print_rc=$?
+    set -e
+    if [[ "${print_rc}" -eq 0 ]]; then
+      local live_inspect=""
+      live_inspect="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
 import os, sys
+from urllib.parse import urlsplit
 
 want_plist, want_prog, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:6]
 raw = sys.stdin.read()
@@ -609,6 +789,7 @@ loaded_path = None
 loaded_prog = None
 in_env = False
 found = {}
+live_host = None
 wanted = {
     "OLLAMA_MAX_LOADED_MODELS": cap_max_models,
     "OLLAMA_KEEP_ALIVE": cap_keep_alive,
@@ -628,24 +809,86 @@ for line in raw.splitlines():
         elif "=>" in s:
             k, v = s.split("=>", 1)
             k = k.strip()
+            v = v.strip()
             if k in wanted:
-                found[k] = v.strip()
+                found[k] = v
+            elif k == "OLLAMA_HOST":
+                live_host = v
 if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
     print("OTHER_HOME")
-elif loaded_prog and want_prog and os.path.realpath(loaded_prog) != os.path.realpath(want_prog):
+    sys.exit(0)
+if loaded_prog and want_prog and os.path.realpath(loaded_prog) != os.path.realpath(want_prog):
     print("INVALID_IDENTITY")
-elif all(found.get(k) == v for k, v in wanted.items()):
-    print("MATCH")
-else:
-    print("MISMATCH")
-' "${ollama_plist}" "${ollama_exe}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "MISMATCH")"
-      if [[ "${live_state}" == "INVALID_IDENTITY" ]]; then
-        rm -f "${tmp_plist}"
-        warn "Refusing to manage ${ollama_label}: loaded launchd service program identity does not match ${ollama_exe}"
-        return 1
-      elif [[ "${live_state}" != "OTHER_HOME" ]]; then
-        was_loaded=true
-      fi
+    sys.exit(0)
+if not loaded_path or not loaded_prog:
+    print("UNESTABLISHED")
+    sys.exit(0)
+raw_host = (live_host or "127.0.0.1:11434").strip() or "127.0.0.1:11434"
+if any(ch.isspace() for ch in raw_host):
+    print("INVALID_LIVE_HOST")
+    sys.exit(0)
+host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+try:
+    parsed = urlsplit(host_url)
+    port = parsed.port if parsed.port is not None else 11434
+except ValueError:
+    print("INVALID_LIVE_HOST")
+    sys.exit(0)
+host = (parsed.hostname or "").lower()
+if (
+    parsed.scheme != "http"
+    or parsed.username is not None
+    or parsed.password is not None
+    or host not in ("127.0.0.1", "localhost", "::1")
+    or port < 1
+    or port > 65535
+):
+    print("INVALID_LIVE_HOST")
+    sys.exit(0)
+rhost = f"[{host}]" if ":" in host else host
+orig_url = f"http://{rhost}:{port}/api/tags"
+state = "MATCH" if all(found.get(k) == v for k, v in wanted.items()) else "MISMATCH"
+print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
+' "${ollama_plist}" "${ollama_exe}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "UNESTABLISHED")"
+      case "${live_inspect}" in
+        INVALID_IDENTITY)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: loaded launchd service program identity does not match ${ollama_exe}"
+          return 1
+          ;;
+        INVALID_LIVE_HOST)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: loaded launchd service has invalid or non-loopback OLLAMA_HOST"
+          return 1
+          ;;
+        UNESTABLISHED)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: unable to establish current launchd service ownership"
+          return 1
+          ;;
+        OTHER_HOME)
+          live_state="OTHER_HOME"
+          was_loaded=false
+          ;;
+        MATCH\|*|MISMATCH\|*)
+          live_state="${live_inspect%%|*}"
+          local lrest="${live_inspect#*|}"
+          orig_plist="${lrest%%|*}"
+          lrest="${lrest#*|}"
+          orig_prog="${lrest%%|*}"
+          orig_ready_url="${lrest#*|}"
+          was_loaded=true
+          ;;
+        *)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: unexpected launchd inspection output"
+          return 1
+          ;;
+      esac
+    elif [[ "${print_rc}" -ne 113 ]] && ! printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+      rm -f "${tmp_plist}"
+      warn "Refusing to manage ${ollama_label}: launchctl print failed with rc=${print_rc} (cannot establish ownership)"
+      return 1
     fi
   fi
 
@@ -677,40 +920,129 @@ else:
   fi
 
   if [[ "${was_loaded}" != true ]]; then
+    if [[ "${recovery_pending}" == true ]]; then
+      if ! command -v launchctl >/dev/null 2>&1; then
+        warn "Unresolved Ollama recovery pending (${pending_reason}), but launchctl is unavailable"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+      local pend_owner=""
+      pend_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}")"
+      if [[ "${pend_owner}" != "ABSENT" ]]; then
+        warn "Unresolved Ollama recovery pending (${pending_reason}): label ownership is ${pend_owner} (preserving existing registration)"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+      log "Attempting recovery of previously serving ${ollama_label} (${pending_reason})..."
+      if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}" && \
+         { [[ "${ready_url}" == "${pending_orig_url}" ]] || \
+           probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; }; then
+        clear_ollama_recovery_pending
+        log "Restored and verified ${ollama_label} at ${pending_orig_url}; cleared pending recovery state"
+        rm -f "${rollback_backup}"
+        return 0
+      fi
+      if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}")" == "OWNED" ]]; then
+        launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+      fi
+      write_ollama_recovery_pending "${pending_plist}" "${pending_prog}" "${pending_orig_url}" "${ready_url}" "recovery_retry_failed"
+      warn "Unresolved Ollama recovery remains failed: ${ollama_label} could not be restored and verified at ${pending_orig_url}"
+      rm -f "${rollback_backup}"
+      return 1
+    fi
     log "${ollama_label} was not loaded; preserving prior unloaded LaunchAgent state"
     rm -f "${rollback_backup}"
     return 0
   fi
 
   local need_reload=false
-  if [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" ]]; then
+  if [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" || "${orig_ready_url}" != "${ready_url}" ]]; then
     need_reload=true
   fi
 
   if [[ "${need_reload}" == true ]]; then
-    log "Reloading ${ollama_label} LaunchAgent to apply persisted Ollama resource caps..."
-    launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
-    if launchctl print "gui/${uid_num}/${ollama_label}" >/dev/null 2>&1; then
-      launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
-    fi
-    if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
-       probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; then
-      log "Reloaded and verified ${ollama_label} at ${ready_url}"
-    else
-      warn "Failed to reload/verify ${ollama_label} at ${ready_url}; reconciling original plist and service state..."
+    local pre_owner=""
+    pre_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
+    if [[ "${pre_owner}" == "OWNED" ]]; then
+      log "Reloading ${ollama_label} LaunchAgent to apply persisted Ollama resource caps..."
       launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
-      if launchctl print "gui/${uid_num}/${ollama_label}" >/dev/null 2>&1; then
+      if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")" == "OWNED" ]]; then
         launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
       fi
+    elif [[ "${pre_owner}" != "ABSENT" ]]; then
       if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
         cp -p "${rollback_backup}" "${ollama_plist}"
       fi
-      if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
-         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; then
-        warn "Recovered ${ollama_label} after reload failure: original plist restored and service verified registered with matching identity and HTTP 200 at ${ready_url}"
-      else
-        warn "Recovery failed for ${ollama_label} after reload failure: original plist restored at ${ollama_plist}, but service failed registration, identity, or readiness verification at ${ready_url}"
+      warn "Refusing to unload ${ollama_label} before reload: current label ownership is ${pre_owner} (preserving existing registration; original plist restored)"
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+
+    local expected_clear_url="${ready_url}"
+    if [[ "${recovery_pending}" == true ]]; then
+      expected_clear_url="${pending_orig_url}"
+    fi
+    if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
+       probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}" && \
+       { [[ "${expected_clear_url}" == "${ready_url}" ]] || \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${expected_clear_url}" "${pending_plist}" "${pending_prog}"; }; then
+      clear_ollama_recovery_pending
+      log "Reloaded and verified ${ollama_label} at ${ready_url}"
+    else
+      warn "Failed to reload/verify ${ollama_label} at ${ready_url}; reconciling original plist and service state..."
+      if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+        cp -p "${rollback_backup}" "${ollama_plist}"
       fi
+      local rb_verify_url="${orig_ready_url}"
+      local rb_verify_plist="${orig_plist}"
+      local rb_verify_prog="${orig_prog}"
+      if [[ "${recovery_pending}" == true ]]; then
+        rb_verify_url="${pending_orig_url}"
+        rb_verify_plist="${pending_plist}"
+        rb_verify_prog="${pending_prog}"
+      fi
+      local rb_owner=""
+      rb_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
+      if [[ "${rb_owner}" == "FOREIGN_OWNER" || "${rb_owner}" == "UNESTABLISHED" || "${rb_owner}" == "UNKNOWN_ERROR" ]]; then
+        write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_${rb_owner}"
+        warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is ${rb_owner} (preserving existing registration without bootout; original plist restored at ${ollama_plist})"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+      if [[ "${rb_owner}" == "OWNED" ]]; then
+        launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+        if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")" == "OWNED" ]]; then
+          launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+        fi
+      fi
+      local rb_pre_boot=""
+      rb_pre_boot="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
+      if [[ "${rb_pre_boot}" != "ABSENT" ]]; then
+        write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_pre_bootstrap_${rb_pre_boot}"
+        warn "Recovery aborted for ${ollama_label} before rollback bootstrap: label ownership is ${rb_pre_boot} (preserving existing registration; original plist restored at ${ollama_plist})"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+      if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+        clear_ollama_recovery_pending
+        warn "Recovered ${ollama_label} after reload failure: original plist restored and service verified registered with matching identity and HTTP 200 at ${rb_verify_url}"
+      else
+        write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_verification_failed"
+        warn "Recovery failed for ${ollama_label} after reload failure: original plist restored at ${ollama_plist}, but service failed registration, identity, or readiness verification at ${rb_verify_url}"
+      fi
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+  elif [[ "${recovery_pending}" == true ]]; then
+    if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}" && \
+       { [[ "${ready_url}" == "${pending_orig_url}" ]] || \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; }; then
+      clear_ollama_recovery_pending
+      log "Verified previously failed ${ollama_label} at ${pending_orig_url}; cleared pending recovery state"
+    else
+      warn "Unresolved Ollama recovery remains failed: ${ollama_label} did not verify ready at ${pending_orig_url}"
       rm -f "${rollback_backup}"
       return 1
     fi

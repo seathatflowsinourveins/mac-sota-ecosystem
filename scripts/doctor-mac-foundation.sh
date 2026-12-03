@@ -1350,6 +1350,26 @@ PY
   fi
 
   local ollama_label="local.knowledge.ollama"
+  local recovery_marker="${HOME}/.local/state/mac-sota/ollama-recovery-pending.json"
+  if [[ -e "${recovery_marker}" || -L "${recovery_marker}" ]]; then
+    local marker_desc="unreadable_or_symlink"
+    if [[ ! -L "${recovery_marker}" && -f "${recovery_marker}" && -r "${recovery_marker}" && -n "${PYTHON_BIN}" ]]; then
+      marker_desc="$("${PYTHON_BIN}" -I - "${recovery_marker}" <<'PY' 2>/dev/null || echo "corrupt_recovery_marker"
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+    reason = str(doc.get("reason", "")).strip() or "unknown"
+    orig_url = str(doc.get("original_ready_url", "")).strip() or "unknown"
+    print(f"reason={reason},original_ready_url={orig_url}")
+except Exception as exc:
+    print(f"corrupt_recovery_marker:{type(exc).__name__}")
+PY
+)"
+    fi
+    fail "local.knowledge.ollama has unresolved rollback recovery state (${recovery_marker}; ${marker_desc}); restore and verify the service before clearing recovery state"
+  fi
+
   local ollama_plist="${HOME}/Library/LaunchAgents/${ollama_label}.plist"
   if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
     return 0
