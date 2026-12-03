@@ -353,11 +353,97 @@ configure_codebase_memory_caps() {
   done
 }
 
+resolve_lsof_bin() {
+  local cand=""
+  cand="$(command -v lsof 2>/dev/null || true)"
+  if [[ -n "${cand}" && -x "${cand}" ]]; then
+    printf '%s' "${cand}"
+    return 0
+  fi
+  if [[ -x "/usr/sbin/lsof" ]]; then
+    printf '%s' "/usr/sbin/lsof"
+    return 0
+  fi
+  return 1
+}
+
+resolve_ss_bin() {
+  local cand=""
+  cand="$(command -v ss 2>/dev/null || true)"
+  if [[ -n "${cand}" && -x "${cand}" ]]; then
+    printf '%s' "${cand}"
+    return 0
+  fi
+  local fallback=""
+  for fallback in /usr/sbin/ss /sbin/ss /usr/bin/ss; do
+    if [[ -x "${fallback}" ]]; then
+      printf '%s' "${fallback}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+get_launchd_service_meta() {
+  local uid_num="$1"
+  local label="$2"
+  local print_out=""
+  local print_rc=0
+  set +e
+  print_out="$(launchctl print "gui/${uid_num}/${label}" 2>&1)"
+  print_rc=$?
+  set -e
+  if [[ "${print_rc}" -ne 0 ]]; then
+    if [[ "${print_rc}" -eq 113 ]] || printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+      printf 'ABSENT'
+    else
+      printf 'UNKNOWN_ERROR'
+    fi
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'UNESTABLISHED'
+    return 0
+  fi
+  printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import sys
+
+loaded_path = None
+loaded_prog = None
+loaded_pid = None
+in_env = False
+for line in sys.stdin.read().splitlines():
+    s = line.strip()
+    if s.startswith("environment = {"):
+        in_env = True
+        continue
+    if in_env:
+        if s == "}":
+            in_env = False
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
+if not loaded_path or not loaded_prog or "|" in loaded_path or "|" in loaded_prog:
+    print("UNESTABLISHED")
+else:
+    print(f"LOADED|{loaded_path}|{loaded_prog}|{loaded_pid or '\''NO_PID'\''}")
+' 2>/dev/null || printf 'UNESTABLISHED'
+}
+
 check_launchd_service_ownership() {
   local uid_num="$1"
   local label="$2"
   local expected_plist="$3"
   local expected_program="$4"
+  local expected_pid_mode="${5:-}"
   local print_out=""
   local print_rc=0
   set +e
@@ -381,25 +467,43 @@ check_launchd_service_ownership() {
   printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
 import os, sys
 
-want_plist, want_prog = sys.argv[1:3]
+want_plist, want_prog, want_pid = sys.argv[1:4]
 loaded_path = None
 loaded_prog = None
+loaded_pid = None
+in_env = False
 for line in sys.stdin.read().splitlines():
     s = line.strip()
+    if s.startswith("environment = {"):
+        in_env = True
+        continue
+    if in_env:
+        if s == "}":
+            in_env = False
+        continue
     if s.startswith("path = "):
         loaded_path = s[len("path = "):].strip()
     elif s.startswith("program = "):
         loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
 if not loaded_path or not loaded_prog:
     print("UNESTABLISHED")
 elif (
     os.path.realpath(loaded_path) == os.path.realpath(want_plist)
     and os.path.realpath(loaded_prog) == os.path.realpath(want_prog)
 ):
-    print("OWNED")
+    if not want_pid:
+        print("OWNED")
+    elif want_pid == "NO_PID":
+        print("OWNED" if loaded_pid is None else "CONCURRENT_OWNER")
+    else:
+        print("OWNED" if loaded_pid == want_pid else "CONCURRENT_OWNER")
 else:
     print("FOREIGN_OWNER")
-' "${expected_plist}" "${expected_program}" 2>/dev/null || printf 'UNESTABLISHED'
+' "${expected_plist}" "${expected_program}" "${expected_pid_mode}" 2>/dev/null || printf 'UNESTABLISHED'
 }
 
 write_ollama_recovery_pending() {
@@ -495,31 +599,215 @@ clear_ollama_recovery_pending() {
   fi
 }
 
-verify_launchd_service_identity() {
-  local print_out="$1"
-  local expected_plist="${2:-}"
-  local expected_program="${3:-}"
-  if [[ -z "${expected_plist}" && -z "${expected_program}" ]]; then
-    return 0
-  fi
+verify_listener_pid_for_url() {
+  local job_pid="$1"
+  local ready_url="$2"
   local py_bin=""
   py_bin="$(resolve_python_bin || true)"
   if [[ -z "${py_bin}" ]]; then
     return 1
   fi
+  local lsof_bin=""
+  lsof_bin="$(resolve_lsof_bin || true)"
+  local ss_bin=""
+  if [[ -z "${lsof_bin}" ]]; then
+    ss_bin="$(resolve_ss_bin || true)"
+  fi
+  if [[ -z "${lsof_bin}" && -z "${ss_bin}" ]]; then
+    return 1
+  fi
+  local check_res=""
+  check_res="$("${py_bin}" -I - "${job_pid}" "${ready_url}" "${lsof_bin}" "${ss_bin}" <<'PY' 2>/dev/null || echo "FAIL:python_error"
+import re, subprocess, sys
+from urllib.parse import urlsplit
+
+raw_pid, ready_url, lsof_bin, ss_bin = sys.argv[1:5]
+if not raw_pid.isdigit() or int(raw_pid) <= 0:
+    print("FAIL:invalid_pid")
+    sys.exit(0)
+target_pid = int(raw_pid)
+
+try:
+    parsed = urlsplit(ready_url)
+    target_port = parsed.port if parsed.port is not None else 11434
+except ValueError:
+    print("FAIL:invalid_url")
+    sys.exit(0)
+target_host = (parsed.hostname or "").lower()
+if (
+    parsed.scheme != "http"
+    or target_host not in ("127.0.0.1", "localhost", "::1")
+    or target_port < 1
+    or target_port > 65535
+):
+    print("FAIL:non_loopback_url")
+    sys.exit(0)
+
+def is_owned_pid(cand_pid: int) -> bool:
+    if cand_pid == target_pid:
+        return True
+    if cand_pid <= 1 or target_pid <= 1:
+        return False
+    cur = cand_pid
+    seen = {cur}
+    for _ in range(16):
+        p = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(cur)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if p.returncode != 0:
+            return False
+        raw = p.stdout.strip()
+        if not raw.isdigit():
+            return False
+        parent = int(raw)
+        if parent == target_pid:
+            return True
+        if parent <= 1 or parent in seen:
+            return False
+        seen.add(parent)
+        cur = parent
+    return False
+
+def addr_matches(bind_host: str, bind_port: int) -> bool:
+    if bind_port != target_port:
+        return False
+    bh = bind_host.strip().strip("[]").lower()
+    if bh in ("*", "0.0.0.0", "::", ""):
+        return True
+    if target_host == "127.0.0.1":
+        return bh == "127.0.0.1"
+    if target_host == "::1":
+        return bh == "::1"
+    if target_host == "localhost":
+        return bh in ("127.0.0.1", "::1")
+    return False
+
+def is_loopback_bind(bind_host: str) -> bool:
+    bh = bind_host.strip().strip("[]").lower()
+    if target_host == "127.0.0.1":
+        return bh == "127.0.0.1"
+    if target_host == "::1":
+        return bh == "::1"
+    if target_host == "localhost":
+        return bh in ("127.0.0.1", "::1")
+    return False
+
+listeners = []
+if lsof_bin:
+    proc = subprocess.run(
+        [lsof_bin, "-nP", f"-iTCP:{target_port}", "-sTCP:LISTEN"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or not parts[1].isdigit():
+            continue
+        if parts[-1] != "(LISTEN)" or "TCP" not in parts:
+            continue
+        name_tok = parts[-2]
+        if ":" not in name_tok:
+            continue
+        bhost, bport_s = name_tok.rsplit(":", 1)
+        if not bport_s.isdigit():
+            continue
+        listeners.append((int(parts[1]), bhost, int(bport_s)))
+elif ss_bin:
+    proc = subprocess.run(
+        [ss_bin, "-H", "-lntp", f"sport = :{target_port}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print("FAIL:ss_error")
+        sys.exit(0)
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or ":" not in parts[3]:
+            continue
+        bhost, bport_s = parts[3].rsplit(":", 1)
+        if not bport_s.isdigit():
+            continue
+        bport = int(bport_s)
+        if not addr_matches(bhost, bport):
+            continue
+        pids = re.findall(r"pid=(\d+)", line)
+        if not pids:
+            print("FAIL:unestablished_listener_pid")
+            sys.exit(0)
+        for p_s in pids:
+            listeners.append((int(p_s), bhost, bport))
+
+matched = [(pid, bh, bp) for (pid, bh, bp) in listeners if addr_matches(bh, bp)]
+if not matched:
+    print("FAIL:no_matching_listener")
+    sys.exit(0)
+owned = [(pid, bh, bp) for (pid, bh, bp) in matched if is_owned_pid(pid)]
+foreign = [(pid, bh, bp) for (pid, bh, bp) in matched if not is_owned_pid(pid)]
+if foreign:
+    print("FAIL:foreign_listener")
+    sys.exit(0)
+if not owned or not any(is_loopback_bind(bh) for (_, bh, _) in owned):
+    print("FAIL:no_owned_loopback_listener")
+    sys.exit(0)
+print("OK")
+PY
+)"
+  [[ "${check_res}" == "OK" ]]
+}
+
+verify_launchd_service_identity() {
+  local print_out="$1"
+  local expected_plist="${2:-}"
+  local expected_program="${3:-}"
+  local expected_pid="${4:-}"
+  local ready_url="${5:-}"
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'MISMATCH:python3_unavailable'
+    return 1
+  fi
   local id_res=""
   id_res="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
 import os, sys
+from urllib.parse import urlsplit
 
-want_plist, want_prog = sys.argv[1:3]
+want_plist, want_prog, want_pid, ready_url = sys.argv[1:5]
 loaded_path = None
 loaded_prog = None
+loaded_pid = None
+loaded_state = None
+live_host = None
+in_env = False
 for line in sys.stdin.read().splitlines():
     s = line.strip()
+    if s.startswith("environment = {"):
+        in_env = True
+        continue
+    if in_env:
+        if s == "}":
+            in_env = False
+        elif "=>" in s:
+            k, v = s.split("=>", 1)
+            if k.strip() == "OLLAMA_HOST":
+                live_host = v.strip()
+        continue
     if s.startswith("path = "):
         loaded_path = s[len("path = "):].strip()
     elif s.startswith("program = "):
         loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
+    elif s.startswith("state = "):
+        loaded_state = s[len("state = "):].strip().lower()
 if want_plist:
     if not loaded_path or os.path.realpath(loaded_path) != os.path.realpath(want_plist):
         print("MISMATCH:path")
@@ -528,9 +816,35 @@ if want_prog:
     if not loaded_prog or os.path.realpath(loaded_prog) != os.path.realpath(want_prog):
         print("MISMATCH:program")
         sys.exit(0)
-print("OK")
-' "${expected_plist}" "${expected_program}" 2>/dev/null || echo "MISMATCH:parse")"
-  [[ "${id_res}" == "OK" ]]
+if loaded_state is not None and loaded_state != "running":
+    print(f"MISMATCH:state:{loaded_state}")
+    sys.exit(0)
+if not loaded_pid:
+    print("MISMATCH:missing_pid")
+    sys.exit(0)
+if want_pid and loaded_pid != want_pid:
+    print("MISMATCH:pid")
+    sys.exit(0)
+if ready_url and live_host:
+    raw_host = live_host.strip()
+    host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+    try:
+        lp = urlsplit(host_url)
+        rp = urlsplit(ready_url)
+        lport = lp.port if lp.port is not None else 11434
+        rport = rp.port if rp.port is not None else 11434
+    except ValueError:
+        print("MISMATCH:live_host_parse")
+        sys.exit(0)
+    lhost = (lp.hostname or "").lower()
+    rhost = (rp.hostname or "").lower()
+    if lhost != rhost or lport != rport:
+        print("MISMATCH:live_host")
+        sys.exit(0)
+print(f"OK|{loaded_pid}")
+' "${expected_plist}" "${expected_program}" "${expected_pid}" "${ready_url}" 2>/dev/null || echo "MISMATCH:parse")"
+  printf '%s' "${id_res}"
+  [[ "${id_res}" == OK\|* ]]
 }
 
 probe_loopback_http_ready() {
@@ -539,6 +853,7 @@ probe_loopback_http_ready() {
   local ready_url="$3"
   local expected_plist="${4:-}"
   local expected_program="${5:-}"
+  local expected_pid="${6:-}"
   if ! command -v curl >/dev/null 2>&1; then
     warn "curl unavailable; cannot verify ${label} readiness"
     return 1
@@ -548,16 +863,27 @@ probe_loopback_http_ready() {
   local attempt=1
   while [[ "${attempt}" -le "${max_attempts}" ]]; do
     local print_out=""
+    local id_out=""
     if print_out="$(launchctl print "gui/${uid_num}/${label}" 2>/dev/null)" && \
-       verify_launchd_service_identity "${print_out}" "${expected_plist}" "${expected_program}"; then
-      local http_code="000"
-      local curl_rc=0
-      set +e
-      http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
-      curl_rc=$?
-      set -e
-      if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
-        return 0
+       id_out="$(verify_launchd_service_identity "${print_out}" "${expected_plist}" "${expected_program}" "${expected_pid}" "${ready_url}")"; then
+      local job_pid="${id_out#OK|}"
+      if verify_listener_pid_for_url "${job_pid}" "${ready_url}"; then
+        local http_code="000"
+        local curl_rc=0
+        set +e
+        http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
+        curl_rc=$?
+        set -e
+        if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
+          local post_print=""
+          local post_id=""
+          if post_print="$(launchctl print "gui/${uid_num}/${label}" 2>/dev/null)" && \
+             post_id="$(verify_launchd_service_identity "${post_print}" "${expected_plist}" "${expected_program}" "${job_pid}" "${ready_url}")" && \
+             [[ "${post_id}" == "OK|${job_pid}" ]] && \
+             verify_listener_pid_for_url "${job_pid}" "${ready_url}"; then
+            return 0
+          fi
+        fi
       fi
     fi
     if [[ "${attempt}" -lt "${max_attempts}" ]]; then
@@ -770,6 +1096,7 @@ PY
   local orig_plist="${ollama_plist}"
   local orig_prog="${ollama_exe}"
   local orig_ready_url="${ready_url}"
+  local orig_pid="NO_PID"
   if [[ "${DRY_RUN}" != true ]] && command -v launchctl >/dev/null 2>&1; then
     local print_out=""
     local print_rc=0
@@ -787,6 +1114,7 @@ want_plist, want_prog, cap_max_models, cap_keep_alive, cap_num_parallel = sys.ar
 raw = sys.stdin.read()
 loaded_path = None
 loaded_prog = None
+loaded_pid = None
 in_env = False
 found = {}
 live_host = None
@@ -797,13 +1125,10 @@ wanted = {
 }
 for line in raw.splitlines():
     s = line.strip()
-    if s.startswith("path = "):
-        loaded_path = s[len("path = "):].strip()
-    elif s.startswith("program = "):
-        loaded_prog = s[len("program = "):].strip()
-    elif s.startswith("environment = {"):
+    if s.startswith("environment = {"):
         in_env = True
-    elif in_env:
+        continue
+    if in_env:
         if s == "}":
             in_env = False
         elif "=>" in s:
@@ -814,6 +1139,15 @@ for line in raw.splitlines():
                 found[k] = v
             elif k == "OLLAMA_HOST":
                 live_host = v
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
 if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
     print("OTHER_HOME")
     sys.exit(0)
@@ -848,7 +1182,7 @@ if (
 rhost = f"[{host}]" if ":" in host else host
 orig_url = f"http://{rhost}:{port}/api/tags"
 state = "MATCH" if all(found.get(k) == v for k, v in wanted.items()) else "MISMATCH"
-print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
+print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}|{loaded_pid or '\''NO_PID'\''}")
 ' "${ollama_plist}" "${ollama_exe}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "UNESTABLISHED")"
       case "${live_inspect}" in
         INVALID_IDENTITY)
@@ -876,7 +1210,9 @@ print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
           orig_plist="${lrest%%|*}"
           lrest="${lrest#*|}"
           orig_prog="${lrest%%|*}"
-          orig_ready_url="${lrest#*|}"
+          lrest="${lrest#*|}"
+          orig_ready_url="${lrest%%|*}"
+          orig_pid="${lrest#*|}"
           was_loaded=true
           ;;
         *)
@@ -926,6 +1262,14 @@ print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
         rm -f "${rollback_backup}"
         return 1
       fi
+      if [[ "${ready_url}" != "${pending_orig_url}" ]]; then
+        if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+          cp -p "${rollback_backup}" "${ollama_plist}"
+        fi
+        warn "Unresolved Ollama recovery pending (${pending_reason}): persisted plist endpoint (${ready_url}) differs from original serving endpoint (${pending_orig_url}); refusing to bootstrap mismatched endpoint"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
       local pend_owner=""
       pend_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}")"
       if [[ "${pend_owner}" != "ABSENT" ]]; then
@@ -934,16 +1278,41 @@ print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
         return 1
       fi
       log "Attempting recovery of previously serving ${ollama_label} (${pending_reason})..."
-      if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
-         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}" && \
-         { [[ "${ready_url}" == "${pending_orig_url}" ]] || \
-           probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; }; then
+      local pend_acquired_bootstrap=false
+      local pend_acquired_owned=false
+      local pend_acquired_pid=""
+      local pend_bs_rc=0
+      set +e
+      launchctl bootstrap "gui/${uid_num}" "${ollama_plist}"
+      pend_bs_rc=$?
+      set -e
+      if [[ "${pend_bs_rc}" -eq 0 ]]; then
+        pend_acquired_bootstrap=true
+        local pend_meta=""
+        pend_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+        if [[ "${pend_meta}" == LOADED\|* ]]; then
+          local pm_rest="${pend_meta#LOADED|}"
+          pm_rest="${pm_rest#*|}"
+          local pm_pid="${pm_rest#*|}"
+          if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}" "${pm_pid}")" == "OWNED" ]]; then
+            pend_acquired_owned=true
+            pend_acquired_pid="${pm_pid}"
+          fi
+        fi
+      fi
+      local pend_probe_pid=""
+      if [[ "${pend_acquired_pid}" != "" && "${pend_acquired_pid}" != "NO_PID" ]]; then
+        pend_probe_pid="${pend_acquired_pid}"
+      fi
+      if [[ "${pend_acquired_bootstrap}" == true && "${pend_acquired_owned}" == true ]] && \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}" "${pend_probe_pid}"; then
         clear_ollama_recovery_pending
         log "Restored and verified ${ollama_label} at ${pending_orig_url}; cleared pending recovery state"
         rm -f "${rollback_backup}"
         return 0
       fi
-      if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}")" == "OWNED" ]]; then
+      if [[ "${pend_acquired_bootstrap}" == true && "${pend_acquired_owned}" == true ]] && \
+         [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}" "${pend_acquired_pid}")" == "OWNED" ]]; then
         launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
       fi
       write_ollama_recovery_pending "${pending_plist}" "${pending_prog}" "${pending_orig_url}" "${ready_url}" "recovery_retry_failed"
@@ -957,43 +1326,87 @@ print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
   fi
 
   local need_reload=false
-  if [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" || "${orig_ready_url}" != "${ready_url}" ]]; then
+  if [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" ]]; then
     need_reload=true
   fi
 
   if [[ "${need_reload}" == true ]]; then
-    local pre_owner=""
-    pre_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
-    if [[ "${pre_owner}" == "OWNED" ]]; then
-      log "Reloading ${ollama_label} LaunchAgent to apply persisted Ollama resource caps..."
-      launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
-      if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")" == "OWNED" ]]; then
-        launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
-      fi
-    elif [[ "${pre_owner}" != "ABSENT" ]]; then
+    local expected_clear_url="${orig_ready_url}"
+    local expected_clear_plist="${orig_plist}"
+    local expected_clear_prog="${orig_prog}"
+    if [[ "${recovery_pending}" == true ]]; then
+      expected_clear_url="${pending_orig_url}"
+      expected_clear_plist="${pending_plist}"
+      expected_clear_prog="${pending_prog}"
+    fi
+    if [[ "${orig_ready_url}" != "${ready_url}" || "${expected_clear_url}" != "${ready_url}" ]]; then
       if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
         cp -p "${rollback_backup}" "${ollama_plist}"
       fi
-      warn "Refusing to unload ${ollama_label} before reload: current label ownership is ${pre_owner} (preserving existing registration; original plist restored)"
+      warn "Refusing to reload ${ollama_label}: persisted plist endpoint (${ready_url}) differs from original serving endpoint (${expected_clear_url}); preserving live service at ${orig_ready_url} without bootout (original plist restored)"
       rm -f "${rollback_backup}"
       return 1
     fi
 
-    local expected_clear_url="${ready_url}"
-    if [[ "${recovery_pending}" == true ]]; then
-      expected_clear_url="${pending_orig_url}"
-    fi
-    if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
-       probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}" && \
-       { [[ "${expected_clear_url}" == "${ready_url}" ]] || \
-         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${expected_clear_url}" "${pending_plist}" "${pending_prog}"; }; then
-      clear_ollama_recovery_pending
-      log "Reloaded and verified ${ollama_label} at ${ready_url}"
-    else
-      warn "Failed to reload/verify ${ollama_label} at ${ready_url}; reconciling original plist and service state..."
-      if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+    local pre_owner=""
+    pre_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}" "${orig_pid}")"
+    if [[ "${pre_owner}" == "OWNED" ]]; then
+      log "Reloading ${ollama_label} LaunchAgent to apply persisted Ollama resource caps..."
+      launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+      if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}" "${orig_pid}")" == "OWNED" ]]; then
+        launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+      fi
+    elif [[ "${pre_owner}" != "ABSENT" ]]; then
+      if [[ "${pre_owner}" != "CONCURRENT_OWNER" && -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
         cp -p "${rollback_backup}" "${ollama_plist}"
       fi
+      warn "Refusing to unload ${ollama_label} before reload: current label ownership is ${pre_owner} (preserving existing registration without bootout)"
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+
+    local acquired_bootstrap=false
+    local acquired_owned=false
+    local acquired_pid=""
+    local bs_rc=0
+    set +e
+    launchctl bootstrap "gui/${uid_num}" "${ollama_plist}"
+    bs_rc=$?
+    set -e
+    if [[ "${bs_rc}" -eq 0 ]]; then
+      acquired_bootstrap=true
+      local acq_meta=""
+      acq_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+      if [[ "${acq_meta}" == LOADED\|* ]]; then
+        local am_rest="${acq_meta#LOADED|}"
+        am_rest="${am_rest#*|}"
+        local am_pid="${am_rest#*|}"
+        if [[ "${am_pid}" == "NO_PID" ]]; then
+          sleep "${OLLAMA_READY_INTERVAL:-0.2}"
+          acq_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+          if [[ "${acq_meta}" == LOADED\|* ]]; then
+            am_rest="${acq_meta#LOADED|}"
+            am_rest="${am_rest#*|}"
+            am_pid="${am_rest#*|}"
+          fi
+        fi
+        if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${ollama_plist}" "${ollama_exe}" "${am_pid}")" == "OWNED" ]]; then
+          acquired_owned=true
+          acquired_pid="${am_pid}"
+        fi
+      fi
+    fi
+
+    local probe_pid=""
+    if [[ "${acquired_pid}" != "" && "${acquired_pid}" != "NO_PID" ]]; then
+      probe_pid="${acquired_pid}"
+    fi
+    if [[ "${acquired_bootstrap}" == true && "${acquired_owned}" == true ]] && \
+       probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${expected_clear_url}" "${expected_clear_plist}" "${expected_clear_prog}" "${probe_pid}"; then
+      clear_ollama_recovery_pending
+      log "Reloaded and verified ${ollama_label} at ${expected_clear_url}"
+    else
+      warn "Failed to reload/verify ${ollama_label} at ${expected_clear_url}; reconciling original plist and service state..."
       local rb_verify_url="${orig_ready_url}"
       local rb_verify_plist="${orig_plist}"
       local rb_verify_prog="${orig_prog}"
@@ -1002,32 +1415,106 @@ print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
         rb_verify_plist="${pending_plist}"
         rb_verify_prog="${pending_prog}"
       fi
-      local rb_owner=""
-      rb_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
-      if [[ "${rb_owner}" == "FOREIGN_OWNER" || "${rb_owner}" == "UNESTABLISHED" || "${rb_owner}" == "UNKNOWN_ERROR" ]]; then
-        write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_${rb_owner}"
-        warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is ${rb_owner} (preserving existing registration without bootout; original plist restored at ${ollama_plist})"
-        rm -f "${rollback_backup}"
-        return 1
-      fi
-      if [[ "${rb_owner}" == "OWNED" ]]; then
-        launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
-        if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")" == "OWNED" ]]; then
-          launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+
+      if [[ "${acquired_bootstrap}" == true && "${acquired_owned}" == true ]]; then
+        local rb_owner=""
+        rb_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${ollama_plist}" "${ollama_exe}" "${acquired_pid}")"
+        if [[ "${rb_owner}" == "OWNED" ]]; then
+          launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+          if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${ollama_plist}" "${ollama_exe}" "${acquired_pid}")" == "OWNED" ]]; then
+            launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+          fi
+        elif [[ "${rb_owner}" == "CONCURRENT_OWNER" ]]; then
+          if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+            warn "Recovery skipped for ${ollama_label} after reload failure: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
+          else
+            write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_CONCURRENT_OWNER"
+            warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is CONCURRENT_OWNER (preserving existing registration without bootout)"
+          fi
+          rm -f "${rollback_backup}"
+          return 1
+        elif [[ "${rb_owner}" != "ABSENT" ]]; then
+          if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+            cp -p "${rollback_backup}" "${ollama_plist}"
+          fi
+          write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_${rb_owner}"
+          warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is ${rb_owner} (preserving existing registration without bootout; original plist restored at ${ollama_plist})"
+          rm -f "${rollback_backup}"
+          return 1
+        fi
+      else
+        local rb_unacq_owner=""
+        rb_unacq_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
+        if [[ "${rb_unacq_owner}" == "OWNED" ]]; then
+          if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+            warn "Recovery skipped for ${ollama_label} after unacquired reload failure: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
+          else
+            write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_CONCURRENT_OWNER"
+            warn "Recovery aborted for ${ollama_label} after unacquired reload failure: current label ownership is CONCURRENT_OWNER (preserving existing registration without bootout)"
+          fi
+          rm -f "${rollback_backup}"
+          return 1
+        elif [[ "${rb_unacq_owner}" != "ABSENT" ]]; then
+          if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+            cp -p "${rollback_backup}" "${ollama_plist}"
+          fi
+          write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_${rb_unacq_owner}"
+          warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is ${rb_unacq_owner} (preserving existing registration without bootout; original plist restored at ${ollama_plist})"
+          rm -f "${rollback_backup}"
+          return 1
         fi
       fi
+
       local rb_pre_boot=""
       rb_pre_boot="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
-      if [[ "${rb_pre_boot}" != "ABSENT" ]]; then
+      if [[ "${rb_pre_boot}" == "OWNED" ]]; then
+        if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+          warn "Recovery skipped for ${ollama_label} before rollback bootstrap: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
+        else
+          write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_pre_bootstrap_CONCURRENT_OWNER"
+          warn "Recovery aborted for ${ollama_label} before rollback bootstrap: current label ownership is CONCURRENT_OWNER (preserving existing registration without bootout)"
+        fi
+        rm -f "${rollback_backup}"
+        return 1
+      elif [[ "${rb_pre_boot}" != "ABSENT" ]]; then
+        if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+          cp -p "${rollback_backup}" "${ollama_plist}"
+        fi
         write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_pre_bootstrap_${rb_pre_boot}"
         warn "Recovery aborted for ${ollama_label} before rollback bootstrap: label ownership is ${rb_pre_boot} (preserving existing registration; original plist restored at ${ollama_plist})"
         rm -f "${rollback_backup}"
         return 1
       fi
-      if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
-         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+
+      if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+        cp -p "${rollback_backup}" "${ollama_plist}"
+      fi
+      local rb_bs_rc=0
+      set +e
+      launchctl bootstrap "gui/${uid_num}" "${ollama_plist}"
+      rb_bs_rc=$?
+      set -e
+      local rb_probe_pid=""
+      if [[ "${rb_bs_rc}" -eq 0 ]]; then
+        local rb_meta=""
+        rb_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+        if [[ "${rb_meta}" == LOADED\|* ]]; then
+          local rbm_rest="${rb_meta#LOADED|}"
+          rbm_rest="${rbm_rest#*|}"
+          local rbm_pid="${rbm_rest#*|}"
+          if [[ "${rbm_pid}" != "" && "${rbm_pid}" != "NO_PID" ]]; then
+            rb_probe_pid="${rbm_pid}"
+          fi
+        fi
+      fi
+      if [[ "${rb_bs_rc}" -eq 0 ]] && \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}" "${rb_probe_pid}"; then
         clear_ollama_recovery_pending
         warn "Recovered ${ollama_label} after reload failure: original plist restored and service verified registered with matching identity and HTTP 200 at ${rb_verify_url}"
+      elif [[ "${rb_bs_rc}" -ne 0 ]] && \
+           [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")" == "OWNED" ]] && \
+           probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+        warn "Recovery skipped for ${ollama_label} after unacquired rollback bootstrap: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
       else
         write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_verification_failed"
         warn "Recovery failed for ${ollama_label} after reload failure: original plist restored at ${ollama_plist}, but service failed registration, identity, or readiness verification at ${rb_verify_url}"
@@ -1036,13 +1523,11 @@ print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}")
       return 1
     fi
   elif [[ "${recovery_pending}" == true ]]; then
-    if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}" && \
-       { [[ "${ready_url}" == "${pending_orig_url}" ]] || \
-         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; }; then
+    if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}"; then
       clear_ollama_recovery_pending
       log "Verified previously failed ${ollama_label} at ${pending_orig_url}; cleared pending recovery state"
     else
-      warn "Unresolved Ollama recovery remains failed: ${ollama_label} did not verify ready at ${pending_orig_url}"
+      warn "Unresolved Ollama recovery remains failed: ${ollama_label} did not verify ready with matching registered listener at ${pending_orig_url}"
       rm -f "${rollback_backup}"
       return 1
     fi
