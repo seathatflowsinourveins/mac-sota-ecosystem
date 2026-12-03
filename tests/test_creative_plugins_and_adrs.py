@@ -1762,6 +1762,16 @@ def test_skill_scalar_metadata_and_agent_tool_allowlist_contract(tmp_path: Path)
 
 def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
+    practice_pin = next(
+        line for line in adr0004.splitlines() if "loads `agy-sota-practice`" in line
+    )
+    for token in (
+        "473ddb579eca4b18e92103dac71952992c6ffb4a",
+        "29d1891beb90a721f00b83986e23005e196bba49",
+        "25 tracked files",
+        "127,341 bytes",
+    ):
+        assert token in practice_pin
     for token in (
         "`v3.4.0`",
         "1086d874832ae0d7b17b71b50d74ae2e2c69aad4",
