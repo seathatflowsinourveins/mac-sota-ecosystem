@@ -117,7 +117,7 @@ if missing_research_lock:
 
 # Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon or excluded peer harness pins
 pins = upstream_cfg.get("pins", {})
-for retired_pin in ("qmd",):
+for retired_pin in ("qmd", "omniroute"):
     if retired_pin in pins:
         errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
 for excluded_pin in ("oh-my-pi", "omp"):
@@ -137,6 +137,8 @@ for py_pin in ("optuna", "optuna-dashboard", "mlflow", "dspy", "gepa", "inspect-
         errors.append(f"M3/M7: uv.lock {py_pin}=={lock_ver} older than UPSTREAM_MAP pin {pin_ver}")
 
 # 3. M1/M2: install-mac-foundation.sh pins match UPSTREAM_MAP.toml + zero retired global npm installs
+bifrost_pin = pins.get("bifrost", {})
+bifrost_transport_tag = str(bifrost_pin.get("version", "")).removeprefix("transports/")
 cbm_ver = str(pins["codebase-memory-mcp"]["version"]).lstrip("v")
 expected_installer_tokens = [
     f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
@@ -146,7 +148,8 @@ expected_installer_tokens = [
     f'zensical=={pins["zensical"]["version"]}',
     f'skillevaluator=={pins["skillevaluator"]["version"]}',
     f'aqua:earendil-works/pi@{pins["pi"]["version"]}',
-    f'omniroute@{pins["omniroute"]["version"]}',
+    f'BIFROST_SHA256="{bifrost_pin.get("darwin_arm64_sha256", "")}"',
+    f'BIFROST_TRANSPORT_VERSION="{bifrost_transport_tag}"',
     f'promptfoo@{pins["promptfoo"]["version"]}',
     "mise reshim",
 ]
@@ -183,9 +186,13 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
     errors.append(
         f'M1/M2: scripts/doctor-mac-foundation.sh missing pin token: readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"'
     )
-for banned_install in ("@tobilu/qmd", "com.mac-sota."):
+for banned_install in ("@tobilu/qmd", "com.mac-sota.", "npm:omniroute"):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
+if any("org.omniroute.local" in line and
+       re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):
+    errors.append("M2: installer may only inspect or retire the legacy LaunchAgent")
+
 for excluded_install in ("@oh-my-pi/pi-coding-agent",):
     if excluded_install in installer_text:
         errors.append(
@@ -239,12 +246,12 @@ for pname in expected_plugins:
             except Exception as exc:
                 errors.append(f"M4/M5: unparseable agy validate JSON for {pname}: {exc}")
 
-# 5. M6: 2 loopback-only native LaunchAgents (org.omniroute.local, org.xerj.local), zero custom com.mac-sota.* cron plists
+# 5. M6: 2 loopback-only native LaunchAgents (org.bifrost.local, org.xerj.local), zero custom com.mac-sota.* cron plists
 if (repo_root / "core" / "org.xerj.local.plist.template").exists():
     errors.append("M6: orphan duplicate core/org.xerj.local.plist.template must not exist")
 
 plists = sorted((repo_root / "launchd").glob("*.plist.template"))
-expected_plists = ["org.omniroute.local.plist.template", "org.xerj.local.plist.template"]
+expected_plists = ["org.bifrost.local.plist.template", "org.xerj.local.plist.template"]
 if [p.name for p in plists] != expected_plists:
     errors.append(f"M6: expected strictly {expected_plists}, found {[p.name for p in plists]}")
 for tpl in plists:
@@ -260,6 +267,14 @@ for tpl in plists:
             errors.append(f"M6: {tpl.name} KeepAlive agent missing ThrottleInterval >= 10 (got {ti!r})")
     if ".".join(["0"] * 4) in rendered:
         errors.append(f"M6: {tpl.name} contains wildcard bind")
+    if tpl.name == "org.bifrost.local.plist.template":
+        if bifrost_transport_tag not in rendered:
+            errors.append(f"M6: {tpl.name} missing pinned Bifrost transport version {bifrost_transport_tag}")
+        if bifrost_transport_tag == "v2.7.0":
+            if doc.get("Disabled") is not True or doc.get("RunAtLoad") is not False or doc.get("KeepAlive") is not False:
+                errors.append(
+                    f"M6: {tpl.name} must stay Disabled=true, RunAtLoad=false, KeepAlive=false for pinned v2.7.0 until upstream adds a Codex relay disablement control"
+                )
 
 # 6. M5/M7: Cross-layer forbidden broker port parity across contract, scripts & evals + 8 ADRs
 contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))

@@ -45,7 +45,7 @@ forbidden_loopback_ports = {
     # Creative studio loopback ports (ADR-0006)
     9981, 9870, 9876, 13316, 9877, 57120, 57110,
     # Local Mac / Noesis web portal & LLM loopback ports (prevent misdirection)
-    1420, 2718, 2918, 4213, 5250, 6900, 7775, 8000, 8181, 8210, 8280, 11434, 20128,
+    1420, 2718, 2918, 4213, 5250, 6900, 7775, 8000, 8080, 8181, 8210, 8280, 11434, 20128,
 }
 
 def redact_url(raw: str) -> str:

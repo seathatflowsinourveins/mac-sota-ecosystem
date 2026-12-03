@@ -20,10 +20,14 @@ readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-readonly AGY_PRACTICE_VERSION="3.3.13"
-readonly AGY_PRACTICE_COMMIT_SHA="4cf2fe2042e793fbbd6c1664f094a903b17cf9b5"
+readonly AGY_PRACTICE_VERSION="3.4.0"
+readonly AGY_PRACTICE_COMMIT_SHA="1086d874832ae0d7b17b71b50d74ae2e2c69aad4"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
+readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
+readonly BIFROST_SHA256="68e74bd068542af482c6f8a7c38cf74d587c13da94ceed74893a1df5b09b16bd"
+readonly BIFROST_DIR="${HOME}/.local/share/mac-sota/bifrost/${BIFROST_TRANSPORT_VERSION}"
+readonly BIFROST_URL="https://downloads.getmaxim.ai/bifrost/${BIFROST_TRANSPORT_VERSION}/darwin/arm64/bifrost-http"
 
 WITH_RESEARCH=false
 WITH_LAUNCHD=false
@@ -52,7 +56,7 @@ and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
   --with-research          Run `uv sync --locked --group research` in repo root
-  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (preserves upstream org.xerj.node if present/loaded; org.xerj.local fallback + org.omniroute.local; zero custom cron daemons)
+  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (preserves upstream org.xerj.node if present/loaded; org.xerj.local fallback + org.bifrost.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
@@ -203,6 +207,7 @@ ensure_dirs() {
     "${HOME}/.local/state/mac-sota" \
     "${HOME}/.config/mise" \
     "${HOME}/.config/fnox" \
+    "${HOME}/.config/bifrost" \
     "${HOME}/.config/opencode" \
     "${HOME}/.agents/skills" \
     "${HOME}/.gemini/config/plugins" \
@@ -214,7 +219,7 @@ ensure_dirs() {
     "${HOME}/Library/Logs"; do
     run_cmd mkdir -p "${d}"
   done
-  run_cmd chmod 700 "${HOME}/.local/share/xerj/data" "${HOME}/.config/fnox"
+  run_cmd chmod 700 "${HOME}/.local/share/xerj/data" "${HOME}/.config/fnox" "${HOME}/.config/bifrost"
 }
 
 install_mise_toolchain() {
@@ -648,6 +653,51 @@ install_xerj_arm64() {
   log "Installed verified xerj: $("${xerj_bin}" --version)"
 }
 
+install_bifrost_transport() (
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] verify SHA-256 %s and install %s -> %s/bifrost-http\n' "${BIFROST_SHA256}" "${BIFROST_URL}" "${BIFROST_DIR}"
+    return
+  fi
+  local dest="${BIFROST_DIR}/bifrost-http" staged
+  mkdir -p "${BIFROST_DIR}" || return 1
+  if [[ -x "${dest}" ]] && printf '%s  %s\n' "${BIFROST_SHA256}" "${dest}" | shasum -a 256 -c - >/dev/null 2>&1; then
+    return
+  fi
+  staged="$(mktemp "${BIFROST_DIR}/.download.XXXXXX")" || return 1
+  trap 'rm -f "${staged}"' EXIT
+  curl -fsSL -o "${staged}" "${BIFROST_URL}" || return 1
+  printf '%s  %s\n' "${BIFROST_SHA256}" "${staged}" | shasum -a 256 -c - || return 1
+  chmod 755 "${staged}" && mv -f "${staged}" "${dest}"
+)
+
+# v2.7.0 needs a local pricing datasheet even to start offline. Cache both upstream
+# data files during provisioning; the service only reads their file:// locations.
+install_bifrost_catalog() (
+  local name="$1" url="$2" staged
+  local dest="${BIFROST_DIR}/${name}.json"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] cache Bifrost catalog %s -> %s\n' "${url}" "${dest}"
+    return
+  fi
+  local validate='import json, sys; d = json.load(open(sys.argv[1])); sys.exit(not isinstance(d, dict) or not d)'
+  if [[ -s "${dest}" ]] && python3 -I -c "${validate}" "${dest}" >/dev/null 2>&1; then return; fi
+  staged="$(mktemp "${BIFROST_DIR}/.catalog.XXXXXX")" || return 1
+  trap 'rm -f "${staged}"' EXIT
+  curl -fsSL -o "${staged}" "${url}" || return 1
+  python3 -I -c "${validate}" "${staged}" || return 1
+  mv -f "${staged}" "${dest}"
+)
+
+configure_bifrost() (
+  umask 077
+  run_cmd mkdir -p "${BIFROST_DIR}" "${HOME}/.config/bifrost" || return 1
+  run_cmd install -m 755 "${SCRIPT_DIR}/launch_bifrost.py" "${BIFROST_DIR}/launch_bifrost.py" || return 1
+  if [[ "${DRY_RUN}" != true ]]; then
+    printf '%s\n' "${BIFROST_SHA256}" > "${BIFROST_DIR}/bifrost-http.sha256" || return 1
+  fi
+  run_cmd "${BIFROST_DIR}/launch_bifrost.py" --configure
+)
+
 install_launchagent() {
   local tpl="$1"
   local base_name plist_dst label
@@ -659,8 +709,22 @@ install_launchagent() {
     warn "Failed to render LaunchAgent plist ${plist_dst}"
     return 1
   fi
+  local is_disabled="false"
+  if python3 -I - "${tpl}" <<'PY' >/dev/null 2>&1
+import plistlib, sys
+with open(sys.argv[1], "rb") as fh:
+    doc = plistlib.load(fh)
+sys.exit(0 if isinstance(doc, dict) and doc.get("Disabled") is True else 1)
+PY
+  then
+    is_disabled="true"
+  fi
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
+    if [[ "${is_disabled}" == true ]]; then
+      printf '[dry-run] plutil -lint %s (disabled before launch; skipping launchctl bootstrap for %s)\n' "${plist_dst}" "${label}"
+    else
+      printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
+    fi
     return 0
   fi
   if command -v plutil >/dev/null 2>&1; then
@@ -668,6 +732,15 @@ install_launchagent() {
       warn "Refusing to bootstrap ${label}: plutil -lint failed for ${plist_dst}"
       return 1
     fi
+  fi
+  local uid_num
+  uid_num="$(id -u)"
+  if [[ "${is_disabled}" == true ]]; then
+    if command -v launchctl >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
+    fi
+    log "Staged disabled LaunchAgent ${label} at ${plist_dst} (disabled before launch; skipping launchctl bootstrap)"
+    return 0
   fi
   local prog_bin
   prog_bin="$(python3 - "${plist_dst}" <<'PY'
@@ -685,8 +758,6 @@ PY
     warn "Refusing to bootstrap ${label}: executable missing or not +x (${prog_bin:-<empty>}); run mise reshim or install runtime first"
     return 1
   fi
-  local uid_num
-  uid_num="$(id -u)"
   launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
   if ! launchctl bootstrap "gui/${uid_num}" "${plist_dst}"; then
     warn "Failed to bootstrap LaunchAgent ${label} via launchctl"
@@ -1254,9 +1325,33 @@ transition_to_native_xerj() {
   fi
 }
 
+# Complete the gateway cutover before mise rewrites its global config or reshims.
+# Otherwise a failed upgrade would leave the old job with no working executable.
+migrate_legacy_gateway() {
+  BIFROST_MIGRATED=false
+  if [[ "${DRY_RUN}" == true ]]; then return; fi
+  local base="${HOME}/.local/share/mise" file present=false
+  for file in "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" \
+    "${base}/shims/omniroute" "${base}/installs/npm-omniroute/3.8.54"; do
+    if [[ -e "${file}" || -L "${file}" ]]; then present=true; fi
+  done
+  if [[ "${present}" == false ]]; then
+    if [[ "${WITH_LAUNCHD}" != true ]] || ! launchctl print "gui/$(id -u)/org.omniroute.local" >/dev/null 2>&1; then return 0; fi
+  fi
+  [[ "${WITH_LAUNCHD}" == true ]] || die "Legacy gateway detected; re-run with --with-launchd to perform the verified cutover"
+  (
+    local stage
+    stage="$(mktemp -d)"
+    trap 'rm -rf "${stage}"' EXIT
+    render_template "${LAUNCHD_DIR}/org.bifrost.local.plist.template" "${stage}/replacement.plist" true
+    /usr/bin/python3 -I "${SCRIPT_DIR}/migrate_omniroute.py" "${stage}/replacement.plist"
+  )
+  BIFROST_MIGRATED=true
+}
+
 install_launchagents() {
   if [[ "${WITH_LAUNCHD}" != true ]]; then
-    log "Skipping LaunchAgent installation (pass --with-launchd to install loopback LaunchAgents: org.omniroute.local + org.xerj.local fallback when native org.xerj.node is absent)"
+    log "Skipping LaunchAgent installation (pass --with-launchd to install loopback LaunchAgents: org.bifrost.local + org.xerj.local fallback when native org.xerj.node is absent)"
     return 0
   fi
   local failed=0
@@ -1265,7 +1360,7 @@ install_launchagents() {
   # verify readiness of a valid unloaded org.xerj.node.plist before retiring any fallback
   # (prechecking rollback plist and restoring org.xerj.local if native fails); fail loudly on a
   # malformed or unusable org.xerj.node.plist; bootstrap org.xerj.local only when org.xerj.node is absent.
-  log "Installing loopback-only LaunchAgents (preserving verified native org.xerj.node if present; org.omniroute.local)..."
+  log "Installing loopback-only LaunchAgents (preserving verified native org.xerj.node if present; org.bifrost.local)..."
   local native_status=""
   native_status="$(inspect_xerj_native_service)"
   case "${native_status}" in
@@ -1295,7 +1390,7 @@ install_launchagents() {
       failed=$((failed + 1))
       ;;
   esac
-  if ! install_launchagent "${LAUNCHD_DIR}/org.omniroute.local.plist.template"; then
+  if [[ "${BIFROST_MIGRATED:-false}" != true ]] && ! install_launchagent "${LAUNCHD_DIR}/org.bifrost.local.plist.template"; then
     failed=$((failed + 1))
   fi
   if [[ "${failed}" -ne 0 ]]; then
@@ -1623,28 +1718,15 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), loopback OmniRoute (npm:omniroute@3.8.54), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
-  fi
-  # Install OmniRoute and Promptfoo via mise's Node-version-independent `npm:` backend
-  # (not `npm install -g`), so repo `mise.toml` (`node = "24"`) never breaks global shims.
-  if ! mise_tool_matches_version "npm:omniroute" "omniroute" "3.8.54"; then
-    run_cmd mise use -g "npm:omniroute@3.8.54"
   fi
   if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.126.0"; then
     run_cmd mise use -g "npm:promptfoo@0.126.0"
   fi
   run_cmd mise reshim
-  verify_or_evict_shadowed_npm_tool "npm:omniroute" "omniroute" "omniroute" "3.8.54"
   verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.126.0"
-  if [[ ! -f "${HOME}/.omniroute/storage.sqlite" ]]; then
-    if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive\n'
-    elif command -v mise >/dev/null 2>&1; then
-      OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive
-    fi
-  fi
 }
 
 migrate_managed_codebase_memory_paths() {
@@ -2230,6 +2312,13 @@ install_optional_bundles() {
 main() {
   log "Starting macOS Apple Silicon Layer-A Foundation install..."
   ensure_dirs
+  configure_bifrost
+  if [[ "${SKIP_RUNTIMES}" != true ]]; then
+    install_bifrost_transport
+    install_bifrost_catalog pricing https://getbifrost.ai/datasheet
+    install_bifrost_catalog model-parameters https://getbifrost.ai/datasheet/model-parameters
+  fi
+  migrate_legacy_gateway
   install_mise_toolchain
   configure_codebase_memory_caps
   install_uv_tools_and_research

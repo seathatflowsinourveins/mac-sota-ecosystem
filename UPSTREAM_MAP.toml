@@ -48,6 +48,7 @@ banned_packages = [
   "wandb",
   "clearml",
   "neptune",
+  "omniroute",
 ]
 spdx_license_firewall = [
   { repo = "strudel-mcp-bridge", license = "NOASSERTION", reason = "No OSI license file; rejected under strict SPDX firewall" },
@@ -104,8 +105,14 @@ rejected_overlaps = ["retired-qmd-daemon", "unpinned-cloud-rag-wrappers", "docke
 
 [layers.M2]
 name = "Multi-Runtime Agent Harness & Local Loopback Model Routing"
-winners = ["ollama", "mlx-lm", "codex", "opencode", "pi", "gemini-cli", "omniroute"]
-rejected_overlaps = ["excluded-oh-my-pi-peer-harness", "legacy-omx-omc-stop-hooks", "custom-llm-proxy-shims"]
+winners = ["ollama", "mlx-lm", "codex", "opencode", "pi", "gemini-cli", "bifrost"]
+rejected_overlaps = [
+  "excluded-oh-my-pi-peer-harness",
+  "legacy-omx-omc-stop-hooks",
+  "retired-omniroute-oauth-proxy",
+  "cliproxyapi-oauth-proxy",
+  "custom-llm-proxy-shims",
+]
 
 [layers.M3]
 name = "Independent Research Convergence, Evals & Analytics"
@@ -284,12 +291,14 @@ repo = "google-gemini/gemini-cli"
 version = "0.71.1"
 license = "Apache-2.0"
 
-[pins.omniroute]
+[pins.bifrost]
 layer = "M2"
-repo = "cheaper-inference/OmniRoute"
-npm_package = "omniroute"
-version = "3.8.54"
-license = "MIT"
+repo = "maximhq/bifrost"
+version = "transports/v2.7.0"
+github_tag_prefix = "transports/v"
+# Upstream publishes the SHA-256 alongside the Darwin/arm64 executable.
+darwin_arm64_sha256 = "68e74bd068542af482c6f8a7c38cf74d587c13da94ceed74893a1df5b09b16bd"
+license = "Apache-2.0"
 
 [pins.inspect-ai]
 layer = "M3"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Read-only loopback local model route probe for macOS Apple Silicon (<=1.5s per probe, zero secrets).
-# Cascade: Local OmniRoute (127.0.0.1:20128) -> Local Ollama (127.0.0.1:11434) -> native_oauth (first-party CLIs).
+# Cascade: Local Bifrost Ollama/vLLM gateway (127.0.0.1:8080) -> Local Ollama (127.0.0.1:11434) -> native_oauth (first-party CLIs).
 # Accepts base URLs or bare origins via env overrides and strips path/query/fragment cleanly.
+# Fails closed (exit 78) on retired LOCAL_OMNIROUTE_URL or port 20128 per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007.
 set -euo pipefail
 
 DRY_RUN=false
@@ -20,7 +21,12 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-LOCAL_OMNIROUTE_RAW="${LOCAL_OMNIROUTE_URL:-http://127.0.0.1:20128/v1}"
+if [[ -n "${LOCAL_OMNIROUTE_URL:-}" ]]; then
+  printf 'FAIL-CLOSED: LOCAL_OMNIROUTE_URL is retired (consumer-OAuth proxy OmniRoute banned per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007); set LOCAL_BIFROST_URL (default http://127.0.0.1:8080/v1)\n' >&2
+  exit 78
+fi
+
+LOCAL_BIFROST_RAW="${LOCAL_BIFROST_URL:-http://127.0.0.1:8080/v1}"
 LOCAL_OLLAMA_RAW="${LOCAL_OLLAMA_URL:-http://127.0.0.1:11434}"
 PROBE_TIMEOUT="${PROBE_TIMEOUT_SECS:-${NOESIS_PROBE_TIMEOUT_SECS:-1.5}}"
 
@@ -36,16 +42,17 @@ if [[ -z "${PYTHON_BIN}" ]] || ! [[ -x "${PYTHON_BIN}" ]] || ! "${PYTHON_BIN}" -
 fi
 [[ -n "${PYTHON_BIN}" ]] || PYTHON_BIN="python3"
 
-# Fail-closed URL & timeout policy: local endpoints MUST be loopback HTTP with no forbidden broker/AirPlay/studio port.
-if ! PROBE_CFG="$("${PYTHON_BIN}" - "${LOCAL_OMNIROUTE_RAW}" "${LOCAL_OLLAMA_RAW}" "${PROBE_TIMEOUT}" <<'PY'
+# Fail-closed URL & timeout policy: local endpoints MUST be loopback HTTP with no forbidden broker/AirPlay/studio/retired-proxy port.
+if ! PROBE_CFG="$("${PYTHON_BIN}" - "${LOCAL_BIFROST_RAW}" "${LOCAL_OLLAMA_RAW}" "${PROBE_TIMEOUT}" <<'PY'
 import math, sys
 from urllib.parse import urlsplit, urlunsplit
 
-local_omni_u, local_ollama_u, timeout_raw = sys.argv[1:4]
+local_bifrost_u, local_ollama_u, timeout_raw = sys.argv[1:4]
 loopback_hosts = {"127.0.0.1", "localhost", "::1"}
 forbidden_loopback_ports = {
     4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223,
     9981, 9870, 9876, 13316, 9877, 57120, 57110,
+    20128,
 }
 
 def parse_checked(label: str, url: str) -> str:
@@ -60,7 +67,7 @@ def parse_checked(label: str, url: str) -> str:
     if not (scheme == "http" and host in loopback_hosts):
         raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost")
     if port in forbidden_loopback_ports:
-        raise ValueError(f"{label} uses forbidden broker/CDP/AirPlay/studio port {port}")
+        raise ValueError(f"{label} uses forbidden broker/CDP/AirPlay/studio/retired-proxy port {port}")
     host_netloc = f"[{host}]" if ":" in host else host
     netloc = f"{host_netloc}:{port}" if port is not None else host_netloc
     return urlunsplit((scheme, netloc, "", "", ""))
@@ -73,9 +80,9 @@ try:
     if not math.isfinite(timeout_val) or timeout_val <= 0.0 or timeout_val > 1.5:
         raise ValueError(f"PROBE_TIMEOUT_SECS must be in (0, 1.5] per ADR-0004: {timeout_raw!r}")
 
-    omni_origin = parse_checked("LOCAL_OMNIROUTE_URL", local_omni_u)
+    bifrost_origin = parse_checked("LOCAL_BIFROST_URL", local_bifrost_u)
     ollama_origin = parse_checked("LOCAL_OLLAMA_URL", local_ollama_u)
-    print(omni_origin)
+    print(bifrost_origin)
     print(ollama_origin)
 except ValueError as exc:
     print(f"FAIL-CLOSED: {exc}", file=sys.stderr)
@@ -86,17 +93,17 @@ then
   exit 78
 fi
 
-LOCAL_OMNIROUTE_ORIGIN=""
+LOCAL_BIFROST_ORIGIN=""
 LOCAL_OLLAMA_BASE=""
 {
-  IFS= read -r LOCAL_OMNIROUTE_ORIGIN
+  IFS= read -r LOCAL_BIFROST_ORIGIN
   IFS= read -r LOCAL_OLLAMA_BASE
 } <<EOF
 ${PROBE_CFG}
 EOF
 
-LOCAL_OMNIROUTE_BASE="${LOCAL_OMNIROUTE_ORIGIN}/v1"
-LOCAL_OMNIROUTE_HEALTH_URL="${LOCAL_OMNIROUTE_ORIGIN}/api/health"
+LOCAL_BIFROST_BASE="${LOCAL_BIFROST_ORIGIN}/v1"
+LOCAL_BIFROST_HEALTH_URL="${LOCAL_BIFROST_ORIGIN}/health"
 LOCAL_OLLAMA_HEALTH_URL="${LOCAL_OLLAMA_BASE}/api/tags"
 
 probe_http() {
@@ -114,14 +121,14 @@ probe_http() {
   fi
 }
 
-local_omni_state="$(probe_http "${LOCAL_OMNIROUTE_HEALTH_URL}")"
+local_bifrost_state="$(probe_http "${LOCAL_BIFROST_HEALTH_URL}")"
 local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}")"
 
 active_route="native_oauth"
 active_endpoint=""
-if [[ "${local_omni_state}" == "up" ]]; then
-  active_route="local_omniroute"
-  active_endpoint="${LOCAL_OMNIROUTE_BASE}"
+if [[ "${local_bifrost_state}" == "up" ]]; then
+  active_route="local_bifrost"
+  active_endpoint="${LOCAL_BIFROST_BASE}"
 elif [[ "${local_ollama_state}" == "up" ]]; then
   active_route="local_ollama"
   active_endpoint="${LOCAL_OLLAMA_BASE}"
@@ -130,9 +137,9 @@ fi
 "${PYTHON_BIN}" - \
   "${active_route}" \
   "${active_endpoint}" \
-  "${local_omni_state}" \
-  "${LOCAL_OMNIROUTE_HEALTH_URL}" \
-  "${LOCAL_OMNIROUTE_BASE}" \
+  "${local_bifrost_state}" \
+  "${LOCAL_BIFROST_HEALTH_URL}" \
+  "${LOCAL_BIFROST_BASE}" \
   "${local_ollama_state}" \
   "${LOCAL_OLLAMA_HEALTH_URL}" \
   "${LOCAL_OLLAMA_BASE}" \
@@ -142,9 +149,9 @@ import datetime, json, sys
 (
     active_route,
     active_endpoint,
-    local_omni_state,
-    local_omni_health,
-    local_omni_base,
+    local_bifrost_state,
+    local_bifrost_health,
+    local_bifrost_base,
     local_ollama_state,
     local_ollama_health,
     local_ollama_base,
@@ -159,8 +166,9 @@ print(json.dumps({
     "active_route": active_route,
     "active_endpoint": active_endpoint or None,
     "interactive_native_oauth_preserved": True,
+    "consumer_oauth_proxy_banned": True,
     "probes": {
-        "local_omniroute": {"status": local_omni_state, "health_url": local_omni_health, "base_url": local_omni_base},
+        "local_bifrost": {"status": local_bifrost_state, "health_url": local_bifrost_health, "base_url": local_bifrost_base},
         "local_ollama": {"status": local_ollama_state, "health_url": local_ollama_health, "base_url": local_ollama_base},
         "native_oauth": {"status": "available", "note": "AGY App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi interactive default"},
     },
