@@ -63,7 +63,7 @@ note = "First-party interactive CLIs and vendor-scoped tools are explicitly outs
 [[non_osi_opt_in_boundaries.entries]]
 name = "Antigravity"
 kind = "first-party-cli-and-app"
-version = "App 2.37.0 / agy CLI 1.5.20"
+version = "App 2.37.0 / agy CLI 1.5.22"
 license_class = "First-Party Proprietary (SDK google-antigravity Apache-2.0)"
 boundary = "Interactive macOS GUI & CLI host; all ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json."
 

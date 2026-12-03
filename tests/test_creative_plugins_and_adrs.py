@@ -1765,7 +1765,14 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     for token in (
         "`v3.4.0`",
         "1086d874832ae0d7b17b71b50d74ae2e2c69aad4",
-        "agy-sota-convergence@1086d874",
+        "0a489e8763749a6ef4d0338f1000a96bb94e4362",
+        "12c298a0f572fe6d82a53c666a9dd033889696a2",
+        "be998f79422333e186d1b9971a0d0a93b30a7e8c",
+        "ea4a5bcd48a47dfe208bda9b56c95e15bd17d72e",
+        "8ce8186626cffb0cb3fb0efab9e5fee970a9fe08",
+        "caee4b5b602c2bcf5324f88d903a50588d456bfd",
+        "8dd48e1f7aa76c772240265bde335d82c198042939ae67054accf6aeb7c7ee45",
+        "7586f385e7de731080add5801233abe629219f4b",
         "Manifest `v3.4.4`",
         "4186c7ae",
         "f9851501",
@@ -1774,3 +1781,22 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
         "`rtk` hygiene parity",
     ):
         assert token in adr0004, f"ADR-0004.md missing Wave 4 verification token: {token}"
+
+
+def test_creative_installer_refuses_incomplete_home_leak_scan(tmp_path: Path) -> None:
+    fake_home = tmp_path / "home"
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    grep = tools / "grep"
+    grep.write_text('#!/bin/sh\n[ "$1" != "-rn" ] || exit 2\nexec /usr/bin/grep "$@"\n')
+    grep.chmod(0o755)
+    proc = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER), "--skip-validate"],
+        env={**os.environ, "HOME": str(fake_home), "PATH": f"{tools}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "scan failed" in proc.stderr
+    assert not (fake_home / ".gemini/config/plugins/touchdesigner-sota-mcp").exists()

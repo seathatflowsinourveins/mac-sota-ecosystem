@@ -84,7 +84,10 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_body = (
+            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+        )
+        cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
     mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
@@ -417,3 +420,43 @@ def test_doctor_rtk_retired_shim_upstream_parity_and_non_exec_handling(tmp_path:
     assert rc_fail != 0
     assert data_fail["verdict"] == "FAIL"
     assert "Retired global shim present: rtk" in data_fail["failures"]
+
+
+def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    practice = fake_home / ".gemini/config/plugins/agy-sota-practice"
+    practice.mkdir()
+    manifest = practice / "plugin.json"
+    stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
+    stamp.parent.mkdir(parents=True)
+    version = "3.4.0"
+    sha = "0a489e8763749a6ef4d0338f1000a96bb94e4362"
+    manifest.write_text(json.dumps({"version": version}))
+    for old in (None, "1086d874832ae0d7b17b71b50d74ae2e2c69aad4\n", sha + "\nextra\n"):
+        if old is not None:
+            stamp.write_text(old)
+        rc, data = _run_doctor_json(fake_home, mock_bin)
+        assert rc != 0
+        assert any("practice commit stamp" in message for message in data["failures"])
+    stamp.write_text(sha + "\n")
+    assert _run_doctor_json(fake_home, mock_bin)[0] == 0
+    manifest.write_text(json.dumps({"version": "3.3.13"}))
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0
+    assert any("practice version" in message for message in data["failures"])
+
+
+def test_agy_cli_pin_parity_and_mismatch_warning(tmp_path: Path) -> None:
+    version = "1.5.22"
+    for name in (
+        "README.md",
+        "UPSTREAM.md",
+        "UPSTREAM_MAP.toml",
+        "scripts/doctor-mac-foundation.sh",
+    ):
+        assert version in (REPO_ROOT / name).read_text()
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    (mock_bin / "agy").write_text("#!/bin/sh\necho 1.5.20\n")
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc == 0
+    assert any("agy CLI" in message and version in message for message in data["warnings"])

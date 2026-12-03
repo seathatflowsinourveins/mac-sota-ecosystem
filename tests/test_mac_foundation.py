@@ -933,7 +933,10 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_body = (
+            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+        )
+        cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
     mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
@@ -1104,7 +1107,10 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_body = (
+            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+        )
+        cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
     mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
@@ -2142,6 +2148,9 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
         encoding="utf-8",
     )
     (plugin_src / "sentinel.txt").write_text("new-release-payload\n", encoding="utf-8")
+    nested = plugin_src / "skills/handoff/scripts/dispatch.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("print('fixture')\n")
     git_env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "Test",
@@ -2266,6 +2275,18 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
         "fi\n"
         "exit 1\n"
     )
+    # A native install that omits a nested helper must also roll back its stamp.
+    old_stamp = home_install_fail / ".local/state/mac-sota/agy-sota-practice.commit-sha"
+    old_stamp.write_text("0" * 40 + "\n")
+    partial_install_agy = succeeding_install_agy.replace(
+        'cp -R "${src}/." "${dst}/"',
+        'cp -R "${src}/." "${dst}/" && rm "${dst}/skills/handoff/scripts/dispatch.py"',
+    )
+    partial = _run_with_agy(home_install_fail, partial_install_agy)
+    assert partial.returncode != 0
+    assert (live_dir / "entry-only.txt").read_text() == "must-survive-rollback\n"
+    assert old_stamp.read_text() == "0" * 40 + "\n"
+
     res_stamp_fail = _run_with_agy(home_stamp_fail, succeeding_install_agy)
     assert res_stamp_fail.returncode != 0
     assert (live_dir2 / "sentinel.txt").read_text(encoding="utf-8") == "entry-live-3.2.9\n"

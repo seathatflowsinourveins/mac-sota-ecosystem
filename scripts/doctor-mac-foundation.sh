@@ -935,8 +935,37 @@ PY
   fi
 }
 
-# 4. AGY plugin strict validation across all installed off-repo plugins
+# 4. Verify the installed practice against the same pins the foundation installer uses.
+check_agy_practice_pin() {
+  local plugin="${HOME}/.gemini/config/plugins/agy-sota-practice"
+  local stamp="${HOME}/.local/state/mac-sota/agy-sota-practice.commit-sha"
+  [[ -e "${plugin}" || -L "${plugin}" || -e "${stamp}" || -L "${stamp}" ]] || return 0
+  local installer="${SCRIPT_DIR}/install-mac-foundation.sh"
+  local version sha
+  version="$(sed -nE 's/^readonly AGY_PRACTICE_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "${installer}")"
+  sha="$(sed -nE 's/^readonly AGY_PRACTICE_COMMIT_SHA="([0-9a-f]{40})"$/\1/p' "${installer}")"
+  if [[ -z "${version}" || -z "${sha}" ]]; then
+    fail "Cannot resolve agy-sota-practice installer pins"
+    return
+  fi
+  if [[ -n "${PYTHON_BIN}" && ! -L "${plugin}" && -f "${plugin}/plugin.json" && ! -L "${plugin}/plugin.json" ]] &&
+    "${PYTHON_BIN}" -I -c 'import json, sys
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    sys.exit(json.load(manifest).get("version") != sys.argv[2])' "${plugin}/plugin.json" "${version}" 2>/dev/null; then
+    pass "agy-sota-practice version matches ${version}"
+  else
+    fail "agy-sota-practice version missing or different from ${version}"
+  fi
+  if [[ -f "${stamp}" && ! -L "${stamp}" ]] && cmp -s "${stamp}" <(printf '%s\n' "${sha}"); then
+    pass "agy-sota-practice commit stamp matches ${sha}"
+  else
+    fail "agy-sota-practice commit stamp missing or different from ${sha}"
+  fi
+}
+
+# Strict validation across all installed off-repo plugins
 check_agy_plugins() {
+  check_agy_practice_pin
   local plugins_dir="${HOME}/.gemini/config/plugins"
   if ! command -v agy >/dev/null 2>&1; then
     warn "agy CLI not in PATH; skipping agy plugin validate --strict"
@@ -1155,7 +1184,21 @@ check_core_bins() {
   else
     fail "Required Layer-A mise shim missing or not executable: ${cbm_shim}"
   fi
-  for bin in agy zensical skillevaluator; do
+  if has_executable_bin agy; then
+    local agy_version agy_rc
+    set +e
+    agy_version="$(agy --version 2>/dev/null </dev/null)"
+    agy_rc=$?
+    set -e
+    if [[ "${agy_rc}" -eq 0 && "${agy_version}" == "1.5.22" ]]; then
+      pass "agy CLI version matches 1.5.22"
+    else
+      warn "agy CLI version differs from 1.5.22 or could not be verified"
+    fi
+  else
+    warn "Harness CLI not found in PATH: agy"
+  fi
+  for bin in zensical skillevaluator; do
     if has_executable_bin "${bin}"; then
       pass "Optional/harness CLI present: ${bin}"
     else

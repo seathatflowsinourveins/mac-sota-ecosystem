@@ -157,7 +157,7 @@ assert_zero_mac_broker_ports() {
 
   local port
   for port in 4001 4002 7496 7497 8796 8798 9223; do
-    if printf '%s\n' "${raw_out}" | grep -Eq "[:.]${port}([[:space:]]|$)"; then
+    if grep -Eq "[:.]${port}([[:space:]]|$)" <<< "${raw_out}"; then
       die "MAC_BROKER_PORTS=0 invariant violated: local TCP listener detected on forbidden broker/CDP port ${port}"
     fi
   done

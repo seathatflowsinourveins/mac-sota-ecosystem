@@ -21,7 +21,7 @@ readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.4.0"
-readonly AGY_PRACTICE_COMMIT_SHA="1086d874832ae0d7b17b71b50d74ae2e2c69aad4"
+readonly AGY_PRACTICE_COMMIT_SHA="0a489e8763749a6ef4d0338f1000a96bb94e4362"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
@@ -39,6 +39,7 @@ SKIP_UV_SYNC=false
 SKIP_DOCTOR=false
 FORCE_RUNTIME_CONFIGS=false
 DRY_RUN=false
+PRACTICE_ONLY=false
 
 usage() {
   cat <<'EOF'
@@ -48,6 +49,7 @@ Idempotent, zero-sudo installer for macOS Apple Silicon (arm64) Layer-A Foundati
 and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
+  --practice-only          Run only the pinned native AGY plugin transaction (may combine with --dry-run)
   --with-research          Run `uv sync --locked --group research` in repo root
   --with-launchd           Install & bootstrap loopback-only native LaunchAgents (preserves upstream org.xerj.node if present/loaded; org.xerj.local fallback + org.bifrost.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
@@ -62,8 +64,10 @@ Options:
 EOF
 }
 
+option_count=$#
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --practice-only) PRACTICE_ONLY=true ;;
     --with-research) WITH_RESEARCH=true ;;
     --with-launchd) WITH_LAUNCHD=true ;;
     --with-creative) WITH_CREATIVE=true ;;
@@ -249,7 +253,7 @@ install_uv_tools_and_research() {
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
-  run_cmd uv tool install --python 3.13 --force "skillevaluator==1.2.1"
+  run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.2.1"
 
   if [[ "${SKIP_UV_SYNC}" == true ]]; then
     log "Skipping repo uv sync (--skip-uv-sync; existing environment preserved)"
@@ -1673,6 +1677,7 @@ install_agy_practice_plugin() {
   local stamp_dir
   stamp_dir="$(dirname "${agy_practice_stamp}")"
   local lock_dir="${stamp_dir}/agy-sota-practice.lock"
+  [[ ! -L "${agy_practice_stamp}" ]] || die "Refusing symlinked agy-sota-practice commit stamp"
 
   if ! command -v agy >/dev/null 2>&1; then
     warn "agy CLI not in PATH; install agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA} later via local git checkout of ${AGY_PRACTICE_REPO_URL}"
@@ -1704,17 +1709,14 @@ install_agy_practice_plugin() {
       printf '[dry-run] recover interrupted upgrade: mv %s %s\n' "${dry_bak}" "${agy_practice_dir}"
     fi
     local dry_ver=""
-    local dry_sha=""
     if [[ -d "${agy_practice_dir}" ]]; then
       dry_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
-      if [[ -f "${agy_practice_stamp}" ]]; then
-        dry_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
-      fi
-      if [[ "${dry_ver}" == "${AGY_PRACTICE_VERSION}" && "${dry_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+      if [[ "${dry_ver}" == "${AGY_PRACTICE_VERSION}" && -f "${agy_practice_stamp}" ]] &&
+        cmp -s "${agy_practice_stamp}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}"); then
         log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
         return 0
       fi
-      log "Upgrading agy-sota-practice (${dry_ver:-unknown}@${dry_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+      log "Upgrading agy-sota-practice (${dry_ver:-unknown} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
     else
       log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
     fi
@@ -1849,20 +1851,17 @@ install_agy_practice_plugin() {
     fi
 
     installed_ver=""
-    installed_sha=""
     if [[ -d "${agy_practice_dir}" ]]; then
       installed_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
-      if [[ -f "${agy_practice_stamp}" ]]; then
-        installed_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
-      fi
-      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && "${installed_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && -f "${agy_practice_stamp}" ]] &&
+        cmp -s "${agy_practice_stamp}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}"); then
         for cand in "${backup_dir}" "${agy_practice_dir}".upgrade-bak.*; do
           [[ -d "${cand}" ]] && rm -rf "${cand}"
         done
         log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
         exit 0
       fi
-      log "Upgrading agy-sota-practice (${installed_ver:-unknown}@${installed_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+      log "Upgrading agy-sota-practice (${installed_ver:-unknown} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
     else
       log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
     fi
@@ -1915,7 +1914,11 @@ install_agy_practice_plugin() {
       printf 'fresh\n' > "${tx_swap_marker}"
     fi
 
-    if agy plugin install "${staged_plugin}" && [[ -d "${tx_live_dir}" ]] && [[ ! -d "${tx_stamp_file}" ]] && mv -f "${stamp_tmp}" "${tx_stamp_file}"; then
+    # Commit the stamp only after the native CLI publishes every file from the verified checkout.
+    if agy plugin install "${staged_plugin}" &&
+      [[ -d "${tx_live_dir}" && ! -L "${tx_live_dir}" ]] &&
+      git -c core.filemode=true diff --no-index --quiet --no-ext-diff -- "${staged_plugin}" "${tx_live_dir}" &&
+      [[ ! -d "${tx_stamp_file}" ]] && mv -f "${stamp_tmp}" "${tx_stamp_file}"; then
       stamp_tmp=""
       : > "${tx_commit_marker}"
       if [[ -d "${tx_backup_dir}" ]]; then
@@ -1969,6 +1972,15 @@ install_optional_bundles() {
 }
 
 main() {
+  if [[ "${PRACTICE_ONLY}" == true ]]; then
+    case "${option_count}:${DRY_RUN}" in
+      1:false|2:true) ;;
+      *) die "--practice-only accepts only --dry-run" ;;
+    esac
+    command -v agy >/dev/null 2>&1 || die "--practice-only requires the installed agy CLI"
+    install_agy_practice_plugin
+    return
+  fi
   log "Starting macOS Apple Silicon Layer-A Foundation install..."
   ensure_dirs
   configure_bifrost
