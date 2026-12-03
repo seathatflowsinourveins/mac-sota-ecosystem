@@ -24,7 +24,7 @@ scripts/noesis_dispatch.sh probe
 
 ## 2. Orca `v1.4.285` Bidirectional Remote Pairing, Bots & Phone Portable Control
 
-Orca `v1.4.285` (live on `Mac-SOTA`; `Noesis-WSL-SOTA` aligns to `1.4.285` post-close) provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
+Orca `v1.4.285` (target `1.4.285`; `Mac-SOTA` verified live at `1.4.285`; remote `Noesis-WSL-SOTA` / Windows owner verification outstanding as of `2026-12-02`) provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
 
 ### Distinct Host Naming Hygiene (Required Before Pairing)
 
@@ -198,7 +198,7 @@ ssh -t noesis 'tmux attach -t job-multi-runtime-audit'
 
 | Access Mode | Portals | URL / Command on Mac |
 |---|---|---|
-| **Tailscale Serve HTTPS (15 Portals)** *(direct browser/API)* | FINOS Workspace (`:1420`), OpenBB Unified API (`:6900`, `49/49` widgets / `8` tabs), Caddy Tearsheets/Allure (`:8793`), MLflow (`:5000`), Optuna (`:8080`), Dagster (`:3000`), Grafana + `tier0-loki` (`:3001`), Prometheus (`:9090`, 17 rules), Alertmanager (`:9093`), `ntfy` alert sink (`:8090`), Zensical (`:8010`), XERJ (`:9200`), Inspect (`:7575`), marimo (`:2718`), OmniRoute (`:20128`, ACL-locked) | `https://${NOESIS_TAILSCALE_HOST}:<port>/` |
+| **Tailscale Serve HTTPS (14 Portals)** *(direct browser/API)* | FINOS Workspace (`:1420`), OpenBB Unified API (`:6900`, `49/49` widgets / `8` tabs), Caddy Tearsheets/Allure (`:8793`), MLflow (`:5000`), Optuna (`:8080`), Dagster (`:3000`), Grafana + `tier0-loki` (`:3001`), Prometheus (`:9090`, 17 rules), Alertmanager (`:9093`), `ntfy` alert sink (`:8090`), Zensical (`:8010`), XERJ (`:9200`), Inspect (`:7575`), marimo (`:2718`) *(legacy OmniRoute `:20128` retired per `ADR-0004` / `agy-sota-convergence` `ADR-0006` & `ADR-0007`)* | `https://${NOESIS_TAILSCALE_HOST}:<port>/` |
 | **SSH Loopback Tunnel (`noesis-portals`)** *(preserves strict loopback Origins & internal links)* | FINOS Workspace (`:1420`), FINOS API (`:8000`), OpenBB (`:6900`), DuckDB SQL UI (`:4213`), marimo Workbench (`:2718`) | `scripts/noesis_dispatch.sh portal-tunnel start` -> `http://127.0.0.1:<port>/` |
 | **Internal Loopback Only on Noesis** *(never forwarded raw)* | `Loki` (`127.0.0.1:3100`, queried inside Grafana `:3001` via `tier0-loki`), `OTel Collector` (`:9464`/`:13133`), `Valkey` (`:6379`, `tier0:live:execution` Pub/Sub backing OpenBB live streams) | Inspect via Grafana `:3001` / OpenBB `:6900` |
 

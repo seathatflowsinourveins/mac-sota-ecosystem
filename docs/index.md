@@ -10,12 +10,12 @@ The Mac SOTA Ecosystem operates as an independent, offline-capable primary lapto
 flowchart LR
     subgraph MAC["Mac Sovereign Workstation (Apple Silicon ARM64 · Zero Sudo · Offline-First)"]
         direction TB
-        M0["M0: Toolchain & Policy (mise 17 CLIs · uv.lock · ast-grep · trivy · gitleaks · zizmor · actionlint)"]
+        M0["M0: Toolchain & Policy (mise 18 CLIs · uv.lock · ast-grep · trivy · gitleaks · zizmor · actionlint)"]
         M1["M1: Local Memory & Metal RAG (codebase-memory · XERJ :9200 · Docling · MarkItDown · Context7 · Fetch)"]
-        M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · Pi · Gemini CLI · OmniRoute :20128 · Ollama/mlx-lm)"]
+        M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · Pi · Gemini CLI · Bifrost v2.7.0 :8080 · Ollama/mlx-lm)"]
         M3["M3: Research Convergence & Evals (Inspect AI :7775 · DSPy/GEPA · MLflow 3 :5250 · Optuna :8280 · marimo :2918 · SkillEvaluator · Promptfoo)"]
         M4["M4: Creative Studio Plugins (touchdesigner-sota-mcp :9981 + docs · creative-av-sota-mcp SuperCollider/Three.js/FFmpeg)"]
-        M6["M6: Automation & Self-Healing (launchd org.xerj.local + org.omniroute.local · Orca Automations · just bootstrap-full · CI)"]
+        M6["M6: Automation & Self-Healing (launchd org.xerj.node/org.xerj.local + org.bifrost.local · Orca Automations · just bootstrap-full · CI)"]
         M7["M7: Living MADR 4.0 Governance (ADR-0001..ADR-0008 · Zensical :8210 · Automated Drift Watch)"]
         M0 --> M1
         M1 --> M2
@@ -47,10 +47,10 @@ flowchart LR
 |---|---|---|---|
 | **M0** | Core Toolchain, Supply Chain & Zero-Self-Invention | `mise`, `uv` (`uv.lock`), `just`, `fnox`, `age`, `prek`, `ruff`, `ty`, `ast-grep`, `gitleaks`, `trivy`, `zizmor`, `osv-scanner`, `syft`, `shellcheck`, `actionlint` | [ADR-0001](adr/ADR-0001.md), [ADR-0002](adr/ADR-0002.md) |
 | **M1** | Local Memory, Code Intelligence & Metal RAG | `codebase-memory-mcp`, `XERJ` (`127.0.0.1:9200`), `Docling-MCP`, `MarkItDown-MCP`, `Context7`, SSRF-hardened `mcp-server-fetch` | [ADR-0003](adr/ADR-0003.md) |
-| **M2** | Multi-Runtime Agent Parity & Local Loopback Routing | `AGY 2.37.0` (`agy-sota-practice`), `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`, `OmniRoute` (`127.0.0.1:20128`, passwordless loopback), `Ollama` / `mlx-lm` | [ADR-0004](adr/ADR-0004.md) |
+| **M2** | Multi-Runtime Agent Parity & Local Loopback Routing | `AGY 2.37.0` (`agy-sota-practice`), `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`, `maximhq/bifrost` `transports/v2.7.0` (`127.0.0.1:8080`, Apache-2.0; staged disabled before launch with zero admitted gateway inference pending upstream Codex relay disablement control), direct `Ollama` (`127.0.0.1:11434`) / `mlx-lm` / `vLLM` | [ADR-0004](adr/ADR-0004.md) |
 | **M3** | Sovereign Mac Research Convergence & Eval Loops | `Inspect AI` (`:7775`), `DSPy`/`GEPA`, `MLflow 3` (`:5250`, AirPlay-safe), `Optuna` (`:8280`), `marimo` (`:2918`), `SkillEvaluator`, `Promptfoo` | [ADR-0005](adr/ADR-0005.md) |
 | **M4** | Creative Studio & TouchDesigner Off-Repo Plugins | `touchdesigner-sota-mcp` (`8beeeaaat/touchdesigner-mcp@2.3.0` + `@bottobot/td-mcp@2.8.0` + `gokayfem/shader-skills`), `creative-av-sota-mcp` (`SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite`, opt-in zero-telemetry `mcp-for-blender` & `ableton-mcp`) | [ADR-0006](adr/ADR-0006.md) |
-| **M5** | Optional Bidirectional Federation with `Noesis` & Phone | `noesis-remote-bridge` (`disabled: true`), bidirectional `Orca v1.4.285` (`--on Noesis-WSL-SOTA` / `--on Mac-SOTA` / `--on-client Noesis-WSL-GUI`, pure native `com.stablyai.orca.serve` via `scripts/orca_mac_remote_serve.sh`), Phone E2EE v2 Relay + Push, Tailscale WireGuard (`:2222`, `:6768`, 15 HTTPS portals), bounded `noesis_dispatch.sh sync-mirror` | [ADR-0007](adr/ADR-0007.md) |
+| **M5** | Optional Bidirectional Federation with `Noesis` & Phone | `noesis-remote-bridge` (`disabled: true`), bidirectional `Orca v1.4.285` (`--on Noesis-WSL-SOTA` / `--on Mac-SOTA` / `--on-client Noesis-WSL-GUI`, pure native `com.stablyai.orca.serve` via `scripts/orca_mac_remote_serve.sh`), Phone E2EE v2 Relay + Push, Tailscale WireGuard (`:2222`, `:6768`, 14 HTTPS portals), bounded `noesis_dispatch.sh sync-mirror` | [ADR-0007](adr/ADR-0007.md) |
 | **M6** | Zero-Touch Automation & Self-Healing LaunchAgents | macOS `launchd` agents (`127.0.0.1` loopback), `just bootstrap-full`, `doctor-mac-foundation.sh`, `macos-15` + `ubuntu-latest` CI, Dependabot | [ADR-0008](adr/ADR-0008.md) |
 | **M7** | Living MADR 4.0 Governance & Strict Docs Portal | `Zensical` (`127.0.0.1:8210`, `--clean --strict`), [ADR Catalog](adr/CATALOG.md) (`mac.adr.v1`), mechanized fitness checks | [ADR-0002](adr/ADR-0002.md), [ADR-0008](adr/ADR-0008.md) |
 

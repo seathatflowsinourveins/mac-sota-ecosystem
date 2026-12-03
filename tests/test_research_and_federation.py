@@ -237,7 +237,6 @@ def test_federation_templates_and_acl_invariants() -> None:
         2718,
         7575,
         6900,
-        20128,
         1420,
         9090,
         9093,
@@ -1352,7 +1351,7 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
     assert r_xto.returncode == 78
     assert json.loads(r_xto.stderr)["reason"] == "invalid_probe_timeout_secs"
 
-    for bad_port in (9981, 9870, 2718, 8210, 11434, 20128):
+    for bad_port in (9981, 9870, 2718, 8080, 8210, 11434, 20128):
         r_xp = subprocess.run(
             [BASH_BIN, str(xerj_launcher)],
             env={**os.environ, "NOESIS_XERJ_URL": f"http://127.0.0.1:{bad_port}"},
@@ -1636,7 +1635,7 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
         [BASH_BIN, str(probe_script), "--dry-run"],
         env={
             **os.environ,
-            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1?local_tok=secret2#f2",
+            "LOCAL_BIFROST_URL": "http://127.0.0.1:18080/v1?local_tok=secret2#f2",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434/api/tags?oll_tok=secret3#f3",
         },
         capture_output=True,
@@ -1647,10 +1646,8 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
         assert leaked not in r_strip.stdout
         assert leaked not in r_strip.stderr
     stripped = json.loads(r_strip.stdout)
-    assert (
-        stripped["probes"]["local_omniroute"]["health_url"] == "http://127.0.0.1:21128/api/health"
-    )
-    assert stripped["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
+    assert stripped["probes"]["local_bifrost"]["health_url"] == "http://127.0.0.1:18080/health"
+    assert stripped["probes"]["local_bifrost"]["base_url"] == "http://127.0.0.1:18080/v1"
     assert stripped["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
     assert stripped["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
 
@@ -1707,7 +1704,7 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
                 "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
                 "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
                 "PYTHON_BIN": sys.executable,
-                "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:1/v1",
+                "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
                 "LOCAL_OLLAMA_URL": expected_ep,
                 "PROBE_TIMEOUT_SECS": "0.5",
             },

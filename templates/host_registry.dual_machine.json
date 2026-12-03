@@ -1,8 +1,8 @@
 {
   "$schema": "./registry.schema.json",
   "schema_version": 1,
-  "as_of": "2026-12-01",
-  "scope": "Bidirectional dual-machine host registry (2026-12-01) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
+  "as_of": "2026-12-02",
+  "scope": "Bidirectional dual-machine host registry (2026-12-02) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
   "machines": {
     "threadripper-4090": {
       "status": "verified",
@@ -71,7 +71,7 @@
         },
         {
           "lane": "foundation",
-          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), OmniRoute :20128, loopback sshd :2222, and headless user-space Orca v1.4.285 server on 127.0.0.1:6768 (WSL aligns to 1.4.285 post-close; Mac-SOTA is live at 1.4.285)"
+          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), loopback sshd :2222, and headless user-space Orca server on 127.0.0.1:6768 (target 1.4.285; Mac-SOTA verified live at 1.4.285; remote WSL/Windows owner verification outstanding as of 2026-12-02; legacy OmniRoute :20128 retired per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007)"
         }
       ],
       "owner": "noesis-owner",
@@ -90,21 +90,16 @@
         },
         {
           "name": "orca-serve",
-          "version": "1.4.285",
+          "target_version": "1.4.285",
+          "verification_status": "remote-wsl-windows-owner-verification-outstanding-as-of-2026-12-02",
           "bind": "127.0.0.1:6768",
-          "manager": "systemd --user orca-serve.service (Linger=yes, ORCA_TERMINAL_MEMORY_MAX=16G; aligns to 1.4.285 post-close)"
+          "manager": "systemd --user orca-serve.service (Linger=yes, ORCA_TERMINAL_MEMORY_MAX=16G; target 1.4.285 — remote WSL/Windows owner verification outstanding as of 2026-12-02)"
         },
         {
           "name": "xerj",
           "version": "1.0.0-rc.104",
           "bind": "127.0.0.1:9200",
           "manager": "docker compose (docker-xerj-1)"
-        },
-        {
-          "name": "omniroute",
-          "version": "3.8.54",
-          "bind": "127.0.0.1:20128",
-          "manager": "Windows OmniRoute autostart (mirrored loopback)"
         }
       ],
       "checkouts": [
@@ -157,15 +152,15 @@
           "name": "xerj-local",
           "version": "1.0.0-rc.105",
           "bind": "127.0.0.1:9200",
-          "manager": "LaunchAgent org.xerj.local",
-          "notes": "Independent offline-first Mac memory/RAG store; never shares DB files with Noesis."
+          "manager": "LaunchAgent org.xerj.node (upstream native via xerj service install; LaunchAgent org.xerj.local fallback only when org.xerj.node is absent/unloaded)",
+          "notes": "Independent offline-first Mac memory/RAG store; never shares DB files with Noesis. Installer preserves verified native org.xerj.node on 127.0.0.1:9200 and installs pinned xerj v1.0.0-rc.105 via SHA-256 + exact --version verification."
         },
         {
-          "name": "omniroute-local",
-          "version": "3.8.54",
-          "bind": "127.0.0.1:20128",
-          "manager": "LaunchAgent org.omniroute.local",
-          "notes": "Passwordless loopback-only local OmniRoute dashboard and router per owner directive; interactive CLIs preserve native OAuth."
+          "name": "bifrost-local",
+          "version": "transports/v2.7.0",
+          "bind": "127.0.0.1:8080",
+          "manager": "LaunchAgent org.bifrost.local (staged Disabled=true / not bootstrapped on v2.7.0)",
+          "notes": "Staged disabled before launch on pinned maximhq/bifrost transports/v2.7.0 (zero admitted gateway inference; SHA-256-verified binary and offline local Ollama/vLLM config validation only) pending an upstream release-supported control to disable the independently registered Codex WebSocket relay (/chatgpt_passthrough/backend-api/codex/responses). Active local embeddings/inference run directly on ollama-local (127.0.0.1:11434) and interactive CLIs preserve native OAuth."
         },
         {
           "name": "ollama-local",
@@ -192,7 +187,7 @@
       ],
       "notes": [
         "Enforces MAC_BROKER_PORTS=0 and AirPlay port refusal (5000, 7000); local foundation/research/creative services bind strictly to 127.0.0.1 with zero wildcard binds (separate from Orca Desktop vs native `com.stablyai.orca.serve` Tailscale-bound :6768 failover).",
-        "Primary bidirectional control with Noesis-WSL-SOTA (:6768, superseding retiring Windows :6770; Mac live at 1.4.285, WSL aligning to 1.4.285 post-close) runs directly over paired Orca environments (`Noesis-WSL-SOTA` <-> `Mac-SOTA`) without requiring `NOESIS_TAILSCALE_HOST` or `~/.ssh/config.d/noesis` (`ssh noesis`) on Mac; optional SSH alias `noesis` (:2222 via `templates/ssh_config.noesis`) and `NOESIS_TAILSCALE_HOST` are only needed for `scripts/noesis_dispatch.sh` or the disabled-by-default `noesis-remote-bridge` remote XERJ MCP."
+        "Primary bidirectional control with Noesis-WSL-SOTA (:6768, superseding retiring Windows :6770; target 1.4.285, Mac-SOTA verified live at 1.4.285, remote WSL/Windows owner verification outstanding as of 2026-12-02) runs directly over paired Orca environments (`Noesis-WSL-SOTA` <-> `Mac-SOTA`) without requiring `NOESIS_TAILSCALE_HOST` or `~/.ssh/config.d/noesis` (`ssh noesis`) on Mac; optional SSH alias `noesis` (:2222 via `templates/ssh_config.noesis`) and `NOESIS_TAILSCALE_HOST` are only needed for `scripts/noesis_dispatch.sh` or the disabled-by-default `noesis-remote-bridge` remote XERJ MCP."
       ]
     }
   ]

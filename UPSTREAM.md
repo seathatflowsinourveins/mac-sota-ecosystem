@@ -14,8 +14,8 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
 | **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.50.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`) |
 | **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.3.2` | Modern file encryption backend for `fnox` |
-| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` |
-| **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon |
+| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` (`mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1` authoritative on macOS; 16 KB PyPI `uv tool` downloader shim documented as secondary alternative) |
+| **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon (`org.xerj.node`, `--disable-feedback` / `XERJ_DISABLE_FEEDBACK=true`); adopted frictionlessly per Owner Decision D3 (`2026-12-02`, quality-and-SOTA-only policy); prebuilt release binaries since `rc.101` use index format 4/5 (`xerj-infer`/`xerj-serve`/`xerj-exec`), whereas source builds use index format 3 (not interchangeable) |
 | **M1** | `context7` | [upstash/context7](https://github.com/upstash/context7) | MIT | `4.9.1` | Live upstream library documentation MCP |
 | **M1** | `docling-mcp` | [docling-project/docling-mcp](https://github.com/docling-project/docling-mcp) | MIT | `3.5.1` | Local document parsing & RAG MCP server |
 | **M1** | `markitdown-mcp` | [microsoft/markitdown](https://github.com/microsoft/markitdown) | MIT | `0.0.1a8` | File-to-Markdown conversion MCP server |
@@ -26,7 +26,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M2** | `opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | MIT | `2.4.3` | OpenCode multi-provider CLI & ACP agent runtime |
 | **M2** | `pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | MIT | `1.7.0` | Native Pi CLI runtime (`codemode`, `tool_search`) |
 | **M2** | `gemini-cli` | [google-gemini/gemini-cli](https://github.com/google-gemini/gemini-cli) | Apache-2.0 | `0.71.1` | Gemini CLI runtime (Enterprise/API parity) |
-| **M2** | `omniroute` | [cheaper-inference/OmniRoute](https://github.com/cheaper-inference/OmniRoute) | MIT | `3.8.54` | Loopback multi-model router (`127.0.0.1:20128`) |
+| **M2** | `bifrost` | [maximhq/bifrost](https://github.com/maximhq/bifrost) | Apache-2.0 | `transports/v2.7.0` | Loopback gateway (`127.0.0.1:8080`, [Darwin arm64 SHA-256](https://downloads.getmaxim.ai/bifrost/v2.7.0/darwin/arm64/bifrost-http.sha256); staged disabled before launch with zero admitted gateway inference on `v2.7.0` pending upstream Codex relay disablement control) |
 | **M3** | `inspect-ai` | [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai) | MIT | `0.3.292` | Reproducible agent evaluation framework (`evals/`) |
 | **M3** | `dspy` | [stanfordnlp/dspy](https://github.com/stanfordnlp/dspy) | MIT | `3.5.0` | Declarative prompt/module optimization library |
 | **M3** | `gepa` | [gepa-ai/gepa](https://github.com/gepa-ai/gepa) | MIT | `0.1.4` | Genetic-Pareto trace-reflective prompt & skill optimizer |

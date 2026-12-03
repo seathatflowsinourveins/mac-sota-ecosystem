@@ -647,14 +647,24 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     core_mise_tools = tomllib.loads(core_mise_path.read_text(encoding="utf-8")).get("tools", {})
     if mise_tools != core_mise_tools:
         errors.append("mise.toml [tools] != core/mise.config.toml [tools]")
+    mise_alias_to_pin: dict[str, str] = {}
+    for pin_key, pin_entry in pins.items():
+        mise_alias = str(pin_entry.get("mise_tool", "")).strip()
+        if mise_alias:
+            mise_alias_to_pin[mise_alias] = pin_key
+            if mise_alias not in mise_tools:
+                errors.append(
+                    f"mise.toml missing UPSTREAM_MAP [pins.{pin_key}] mise_tool {mise_alias!r}"
+                )
     for tool_name, tool_ver in sorted(mise_tools.items()):
         if tool_name in ("python", "node"):
             continue
-        if tool_name not in pins:
+        pin_key = mise_alias_to_pin.get(tool_name, tool_name)
+        if pin_key not in pins:
             errors.append(f"mise.toml tool {tool_name!r} missing from UPSTREAM_MAP.toml [pins.*]")
             continue
-        if str(tool_ver) != str(pins[tool_name].get("version", "")):
-            expected_ver = pins[tool_name].get("version")
+        expected_ver = str(pins[pin_key].get("version", ""))
+        if str(tool_ver).lstrip("v") != expected_ver.lstrip("v"):
             errors.append(
                 f"mise.toml {tool_name}={tool_ver!r} != UPSTREAM_MAP.toml {expected_ver!r}"
             )
@@ -799,21 +809,67 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                 f"(declared in UPSTREAM_MAP [pins.{key}])"
             )
 
-    # 4. install-mac-foundation.sh & plugins/*/bin/*.sh pins
+    # 4. install-mac-foundation.sh, doctor-mac-foundation.sh & plugins/*/bin/*.sh pins
     installer_text = installer_path.read_text(encoding="utf-8")
+    bifrost_pin = pins.get("bifrost", {})
+    bifrost_transport_tag = str(bifrost_pin.get("version", "")).removeprefix("transports/")
+    cbm_ver = str(pins["codebase-memory-mcp"]["version"]).lstrip("v")
     expected_installer_tokens = (
         f'MISE_VERSION_PIN="v{pins["mise"]["version"]}"',
         f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
-        f"codebase-memory-mcp=={pins['codebase-memory-mcp']['version']}",
+        f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"',
+        'readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"',
+        (
+            "readonly CODEBASE_MEMORY_MISE_SPEC="
+            '"github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"'
+        ),
         f"zensical=={pins['zensical']['version']}",
         f"skillevaluator=={pins['skillevaluator']['version']}",
         f"aqua:earendil-works/pi@{pins['pi']['version']}",
-        f"omniroute@{pins['omniroute']['version']}",
+        f'BIFROST_SHA256="{bifrost_pin.get("darwin_arm64_sha256", "")}"',
+        f'BIFROST_TRANSPORT_VERSION="{bifrost_transport_tag}"',
         f"promptfoo@{pins['promptfoo']['version']}",
     )
     for tok in expected_installer_tokens:
         if tok not in installer_text:
             errors.append(f"scripts/install-mac-foundation.sh missing pin token: {tok}")
+
+    # Verify executable `mise use -g` binds directly to canonical CODEBASE_MEMORY_MISE_SPEC
+    # (never accepts a stale dry-run echo or comment masking a drifted executable command).
+    exec_lines = [
+        ln.strip()
+        for ln in installer_text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    mise_use_exec_lines = [
+        ln for ln in exec_lines if re.match(r"^(?:run_cmd\s+)?mise\s+use\s+-g\b", ln)
+    ]
+    if 'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"' not in mise_use_exec_lines:
+        errors.append(
+            "scripts/install-mac-foundation.sh missing executable binding: "
+            'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"'
+        )
+    for ln in mise_use_exec_lines:
+        if "codebase-memory-mcp" in ln:
+            errors.append(
+                "scripts/install-mac-foundation.sh executable `mise use -g` must bind "
+                f'"${{CODEBASE_MEMORY_MISE_SPEC}}" rather than hardcoded spec: {ln}'
+            )
+    if not any(
+        ln.startswith("printf '[dry-run]") and '"${CODEBASE_MEMORY_MISE_SPEC}"' in ln
+        for ln in exec_lines
+    ):
+        errors.append(
+            "scripts/install-mac-foundation.sh dry-run output must reference "
+            '"${CODEBASE_MEMORY_MISE_SPEC}"'
+        )
+
+    doctor_path = repo_root / "scripts" / "doctor-mac-foundation.sh"
+    if doctor_path.is_file():
+        doctor_text = doctor_path.read_text(encoding="utf-8")
+        expected_doc_cbm = f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"'
+        if expected_doc_cbm not in doctor_text:
+            errors.append(f"scripts/doctor-mac-foundation.sh missing pin token: {expected_doc_cbm}")
 
     plugin_expected_tokens = (
         (
@@ -894,8 +950,73 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     return errors, pins
 
 
-def _query_github(repo: str, pinned: str, gh_bin: str | None) -> tuple[str, str]:
+def _select_prefixed_release(
+    releases: Any,
+    tag_prefix: str,
+    *,
+    is_prerelease: bool,
+) -> tuple[str, str] | None:
+    if not isinstance(releases, list):
+        return None
+    for item in releases:
+        if not isinstance(item, dict):
+            continue
+        if item.get("draft") is True:
+            continue
+        if not is_prerelease and item.get("prerelease") is True:
+            continue
+        tag = str(item.get("tag_name") or "").strip()
+        if tag.startswith(tag_prefix):
+            return tag, str(item.get("published_at") or "").strip()
+    return None
+
+
+def _query_github(
+    repo: str,
+    pinned: str,
+    gh_bin: str | None,
+    *,
+    tag_prefix: str = "",
+) -> tuple[str, str]:
     is_prerelease = bool(PRERELEASE_RE.search(pinned))
+    if tag_prefix:
+        if gh_bin:
+            try:
+                proc = subprocess.run(
+                    [gh_bin, "api", f"repos/{repo}/releases?per_page=50"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    matched = _select_prefixed_release(
+                        json.loads(proc.stdout), tag_prefix, is_prerelease=is_prerelease
+                    )
+                    if matched is not None:
+                        return matched
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                pass
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            data = _https_get_json(
+                f"https://api.github.com/repos/{repo}/releases?per_page=50",
+                headers=headers,
+            )
+            matched = _select_prefixed_release(data, tag_prefix, is_prerelease=is_prerelease)
+            if matched is not None:
+                return matched
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            TimeoutError,
+            ValueError,
+        ):
+            pass
+        return "unknown", ""
+
     if gh_bin:
         try:
             endpoint = (
@@ -1095,11 +1216,13 @@ def _query_npm(pkg: str) -> tuple[str, str]:
     return "unknown", ""
 
 
-def _normalize_gh_tag(tag: str) -> str:
+def _normalize_gh_tag(tag: str, *, tag_prefix: str = "") -> str:
     t = tag.strip()
+    if tag_prefix and t.startswith(tag_prefix):
+        return t[len(tag_prefix) :]
     if "@" in t and not t.startswith("v"):
         t = t.rsplit("@", 1)[-1]
-    for prefix in ("rust-v", "py-v", "py-", "v"):
+    for prefix in ("transports/v", "rust-v", "py-v", "py-", "v"):
         if t.startswith(prefix):
             t = t[len(prefix) :]
             break
@@ -1141,14 +1264,17 @@ def run_online_checks(
         entry = pins[key]
         repo = str(entry.get("repo", "")).strip()
         pinned = str(entry.get("version", "")).strip()
+        tag_prefix = str(entry.get("github_tag_prefix", "")).strip()
         pypi_pkg = str(entry.get("pypi_package", "")).strip()
         npm_pkg = str(entry.get("npm_package", "")).strip()
 
-        latest_github, github_pub = _query_github(repo, pinned, gh_bin) if repo else ("unknown", "")
+        latest_github, github_pub = (
+            _query_github(repo, pinned, gh_bin, tag_prefix=tag_prefix) if repo else ("unknown", "")
+        )
         latest_pypi, pypi_pub = _query_pypi(pypi_pkg) if pypi_pkg else ("", "")
         latest_npm, npm_pub = _query_npm(npm_pkg) if npm_pkg else ("", "")
 
-        norm_pinned = pinned.lstrip("v")
+        norm_pinned = _normalize_gh_tag(pinned, tag_prefix=tag_prefix)
         authoritative_latest: str | None = None
         published_at = ""
         # Registry-backed pins (PyPI/npm) never fall back to GitHub tag/date when registry
@@ -1162,7 +1288,7 @@ def run_online_checks(
                 authoritative_latest = latest_npm
                 published_at = npm_pub
         elif latest_github and latest_github != "unknown":
-            authoritative_latest = _normalize_gh_tag(latest_github)
+            authoritative_latest = _normalize_gh_tag(latest_github, tag_prefix=tag_prefix)
             published_at = github_pub
 
         if authoritative_latest is None:

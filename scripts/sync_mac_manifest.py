@@ -355,6 +355,8 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         ".github/trivy-license-fs.yaml",
         "rules/zero_self_invention.yml",
         "scripts/check_upstream_drift.py",
+        "scripts/launch_bifrost.py",
+        "scripts/migrate_omniroute.py",
         "scripts/sync_mac_manifest.py",
     ):
         p = repo_root / fixed
@@ -501,6 +503,11 @@ def validate_manifest_invariants(manifest: dict[str, Any]) -> list[str]:
             errors.append(f"{tpl['path']}: wildcard non-loopback bind detected")
         if str(tpl.get("label", "")).startswith("com.mac-sota."):
             errors.append(f"{tpl['path']}: retired custom com.mac-sota.* LaunchAgent is forbidden")
+        if str(tpl.get("label", "")) == "org.omniroute.local":
+            errors.append(
+                f"{tpl['path']}: retired org.omniroute.local LaunchAgent is forbidden "
+                "(converge to org.bifrost.local per ADR-0004)"
+            )
 
     if manifest["mac_broker_ports"] != 0:
         errors.append(

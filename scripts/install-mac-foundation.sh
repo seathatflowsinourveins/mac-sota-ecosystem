@@ -11,15 +11,23 @@ PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 
 readonly MISE_VERSION_PIN="v2026.11.14"
+readonly CODEBASE_MEMORY_VERSION="0.12.1"
+readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
+readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"
 readonly XERJ_VERSION="1.0.0-rc.105"
 readonly XERJ_TAG="v${XERJ_VERSION}"
+readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
-readonly XERJ_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
+readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.4.0"
 readonly AGY_PRACTICE_COMMIT_SHA="1086d874832ae0d7b17b71b50d74ae2e2c69aad4"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
+readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
+readonly BIFROST_SHA256="68e74bd068542af482c6f8a7c38cf74d587c13da94ceed74893a1df5b09b16bd"
+readonly BIFROST_DIR="${HOME}/.local/share/mac-sota/bifrost/${BIFROST_TRANSPORT_VERSION}"
+readonly BIFROST_URL="https://downloads.getmaxim.ai/bifrost/${BIFROST_TRANSPORT_VERSION}/darwin/arm64/bifrost-http"
 
 WITH_RESEARCH=false
 WITH_LAUNCHD=false
@@ -41,7 +49,7 @@ and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
   --with-research          Run `uv sync --locked --group research` in repo root
-  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (org.xerj.local, org.omniroute.local; zero custom cron daemons)
+  --with-launchd           Install & bootstrap loopback-only native LaunchAgents (preserves upstream org.xerj.node if present/loaded; org.xerj.local fallback + org.bifrost.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
   --with-noesis-bridge     Also run scripts/noesis_dispatch.sh install-plugin
   --with-agy-cli           Explicit opt-in to install first-party proprietary Antigravity CLI (agy) if absent
@@ -192,6 +200,7 @@ ensure_dirs() {
     "${HOME}/.local/state/mac-sota" \
     "${HOME}/.config/mise" \
     "${HOME}/.config/fnox" \
+    "${HOME}/.config/bifrost" \
     "${HOME}/.config/opencode" \
     "${HOME}/.agents/skills" \
     "${HOME}/.gemini/config/plugins" \
@@ -203,7 +212,7 @@ ensure_dirs() {
     "${HOME}/Library/Logs"; do
     run_cmd mkdir -p "${d}"
   done
-  run_cmd chmod 700 "${HOME}/.local/share/xerj/data" "${HOME}/.config/fnox"
+  run_cmd chmod 700 "${HOME}/.local/share/xerj/data" "${HOME}/.config/fnox" "${HOME}/.config/bifrost"
 }
 
 install_mise_toolchain() {
@@ -219,19 +228,26 @@ install_mise_toolchain() {
 
   local mise_dst="${HOME}/.config/mise/config.toml"
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] install %s -> %s && mise trust && mise install\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}"
+    printf '[dry-run] install %s -> %s && mise trust && mise install && mise use -g %s && mise reshim\n' "${CORE_DIR}/mise.config.toml" "${mise_dst}" "${CODEBASE_MEMORY_MISE_SPEC}"
   else
     backup_if_diff "${CORE_DIR}/mise.config.toml" "${mise_dst}"
     cp "${CORE_DIR}/mise.config.toml" "${mise_dst}"
     mise trust --quiet "${ROOT_DIR}/mise.toml" 2>/dev/null || true
     mise trust --quiet "${mise_dst}" 2>/dev/null || true
     mise install
+    mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"
+    mise reshim
+    if ! "${HOME}/.local/share/mise/shims/codebase-memory-mcp" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+      die "codebase-memory-mcp shim failed exact version check (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
+    fi
   fi
 }
 
 install_uv_tools_and_research() {
-  log "Installing pinned isolated uv tools (codebase-memory-mcp, zensical, skillevaluator)..."
-  run_cmd uv tool install --python 3.13 --force "codebase-memory-mcp==0.12.1"
+  # Note: codebase-memory-mcp is installed authoritatively via mise GitHub backend
+  # (CODEBASE_MEMORY_MISE_SPEC); the 16 KB PyPI `uv tool` downloader
+  # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
+  log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
   run_cmd uv tool install --python 3.13 --force "skillevaluator==1.2.1"
 
@@ -267,29 +283,79 @@ install_uv_tools_and_research() {
 
 install_xerj_arm64() {
   local xerj_bin="${HOME}/.local/bin/xerj"
-  if [[ -x "${xerj_bin}" ]] && "${xerj_bin}" --version 2>/dev/null | grep -qF "${XERJ_TAG}"; then
-    log "xerj ${XERJ_TAG} already installed at ${xerj_bin}"
+  if [[ -x "${xerj_bin}" ]] && "${xerj_bin}" --version 2>/dev/null </dev/null | grep -Fxq "${XERJ_VERSION_LINE}"; then
+    log "xerj ${XERJ_TAG} already installed at ${xerj_bin} (exact version verified)"
     return 0
   fi
 
   log "Downloading and verifying xerj ${XERJ_TAG} (aarch64-apple-darwin)..."
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] curl %s && verify sha256=%s && extract -> %s\n' "${XERJ_URL}" "${XERJ_SHA256}" "${xerj_bin}"
+    printf '[dry-run] curl %s && verify sha256=%s && verify --version==%s && extract -> %s\n' \
+      "${XERJ_RELEASE_URL}" "${XERJ_SHA256}" "${XERJ_VERSION_LINE}" "${xerj_bin}"
     return 0
   fi
 
   (
     tmpdir="$(mktemp -d)"
     trap 'rm -rf "${tmpdir}"' EXIT
-    curl -fsSL -o "${tmpdir}/${XERJ_TARBALL}" "${XERJ_URL}"
+    curl -fsSL -o "${tmpdir}/${XERJ_TARBALL}" "${XERJ_RELEASE_URL}"
     printf '%s  %s\n' "${XERJ_SHA256}" "${tmpdir}/${XERJ_TARBALL}" | shasum -a 256 -c -
     tar -xzf "${tmpdir}/${XERJ_TARBALL}" -C "${tmpdir}"
     extracted="$(find "${tmpdir}" -maxdepth 3 -type f -name xerj | head -n 1)"
     [[ -n "${extracted}" ]] || die "xerj binary missing from release archive ${XERJ_TARBALL}"
+    chmod 755 "${extracted}"
+    if ! "${extracted}" --version 2>/dev/null </dev/null | grep -Fxq "${XERJ_VERSION_LINE}"; then
+      die "Extracted xerj binary failed exact version check (expected '${XERJ_VERSION_LINE}')"
+    fi
     install -m 755 "${extracted}" "${xerj_bin}"
   )
   log "Installed verified xerj: $("${xerj_bin}" --version)"
 }
+
+install_bifrost_transport() (
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] verify SHA-256 %s and install %s -> %s/bifrost-http\n' "${BIFROST_SHA256}" "${BIFROST_URL}" "${BIFROST_DIR}"
+    return
+  fi
+  local dest="${BIFROST_DIR}/bifrost-http" staged
+  mkdir -p "${BIFROST_DIR}" || return 1
+  if [[ -x "${dest}" ]] && printf '%s  %s\n' "${BIFROST_SHA256}" "${dest}" | shasum -a 256 -c - >/dev/null 2>&1; then
+    return
+  fi
+  staged="$(mktemp "${BIFROST_DIR}/.download.XXXXXX")" || return 1
+  trap 'rm -f "${staged}"' EXIT
+  curl -fsSL -o "${staged}" "${BIFROST_URL}" || return 1
+  printf '%s  %s\n' "${BIFROST_SHA256}" "${staged}" | shasum -a 256 -c - || return 1
+  chmod 755 "${staged}" && mv -f "${staged}" "${dest}"
+)
+
+# v2.7.0 needs a local pricing datasheet even to start offline. Cache both upstream
+# data files during provisioning; the service only reads their file:// locations.
+install_bifrost_catalog() (
+  local name="$1" url="$2" staged
+  local dest="${BIFROST_DIR}/${name}.json"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] cache Bifrost catalog %s -> %s\n' "${url}" "${dest}"
+    return
+  fi
+  local validate='import json, sys; d = json.load(open(sys.argv[1])); sys.exit(not isinstance(d, dict) or not d)'
+  if [[ -s "${dest}" ]] && python3 -I -c "${validate}" "${dest}" >/dev/null 2>&1; then return; fi
+  staged="$(mktemp "${BIFROST_DIR}/.catalog.XXXXXX")" || return 1
+  trap 'rm -f "${staged}"' EXIT
+  curl -fsSL -o "${staged}" "${url}" || return 1
+  python3 -I -c "${validate}" "${staged}" || return 1
+  mv -f "${staged}" "${dest}"
+)
+
+configure_bifrost() (
+  umask 077
+  run_cmd mkdir -p "${BIFROST_DIR}" "${HOME}/.config/bifrost" || return 1
+  run_cmd install -m 755 "${SCRIPT_DIR}/launch_bifrost.py" "${BIFROST_DIR}/launch_bifrost.py" || return 1
+  if [[ "${DRY_RUN}" != true ]]; then
+    printf '%s\n' "${BIFROST_SHA256}" > "${BIFROST_DIR}/bifrost-http.sha256" || return 1
+  fi
+  run_cmd "${BIFROST_DIR}/launch_bifrost.py" --configure
+)
 
 install_launchagent() {
   local tpl="$1"
@@ -302,8 +368,22 @@ install_launchagent() {
     warn "Failed to render LaunchAgent plist ${plist_dst}"
     return 1
   fi
+  local is_disabled="false"
+  if python3 -I - "${tpl}" <<'PY' >/dev/null 2>&1
+import plistlib, sys
+with open(sys.argv[1], "rb") as fh:
+    doc = plistlib.load(fh)
+sys.exit(0 if isinstance(doc, dict) and doc.get("Disabled") is True else 1)
+PY
+  then
+    is_disabled="true"
+  fi
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
+    if [[ "${is_disabled}" == true ]]; then
+      printf '[dry-run] plutil -lint %s (disabled before launch; skipping launchctl bootstrap for %s)\n' "${plist_dst}" "${label}"
+    else
+      printf '[dry-run] plutil -lint %s && launchctl bootstrap gui/%s %s\n' "${plist_dst}" "$(id -u)" "${plist_dst}"
+    fi
     return 0
   fi
   if command -v plutil >/dev/null 2>&1; then
@@ -311,6 +391,15 @@ install_launchagent() {
       warn "Refusing to bootstrap ${label}: plutil -lint failed for ${plist_dst}"
       return 1
     fi
+  fi
+  local uid_num
+  uid_num="$(id -u)"
+  if [[ "${is_disabled}" == true ]]; then
+    if command -v launchctl >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
+    fi
+    log "Staged disabled LaunchAgent ${label} at ${plist_dst} (disabled before launch; skipping launchctl bootstrap)"
+    return 0
   fi
   local prog_bin
   prog_bin="$(python3 - "${plist_dst}" <<'PY'
@@ -328,8 +417,6 @@ PY
     warn "Refusing to bootstrap ${label}: executable missing or not +x (${prog_bin:-<empty>}); run mise reshim or install runtime first"
     return 1
   fi
-  local uid_num
-  uid_num="$(id -u)"
   launchctl bootout "gui/${uid_num}/${label}" 2>/dev/null || true
   if ! launchctl bootstrap "gui/${uid_num}" "${plist_dst}"; then
     warn "Failed to bootstrap LaunchAgent ${label} via launchctl"
@@ -338,25 +425,635 @@ PY
   log "Loaded LaunchAgent ${label}"
 }
 
+inspect_xerj_native_service() {
+  local native_plist="${HOME}/Library/LaunchAgents/org.xerj.node.plist"
+  local uid_num=""
+  uid_num="$(id -u)"
+  local native_loaded=false
+  if command -v launchctl >/dev/null 2>&1; then
+    if launchctl print "gui/${uid_num}/org.xerj.node" >/dev/null 2>&1; then
+      native_loaded=true
+    fi
+  fi
+
+  if [[ -e "${native_plist}" || -L "${native_plist}" ]]; then
+    if [[ ! -f "${native_plist}" || ! -r "${native_plist}" ]]; then
+      printf 'INVALID:org.xerj.node.plist is not a readable regular file (%s)' "${native_plist}"
+      return 0
+    fi
+    if command -v plutil >/dev/null 2>&1; then
+      if ! plutil -lint "${native_plist}" >/dev/null 2>&1; then
+        printf 'INVALID:plutil -lint failed for %s' "${native_plist}"
+        return 0
+      fi
+    fi
+    local py_bin=""
+    py_bin="$(resolve_python_bin || true)"
+    if [[ -z "${py_bin}" ]]; then
+      printf 'INVALID:python3 unavailable to validate %s' "${native_plist}"
+      return 0
+    fi
+    local inspect_out=""
+    inspect_out="$("${py_bin}" -I - "${native_plist}" "${DRY_RUN}" <<'PY' 2>/dev/null || echo "INVALID:plist_inspection_failed"
+import os, plistlib, sys
+
+dry_run = sys.argv[2] == "true"
+try:
+    with open(sys.argv[1], "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception as exc:
+    print(f"INVALID:plist_parse_error:{type(exc).__name__}")
+    sys.exit(0)
+if not isinstance(doc, dict):
+    print("INVALID:plist_root_not_dict")
+    sys.exit(0)
+label = doc.get("Label")
+if label != "org.xerj.node":
+    print(f"INVALID:unexpected_label:{label!r}")
+    sys.exit(0)
+# Apple launchd.plist(5): Program takes precedence over ProgramArguments[0], and launchd
+# executes the exact raw absolute path string without trimming leading/trailing whitespace.
+if "Program" in doc:
+    prog = doc["Program"]
+    if (
+        type(prog) is not str
+        or not prog
+        or prog != prog.strip()
+        or "\n" in prog
+        or "\r" in prog
+        or "\x00" in prog
+        or not prog.startswith("/")
+        or not os.path.isabs(prog)
+    ):
+        print("INVALID:invalid_program")
+        sys.exit(0)
+    exe = prog
+    if "ProgramArguments" in doc:
+        prog_args = doc["ProgramArguments"]
+        if not isinstance(prog_args, list) or not all(type(x) is str for x in prog_args):
+            print("INVALID:invalid_program_arguments")
+            sys.exit(0)
+else:
+    prog_args = doc.get("ProgramArguments")
+    if (
+        not isinstance(prog_args, list)
+        or not prog_args
+        or not all(type(x) is str for x in prog_args)
+    ):
+        print("INVALID:missing_program_arguments")
+        sys.exit(0)
+    exe = prog_args[0]
+    if (
+        not exe
+        or exe != exe.strip()
+        or "\n" in exe
+        or "\r" in exe
+        or "\x00" in exe
+        or not exe.startswith("/")
+        or not os.path.isabs(exe)
+    ):
+        print("INVALID:empty_relative_or_whitespace_executable")
+        sys.exit(0)
+if not dry_run and not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+    print(f"INVALID:native executable missing or not +x ({exe})")
+    sys.exit(0)
+print("OK")
+PY
+)"
+    if [[ "${inspect_out}" != "OK" ]]; then
+      printf '%s' "${inspect_out:-INVALID:plist_inspection_failed}"
+      return 0
+    fi
+    if [[ "${native_loaded}" == true ]]; then
+      printf 'LOADED'
+    else
+      printf 'UNLOADED_VALID_PLIST'
+    fi
+    return 0
+  fi
+
+  if [[ "${native_loaded}" == true ]]; then
+    printf 'LOADED'
+    return 0
+  fi
+  printf 'ABSENT'
+}
+
+resolve_native_xerj_ready_url() {
+  local native_plist="${HOME}/Library/LaunchAgents/org.xerj.node.plist"
+  if [[ ! -f "${native_plist}" ]]; then
+    printf 'OK:http://127.0.0.1:9200/health/ready'
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'INVALID:python3_unavailable'
+    return 1
+  fi
+  local out=""
+  out="$("${py_bin}" -I - "${native_plist}" <<'PY' 2>/dev/null || echo "INVALID:plist_parse_error"
+import plistlib, sys
+
+try:
+    with open(sys.argv[1], "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception:
+    print("INVALID:plist_parse_error")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("INVALID:plist_root_not_dict")
+    sys.exit(0)
+
+# Strictly validate EnvironmentVariables if present: must be dict[str, str].
+env_vars = {}
+if "EnvironmentVariables" in doc:
+    raw_env = doc["EnvironmentVariables"]
+    if not isinstance(raw_env, dict):
+        print("INVALID:invalid_environment_variables_type")
+        sys.exit(0)
+    for k, v in raw_env.items():
+        if type(k) is not str or type(v) is not str:
+            print("INVALID:invalid_env_entry_type")
+            sys.exit(0)
+    env_vars = raw_env
+
+prog_args = []
+if "ProgramArguments" in doc:
+    raw_args = doc["ProgramArguments"]
+    if not isinstance(raw_args, list) or not all(type(x) is str for x in raw_args):
+        print("INVALID:invalid_program_arguments")
+        sys.exit(0)
+    prog_args = raw_args
+
+# Pinned xerj v1.0.0-rc.105 defaults: IPv4 loopback 127.0.0.1, port 9200, HTTP.
+# Real rc.105 listener options:
+#   Env: XERJ_BIND_ADDRESS (bare IP literal only), XERJ_CONFIG, XERJ_AUTO_PORT (XERJ_PORT ignored)
+#   CLI: -b/--bind <IP_LITERAL>, --port <PORT>, -c/--config <PATH>, --auto-port, --no-auto-port
+# Installed global MCP clients connect strictly to IPv4 http://127.0.0.1:9200.
+bind_addr = "127.0.0.1"
+cli_port = None
+auto_port = False
+
+# 1. Environment variables honored by pinned xerj v1.0.0-rc.105.
+if "XERJ_CONFIG" in env_vars and env_vars["XERJ_CONFIG"].strip():
+    print("INVALID:config_override_unproven")
+    sys.exit(0)
+if "XERJ_AUTO_PORT" in env_vars:
+    ap_val = env_vars["XERJ_AUTO_PORT"].strip().lower()
+    if ap_val in ("1", "true", "yes"):
+        auto_port = True
+if "XERJ_BIND_ADDRESS" in env_vars:
+    bind_addr = env_vars["XERJ_BIND_ADDRESS"]
+
+# 2. CLI arguments honored by pinned xerj v1.0.0-rc.105 (override env vars).
+args = prog_args[1:] if len(prog_args) > 1 else []
+i = 0
+while i < len(args):
+    arg = args[i]
+    if arg == "--":
+        break
+    if arg in ("-c", "--config") or arg.startswith("--config=") or arg.startswith("-c="):
+        print("INVALID:config_override_unproven")
+        sys.exit(0)
+    if arg.startswith("-c") and len(arg) > 2 and not arg.startswith("--"):
+        print("INVALID:config_override_unproven")
+        sys.exit(0)
+    if arg == "--auto-port":
+        auto_port = True
+        i += 1
+        continue
+    if arg == "--no-auto-port":
+        auto_port = False
+        i += 1
+        continue
+    if arg in ("-b", "--bind"):
+        if i + 1 >= len(args):
+            print("INVALID:dangling_bind_flag")
+            sys.exit(0)
+        val = args[i + 1]
+        if not val.strip() or val.startswith("-"):
+            print("INVALID:dangling_bind_flag")
+            sys.exit(0)
+        bind_addr = val
+        i += 2
+        continue
+    if arg.startswith("--bind=") or arg.startswith("-b="):
+        val = arg.split("=", 1)[1]
+        if not val.strip() or val.startswith("-"):
+            print("INVALID:dangling_bind_flag")
+            sys.exit(0)
+        bind_addr = val
+        i += 1
+        continue
+    if arg.startswith("-b") and len(arg) > 2 and not arg.startswith("--"):
+        bind_addr = arg[2:]
+        i += 1
+        continue
+    if arg == "--port":
+        if i + 1 >= len(args):
+            print("INVALID:dangling_port_flag")
+            sys.exit(0)
+        val = args[i + 1]
+        if not val or val.startswith("-") or not val.isascii() or not val.isdigit():
+            print("INVALID:invalid_port")
+            sys.exit(0)
+        cli_port = int(val)
+        i += 2
+        continue
+    if arg.startswith("--port="):
+        val = arg.split("=", 1)[1]
+        if not val or val.startswith("-") or not val.isascii() or not val.isdigit():
+            print("INVALID:invalid_port")
+            sys.exit(0)
+        cli_port = int(val)
+        i += 1
+        continue
+    i += 1
+
+port = cli_port if cli_port is not None else 9200
+
+if auto_port:
+    print("INVALID:auto_port_ambiguous")
+    sys.exit(0)
+
+# Pinned xerj v1.0.0-rc.105 requires a bare IP literal for -b/XERJ_BIND_ADDRESS (rejects
+# hostnames like "localhost" and host:port forms like "127.0.0.1:9200"), and global MCP
+# clients connect strictly over IPv4 to http://127.0.0.1:9200 (not IPv6 ::1).
+if not bind_addr or any(ch.isspace() for ch in bind_addr):
+    print("INVALID:invalid_bind_addr")
+    sys.exit(0)
+if bind_addr in ("::1", "[::1]") or bind_addr.startswith("[::1]:"):
+    print("INVALID:ipv6_loopback_incompatible_with_ipv4_mcp_client")
+    sys.exit(0)
+if (
+    "://" in bind_addr
+    or "/" in bind_addr
+    or "?" in bind_addr
+    or "#" in bind_addr
+    or ":" in bind_addr
+):
+    print("INVALID:invalid_bind_addr_must_be_bare_ipv4_loopback")
+    sys.exit(0)
+if bind_addr != "127.0.0.1":
+    print("INVALID:non_ipv4_loopback_host")
+    sys.exit(0)
+if port < 1 or port > 65535:
+    print("INVALID:invalid_port")
+    sys.exit(0)
+if port != 9200:
+    print("INVALID:port_mismatch_with_mcp_client")
+    sys.exit(0)
+
+print("OK:http://127.0.0.1:9200/health/ready")
+PY
+)"
+  if [[ "${out}" == OK:* ]]; then
+    printf '%s' "${out}"
+    return 0
+  fi
+  printf '%s' "${out:-INVALID:listener_parse_failed}"
+  return 1
+}
+
+validate_fallback_rollback_plist() {
+  local fallback_plist="$1"
+  if [[ ! -f "${fallback_plist}" || ! -r "${fallback_plist}" ]]; then
+    printf 'INVALID:rollback_plist_missing_or_unreadable'
+    return 1
+  fi
+  if command -v plutil >/dev/null 2>&1; then
+    if ! plutil -lint "${fallback_plist}" >/dev/null 2>&1; then
+      printf 'INVALID:rollback_plist_plutil_failed'
+      return 1
+    fi
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'INVALID:python3_unavailable'
+    return 1
+  fi
+  local check_out=""
+  check_out="$("${py_bin}" -I - "${fallback_plist}" <<'PY' 2>/dev/null || echo "INVALID:rollback_plist_parse_failed"
+import os, plistlib, sys
+
+try:
+    with open(sys.argv[1], "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception:
+    print("INVALID:rollback_plist_parse_error")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("INVALID:rollback_plist_root_not_dict")
+    sys.exit(0)
+if doc.get("Label") != "org.xerj.local":
+    print("INVALID:rollback_plist_unexpected_label")
+    sys.exit(0)
+
+# Apple launchd.plist(5) precedence: Program takes precedence over ProgramArguments[0], and
+# launchd executes the exact unmodified absolute path string without trimming whitespace.
+if "Program" in doc:
+    prog = doc["Program"]
+    if (
+        type(prog) is not str
+        or not prog
+        or prog != prog.strip()
+        or "\n" in prog
+        or "\r" in prog
+        or "\x00" in prog
+        or not prog.startswith("/")
+        or not os.path.isabs(prog)
+    ):
+        print("INVALID:rollback_plist_invalid_program")
+        sys.exit(0)
+    exe = prog
+    if "ProgramArguments" in doc:
+        prog_args = doc["ProgramArguments"]
+        if not isinstance(prog_args, list) or not all(type(x) is str for x in prog_args):
+            print("INVALID:rollback_plist_invalid_program_arguments")
+            sys.exit(0)
+else:
+    prog_args = doc.get("ProgramArguments")
+    if (
+        not isinstance(prog_args, list)
+        or not prog_args
+        or not all(type(x) is str for x in prog_args)
+    ):
+        print("INVALID:rollback_plist_missing_program_arguments")
+        sys.exit(0)
+    exe = prog_args[0]
+    if (
+        not exe
+        or exe != exe.strip()
+        or "\n" in exe
+        or "\r" in exe
+        or "\x00" in exe
+        or not exe.startswith("/")
+        or not os.path.isabs(exe)
+    ):
+        print("INVALID:rollback_plist_unusable_executable")
+        sys.exit(0)
+
+if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+    print("INVALID:rollback_plist_unusable_executable")
+    sys.exit(0)
+print("OK")
+PY
+)"
+  if [[ "${check_out}" == "OK" ]]; then
+    printf 'OK'
+    return 0
+  fi
+  printf '%s' "${check_out:-INVALID:rollback_plist_validation_failed}"
+  return 1
+}
+
+probe_xerj_job_ready() {
+  local uid_num="$1"
+  local label="$2"
+  local ready_url="$3"
+  if ! command -v curl >/dev/null 2>&1; then
+    warn "curl unavailable; cannot verify ${label} readiness"
+    return 1
+  fi
+  local max_attempts="${XERJ_READY_RETRIES:-5}"
+  local sleep_secs="${XERJ_READY_INTERVAL:-0.2}"
+  local attempt=1
+  while [[ "${attempt}" -le "${max_attempts}" ]]; do
+    if ! launchctl print "gui/${uid_num}/${label}" >/dev/null 2>&1; then
+      return 1
+    fi
+    local http_code="000"
+    local curl_rc=0
+    set +e
+    http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
+    curl_rc=$?
+    set -e
+    if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
+      return 0
+    fi
+    if [[ "${attempt}" -lt "${max_attempts}" ]]; then
+      sleep "${sleep_secs}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+retire_xerj_fallback_plist_only() {
+  local fallback_label="org.xerj.local"
+  local fallback_plist="${HOME}/Library/LaunchAgents/${fallback_label}.plist"
+  if [[ -e "${fallback_plist}" || -L "${fallback_plist}" ]]; then
+    local retired_dir="${HOME}/.local/state/mac-sota/retired-launchagents"
+    local ts=""
+    ts="$(date +%Y%m%d%H%M%S)"
+    mkdir -p "${retired_dir}"
+    mv "${fallback_plist}" "${retired_dir}/${fallback_label}.plist.retired.${ts}"
+    log "Retired fallback LaunchAgent plist ${fallback_plist} -> ${retired_dir}/${fallback_label}.plist.retired.${ts}"
+  fi
+}
+
+transition_to_native_xerj() {
+  local mode="$1" # "bootstrap" (unloaded valid native plist) or "already_loaded" (native job already loaded)
+  local native_label="org.xerj.node"
+  local native_plist="${HOME}/Library/LaunchAgents/${native_label}.plist"
+  local fallback_label="org.xerj.local"
+  local fallback_plist="${HOME}/Library/LaunchAgents/${fallback_label}.plist"
+  local fallback_ready_url="http://127.0.0.1:9200/health/ready"
+  local uid_num=""
+  uid_num="$(id -u)"
+
+  local fallback_loaded=false
+  if command -v launchctl >/dev/null 2>&1; then
+    if launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      fallback_loaded=true
+    fi
+  fi
+  local fallback_exists=false
+  if [[ -e "${fallback_plist}" || -L "${fallback_plist}" ]]; then
+    fallback_exists=true
+  fi
+
+  if [[ "${mode}" == "already_loaded" && "${fallback_loaded}" != true && "${fallback_exists}" != true ]]; then
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    if [[ "${mode}" == "bootstrap" ]]; then
+      printf '[dry-run] launchctl bootstrap gui/%s %s && verify %s ready\n' "${uid_num}" "${native_plist}" "${native_label}"
+      if [[ "${fallback_loaded}" == true || "${fallback_exists}" == true ]]; then
+        printf '[dry-run] retire %s (%s) only after %s is loaded and ready\n' "${fallback_label}" "${fallback_plist}" "${native_label}"
+      fi
+    else
+      printf '[dry-run] verify %s ready && launchctl bootout gui/%s/%s && retire %s\n' "${native_label}" "${uid_num}" "${fallback_label}" "${fallback_plist}"
+    fi
+    return 0
+  fi
+
+  if ! command -v launchctl >/dev/null 2>&1; then
+    warn "launchctl unavailable; cannot transition to native ${native_label}"
+    return 1
+  fi
+
+  # Precheck 1 (BEFORE any bootout): parse native plist strictly for rc.105 loopback :9200 endpoint.
+  local native_url_res=""
+  if ! native_url_res="$(resolve_native_xerj_ready_url)"; then
+    warn "Native XERJ plist (${native_plist}) listener rejected (${native_url_res#INVALID:}); refusing to stop or retire active fallback ${fallback_label}"
+    return 1
+  fi
+  local native_ready_url="${native_url_res#OK:}"
+
+  # Precheck 2 (BEFORE any bootout): ensure a readable, valid rollback plist exists for loaded fallback.
+  if [[ "${fallback_loaded}" == true ]]; then
+    local rb_status=""
+    if ! rb_status="$(validate_fallback_rollback_plist "${fallback_plist}")"; then
+      warn "Refusing to stop loaded fallback LaunchAgent ${fallback_label}: readable valid rollback plist unavailable (${rb_status}); leaving ${fallback_label} running"
+      return 1
+    fi
+  fi
+
+  # Pause active fallback while keeping fallback_plist intact on disk until native is verified ready.
+  local fallback_was_paused=false
+  if [[ "${fallback_loaded}" == true ]]; then
+    launchctl bootout "gui/${uid_num}/${fallback_label}" 2>/dev/null || true
+    if [[ -f "${fallback_plist}" ]] && launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid_num}" "${fallback_plist}" 2>/dev/null || true
+    fi
+    if launchctl print "gui/${uid_num}/${fallback_label}" >/dev/null 2>&1; then
+      warn "Failed to pause active fallback LaunchAgent ${fallback_label} before verifying native ${native_label}"
+      return 1
+    fi
+    fallback_was_paused=true
+  fi
+
+  local native_ok=false
+  local native_bootstrapped_by_us=false
+  if [[ "${mode}" == "bootstrap" ]]; then
+    if launchctl bootstrap "gui/${uid_num}" "${native_plist}" 2>/dev/null; then
+      native_bootstrapped_by_us=true
+      if probe_xerj_job_ready "${uid_num}" "${native_label}" "${native_ready_url}"; then
+        native_ok=true
+      fi
+    fi
+  else
+    if probe_xerj_job_ready "${uid_num}" "${native_label}" "${native_ready_url}"; then
+      native_ok=true
+    fi
+  fi
+
+  if [[ "${native_ok}" != true ]]; then
+    warn "Native XERJ LaunchAgent ${native_label} failed readiness verification at ${native_ready_url}"
+    # Unload unready native ONLY when THIS invocation successfully bootstrapped it OR when we
+    # paused an active fallback that must be restored on port 9200; never kill an already-loaded
+    # or concurrently-registered native job when fallback was merely dormant on disk.
+    local should_bootout_native=false
+    if [[ "${native_bootstrapped_by_us}" == true || "${fallback_was_paused}" == true ]]; then
+      should_bootout_native=true
+    fi
+    if [[ "${should_bootout_native}" == true ]]; then
+      if launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
+        launchctl bootout "gui/${uid_num}/${native_label}" 2>/dev/null || true
+        if [[ -f "${native_plist}" ]] && launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
+          launchctl bootout "gui/${uid_num}" "${native_plist}" 2>/dev/null || true
+        fi
+        if launchctl print "gui/${uid_num}/${native_label}" >/dev/null 2>&1; then
+          warn "Failed to unload unready native LaunchAgent ${native_label} before rollback"
+        fi
+      fi
+    else
+      warn "Leaving native LaunchAgent ${native_label} untouched (not bootstrapped by this invocation and fallback ${fallback_label} was not paused); dormant fallback plist was not retired"
+    fi
+    if [[ "${fallback_was_paused}" == true ]]; then
+      if launchctl bootstrap "gui/${uid_num}" "${fallback_plist}" 2>/dev/null && probe_xerj_job_ready "${uid_num}" "${fallback_label}" "${fallback_ready_url}"; then
+        warn "Restored working fallback LaunchAgent ${fallback_label} (${fallback_plist}) verified HTTP 200 at ${fallback_ready_url} after native ${native_label} failed"
+      else
+        warn "Rollback verification failed for fallback LaunchAgent ${fallback_label} (${fallback_plist}): fallback did not verify HTTP 200 at ${fallback_ready_url}"
+      fi
+    fi
+    return 1
+  fi
+
+  retire_xerj_fallback_plist_only
+  if [[ "${mode}" == "bootstrap" ]]; then
+    log "Bootstrapped and verified native LaunchAgent ${native_label} at ${native_ready_url}; retired fallback ${fallback_label}"
+  else
+    log "Verified already-loaded native LaunchAgent ${native_label} at ${native_ready_url}; retired fallback ${fallback_label}"
+  fi
+}
+
+# Complete the gateway cutover before mise rewrites its global config or reshims.
+# Otherwise a failed upgrade would leave the old job with no working executable.
+migrate_legacy_gateway() {
+  BIFROST_MIGRATED=false
+  if [[ "${DRY_RUN}" == true ]]; then return; fi
+  local base="${HOME}/.local/share/mise" file present=false
+  for file in "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" \
+    "${base}/shims/omniroute" "${base}/installs/npm-omniroute/3.8.54"; do
+    if [[ -e "${file}" || -L "${file}" ]]; then present=true; fi
+  done
+  if [[ "${present}" == false ]]; then
+    if [[ "${WITH_LAUNCHD}" != true ]] || ! launchctl print "gui/$(id -u)/org.omniroute.local" >/dev/null 2>&1; then return 0; fi
+  fi
+  [[ "${WITH_LAUNCHD}" == true ]] || die "Legacy gateway detected; re-run with --with-launchd to perform the verified cutover"
+  (
+    local stage
+    stage="$(mktemp -d)"
+    trap 'rm -rf "${stage}"' EXIT
+    render_template "${LAUNCHD_DIR}/org.bifrost.local.plist.template" "${stage}/replacement.plist" true
+    /usr/bin/python3 -I "${SCRIPT_DIR}/migrate_omniroute.py" "${stage}/replacement.plist"
+  )
+  BIFROST_MIGRATED=true
+}
+
 install_launchagents() {
   if [[ "${WITH_LAUNCHD}" != true ]]; then
-    log "Skipping LaunchAgent installation (pass --with-launchd to install org.xerj.local and org.omniroute.local)"
+    log "Skipping LaunchAgent installation (pass --with-launchd to install loopback LaunchAgents: org.bifrost.local + org.xerj.local fallback when native org.xerj.node is absent)"
     return 0
   fi
   local failed=0
-  # Load strictly native loopback LaunchAgents (org.xerj.local + org.omniroute.local).
-  # Scheduled audits run via native Orca automations and GitHub Actions (zero custom LaunchAgent crons).
-  log "Installing loopback-only LaunchAgents (org.xerj.local, org.omniroute.local)..."
-  local tpl
-  for tpl in \
-    "${LAUNCHD_DIR}/org.xerj.local.plist.template" \
-    "${LAUNCHD_DIR}/org.omniroute.local.plist.template"; do
-    if ! install_launchagent "${tpl}"; then
+  # Preserve verified upstream native org.xerj.node on its configured loopback listener whenever
+  # loaded (verifying readiness before retiring any fallback org.xerj.local), or bootstrap and
+  # verify readiness of a valid unloaded org.xerj.node.plist before retiring any fallback
+  # (prechecking rollback plist and restoring org.xerj.local if native fails); fail loudly on a
+  # malformed or unusable org.xerj.node.plist; bootstrap org.xerj.local only when org.xerj.node is absent.
+  log "Installing loopback-only LaunchAgents (preserving verified native org.xerj.node if present; org.bifrost.local)..."
+  local native_status=""
+  native_status="$(inspect_xerj_native_service)"
+  case "${native_status}" in
+    LOADED)
+      log "Detected verified upstream native XERJ LaunchAgent (org.xerj.node); preserving it on 127.0.0.1:9200 and skipping competing org.xerj.local bootstrap"
+      if ! transition_to_native_xerj "already_loaded"; then
+        failed=$((failed + 1))
+      fi
+      ;;
+    UNLOADED_VALID_PLIST)
+      log "Detected verified upstream native XERJ LaunchAgent (org.xerj.node); bootstrapping and verifying readiness before retiring any org.xerj.local fallback"
+      if ! transition_to_native_xerj "bootstrap"; then
+        failed=$((failed + 1))
+      fi
+      ;;
+    ABSENT)
+      if ! install_launchagent "${LAUNCHD_DIR}/org.xerj.local.plist.template"; then
+        failed=$((failed + 1))
+      fi
+      ;;
+    INVALID:*)
+      warn "Native XERJ LaunchAgent plist is malformed or unusable (${native_status#INVALID:}); fix or remove ${HOME}/Library/LaunchAgents/org.xerj.node.plist and re-run"
       failed=$((failed + 1))
-    fi
-  done
+      ;;
+    *)
+      warn "Unexpected native XERJ LaunchAgent inspection status: ${native_status}"
+      failed=$((failed + 1))
+      ;;
+  esac
+  if [[ "${BIFROST_MIGRATED:-false}" != true ]] && ! install_launchagent "${LAUNCHD_DIR}/org.bifrost.local.plist.template"; then
+    failed=$((failed + 1))
+  fi
   if [[ "${failed}" -ne 0 ]]; then
-    warn "${failed} LaunchAgent(s) could not be bootstrapped (missing runtime binary); install runtimes and re-run"
+    warn "${failed} LaunchAgent(s) could not be validated or bootstrapped; inspect errors above and re-run"
     return 1
   fi
 }
@@ -398,6 +1095,31 @@ resolve_python_bin() {
     /opt/homebrew/bin/python3 \
     /usr/bin/python3; do
     if [[ -n "${cand}" && -x "${cand}" ]] && "${cand}" -I -c '' >/dev/null 2>&1 </dev/null; then
+      printf '%s' "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_python_toml_bin() {
+  local cand=""
+  for cand in \
+    "${PYTHON_BIN:-}" \
+    "${HOME}/.local/share/mise/shims/python3" \
+    "${ROOT_DIR}/.venv/bin/python3" \
+    "${ROOT_DIR}/.venv/bin/python" \
+    "$(command -v python3 2>/dev/null || true)" \
+    /opt/homebrew/bin/python3 \
+    /usr/bin/python3; do
+    if [[ -n "${cand}" && -x "${cand}" ]] && "${cand}" -c '
+import sys
+sys.path = [p for p in sys.path if p != ""]
+try:
+    import tomllib
+except ImportError:
+    import tomli
+' >/dev/null 2>&1 </dev/null; then
       printf '%s' "${cand}"
       return 0
     fi
@@ -655,26 +1377,236 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), loopback OmniRoute (npm:omniroute@3.8.54), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
-  fi
-  # Install OmniRoute and Promptfoo via mise's Node-version-independent `npm:` backend
-  # (not `npm install -g`), so repo `mise.toml` (`node = "24"`) never breaks global shims.
-  if ! mise_tool_matches_version "npm:omniroute" "omniroute" "3.8.54"; then
-    run_cmd mise use -g "npm:omniroute@3.8.54"
   fi
   if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.126.0"; then
     run_cmd mise use -g "npm:promptfoo@0.126.0"
   fi
   run_cmd mise reshim
-  verify_or_evict_shadowed_npm_tool "npm:omniroute" "omniroute" "omniroute" "3.8.54"
   verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.126.0"
-  if [[ ! -f "${HOME}/.omniroute/storage.sqlite" ]]; then
-    if [[ "${DRY_RUN}" == true ]]; then
-      printf '[dry-run] OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive\n'
-    elif command -v mise >/dev/null 2>&1; then
-      OMNIROUTE_CLI_SKIP_REPO_ENV=1 INITIAL_PASSWORD="" REQUIRE_API_KEY=false mise x "npm:omniroute@3.8.54" -- omniroute setup --non-interactive
+}
+
+migrate_managed_codebase_memory_paths() {
+  local old_cmd="${HOME}/.local/bin/codebase-memory-mcp"
+  local new_cmd="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
+  local codex_dst="${HOME}/.codex/config.toml"
+  local opencode_dst="${HOME}/.config/opencode/opencode.json"
+
+  if [[ -f "${codex_dst}" ]]; then
+    local py_toml=""
+    py_toml="$(resolve_python_toml_bin || true)"
+    if [[ -z "${py_toml}" ]]; then
+      die "Python TOML parser unavailable; cannot inspect/migrate ${codex_dst}"
+    fi
+    local codex_tmp=""
+    codex_tmp="$(mktemp)"
+    local codex_res=""
+    codex_res="$("${py_toml}" - "${codex_dst}" "${codex_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
+import copy, json, pathlib, re, sys
+
+sys.path = [p for p in sys.path if p != ""]
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
+
+src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
+raw = pathlib.Path(src_path).read_text(encoding="utf-8")
+try:
+    doc = tomllib.loads(raw)
+except Exception as exc:
+    print(f"ERR:invalid_toml:{type(exc).__name__}")
+    sys.exit(0)
+
+mcp_servers = doc.get("mcp_servers")
+if not isinstance(mcp_servers, dict):
+    print("UNCHANGED")
+    sys.exit(0)
+
+targets = []
+for srv in ("codebase-memory", "codebase-memory-mcp"):
+    entry = mcp_servers.get(srv)
+    if isinstance(entry, dict) and entry.get("command") == old_cmd:
+        targets.append(srv)
+
+if not targets:
+    print("UNCHANGED")
+    sys.exit(0)
+
+expected_doc = copy.deepcopy(doc)
+for srv in targets:
+    expected_doc["mcp_servers"][srv]["command"] = new_cmd
+
+new_toml_str = json.dumps(new_cmd)
+section_re = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
+cmd_line_re = re.compile(
+    r"^(\s*command\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|\x27[^\x27]*\x27)(\s*(?:#.*)?)$"
+)
+inline_srv_re = re.compile(
+    r"^(\s*(?:codebase-memory(?:-mcp)?|\"codebase-memory(?:-mcp)?\"|\x27codebase-memory(?:-mcp)?\x27)\s*=\s*\{)(.*)(\}\s*(?:#.*)?)$"
+)
+inline_cmd_re = re.compile(
+    r"(\bcommand\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|\x27[^\x27]*\x27)"
+)
+
+
+def parse_section_parts(header_body):
+    try:
+        parsed = tomllib.loads(f"[{header_body}]\n")
+    except Exception:
+        return ()
+    parts = []
+    cur = parsed
+    while isinstance(cur, dict) and len(cur) == 1:
+        k, v = next(iter(cur.items()))
+        parts.append(k)
+        cur = v
+    return tuple(parts)
+
+
+out_lines = []
+current_section = ()
+replaced = [0]
+for line in raw.splitlines(keepends=True):
+    nl = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+    body = line[:-len(nl)] if nl else line
+    msec = section_re.match(body)
+    if msec:
+        current_section = parse_section_parts(msec.group(1))
+        out_lines.append(line)
+        continue
+    if len(current_section) == 2 and current_section[0] == "mcp_servers" and current_section[1] in targets:
+        mcmd = cmd_line_re.match(body)
+        if mcmd:
+            try:
+                parsed_val = tomllib.loads(f"command = {mcmd.group(2)}\n").get("command")
+            except Exception:
+                parsed_val = None
+            if parsed_val == old_cmd:
+                out_lines.append(f"{mcmd.group(1)}{new_toml_str}{mcmd.group(3)}{nl}")
+                replaced[0] += 1
+                continue
+    elif current_section == ("mcp_servers",):
+        minl = inline_srv_re.match(body)
+        if minl:
+            inner = minl.group(2)
+
+            def _repl_inline(match):
+                try:
+                    pv = tomllib.loads(f"command = {match.group(2)}\n").get("command")
+                except Exception:
+                    pv = None
+                if pv == old_cmd:
+                    replaced[0] += 1
+                    return f"{match.group(1)}{new_toml_str}"
+                return match.group(0)
+
+            new_inner = inline_cmd_re.sub(_repl_inline, inner)
+            if new_inner != inner:
+                out_lines.append(f"{minl.group(1)}{new_inner}{minl.group(3)}{nl}")
+                continue
+    out_lines.append(line)
+
+new_raw = "".join(out_lines)
+try:
+    verified_doc = tomllib.loads(new_raw)
+except Exception as exc:
+    print(f"ERR:rewritten_toml_invalid:{type(exc).__name__}")
+    sys.exit(0)
+
+if replaced[0] == 0 or verified_doc != expected_doc:
+    print("ERR:codex_migration_verification_failed")
+    sys.exit(0)
+
+pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
+print("MIGRATED")
+PY
+)" || codex_res="ERR:python_failed"
+    if [[ "${codex_res}" == "MIGRATED" ]]; then
+      if [[ "${DRY_RUN}" == true ]]; then
+        rm -f "${codex_tmp}"
+        printf '[dry-run] migrate codebase-memory command in %s: %s -> %s\n' "${codex_dst}" "${old_cmd}" "${new_cmd}"
+      else
+        backup_if_diff "${codex_tmp}" "${codex_dst}"
+        mv "${codex_tmp}" "${codex_dst}"
+        log "Migrated managed codebase-memory command in ${codex_dst} -> ${new_cmd}"
+      fi
+    elif [[ "${codex_res}" == "UNCHANGED" ]]; then
+      rm -f "${codex_tmp}"
+    else
+      rm -f "${codex_tmp}"
+      die "Failed to inspect/migrate ${codex_dst}: ${codex_res}"
+    fi
+  fi
+
+  if [[ -f "${opencode_dst}" ]]; then
+    local py_bin=""
+    py_bin="$(resolve_python_bin || true)"
+    if [[ -z "${py_bin}" ]]; then
+      die "Python 3 unavailable; cannot inspect/migrate ${opencode_dst}"
+    fi
+    local oc_tmp=""
+    oc_tmp="$(mktemp)"
+    local oc_res=""
+    oc_res="$("${py_bin}" -I - "${opencode_dst}" "${oc_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
+import json, pathlib, sys
+
+src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
+try:
+    doc = json.loads(pathlib.Path(src_path).read_text(encoding="utf-8"))
+except Exception as exc:
+    print(f"ERR:invalid_json:{type(exc).__name__}")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("ERR:invalid_root_type")
+    sys.exit(0)
+
+mcp = doc.get("mcp")
+if mcp is None:
+    print("UNCHANGED")
+    sys.exit(0)
+if not isinstance(mcp, dict):
+    print("ERR:invalid_mcp_type")
+    sys.exit(0)
+
+changed = False
+for srv in ("codebase-memory", "codebase-memory-mcp"):
+    entry = mcp.get(srv)
+    if not isinstance(entry, dict):
+        continue
+    cmd = entry.get("command")
+    if isinstance(cmd, list) and cmd and cmd[0] == old_cmd:
+        entry["command"] = [new_cmd, *cmd[1:]]
+        changed = True
+    elif cmd == old_cmd:
+        entry["command"] = [new_cmd]
+        changed = True
+
+if not changed:
+    print("UNCHANGED")
+    sys.exit(0)
+
+pathlib.Path(tmp_path).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+print("MIGRATED")
+PY
+)" || oc_res="ERR:python_failed"
+    if [[ "${oc_res}" == "MIGRATED" ]]; then
+      if [[ "${DRY_RUN}" == true ]]; then
+        rm -f "${oc_tmp}"
+        printf '[dry-run] migrate codebase-memory command in %s: %s -> %s\n' "${opencode_dst}" "${old_cmd}" "${new_cmd}"
+      else
+        backup_if_diff "${oc_tmp}" "${opencode_dst}"
+        mv "${oc_tmp}" "${opencode_dst}"
+        log "Migrated managed codebase-memory command in ${opencode_dst} -> ${new_cmd}"
+      fi
+    elif [[ "${oc_res}" == "UNCHANGED" ]]; then
+      rm -f "${oc_tmp}"
+    else
+      rm -f "${oc_tmp}"
+      die "Failed to inspect/migrate ${opencode_dst}: ${oc_res}"
     fi
   fi
 }
@@ -717,6 +1649,7 @@ wire_charter_and_runtimes() {
   render_template "${CORE_DIR}/runtime-configs/claude-settings.json" "${HOME}/.claude/settings.json" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/codex-config.toml.template" "${HOME}/.codex/config.toml" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/opencode.json.template" "${HOME}/.config/opencode/opencode.json" "${FORCE_RUNTIME_CONFIGS}"
+  migrate_managed_codebase_memory_paths
 }
 
 read_plugin_version() {
@@ -1038,6 +1971,13 @@ install_optional_bundles() {
 main() {
   log "Starting macOS Apple Silicon Layer-A Foundation install..."
   ensure_dirs
+  configure_bifrost
+  if [[ "${SKIP_RUNTIMES}" != true ]]; then
+    install_bifrost_transport
+    install_bifrost_catalog pricing https://getbifrost.ai/datasheet
+    install_bifrost_catalog model-parameters https://getbifrost.ai/datasheet/model-parameters
+  fi
+  migrate_legacy_gateway
   install_mise_toolchain
   install_uv_tools_and_research
   install_xerj_arm64
