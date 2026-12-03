@@ -1766,18 +1766,21 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
         line for line in adr0004.splitlines() if "loads `agy-sota-practice`" in line
     )
     for token in (
-        "31fdce49f1c84b53644205316ece7d3830c46435",
-        "413471d79464befdff3a51cc9f173d24de7051ed",
+        "ea915833d272dec691087c164e508c207254de82",
+        "67e15fd11ed96a2299c246890c8b7d7ce4057cbf",
         "25 tracked files",
-        "131,440 bytes",
+        "131,530 bytes",
     ):
         assert token in practice_pin
     for token in (
         "`v3.4.0`",
         "1086d874832ae0d7b17b71b50d74ae2e2c69aad4",
+        "31fdce49f1c84b53644205316ece7d3830c46435",
+        "413471d79464befdff3a51cc9f173d24de7051ed",
         "4ab89fe2015d67833d95c985518345d9e9fda45f",
         "ca5fc44da4c080da7fa405c45ce64b8cc94ab6db",
-        "internal gate counts remain unmeasured",
+        "temporary workspace plugin",
+        "counts of executed, passed, failed and denied gates remain unmeasured",
         "bash scripts/check.sh",
         "9b895a8799940a0ffe66b3fe284e823c9a7314f7",
         "3fd754d85e0c1d0ce75c5fcadfe6534f886608eb",
