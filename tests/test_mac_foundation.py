@@ -76,14 +76,15 @@ def test_launchd_plist_valid_xml_and_loopback_only() -> None:
             assert parsed.get("ThrottleInterval") == 30
         if expected_label == "org.bifrost.local":
             args = parsed["ProgramArguments"]
-            assert args[0] == "__HOME__/.local/share/mise/shims/bifrost"
-            assert "--transport-version" in args and "v2.7.0" in args
-            assert "-host" in args and "127.0.0.1" in args
-            assert "-port" in args and "8080" in args
-            assert "-app-dir" in args and "__HOME__/.config/bifrost" in args
-            env_vars = parsed.get("EnvironmentVariables", {})
-            assert env_vars.get("BIFROST_HOST") == "127.0.0.1"
-            assert env_vars.get("BIFROST_TRANSPORT_VERSION") == "v2.7.0"
+            assert args == [
+                "__HOME__/.local/share/mac-sota/bifrost/v2.7.0/launch_bifrost.py",
+                "-host",
+                "127.0.0.1",
+                "-port",
+                "8080",
+                "-app-dir",
+                "__HOME__/.config/bifrost",
+            ]
 
 
 def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
@@ -138,7 +139,9 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert local_models["endpoints"]["local_bifrost"]["api_key_and_local_backends_only"] is True
     assert local_models["endpoints"]["local_bifrost"]["consumer_oauth_proxy_allowed"] is False
     assert local_models["endpoints"]["local_bifrost"]["transport_version"] == "v2.7.0"
-    assert local_models["endpoints"]["local_bifrost"]["npm_launcher"] == "@maximhq/bifrost@1.6.3"
+    assert (
+        local_models["endpoints"]["local_bifrost"]["app_config"] == "~/.config/bifrost/config.json"
+    )
     assert local_models["endpoints"]["local_ollama"]["loopback_only"] is True
     assert "local_omniroute" not in local_models["endpoints"]
     assert "noesis_omniroute" not in local_models["endpoints"]
@@ -336,7 +339,7 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     for excluded_tok in ("@oh-my-pi/pi-coding-agent",):
         assert excluded_tok not in res_install.stdout
     assert "aqua:earendil-works/pi@1.7.0" in res_install.stdout
-    assert "npm:@maximhq/bifrost@1.6.3" in res_install.stdout
+    assert "darwin/arm64/bifrost-http" in res_install.stdout
     assert "promptfoo@0.126.0" in res_install.stdout
     assert "mise reshim" in res_install.stdout
     assert "uv sync --locked --group research" in res_install.stdout
@@ -1542,45 +1545,6 @@ def test_orca_yaml_and_gitignore_agent_state() -> None:
     assert ".omx/" in gitignore_lines
 
 
-def test_installer_provisions_bifrost_via_mise_npm_backend_even_with_stale_shim(
-    tmp_path: Path,
-) -> None:
-    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
-    installer_src = installer.read_text(encoding="utf-8")
-    assert 'readonly BIFROST_NPM_PACKAGE="@maximhq/bifrost"' in installer_src
-    assert 'readonly BIFROST_NPM_VERSION="1.6.3"' in installer_src
-    assert 'readonly BIFROST_TRANSPORT_VERSION="v2.7.0"' in installer_src
-    assert 'mise use -g "npm:${BIFROST_NPM_PACKAGE}@${BIFROST_NPM_VERSION}"' in installer_src
-    non_comment_lines = [ln for ln in installer_src.splitlines() if not ln.lstrip().startswith("#")]
-    assert not any("npm install -g" in ln for ln in non_comment_lines)
-
-    # Simulate a host where ~/.local/share/mise/shims/bifrost exists (from global node@26)
-    # so `command -v bifrost` succeeds, yet `mise which bifrost` fails under repo node@24.
-    fake_home = tmp_path / "home"
-    shims = fake_home / ".local" / "share" / "mise" / "shims"
-    shims.mkdir(parents=True)
-    (shims / "bifrost").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
-    (shims / "bifrost").chmod(0o755)
-    mock_bin = fake_home / ".local" / "bin"
-    mock_bin.mkdir(parents=True)
-    (mock_bin / "mise").write_text(
-        '#!/usr/bin/env bash\nif [ "${1:-}" = "which" ] && [ "${2:-}" = "bifrost" ]; then\n'
-        "  exit 1\nfi\nexit 0\n",
-        encoding="utf-8",
-    )
-    (mock_bin / "mise").chmod(0o755)
-
-    res = subprocess.run(
-        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
-        env={"HOME": str(fake_home), "PATH": f"{shims}:{mock_bin}:/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "[dry-run] mise use -g npm:@maximhq/bifrost@1.6.3" in res.stdout
-    assert "[dry-run] mise reshim" in res.stdout
-
-
 def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: Path) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
     installer_src = installer.read_text(encoding="utf-8")
@@ -1702,7 +1666,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         check=True,
     )
     assert "[dry-run] mise use -g npm:promptfoo@0.126.0" in res_stale.stdout
-    assert "[dry-run] mise use -g npm:@maximhq/bifrost@1.6.3" in res_stale.stdout
+    assert "darwin/arm64/bifrost-http" in res_stale.stdout
     assert "git fetch --depth 1" in res_stale.stdout
     assert pinned_sha in res_stale.stdout
 
@@ -2095,9 +2059,6 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
     harness = (
         "set -euo pipefail; "
         f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN="${{DRY_RUN_MODE}}"; '
-        'BIFROST_NPM_PACKAGE="@maximhq/bifrost"; '
-        'BIFROST_NPM_VERSION="1.6.3"; '
-        'BIFROST_TRANSPORT_VERSION="v2.7.0"; '
         "SKIP_RUNTIMES=false; WITH_AGY_CLI=false; "
         'log() { printf "[log] %s\\n" "$*"; }; '
         'warn() { printf "[warn] %s\\n" "$*" >&2; }; '
@@ -2122,9 +2083,9 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
     )
     assert res_live.returncode == 0, f"stdout={res_live.stdout}\nstderr={res_live.stderr}"
     evicted = evict_log.read_text(encoding="utf-8")
-    assert "uninstall -g @maximhq/bifrost" in evicted
+    assert "uninstall -g @maximhq/bifrost" not in evicted
     assert "uninstall -g promptfoo" in evicted
-    assert not (node_bin / "bifrost").exists()
+    assert (node_bin / "bifrost").exists()
     assert not (node_bin / "promptfoo").exists()
 
     # 2. Second dry-run schedules 0 installs/evictions (fully converged).
@@ -2400,9 +2361,6 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
     harness = (
         "set -euo pipefail; "
         f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
-        'BIFROST_NPM_PACKAGE="@maximhq/bifrost"; '
-        'BIFROST_NPM_VERSION="1.6.3"; '
-        'BIFROST_TRANSPORT_VERSION="v2.7.0"; '
         "SKIP_RUNTIMES=false; WITH_AGY_CLI=false; "
         'log() { printf "[log] %s\\n" "$*"; }; '
         'warn() { printf "[warn] %s\\n" "$*" >&2; }; '
@@ -2413,7 +2371,6 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         f'eval "$(sed -n "/^verify_or_evict_shadowed_npm_tool()/,/^}}/p" "{installer}")"; '
         f'eval "$(sed -n "/^install_runtimes()/,/^}}/p" "{installer}")"; '
         "install_runtimes; "
-        'printf "RESOLVED_BIFROST=%s\\n" "$(type -P bifrost)"; '
         'printf "RESOLVED_PF=%s\\n" "$(type -P promptfoo)"'
     )
 
@@ -2464,11 +2421,10 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         check=False,
     )
     assert res_evict.returncode == 0, f"stdout={res_evict.stdout}\nstderr={res_evict.stderr}"
-    assert "uninstall -g @maximhq/bifrost" in evict_log.read_text(encoding="utf-8")
+    assert "uninstall -g @maximhq/bifrost" not in evict_log.read_text(encoding="utf-8")
     assert "uninstall -g promptfoo" in evict_log.read_text(encoding="utf-8")
-    assert not (stale_node_bin / "bifrost").exists()
+    assert (stale_node_bin / "bifrost").exists()
     assert not (stale_node_bin / "promptfoo").exists()
-    assert f"RESOLVED_BIFROST={shims_dir}/bifrost" in res_evict.stdout
     assert f"RESOLVED_PF={shims_dir}/promptfoo" in res_evict.stdout
 
     # Case 2: Non-evictable shadowing binary ahead of mise/shims in caller PATH fails closed.
@@ -2506,7 +2462,7 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         check=False,
     )
     assert res_missing_shim.returncode != 0
-    assert "Post-apply unqualified bifrost (<unresolved>)" in res_missing_shim.stderr
+    assert "Post-apply unqualified promptfoo (<unresolved>)" in res_missing_shim.stderr
 
 
 def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path) -> None:
@@ -2572,9 +2528,6 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
     harness = (
         "set -euo pipefail; "
         f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
-        'BIFROST_NPM_PACKAGE="@maximhq/bifrost"; '
-        'BIFROST_NPM_VERSION="1.6.3"; '
-        'BIFROST_TRANSPORT_VERSION="v2.7.0"; '
         "SKIP_RUNTIMES=false; WITH_AGY_CLI=false; "
         'log() { printf "[log] %s\\n" "$*"; }; '
         'warn() { printf "[warn] %s\\n" "$*" >&2; }; '

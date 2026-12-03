@@ -329,6 +329,24 @@ install_bifrost_transport() (
   chmod 755 "${staged}" && mv -f "${staged}" "${dest}"
 )
 
+# v2.7.0 needs a local pricing datasheet even to start offline. Cache both upstream
+# data files during provisioning; the service only reads their file:// locations.
+install_bifrost_catalog() (
+  local name="$1" url="$2" staged
+  local dest="${BIFROST_DIR}/${name}.json"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] cache Bifrost catalog %s -> %s\n' "${url}" "${dest}"
+    return
+  fi
+  local validate='import json, sys; d = json.load(open(sys.argv[1])); sys.exit(not isinstance(d, dict) or not d)'
+  if [[ -s "${dest}" ]] && python3 -I -c "${validate}" "${dest}" >/dev/null 2>&1; then return; fi
+  staged="$(mktemp "${BIFROST_DIR}/.catalog.XXXXXX")" || return 1
+  trap 'rm -f "${staged}"' EXIT
+  curl -fsSL -o "${staged}" "${url}" || return 1
+  python3 -I -c "${validate}" "${staged}" || return 1
+  mv -f "${staged}" "${dest}"
+)
+
 configure_bifrost() (
   umask 077
   run_cmd mkdir -p "${BIFROST_DIR}" "${HOME}/.config/bifrost" || return 1
@@ -945,6 +963,30 @@ transition_to_native_xerj() {
   fi
 }
 
+# Complete the gateway cutover before mise rewrites its global config or reshims.
+# Otherwise a failed upgrade would leave the old job with no working executable.
+migrate_legacy_gateway() {
+  BIFROST_MIGRATED=false
+  if [[ "${DRY_RUN}" == true ]]; then return; fi
+  local base="${HOME}/.local/share/mise" file present=false
+  for file in "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" \
+    "${base}/shims/omniroute" "${base}/installs/npm-omniroute/3.8.54"; do
+    if [[ -e "${file}" || -L "${file}" ]]; then present=true; fi
+  done
+  if [[ "${present}" == false ]]; then
+    if [[ "${WITH_LAUNCHD}" != true ]] || ! launchctl print "gui/$(id -u)/org.omniroute.local" >/dev/null 2>&1; then return 0; fi
+  fi
+  [[ "${WITH_LAUNCHD}" == true ]] || die "Legacy gateway detected; re-run with --with-launchd to perform the verified cutover"
+  (
+    local stage
+    stage="$(mktemp -d)"
+    trap 'rm -rf "${stage}"' EXIT
+    render_template "${LAUNCHD_DIR}/org.bifrost.local.plist.template" "${stage}/replacement.plist" true
+    /usr/bin/python3 -I "${SCRIPT_DIR}/migrate_omniroute.py" "${stage}/replacement.plist"
+  )
+  BIFROST_MIGRATED=true
+}
+
 install_launchagents() {
   if [[ "${WITH_LAUNCHD}" != true ]]; then
     log "Skipping LaunchAgent installation (pass --with-launchd to install loopback LaunchAgents: org.bifrost.local + org.xerj.local fallback when native org.xerj.node is absent)"
@@ -986,7 +1028,7 @@ install_launchagents() {
       failed=$((failed + 1))
       ;;
   esac
-  if ! install_launchagent "${LAUNCHD_DIR}/org.bifrost.local.plist.template"; then
+  if [[ "${BIFROST_MIGRATED:-false}" != true ]] && ! install_launchagent "${LAUNCHD_DIR}/org.bifrost.local.plist.template"; then
     failed=$((failed + 1))
   fi
   if [[ "${failed}" -ne 0 ]]; then
@@ -1911,7 +1953,10 @@ main() {
   configure_bifrost
   if [[ "${SKIP_RUNTIMES}" != true ]]; then
     install_bifrost_transport
+    install_bifrost_catalog pricing https://getbifrost.ai/datasheet
+    install_bifrost_catalog model-parameters https://getbifrost.ai/datasheet/model-parameters
   fi
+  migrate_legacy_gateway
   install_mise_toolchain
   install_uv_tools_and_research
   install_xerj_arm64

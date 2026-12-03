@@ -26,7 +26,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M2** | `opencode` | [anomalyco/opencode](https://github.com/anomalyco/opencode) | MIT | `2.4.3` | OpenCode multi-provider CLI & ACP agent runtime |
 | **M2** | `pi` | [earendil-works/pi](https://github.com/earendil-works/pi) | MIT | `1.7.0` | Native Pi CLI runtime (`codemode`, `tool_search`) |
 | **M2** | `gemini-cli` | [google-gemini/gemini-cli](https://github.com/google-gemini/gemini-cli) | Apache-2.0 | `0.71.1` | Gemini CLI runtime (Enterprise/API parity) |
-| **M2** | `bifrost` | [maximhq/bifrost](https://github.com/maximhq/bifrost) | Apache-2.0 | `transports/v2.7.0` | Loopback API-key/Ollama & MCP gateway (`127.0.0.1:8080`, npm launcher `@maximhq/bifrost@1.6.3`; zero consumer-OAuth proxying) |
+| **M2** | `bifrost` | [maximhq/bifrost](https://github.com/maximhq/bifrost) | Apache-2.0 | `transports/v2.7.0` | Loopback API-key/Ollama & MCP gateway (`127.0.0.1:8080`, [Darwin arm64 SHA-256](https://downloads.getmaxim.ai/bifrost/v2.7.0/darwin/arm64/bifrost-http.sha256); zero consumer-OAuth proxying) |
 | **M3** | `inspect-ai` | [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai) | MIT | `0.3.292` | Reproducible agent evaluation framework (`evals/`) |
 | **M3** | `dspy` | [stanfordnlp/dspy](https://github.com/stanfordnlp/dspy) | MIT | `3.5.0` | Declarative prompt/module optimization library |
 | **M3** | `gepa` | [gepa-ai/gepa](https://github.com/gepa-ai/gepa) | MIT | `0.1.4` | Genetic-Pareto trace-reflective prompt & skill optimizer |

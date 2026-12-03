@@ -25,7 +25,7 @@ loopback_only = true
 api_key_and_local_backends_only = true
 consumer_oauth_proxy_allowed = false
 transport_version = "v2.7.0"
-npm_launcher = "@maximhq/bifrost@1.6.3"
+app_config = "~/.config/bifrost/config.json"
 
 [endpoints.local_ollama]
 base_url = "http://127.0.0.1:11434"

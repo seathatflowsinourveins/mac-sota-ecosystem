@@ -806,8 +806,6 @@ def test_check_upstream_drift_github_tag_prefix_filters_monorepo_releases(
             "repo": "maximhq/bifrost",
             "version": "transports/v2.7.0",
             "github_tag_prefix": "transports/v",
-            "npm_launcher_package": "@maximhq/bifrost",
-            "npm_launcher_version": "1.6.3",
             "license": "Apache-2.0",
         }
     }

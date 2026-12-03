@@ -296,8 +296,8 @@ layer = "M2"
 repo = "maximhq/bifrost"
 version = "transports/v2.7.0"
 github_tag_prefix = "transports/v"
-npm_launcher_package = "@maximhq/bifrost"
-npm_launcher_version = "1.6.3"
+# Upstream publishes the SHA-256 alongside the Darwin/arm64 executable.
+darwin_arm64_sha256 = "68e74bd068542af482c6f8a7c38cf74d587c13da94ceed74893a1df5b09b16bd"
 license = "Apache-2.0"
 
 [pins.inspect-ai]

@@ -826,8 +826,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
         f"zensical=={pins['zensical']['version']}",
         f"skillevaluator=={pins['skillevaluator']['version']}",
         f"aqua:earendil-works/pi@{pins['pi']['version']}",
-        f'BIFROST_NPM_PACKAGE="{bifrost_pin.get("npm_launcher_package", "")}"',
-        f'BIFROST_NPM_VERSION="{bifrost_pin.get("npm_launcher_version", "")}"',
+        f'BIFROST_SHA256="{bifrost_pin.get("darwin_arm64_sha256", "")}"',
         f'BIFROST_TRANSPORT_VERSION="{bifrost_transport_tag}"',
         f"promptfoo@{pins['promptfoo']['version']}",
     )

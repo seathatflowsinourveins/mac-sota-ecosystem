@@ -148,8 +148,7 @@ expected_installer_tokens = [
     f'zensical=={pins["zensical"]["version"]}',
     f'skillevaluator=={pins["skillevaluator"]["version"]}',
     f'aqua:earendil-works/pi@{pins["pi"]["version"]}',
-    f'BIFROST_NPM_PACKAGE="{bifrost_pin.get("npm_launcher_package", "")}"',
-    f'BIFROST_NPM_VERSION="{bifrost_pin.get("npm_launcher_version", "")}"',
+    f'BIFROST_SHA256="{bifrost_pin.get("darwin_arm64_sha256", "")}"',
     f'BIFROST_TRANSPORT_VERSION="{bifrost_transport_tag}"',
     f'promptfoo@{pins["promptfoo"]["version"]}',
     "mise reshim",
@@ -187,9 +186,13 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
     errors.append(
         f'M1/M2: scripts/doctor-mac-foundation.sh missing pin token: readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"'
     )
-for banned_install in ("@tobilu/qmd", "com.mac-sota.", "npm:omniroute", "org.omniroute.local"):
+for banned_install in ("@tobilu/qmd", "com.mac-sota.", "npm:omniroute"):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
+if any("org.omniroute.local" in line and
+       re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):
+    errors.append("M2: installer may only inspect or retire the legacy LaunchAgent")
+
 for excluded_install in ("@oh-my-pi/pi-coding-agent",):
     if excluded_install in installer_text:
         errors.append(
