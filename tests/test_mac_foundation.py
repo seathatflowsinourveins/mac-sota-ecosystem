@@ -136,7 +136,8 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
     assert local_models["routing"]["consumer_oauth_proxy_banned"] is True
     assert local_models["endpoints"]["local_bifrost"]["loopback_only"] is True
-    assert local_models["endpoints"]["local_bifrost"]["api_key_and_local_backends_only"] is True
+    assert local_models["endpoints"]["local_bifrost"]["local_backends_only"] is True
+    assert local_models["endpoints"]["local_bifrost"]["direct_cloud_providers_allowed"] is False
     assert local_models["endpoints"]["local_bifrost"]["consumer_oauth_proxy_allowed"] is False
     assert local_models["endpoints"]["local_bifrost"]["transport_version"] == "v2.7.0"
     assert (

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Read-only loopback local model route probe for macOS Apple Silicon (<=1.5s per probe, zero secrets).
-# Cascade: Local Bifrost API-key/Ollama gateway (127.0.0.1:8080) -> Local Ollama (127.0.0.1:11434) -> native_oauth (first-party CLIs).
+# Cascade: Local Bifrost Ollama/vLLM gateway (127.0.0.1:8080) -> Local Ollama (127.0.0.1:11434) -> native_oauth (first-party CLIs).
 # Accepts base URLs or bare origins via env overrides and strips path/query/fragment cleanly.
 # Fails closed (exit 78) on retired LOCAL_OMNIROUTE_URL or port 20128 per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007.
 set -euo pipefail

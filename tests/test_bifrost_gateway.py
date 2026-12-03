@@ -91,10 +91,9 @@ def test_verified_transport_is_atomic_and_starts_offline(tmp_path):
     assert binary.read_bytes() == b"previous broken executable"
 
 
-def test_launch_refuses_invalid_routes_and_only_passes_configured_key(tmp_path):
-    setup = run_installer(
-        tmp_path, "ensure_dirs; configure_bifrost", fixture_digest=hashlib.sha256(FAKE).hexdigest()
-    )
+def test_launch_allows_local_backends_and_refuses_invalid_routes(tmp_path):
+    digest = hashlib.sha256(FAKE).hexdigest()
+    setup = run_installer(tmp_path, "ensure_dirs; configure_bifrost", fixture_digest=digest)
     assert setup.returncode == 0, setup.stderr
     transport = tmp_path / ".local/share/mac-sota/bifrost/v2.7.0/bifrost-http"
     transport.parent.mkdir(parents=True, exist_ok=True)
@@ -106,34 +105,27 @@ def test_launch_refuses_invalid_routes_and_only_passes_configured_key(tmp_path):
         doc["providers"]["ollama"]["keys"][0]["ollama_key_config"]["url"]
         == "http://127.0.0.1:11434"
     )
-    approved = {"name": "openai", "weight": 1, "value": "env.BIFROST_OPENAI_API_KEY"}
-    doc["providers"]["openai"] = {"keys": [approved]}
-    config.write_text(json.dumps(doc))
-    assert launch(tmp_path).returncode != 0
-    env = {
-        "BIFROST_OPENAI_API_KEY": "sk-fixture-only",
-        "OPENAI_API_KEY": "ambient-key",
-        "CLAUDE_CODE_OAUTH_TOKEN": "dummy-consumer-token",
+    vllm = {
+        "name": "vllm",
+        "weight": 1,
+        "vllm_key_config": {
+            "url": "http://127.0.0.1:8000",
+            "model_name": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+        },
     }
-    result = launch(tmp_path, env)
+    doc["providers"]["vllm"] = {"keys": [vllm]}
+    config.write_text(json.dumps(doc))
+    reconfigure = run_installer(tmp_path, "configure_bifrost", fixture_digest=digest)
+    assert reconfigure.returncode == 0, reconfigure.stderr
+    result = launch(tmp_path)
     assert result.returncode == 0, result.stderr
-    seen = (tmp_path / "transport-env").read_text()
-    assert (
-        "sk-fixture-only" in seen
-        and "ambient-key" not in seen
-        and "dummy-consumer-token" not in seen
-    )
-    assert "sk-fixture-only" not in config.read_text()
+    session_config = tmp_path / ".local/state/mac-sota/bifrost-session/config.json"
+    session_doc = json.loads(session_config.read_text())
+    assert set(session_doc["providers"]) == {"ollama", "vllm"}
     for invalid in [
         {**doc, "providers": {}},
         {**doc, "client": {"allow_direct_keys": True}},
-        {**doc, "providers": {"github-copilot": {"keys": [approved]}}},
-        {
-            **doc,
-            "providers": {
-                "openai": {"keys": [{**approved, "value": "env.CLAUDE_CODE_OAUTH_TOKEN"}]}
-            },
-        },
+        {**doc, "providers": {"github-copilot": {"keys": [vllm]}}},
         {
             **doc,
             "providers": {
@@ -148,11 +140,124 @@ def test_launch_refuses_invalid_routes_and_only_passes_configured_key(tmp_path):
                 }
             },
         },
+        {
+            **doc,
+            "providers": {
+                "vllm": {
+                    "keys": [
+                        {
+                            "name": "vllm",
+                            "weight": 1,
+                            "vllm_key_config": {
+                                "url": "http://gateway.invalid:8000",
+                                "model_name": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+                            },
+                        }
+                    ]
+                }
+            },
+        },
     ]:
         config.write_text(json.dumps(invalid))
         (tmp_path / "transport-args").unlink(missing_ok=True)
-        assert launch(tmp_path, env).returncode != 0
+        assert launch(tmp_path).returncode != 0
         assert not (tmp_path / "transport-args").exists()
+
+
+def test_disabled_direct_cloud_opt_ins_fail_closed_offline(tmp_path):
+    digest = hashlib.sha256(FAKE).hexdigest()
+    setup = run_installer(tmp_path, "ensure_dirs; configure_bifrost", fixture_digest=digest)
+    assert setup.returncode == 0, setup.stderr
+    transport = tmp_path / ".local/share/mac-sota/bifrost/v2.7.0/bifrost-http"
+    transport.write_bytes(FAKE)
+    transport.chmod(0o755)
+    network_log = tmp_path / "network-calls"
+    curl = tmp_path / "bin/curl"
+    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/network-calls"\nexit 99\n')
+    curl.chmod(0o755)
+
+    config = tmp_path / ".config/bifrost/config.json"
+    base_doc = json.loads(config.read_text())
+    assert set(base_doc["providers"]) == {"ollama"}
+    session_config = tmp_path / ".local/state/mac-sota/bifrost-session/config.json"
+
+    former_opt_ins = {
+        "openai": {
+            "keys": [{"name": "openai", "weight": 1, "value": "env.BIFROST_OPENAI_API_KEY"}]
+        },
+        "anthropic": {
+            "keys": [{"name": "anthropic", "weight": 1, "value": "env.BIFROST_ANTHROPIC_API_KEY"}]
+        },
+    }
+    cases = [
+        (["openai"], {**base_doc["providers"], "openai": former_opt_ins["openai"]}),
+        (["anthropic"], {**base_doc["providers"], "anthropic": former_opt_ins["anthropic"]}),
+        (["openai"], {"openai": former_opt_ins["openai"]}),
+        (["anthropic"], {"anthropic": former_opt_ins["anthropic"]}),
+        (["anthropic", "openai"], {**base_doc["providers"], **former_opt_ins}),
+    ]
+    for expected_names, providers in cases:
+        payload = json.dumps({**base_doc, "providers": providers}, indent=2) + "\n"
+        config.write_text(payload)
+        before_bytes = config.read_bytes()
+        (tmp_path / "transport-args").unlink(missing_ok=True)
+        (tmp_path / "transport-env").unlink(missing_ok=True)
+        session_config.unlink(missing_ok=True)
+
+        cfg_res = run_installer(tmp_path, "configure_bifrost", fixture_digest=digest)
+        assert cfg_res.returncode != 0
+        assert config.read_bytes() == before_bytes
+        for name in expected_names:
+            assert f"'{name}'" in cfg_res.stderr
+        assert "disabled" in cfg_res.stderr
+        assert "remove" in cfg_res.stderr and "rerun" in cfg_res.stderr
+        assert "BIFROST_OPENAI_API_KEY" not in cfg_res.stderr
+        assert "BIFROST_ANTHROPIC_API_KEY" not in cfg_res.stderr
+        assert not (tmp_path / "transport-args").exists()
+        assert not session_config.exists()
+        assert not network_log.exists()
+
+        launch_res = launch(tmp_path, {"PATH": f"{tmp_path / 'bin'}:{os.defpath}"})
+        assert launch_res.returncode != 0
+        assert config.read_bytes() == before_bytes
+        for name in expected_names:
+            assert f"'{name}'" in launch_res.stderr
+        assert "disabled" in launch_res.stderr
+        assert "remove" in launch_res.stderr and "rerun" in launch_res.stderr
+        assert "BIFROST_OPENAI_API_KEY" not in launch_res.stderr
+        assert "BIFROST_ANTHROPIC_API_KEY" not in launch_res.stderr
+        assert not (tmp_path / "transport-args").exists()
+        assert not session_config.exists()
+        assert not network_log.exists()
+
+    # Local-only positive control after removing disabled cloud entries.
+    local_only = {
+        **base_doc,
+        "providers": {
+            **base_doc["providers"],
+            "vllm": {
+                "keys": [
+                    {
+                        "name": "vllm",
+                        "weight": 1,
+                        "vllm_key_config": {
+                            "url": "http://127.0.0.1:8000",
+                            "model_name": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+                        },
+                    }
+                ]
+            },
+        },
+    }
+    config.write_text(json.dumps(local_only, indent=2) + "\n")
+    ok_cfg = run_installer(tmp_path, "configure_bifrost", fixture_digest=digest)
+    assert ok_cfg.returncode == 0, ok_cfg.stderr
+    ok_launch = launch(tmp_path, {"PATH": f"{tmp_path / 'bin'}:{os.defpath}"})
+    assert ok_launch.returncode == 0, ok_launch.stderr
+    assert (tmp_path / "transport-args").exists()
+    active_providers = set(json.loads(session_config.read_text())["providers"])
+    assert active_providers == {"ollama", "vllm"}
+    assert not network_log.exists()
 
 
 def test_migrate_managed_job_only_after_replacement_is_ready(tmp_path):

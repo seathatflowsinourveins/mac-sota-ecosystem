@@ -160,7 +160,7 @@
           "version": "transports/v2.7.0",
           "bind": "127.0.0.1:8080",
           "manager": "LaunchAgent org.bifrost.local",
-          "notes": "Loopback-only Apache-2.0 maximhq/bifrost v2.7.0 API-key/Ollama & MCP gateway (SHA-256-verified native Darwin arm64 transport); zero consumer-OAuth proxying; interactive CLIs preserve native OAuth."
+          "notes": "Loopback-only Apache-2.0 maximhq/bifrost v2.7.0 local Ollama/vLLM & MCP gateway (SHA-256-verified native Darwin arm64 transport); direct cloud providers and consumer-OAuth proxying disabled; interactive CLIs preserve native OAuth."
         },
         {
           "name": "ollama-local",

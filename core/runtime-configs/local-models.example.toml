@@ -1,10 +1,10 @@
 # core/runtime-configs/local-models.example.toml
-# Native Apple Silicon Local Inference, Loopback Bifrost API-Key/Ollama Gateway & Direct First-Party OAuth Routing Configuration
+# Native Apple Silicon Local Inference, Loopback Bifrost Local-Backend Gateway & Direct First-Party OAuth Routing Configuration
 # Strictly post-2026-11-30 frontier & local models only (zero retiring model slugs, zero consumer-OAuth proxies).
 #
 # Failover cascade (inspected read-only by scripts/model_router_probe.sh):
 #   1. Loopback Maxim Bifrost Gateway (Apache-2.0, transports/v2.7.0, 127.0.0.1:8080):
-#      - Strictly for pay-as-you-go API keys, local Ollama/vLLM backends, OTel telemetry, semantic cache, and MCP Gateway / Code Mode.
+#      - Strictly for local loopback Ollama/vLLM backends, OTel telemetry, semantic cache, and MCP Gateway / Code Mode (direct cloud providers openai/anthropic disabled in the managed Mac rollout).
 #      - Hard-bans consumer-OAuth proxying (CLIProxyAPI, OAuth-mode OmniRoute) per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007.
 #   2. Local On-Device Apple Silicon Inference (Zero-Network Air-Gapped):
 #      - Ollama (Metal GPU, 127.0.0.1:11434) for local embeddings & offline inference
@@ -22,7 +22,8 @@ consumer_oauth_proxy_banned = true
 base_url = "http://127.0.0.1:8080/v1"
 health_url = "http://127.0.0.1:8080/health"
 loopback_only = true
-api_key_and_local_backends_only = true
+local_backends_only = true
+direct_cloud_providers_allowed = false
 consumer_oauth_proxy_allowed = false
 transport_version = "v2.7.0"
 app_config = "~/.config/bifrost/config.json"

@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Start the pinned transport with only the configured gateway credentials."""
+"""Start the pinned transport with only approved local gateway backends."""
 
 import fcntl
 import hashlib
@@ -36,7 +36,7 @@ OLLAMA = {
     "weight": 1,
     "ollama_key_config": {"url": "http://127.0.0.1:11434"},
 }
-KEYS = {"openai": "BIFROST_OPENAI_API_KEY", "anthropic": "BIFROST_ANTHROPIC_API_KEY"}
+DISABLED_CLOUD_PROVIDERS = frozenset({"openai", "anthropic"})
 
 
 def unique_fields(pairs):
@@ -46,13 +46,27 @@ def unique_fields(pairs):
     return obj
 
 
-def check_config(path, *, launch):
+def check_config(path):
     if path.is_symlink() or not path.is_file():
         raise ValueError("expected a regular config.json")
     doc = json.loads(path.read_text(), object_pairs_hook=unique_fields)
     if not isinstance(doc, dict):
         raise ValueError("expected a config object")
     providers = doc.pop("providers", None)
+    if isinstance(providers, dict):
+        disabled = sorted(
+            name
+            for name in providers
+            if isinstance(name, str) and name.lower() in DISABLED_CLOUD_PROVIDERS
+        )
+        if disabled:
+            names = ", ".join(repr(name) for name in disabled)
+            noun = "provider" if len(disabled) == 1 else "providers"
+            verb = "is" if len(disabled) == 1 else "are"
+            raise ValueError(
+                f"direct cloud {noun} {names} {verb} disabled in the managed Mac Bifrost rollout; "
+                f"remove {names} from providers in {path} (keep local 'ollama' or 'vllm') and rerun"
+            )
     if (
         json.dumps(doc, sort_keys=True) != json.dumps(BASE, sort_keys=True)
         or not isinstance(providers, dict)
@@ -61,16 +75,7 @@ def check_config(path, *, launch):
         raise ValueError("invalid gateway config or empty provider list")
     env = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin"}
     for name, provider in providers.items():
-        if name in KEYS:
-            ref = KEYS[name]
-            key = {"name": name, "weight": 1, "value": f"env.{ref}"}
-            if launch:
-                value = os.environ.get(ref, "")
-                prefix = "sk-ant-api" if name == "anthropic" else "sk-"
-                if not value.startswith(prefix) or value.startswith("sk-ant-oat"):
-                    raise ValueError(f"{ref} requires a dedicated pay-as-you-go API key")
-                env[ref] = value
-        elif name == "ollama":
+        if name == "ollama":
             key = OLLAMA
         elif name == "vllm":
             model = provider["keys"][0]["vllm_key_config"]["model_name"]
@@ -95,7 +100,7 @@ def main():
             with config.open("x") as out:
                 json.dump({**BASE, "providers": {"ollama": {"keys": [OLLAMA]}}}, out, indent=2)
                 out.write("\n")
-        check_config(config, launch=False)
+        check_config(config)
         return
     transport = Path(__file__).parent / "bifrost-http"
     if (
@@ -104,7 +109,7 @@ def main():
         or sys.argv[5:] != ["-app-dir", str(config.parent)]
     ):
         raise ValueError("invalid launch arguments")
-    doc, env = check_config(config, launch=True)
+    doc, env = check_config(config)
     expected = transport.with_suffix(".sha256").read_text().strip()
     digest = hashlib.sha256()
     with transport.open("rb") as src:
@@ -145,7 +150,8 @@ def main():
 
 
 if __name__ == "__main__":
+    action = "configuration" if sys.argv[1:] == ["--configure"] else "startup"
     try:
         main()
     except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
-        sys.exit(f"Bifrost startup refused ({exc})")
+        sys.exit(f"Bifrost {action} refused ({exc})")

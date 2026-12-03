@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 13314,
-      "sha256": "7f1986e343aa0119d4a3dea7ac7d4f2df083a55057cf9a8093a71c3c336cc9a4"
+      "bytes": 13350,
+      "sha256": "ef8077953312ed4c6938beef5a02a7328d623dd53a7e95f557e803030195c123"
     },
     {
       "id": "ADR-0005",
@@ -311,7 +311,7 @@
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "sha256": "f4c846dcbb95e79b6fa513d5a7cdcbeefafd222df01bd3a9c72db599c8de4729"
+      "sha256": "d8f15e969631e27c7ce48ac3fc32e544bd9adf90892c9ee6eb045e6146e47a07"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
@@ -421,8 +421,8 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 11470,
-      "sha256": "8bac51e2e449e552ac05b41e27a4508b2fb067ab52f97f6a1a15d6095ef11bed"
+      "bytes": 11504,
+      "sha256": "f8748888baf8daf5dbb47c931f4e77db161ac9a866254bb7da7ba9d6d979ec21"
     },
     {
       "path": "UPSTREAM_MAP.toml",
@@ -446,8 +446,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 13314,
-      "sha256": "7f1986e343aa0119d4a3dea7ac7d4f2df083a55057cf9a8093a71c3c336cc9a4"
+      "bytes": 13350,
+      "sha256": "ef8077953312ed4c6938beef5a02a7328d623dd53a7e95f557e803030195c123"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -676,8 +676,8 @@
     },
     {
       "path": "scripts/launch_bifrost.py",
-      "bytes": 5858,
-      "sha256": "d73de504a0fb69a590a75fb58d617461248553a3b302ced14ea1c5f567f8af69"
+      "bytes": 6060,
+      "sha256": "41a6ad7b899056c4d53de0499195dac3dda0a25bad8738f9034a22d7b4c321e1"
     },
     {
       "path": "scripts/migrate_omniroute.py",
@@ -686,8 +686,8 @@
     },
     {
       "path": "scripts/model_router_probe.sh",
-      "bytes": 6362,
-      "sha256": "f4c846dcbb95e79b6fa513d5a7cdcbeefafd222df01bd3a9c72db599c8de4729"
+      "bytes": 6359,
+      "sha256": "d8f15e969631e27c7ce48ac3fc32e544bd9adf90892c9ee6eb045e6146e47a07"
     },
     {
       "path": "scripts/noesis_dispatch.sh",
@@ -731,8 +731,8 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 10228,
-      "sha256": "3b7bab90d0f9620a65686bda57e31d3a34d220e65ff7402dfbad5df575a662b0"
+      "bytes": 10262,
+      "sha256": "f6d6d5614c0dce9b7b47fbab1e5a707bced2bcd9ef63d8e795c45d70edd96420"
     },
     {
       "path": "templates/noesis_federation_contract.json",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "dbcea79ddd5d31c0a1e9cf6ecfac1666c8e554d13220742ac855766b9aed6690"
+  "corpus_sha256": "9088bd481b3b4d1a528ebe710c1dc9402fd6d07f24e157ff88fa9b107cf304fe"
 }
