@@ -1281,21 +1281,70 @@ check_daemon_resource_caps() {
     local cbm_ver=""
     local cbm_ver_rc=0
     set +e
-    cbm_ver="$("${cbm_shim}" --version 2>/dev/null </dev/null)"
+    cbm_ver="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" --version 2>/dev/null </dev/null)"
     cbm_ver_rc=$?
     set -e
     if [[ "${cbm_ver_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
-      local cbm_files="" cbm_mb="" cbm_files_rc=0 cbm_mb_rc=0
+      local cbm_files_raw="" cbm_mb_raw="" cbm_files="" cbm_mb="" cbm_files_rc=0 cbm_mb_rc=0
       set +e
-      cbm_files="$("${cbm_shim}" config get index_max_files 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      cbm_files_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get index_max_files 2>/dev/null </dev/null)"
       cbm_files_rc=$?
-      cbm_mb="$("${cbm_shim}" config get index_max_source_mb 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      cbm_mb_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get index_max_source_mb 2>/dev/null </dev/null)"
       cbm_mb_rc=$?
       set -e
-      if [[ "${cbm_files_rc}" -eq 0 && "${cbm_mb_rc}" -eq 0 && "${cbm_files}" == "${CODEBASE_MEMORY_INDEX_MAX_FILES}" && "${cbm_mb}" == "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}" ]]; then
-        pass "codebase-memory-mcp persisted resource caps verified (index_max_files=${cbm_files}, index_max_source_mb=${cbm_mb})"
+      cbm_files="$(printf '%s\n' "${cbm_files_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      cbm_mb="$(printf '%s\n' "${cbm_mb_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      if [[ "${cbm_files_rc}" -eq 0 && "${cbm_mb_rc}" -eq 0 ]]; then
+        if [[ "${cbm_files}" == "${CODEBASE_MEMORY_INDEX_MAX_FILES}" && "${cbm_mb}" == "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}" ]]; then
+          pass "codebase-memory-mcp persisted resource caps verified (index_max_files=${cbm_files}, index_max_source_mb=${cbm_mb})"
+        else
+          fail "codebase-memory-mcp persisted resource caps drift (got index_max_files=${cbm_files:-<unset>}, index_max_source_mb=${cbm_mb:-<unset>}; expected ${CODEBASE_MEMORY_INDEX_MAX_FILES} and ${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB})"
+        fi
       else
-        fail "codebase-memory-mcp persisted resource caps drift (got index_max_files=${cbm_files:-<unset>}, index_max_source_mb=${cbm_mb:-<unset>}; expected ${CODEBASE_MEMORY_INDEX_MAX_FILES} and ${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB})"
+        local cbm_db="${HOME}/.cache/codebase-memory-mcp/_config.db"
+        local cbm_fb="UNAVAILABLE"
+        if [[ ! -L "${cbm_db}" && -f "${cbm_db}" && -r "${cbm_db}" && -n "${PYTHON_BIN}" ]]; then
+          set +e
+          cbm_fb="$("${PYTHON_BIN}" -I - \
+            "${cbm_db}" \
+            "${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
+            "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}" <<'PY' 2>/dev/null
+import sqlite3, sys
+from urllib.parse import quote
+
+db_path, want_files, want_mb = sys.argv[1:4]
+uri = "file:" + quote(db_path, safe="/:") + "?mode=ro"
+try:
+    con = sqlite3.connect(uri, uri=True, timeout=2.0)
+    try:
+        rows = dict(
+            con.execute(
+                "SELECT key, value FROM config WHERE key IN ('index_max_files', 'index_max_source_mb')"
+            ).fetchall()
+        )
+    finally:
+        con.close()
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+got_files = str(rows.get("index_max_files", "")).strip() if rows.get("index_max_files") is not None else ""
+got_mb = str(rows.get("index_max_source_mb", "")).strip() if rows.get("index_max_source_mb") is not None else ""
+if got_files == want_files and got_mb == want_mb:
+    print("OK")
+else:
+    f_disp = got_files or "<unset>"
+    m_disp = got_mb or "<unset>"
+    print(f"DRIFT:index_max_files={f_disp},index_max_source_mb={m_disp}")
+PY
+)"
+          set -e
+          cbm_fb="${cbm_fb:-ERR:python_failed}"
+        fi
+        if [[ "${cbm_fb}" == "OK" ]]; then
+          pass "codebase-memory-mcp persisted resource caps verified via canonical _config.db fallback (index_max_files=${CODEBASE_MEMORY_INDEX_MAX_FILES}, index_max_source_mb=${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}; CLI config get rc=${cbm_files_rc}/${cbm_mb_rc})"
+        else
+          fail "codebase-memory-mcp persisted resource caps drift (CLI config get rc=${cbm_files_rc}/${cbm_mb_rc}; canonical _config.db fallback=${cbm_fb}; expected ${CODEBASE_MEMORY_INDEX_MAX_FILES} and ${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB})"
+        fi
       fi
     fi
   fi

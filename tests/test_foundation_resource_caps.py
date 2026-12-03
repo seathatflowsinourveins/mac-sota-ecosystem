@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,7 @@ def _run_installer_fn(
     fn_call: str,
     *,
     extra_bin: Path | None = None,
+    extra_env: dict[str, str] | None = None,
     dry_run: bool = False,
     with_launchd: bool = True,
 ) -> subprocess.CompletedProcess[str]:
@@ -57,6 +59,8 @@ def _run_installer_fn(
         "OLLAMA_READY_RETRIES": "2",
         "OLLAMA_READY_INTERVAL": "0.05",
     }
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [BASH_BIN, str(harness), "--dry-run"],
         env=env,
@@ -64,6 +68,82 @@ def _run_installer_fn(
         text=True,
         check=False,
     )
+
+
+def _write_cbm_sqlite_config(cache_dir: Path, values: dict[str, str]) -> Path:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db_path = cache_dir / "_config.db"
+    if db_path.exists():
+        db_path.unlink()
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value TEXT)")
+        for key, val in values.items():
+            con.execute("INSERT INTO config (key, value) VALUES (?, ?)", (key, val))
+        con.commit()
+    finally:
+        con.close()
+    return db_path
+
+
+def _snapshot_tree_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _install_sqlite_backed_cbm_shim(shim_path: Path, *, fail_cli_get: bool = False) -> None:
+    """Install a mock CBM shim backed by SQLite _config.db that honors CBM_CACHE_DIR if set."""
+    py_exe = sys.executable
+    shim_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"#!{py_exe}",
+        "import os, pathlib, sqlite3, sys",
+        "args = sys.argv[1:]",
+        'if args == ["--version"]:',
+        '    print("codebase-memory-mcp 0.12.1")',
+        "    sys.exit(0)",
+        'cache_dir = os.environ.get("CBM_CACHE_DIR") or os.path.join(',
+        '    os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ["HOME"], ".cache"),',
+        '    "codebase-memory-mcp",',
+        ")",
+        'db = pathlib.Path(cache_dir) / "_config.db"',
+        'if len(args) == 3 and args[:2] == ["config", "get"]:',
+    ]
+    if fail_cli_get:
+        lines.append("    sys.exit(1)")
+    lines.extend(
+        [
+            "    if not db.is_file():",
+            '        print("off")',
+            "        sys.exit(0)",
+            "    con = sqlite3.connect(db)",
+            "    try:",
+            '        q = "SELECT value FROM config WHERE key = ?"',
+            "        row = con.execute(q, (args[2],)).fetchone()",
+            "    finally:",
+            "        con.close()",
+            '    print(row[0] if row else "off")',
+            "    sys.exit(0)",
+            'if len(args) == 4 and args[:2] == ["config", "set"]:',
+            "    db.parent.mkdir(parents=True, exist_ok=True)",
+            "    con = sqlite3.connect(db)",
+            "    try:",
+            '        ddl = "CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT)"',
+            '        ins = "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)"',
+            "        con.execute(ddl)",
+            "        con.execute(ins, (args[2], args[3]))",
+            "        con.commit()",
+            "    finally:",
+            "        con.close()",
+            "    sys.exit(0)",
+            "sys.exit(1)",
+        ]
+    )
+    shim_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    shim_path.chmod(0o755)
 
 
 def _write_ollama_plist(
@@ -304,37 +384,78 @@ def test_installer_persists_ollama_caps_preserves_unrelated_keys_and_rolls_back(
     )
 
     launchctl_log = tmp_path / "launchctl.log"
-    live_mode = tmp_path / "live_mode.txt"
-    live_mode.write_text("stale", encoding="utf-8")
-    curl_code_file = tmp_path / "curl_code.txt"
-    curl_code_file.write_text("200", encoding="utf-8")
+    svc_state_path = tmp_path / "svc_state.json"
+    svc_state_path.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_path),
+                "program": str(ollama_bin),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_CONTEXT_LENGTH": "8192"},
+                "bootstrap_results": [],
+                "curl_codes": [],
+                "default_curl": "200",
+                "override_print_program": None,
+            }
+        ),
+        encoding="utf-8",
+    )
 
+    py_exe = sys.executable
     (mock_bin / "launchctl").write_text(
-        "#!/usr/bin/env bash\n"
-        f'printf "%s\\n" "$*" >> "{launchctl_log}"\n'
-        'if [ "${1:-}" = "print" ]; then\n'
-        f'  mode="$(cat "{live_mode}")"\n'
-        f'  printf "  path = {plist_path}\\n"\n'
-        '  printf "  environment = {\\n"\n'
-        '  if [ "${mode}" = "updated" ]; then\n'
-        '    printf "    OLLAMA_MAX_LOADED_MODELS => 1\\n"\n'
-        '    printf "    OLLAMA_KEEP_ALIVE => 2m\\n"\n'
-        '    printf "    OLLAMA_NUM_PARALLEL => 1\\n"\n'
-        "  fi\n"
-        '  printf "  }\\n"\n'
-        "  exit 0\n"
-        "fi\n"
-        'if [ "${1:-}" = "bootstrap" ]; then\n'
-        f'  printf "updated" > "{live_mode}"\n'
-        "  exit 0\n"
-        "fi\n"
-        "exit 0\n",
+        f"#!{py_exe}\n"
+        "import json, pathlib, plistlib, sys\n"
+        f"log_p = pathlib.Path({str(launchctl_log)!r})\n"
+        f"state_p = pathlib.Path({str(svc_state_path)!r})\n"
+        'with log_p.open("a", encoding="utf-8") as fh:\n'
+        '    fh.write(" ".join(sys.argv[1:]) + "\\n")\n'
+        'st = json.loads(state_p.read_text(encoding="utf-8"))\n'
+        'cmd = sys.argv[1] if len(sys.argv) > 1 else ""\n'
+        'if cmd == "print":\n'
+        '    if not st.get("loaded"):\n'
+        "        sys.exit(113)\n"
+        "    print(f\"  path = {st['path']}\")\n"
+        '    prog = st.get("override_print_program") or st["program"]\n'
+        '    print(f"  program = {prog}")\n'
+        '    print("  environment = {")\n'
+        '    for k, v in sorted(st.get("env", {}).items()):\n'
+        '        print(f"    {k} => {v}")\n'
+        '    print("  }")\n'
+        "    sys.exit(0)\n"
+        'if cmd == "bootout":\n'
+        '    st["loaded"] = False\n'
+        '    state_p.write_text(json.dumps(st), encoding="utf-8")\n'
+        "    sys.exit(0)\n"
+        'if cmd == "bootstrap":\n'
+        '    queue = st.get("bootstrap_results", [])\n'
+        "    rc = queue.pop(0) if queue else 0\n"
+        "    if rc == 0:\n"
+        "        plist_arg = pathlib.Path(sys.argv[3])\n"
+        "        doc = plistlib.loads(plist_arg.read_bytes())\n"
+        '        st["loaded"] = True\n'
+        '        st["path"] = str(plist_arg)\n'
+        '        st["program"] = doc.get("Program") or doc["ProgramArguments"][0]\n'
+        '        st["env"] = dict(doc.get("EnvironmentVariables", {}))\n'
+        '    state_p.write_text(json.dumps(st), encoding="utf-8")\n'
+        "    sys.exit(rc)\n"
+        "sys.exit(0)\n",
         encoding="utf-8",
     )
     (mock_bin / "launchctl").chmod(0o755)
 
     (mock_bin / "curl").write_text(
-        f'#!/usr/bin/env bash\ncat "{curl_code_file}"\n',
+        f"#!{py_exe}\n"
+        "import json, pathlib, sys\n"
+        f"state_p = pathlib.Path({str(svc_state_path)!r})\n"
+        'st = json.loads(state_p.read_text(encoding="utf-8"))\n'
+        'if not st.get("loaded"):\n'
+        '    sys.stdout.write("000")\n'
+        "    sys.exit(7)\n"
+        'queue = st.get("curl_codes", [])\n'
+        'code = queue.pop(0) if queue else st.get("default_curl", "200")\n'
+        'state_p.write_text(json.dumps(st), encoding="utf-8")\n'
+        "sys.stdout.write(str(code))\n"
+        "sys.exit(0)\n",
         encoding="utf-8",
     )
     (mock_bin / "curl").chmod(0o755)
@@ -376,19 +497,168 @@ def test_installer_persists_ollama_caps_preserves_unrelated_keys_and_rolls_back(
     ops2 = launchctl_log.read_text(encoding="utf-8").splitlines()
     assert not any(op.startswith(("bootout ", "bootstrap ")) for op in ops2), ops2
 
-    # Reload readiness failure restores the previous plist and re-bootstraps.
+    # 1. Plist-updated restart rollback (successful recovery): restores exact original bytes AND
+    #    verifies service is re-registered with matching identity and HTTP 200 readiness.
     _write_ollama_plist(
         home,
         ollama_bin,
         env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_CONTEXT_LENGTH": "8192"},
     )
-    live_mode.write_text("stale", encoding="utf-8")
-    curl_code_file.write_text("503", encoding="utf-8")
-    r_rb = _run_installer_fn(tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin)
-    assert r_rb.returncode != 0
-    restored = plistlib.loads(plist_path.read_bytes())
-    assert "OLLAMA_MAX_LOADED_MODELS" not in restored["EnvironmentVariables"]
-    assert restored["EnvironmentVariables"]["OLLAMA_CONTEXT_LENGTH"] == "8192"
+    orig_bytes = plist_path.read_bytes()
+    svc_state_path.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_path),
+                "program": str(ollama_bin),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_CONTEXT_LENGTH": "8192"},
+                "bootstrap_results": [0, 0],
+                "curl_codes": ["503", "503", "200"],
+                "default_curl": "200",
+                "override_print_program": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_rb_ok = _run_installer_fn(
+        tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin
+    )
+    assert r_rb_ok.returncode != 0
+    assert plist_path.read_bytes() == orig_bytes
+    st_after_rb_ok = json.loads(svc_state_path.read_text(encoding="utf-8"))
+    assert st_after_rb_ok["loaded"] is True
+    assert st_after_rb_ok["path"] == str(plist_path)
+    assert st_after_rb_ok["program"] == str(ollama_bin)
+    assert "OLLAMA_MAX_LOADED_MODELS" not in st_after_rb_ok["env"]
+    assert "Recovered local.knowledge.ollama after reload failure" in r_rb_ok.stderr
+
+    # 2. Plist-updated restart rollback (failed recovery): restores original bytes AND reports
+    #    honest recovery failure when re-bootstrap or readiness fails.
+    svc_state_path.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_path),
+                "program": str(ollama_bin),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_CONTEXT_LENGTH": "8192"},
+                "bootstrap_results": [0, 1],
+                "curl_codes": ["503", "503"],
+                "default_curl": "503",
+                "override_print_program": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_rb_fail = _run_installer_fn(
+        tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin
+    )
+    assert r_rb_fail.returncode != 0
+    assert plist_path.read_bytes() == orig_bytes
+    st_after_rb_fail = json.loads(svc_state_path.read_text(encoding="utf-8"))
+    assert st_after_rb_fail["loaded"] is False
+    assert "Recovery failed for local.knowledge.ollama after reload failure" in r_rb_fail.stderr
+
+    # 3. Live-drift restart rollback (plist already has caps, live env stale):
+    #    (a) transient first failure recovers service back to registered + ready with exact bytes.
+    _write_ollama_plist(
+        home,
+        ollama_bin,
+        env_vars={
+            "OLLAMA_HOST": "127.0.0.1:11434",
+            "OLLAMA_CONTEXT_LENGTH": "8192",
+            "OLLAMA_MAX_LOADED_MODELS": "1",
+            "OLLAMA_KEEP_ALIVE": "2m",
+            "OLLAMA_NUM_PARALLEL": "1",
+        },
+    )
+    drift_bytes = plist_path.read_bytes()
+    svc_state_path.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_path),
+                "program": str(ollama_bin),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+                "bootstrap_results": [1, 0],
+                "curl_codes": ["200"],
+                "default_curl": "200",
+                "override_print_program": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_drift_rec = _run_installer_fn(
+        tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin
+    )
+    assert r_drift_rec.returncode != 0
+    assert plist_path.read_bytes() == drift_bytes
+    st_drift_rec = json.loads(svc_state_path.read_text(encoding="utf-8"))
+    assert st_drift_rec["loaded"] is True
+    assert st_drift_rec["path"] == str(plist_path)
+    assert st_drift_rec["program"] == str(ollama_bin)
+    assert "Recovered local.knowledge.ollama after reload failure" in r_drift_rec.stderr
+
+    #    (b) persistent live-drift failure where recovery also fails reports honest failure.
+    svc_state_path.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_path),
+                "program": str(ollama_bin),
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+                "bootstrap_results": [1, 1],
+                "curl_codes": [],
+                "default_curl": "503",
+                "override_print_program": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_drift_fail = _run_installer_fn(
+        tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin
+    )
+    assert r_drift_fail.returncode != 0
+    assert plist_path.read_bytes() == drift_bytes
+    st_drift_fail = json.loads(svc_state_path.read_text(encoding="utf-8"))
+    assert st_drift_fail["loaded"] is False
+    assert "Recovery failed for local.knowledge.ollama after reload failure" in r_drift_fail.stderr
+
+    # 4. Prior unloaded state preservation: updating an unloaded plist persists caps and never
+    #    bootstraps or boots out the service.
+    _write_ollama_plist(
+        home,
+        ollama_bin,
+        env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_CONTEXT_LENGTH": "8192"},
+    )
+    launchctl_log.write_text("", encoding="utf-8")
+    svc_state_path.write_text(
+        json.dumps(
+            {
+                "loaded": False,
+                "path": str(plist_path),
+                "program": str(ollama_bin),
+                "env": {},
+                "bootstrap_results": [],
+                "curl_codes": [],
+                "default_curl": "200",
+                "override_print_program": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    r_unloaded = _run_installer_fn(
+        tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin
+    )
+    assert r_unloaded.returncode == 0, r_unloaded.stdout + r_unloaded.stderr
+    unloaded_doc = plistlib.loads(plist_path.read_bytes())
+    assert unloaded_doc["EnvironmentVariables"]["OLLAMA_MAX_LOADED_MODELS"] == "1"
+    assert unloaded_doc["EnvironmentVariables"]["OLLAMA_KEEP_ALIVE"] == "2m"
+    assert unloaded_doc["EnvironmentVariables"]["OLLAMA_NUM_PARALLEL"] == "1"
+    assert unloaded_doc["EnvironmentVariables"]["OLLAMA_CONTEXT_LENGTH"] == "8192"
+    st_unloaded = json.loads(svc_state_path.read_text(encoding="utf-8"))
+    assert st_unloaded["loaded"] is False
+    ops_unloaded = launchctl_log.read_text(encoding="utf-8").splitlines()
+    assert not any(op.startswith(("bootout ", "bootstrap ")) for op in ops_unloaded), ops_unloaded
 
 
 def test_installer_refuses_non_loopback_or_unverified_ollama_plist(tmp_path: Path) -> None:
@@ -514,3 +784,192 @@ def test_doctor_verifies_cbm_and_separates_persisted_from_live_ollama_caps(
     )
     assert p_both_ok.returncode == 0, p_both_ok.stdout + p_both_ok.stderr
     assert json.loads(p_both_ok.stdout)["verdict"] == "PASS"
+
+
+def test_cbm_caps_ignore_inherited_cache_and_verify_cli_and_sqlite_fallback(
+    tmp_path: Path,
+) -> None:
+    """Scope CBM cap writes and reads (CLI + _config.db fallback) to the canonical default cache."""
+    fake_home, mock_bin, cbm_shim = _make_doctor_home(tmp_path)
+    default_cache = fake_home / ".cache" / "codebase-memory-mcp"
+    alt_cache = tmp_path / "other-ecosystem-cbm-cache"
+    alt_xdg = tmp_path / "other-xdg-cache"
+    alt_xdg_cbm = alt_xdg / "codebase-memory-mcp"
+
+    # Seed alternate inherited caches with deliberately different values (and later valid values)
+    # and default cache with wrong values.
+    _write_cbm_sqlite_config(
+        alt_cache,
+        {"index_max_files": "12345", "index_max_source_mb": "128", "custom_key": "preserve"},
+    )
+    _write_cbm_sqlite_config(
+        alt_xdg_cbm,
+        {"index_max_files": "50000", "index_max_source_mb": "512"},
+    )
+    _write_cbm_sqlite_config(
+        default_cache,
+        {"index_max_files": "999", "index_max_source_mb": "64"},
+    )
+    alt_snapshot = _snapshot_tree_bytes(alt_cache)
+    alt_xdg_snapshot = _snapshot_tree_bytes(alt_xdg)
+
+    _install_sqlite_backed_cbm_shim(cbm_shim, fail_cli_get=False)
+
+    inherited_env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+        "CBM_CACHE_DIR": str(alt_cache),
+        "XDG_CACHE_HOME": str(alt_xdg),
+    }
+
+    # 1. Doctor detects incorrect caps in default cache via CLI even when alternate has valid caps.
+    _write_cbm_sqlite_config(
+        alt_cache,
+        {"index_max_files": "50000", "index_max_source_mb": "512", "custom_key": "preserve"},
+    )
+    alt_valid_snapshot = _snapshot_tree_bytes(alt_cache)
+    p_doc_cli_drift = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=inherited_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_doc_cli_drift.returncode != 0
+    doc_cli_fails = json.loads(p_doc_cli_drift.stdout)["failures"]
+    assert any("codebase-memory-mcp persisted resource caps drift" in f for f in doc_cli_fails)
+    assert _snapshot_tree_bytes(alt_cache) == alt_valid_snapshot
+    assert _snapshot_tree_bytes(alt_xdg) == alt_xdg_snapshot
+
+    # 2. Doctor detects incorrect caps in default cache via persisted _config.db fallback when CLI
+    #    config get exits non-zero, even though alternate caches hold 50000/512.
+    _install_sqlite_backed_cbm_shim(cbm_shim, fail_cli_get=True)
+    p_doc_fb_drift = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=inherited_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_doc_fb_drift.returncode != 0
+    doc_fb_fails = json.loads(p_doc_fb_drift.stdout)["failures"]
+    assert any("codebase-memory-mcp persisted resource caps drift" in f for f in doc_fb_fails)
+    assert _snapshot_tree_bytes(alt_cache) == alt_valid_snapshot
+    assert _snapshot_tree_bytes(alt_xdg) == alt_xdg_snapshot
+
+    # 3. Installer writes intended caps to canonical default cache while keeping inherited
+    #    alternate caches (both with different and with matching values) byte-identical.
+    _install_sqlite_backed_cbm_shim(cbm_shim, fail_cli_get=False)
+    _write_cbm_sqlite_config(
+        alt_cache,
+        {"index_max_files": "12345", "index_max_source_mb": "128", "custom_key": "preserve"},
+    )
+    alt_snapshot = _snapshot_tree_bytes(alt_cache)
+    r_inst = _run_installer_fn(
+        tmp_path,
+        fake_home,
+        "configure_codebase_memory_caps",
+        extra_env={"CBM_CACHE_DIR": str(alt_cache), "XDG_CACHE_HOME": str(alt_xdg)},
+    )
+    assert r_inst.returncode == 0, r_inst.stdout + r_inst.stderr
+
+    con = sqlite3.connect(default_cache / "_config.db")
+    try:
+        rows = dict(con.execute("SELECT key, value FROM config").fetchall())
+    finally:
+        con.close()
+    assert rows["index_max_files"] == "50000"
+    assert rows["index_max_source_mb"] == "512"
+    assert _snapshot_tree_bytes(alt_cache) == alt_snapshot
+    assert _snapshot_tree_bytes(alt_xdg) == alt_xdg_snapshot
+
+    # 4. Doctor PASSES via supported CLI read even when inherited CBM_CACHE_DIR holds 12345/128.
+    p_doc_cli_ok = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=inherited_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_doc_cli_ok.returncode == 0, p_doc_cli_ok.stdout + p_doc_cli_ok.stderr
+    assert json.loads(p_doc_cli_ok.stdout)["verdict"] == "PASS"
+    assert _snapshot_tree_bytes(alt_cache) == alt_snapshot
+    assert _snapshot_tree_bytes(alt_xdg) == alt_xdg_snapshot
+
+    # 5. Doctor PASSES via canonical _config.db fallback when CLI config get exits non-zero
+    #    (e.g. active daemon coordination lock), keeping inherited alternates byte-identical.
+    _install_sqlite_backed_cbm_shim(cbm_shim, fail_cli_get=True)
+    p_doc_fb_ok = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=inherited_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_doc_fb_ok.returncode == 0, p_doc_fb_ok.stdout + p_doc_fb_ok.stderr
+    assert json.loads(p_doc_fb_ok.stdout)["verdict"] == "PASS"
+    assert _snapshot_tree_bytes(alt_cache) == alt_snapshot
+    assert _snapshot_tree_bytes(alt_xdg) == alt_xdg_snapshot
+
+    # 6. Installer is idempotent via canonical _config.db fallback when CLI config get exits 1.
+    r_inst_fb = _run_installer_fn(
+        tmp_path,
+        fake_home,
+        "configure_codebase_memory_caps",
+        extra_env={"CBM_CACHE_DIR": str(alt_cache), "XDG_CACHE_HOME": str(alt_xdg)},
+    )
+    assert r_inst_fb.returncode == 0, r_inst_fb.stdout + r_inst_fb.stderr
+    assert "canonical _config.db fallback" in r_inst_fb.stdout
+    assert _snapshot_tree_bytes(alt_cache) == alt_snapshot
+    assert _snapshot_tree_bytes(alt_xdg) == alt_xdg_snapshot
+
+
+def test_ollama_rollback_rejects_mismatched_service_identity_honestly(tmp_path: Path) -> None:
+    """Recovery verification must fail honestly if a different program identity answers print."""
+    home = tmp_path / "home"
+    home.mkdir()
+    mock_bin = tmp_path / "mock_bin"
+    mock_bin.mkdir()
+    ollama_bin = home / ".local" / "opt" / "ollama" / "ollama"
+    ollama_bin.parent.mkdir(parents=True)
+    ollama_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_bin.chmod(0o755)
+    plist_path = _write_ollama_plist(
+        home,
+        ollama_bin,
+        env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_CONTEXT_LENGTH": "8192"},
+    )
+    orig_bytes = plist_path.read_bytes()
+
+    py_exe = sys.executable
+    calls_file = tmp_path / "bootstrap_calls.txt"
+    calls_file.write_text("0", encoding="utf-8")
+    (mock_bin / "launchctl").write_text(
+        f"#!{py_exe}\n"
+        "import pathlib, sys\n"
+        f"cf = pathlib.Path({str(calls_file)!r})\n"
+        "n = int(cf.read_text())\n"
+        'cmd = sys.argv[1] if len(sys.argv) > 1 else ""\n'
+        'if cmd == "print":\n'
+        f'    print("  path = {plist_path}")\n'
+        "    if n == 0:\n"
+        f'        print("  program = {ollama_bin}")\n'
+        '        print("  environment = {\\n    OLLAMA_HOST => 127.0.0.1:11434\\n  }")\n'
+        "    else:\n"
+        '        print("  program = /usr/local/bin/unrelated-service")\n'
+        '        print("  environment = {}")\n'
+        "    sys.exit(0)\n"
+        'if cmd == "bootstrap":\n'
+        "    cf.write_text(str(n + 1))\n"
+        "    sys.exit(0)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "launchctl").chmod(0o755)
+    (mock_bin / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (mock_bin / "curl").chmod(0o755)
+
+    res = _run_installer_fn(tmp_path, home, "configure_ollama_resource_caps", extra_bin=mock_bin)
+    assert res.returncode != 0
+    assert plist_path.read_bytes() == orig_bytes
+    assert "Recovery failed for local.knowledge.ollama after reload failure" in res.stderr

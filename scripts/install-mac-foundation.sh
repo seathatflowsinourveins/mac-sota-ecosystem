@@ -250,10 +250,47 @@ install_mise_toolchain() {
   fi
 }
 
+read_canonical_cbm_persisted_cap() {
+  local key="$1"
+  local db_path="${HOME}/.cache/codebase-memory-mcp/_config.db"
+  if [[ -L "${db_path}" || ! -f "${db_path}" || ! -r "${db_path}" ]]; then
+    return 1
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    return 1
+  fi
+  local val=""
+  if ! val="$("${py_bin}" -I - "${db_path}" "${key}" <<'PY' 2>/dev/null
+import sqlite3, sys
+from urllib.parse import quote
+
+db_path, key = sys.argv[1], sys.argv[2]
+uri = "file:" + quote(db_path, safe="/:") + "?mode=ro"
+try:
+    con = sqlite3.connect(uri, uri=True, timeout=2.0)
+    try:
+        row = con.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
+    finally:
+        con.close()
+except Exception:
+    sys.exit(1)
+if row is None or row[0] is None:
+    sys.exit(1)
+print(str(row[0]).strip())
+PY
+)"; then
+    return 1
+  fi
+  printf '%s' "${val}"
+  return 0
+}
+
 configure_codebase_memory_caps() {
   local cbm_shim="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
   if [[ "${DRY_RUN}" == true ]]; then
-    printf '[dry-run] %s config set index_max_files %s && %s config set index_max_source_mb %s\n' \
+    printf '[dry-run] env -u CBM_CACHE_DIR -u XDG_CACHE_HOME %s config set index_max_files %s && env -u CBM_CACHE_DIR -u XDG_CACHE_HOME %s config set index_max_source_mb %s\n' \
       "${cbm_shim}" "${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
       "${cbm_shim}" "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}"
     return 0
@@ -262,38 +299,104 @@ configure_codebase_memory_caps() {
   if [[ ! -f "${cbm_shim}" || ! -x "${cbm_shim}" ]]; then
     die "codebase-memory-mcp shim missing or not executable (${cbm_shim}); cannot persist resource caps"
   fi
-  if ! "${cbm_shim}" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+  if ! env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
     die "codebase-memory-mcp shim failed exact version check before config set (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
   fi
 
-  local pair key want cur readback
+  local pair key want cur_raw cur_rc cur rb_raw rb_rc readback fb_val
   for pair in \
     "index_max_files:${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
     "index_max_source_mb:${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}"; do
     key="${pair%%:*}"
     want="${pair#*:}"
-    cur=""
-    cur="$("${cbm_shim}" config get "${key}" 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')" || cur=""
-    if [[ "${cur}" == "${want}" ]]; then
+    cur_raw=""
+    cur_rc=0
+    set +e
+    cur_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get "${key}" 2>/dev/null </dev/null)"
+    cur_rc=$?
+    set -e
+    cur="$(printf '%s\n' "${cur_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+    if [[ "${cur_rc}" -eq 0 && "${cur}" == "${want}" ]]; then
       log "codebase-memory-mcp ${key} already persisted as ${want}"
       continue
     fi
-    if ! "${cbm_shim}" config set "${key}" "${want}" >/dev/null </dev/null; then
+    if [[ "${cur_rc}" -ne 0 ]]; then
+      fb_val=""
+      if fb_val="$(read_canonical_cbm_persisted_cap "${key}")" && [[ "${fb_val}" == "${want}" ]]; then
+        log "codebase-memory-mcp ${key} already persisted as ${want} (verified via canonical _config.db fallback)"
+        continue
+      fi
+    fi
+    if ! env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config set "${key}" "${want}" >/dev/null </dev/null; then
       die "Failed to set codebase-memory-mcp ${key}=${want} via native config set"
     fi
-    readback=""
-    readback="$("${cbm_shim}" config get "${key}" 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')" || readback=""
-    if [[ "${readback}" != "${want}" ]]; then
-      die "codebase-memory-mcp ${key} read-back mismatch after config set (got '${readback:-<empty>}', expected '${want}')"
+    rb_raw=""
+    rb_rc=0
+    set +e
+    rb_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get "${key}" 2>/dev/null </dev/null)"
+    rb_rc=$?
+    set -e
+    readback="$(printf '%s\n' "${rb_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+    if [[ "${rb_rc}" -eq 0 ]]; then
+      if [[ "${readback}" != "${want}" ]]; then
+        die "codebase-memory-mcp ${key} read-back mismatch after config set (got '${readback:-<empty>}', expected '${want}')"
+      fi
+      log "Persisted codebase-memory-mcp ${key}=${want} via native config set (verified read-back)"
+    else
+      fb_val=""
+      if fb_val="$(read_canonical_cbm_persisted_cap "${key}")" && [[ "${fb_val}" == "${want}" ]]; then
+        log "Persisted codebase-memory-mcp ${key}=${want} via native config set (verified via canonical _config.db fallback)"
+      else
+        die "codebase-memory-mcp ${key} read-back failed after config set (CLI rc=${rb_rc}, canonical _config.db='${fb_val:-<unset>}', expected '${want}')"
+      fi
     fi
-    log "Persisted codebase-memory-mcp ${key}=${want} via native config set (verified read-back)"
   done
+}
+
+verify_launchd_service_identity() {
+  local print_out="$1"
+  local expected_plist="${2:-}"
+  local expected_program="${3:-}"
+  if [[ -z "${expected_plist}" && -z "${expected_program}" ]]; then
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    return 1
+  fi
+  local id_res=""
+  id_res="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import os, sys
+
+want_plist, want_prog = sys.argv[1:3]
+loaded_path = None
+loaded_prog = None
+for line in sys.stdin.read().splitlines():
+    s = line.strip()
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+if want_plist:
+    if not loaded_path or os.path.realpath(loaded_path) != os.path.realpath(want_plist):
+        print("MISMATCH:path")
+        sys.exit(0)
+if want_prog:
+    if not loaded_prog or os.path.realpath(loaded_prog) != os.path.realpath(want_prog):
+        print("MISMATCH:program")
+        sys.exit(0)
+print("OK")
+' "${expected_plist}" "${expected_program}" 2>/dev/null || echo "MISMATCH:parse")"
+  [[ "${id_res}" == "OK" ]]
 }
 
 probe_loopback_http_ready() {
   local uid_num="$1"
   local label="$2"
   local ready_url="$3"
+  local expected_plist="${4:-}"
+  local expected_program="${5:-}"
   if ! command -v curl >/dev/null 2>&1; then
     warn "curl unavailable; cannot verify ${label} readiness"
     return 1
@@ -302,17 +405,18 @@ probe_loopback_http_ready() {
   local sleep_secs="${OLLAMA_READY_INTERVAL:-0.2}"
   local attempt=1
   while [[ "${attempt}" -le "${max_attempts}" ]]; do
-    if ! launchctl print "gui/${uid_num}/${label}" >/dev/null 2>&1; then
-      return 1
-    fi
-    local http_code="000"
-    local curl_rc=0
-    set +e
-    http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
-    curl_rc=$?
-    set -e
-    if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
-      return 0
+    local print_out=""
+    if print_out="$(launchctl print "gui/${uid_num}/${label}" 2>/dev/null)" && \
+       verify_launchd_service_identity "${print_out}" "${expected_plist}" "${expected_program}"; then
+      local http_code="000"
+      local curl_rc=0
+      set +e
+      http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
+      curl_rc=$?
+      set -e
+      if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
+        return 0
+      fi
     fi
     if [[ "${attempt}" -lt "${max_attempts}" ]]; then
       sleep "${sleep_secs}"
@@ -456,11 +560,11 @@ desired = {
     "OLLAMA_NUM_PARALLEL": cap_num_parallel,
 }
 if all(env_vars.get(k) == v for k, v in desired.items()):
-    print(f"UNCHANGED:{ready_url}")
+    print(f"UNCHANGED:{ready_url}|{exe}")
     sys.exit(0)
 
 if dry_run:
-    print(f"DRY_RUN:{ready_url}")
+    print(f"DRY_RUN:{ready_url}|{exe}")
     sys.exit(0)
 
 new_env = dict(env_vars)
@@ -469,7 +573,7 @@ new_doc = dict(doc)
 new_doc["EnvironmentVariables"] = new_env
 with open(tmp_path, "wb") as out_fh:
     plistlib.dump(new_doc, out_fh, fmt=plistlib.FMT_XML, sort_keys=True)
-print(f"UPDATED:{ready_url}")
+print(f"UPDATED:{ready_url}|{exe}")
 PY
 )"
 
@@ -479,7 +583,9 @@ PY
     return 1
   fi
 
-  local ready_url="${py_res#*:}"
+  local py_payload="${py_res#*:}"
+  local ready_url="${py_payload%%|*}"
+  local ollama_exe="${py_payload#*|}"
   if [[ "${py_res}" == DRY_RUN:* ]]; then
     rm -f "${tmp_plist}"
     printf '[dry-run] persist OLLAMA_MAX_LOADED_MODELS=%s OLLAMA_KEEP_ALIVE=%s OLLAMA_NUM_PARALLEL=%s in %s (preserving unrelated keys)\n' \
@@ -487,45 +593,20 @@ PY
     return 0
   fi
 
-  local plist_updated=false
-  local rollback_backup=""
-  if [[ "${py_res}" == UPDATED:* ]]; then
-    if command -v plutil >/dev/null 2>&1; then
-      if ! plutil -lint "${tmp_plist}" >/dev/null 2>&1; then
-        rm -f "${tmp_plist}"
-        warn "Refusing to install updated ${ollama_plist}: plutil -lint failed"
-        return 1
-      fi
-    fi
-    rollback_backup="$(mktemp)"
-    cp -p "${ollama_plist}" "${rollback_backup}"
-    backup_if_diff "${tmp_plist}" "${ollama_plist}"
-    mv "${tmp_plist}" "${ollama_plist}"
-    plist_updated=true
-    log "Persisted Ollama resource caps in ${ollama_plist} (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}; unrelated keys preserved)"
-  else
-    rm -f "${tmp_plist}"
-    log "Existing ${ollama_label} plist already persists OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}"
-  fi
-
-  if [[ "${DRY_RUN}" == true ]]; then
-    [[ -n "${rollback_backup}" ]] && rm -f "${rollback_backup}"
-    return 0
-  fi
-
   local uid_num=""
   uid_num="$(id -u)"
-  local need_reload=false
-  if command -v launchctl >/dev/null 2>&1; then
+  local was_loaded=false
+  local live_state="UNLOADED"
+  if [[ "${DRY_RUN}" != true ]] && command -v launchctl >/dev/null 2>&1; then
     local print_out=""
     if print_out="$(launchctl print "gui/${uid_num}/${ollama_label}" 2>/dev/null)"; then
-      local live_state=""
       live_state="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
 import os, sys
 
-want_plist, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:5]
+want_plist, want_prog, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:6]
 raw = sys.stdin.read()
 loaded_path = None
+loaded_prog = None
 in_env = False
 found = {}
 wanted = {
@@ -537,6 +618,8 @@ for line in raw.splitlines():
     s = line.strip()
     if s.startswith("path = "):
         loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
     elif s.startswith("environment = {"):
         in_env = True
     elif in_env:
@@ -549,38 +632,91 @@ for line in raw.splitlines():
                 found[k] = v.strip()
 if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
     print("OTHER_HOME")
+elif loaded_prog and want_prog and os.path.realpath(loaded_prog) != os.path.realpath(want_prog):
+    print("INVALID_IDENTITY")
 elif all(found.get(k) == v for k, v in wanted.items()):
     print("MATCH")
 else:
     print("MISMATCH")
-' "${ollama_plist}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "MISMATCH")"
-      if [[ "${live_state}" == "OTHER_HOME" ]]; then
-        need_reload=false
-      elif [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" ]]; then
-        need_reload=true
+' "${ollama_plist}" "${ollama_exe}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "MISMATCH")"
+      if [[ "${live_state}" == "INVALID_IDENTITY" ]]; then
+        rm -f "${tmp_plist}"
+        warn "Refusing to manage ${ollama_label}: loaded launchd service program identity does not match ${ollama_exe}"
+        return 1
+      elif [[ "${live_state}" != "OTHER_HOME" ]]; then
+        was_loaded=true
       fi
     fi
+  fi
+
+  local rollback_backup=""
+  rollback_backup="$(mktemp)"
+  cp -p "${ollama_plist}" "${rollback_backup}"
+
+  local plist_updated=false
+  if [[ "${py_res}" == UPDATED:* ]]; then
+    if command -v plutil >/dev/null 2>&1; then
+      if ! plutil -lint "${tmp_plist}" >/dev/null 2>&1; then
+        rm -f "${tmp_plist}" "${rollback_backup}"
+        warn "Refusing to install updated ${ollama_plist}: plutil -lint failed"
+        return 1
+      fi
+    fi
+    backup_if_diff "${tmp_plist}" "${ollama_plist}"
+    mv "${tmp_plist}" "${ollama_plist}"
+    plist_updated=true
+    log "Persisted Ollama resource caps in ${ollama_plist} (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}; unrelated keys preserved)"
+  else
+    rm -f "${tmp_plist}"
+    log "Existing ${ollama_label} plist already persists OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}"
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    rm -f "${rollback_backup}"
+    return 0
+  fi
+
+  if [[ "${was_loaded}" != true ]]; then
+    log "${ollama_label} was not loaded; preserving prior unloaded LaunchAgent state"
+    rm -f "${rollback_backup}"
+    return 0
+  fi
+
+  local need_reload=false
+  if [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" ]]; then
+    need_reload=true
   fi
 
   if [[ "${need_reload}" == true ]]; then
     log "Reloading ${ollama_label} LaunchAgent to apply persisted Ollama resource caps..."
     launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
-    if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}"; then
+    if launchctl print "gui/${uid_num}/${ollama_label}" >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+    fi
+    if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
+       probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; then
       log "Reloaded and verified ${ollama_label} at ${ready_url}"
     else
-      warn "Failed to reload/verify ${ollama_label} at ${ready_url}"
-      if [[ -n "${rollback_backup}" && -f "${rollback_backup}" ]]; then
-        launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
-        cp -p "${rollback_backup}" "${ollama_plist}"
-        launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
-        warn "Restored previous ${ollama_plist} after reload failure"
+      warn "Failed to reload/verify ${ollama_label} at ${ready_url}; reconciling original plist and service state..."
+      launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+      if launchctl print "gui/${uid_num}/${ollama_label}" >/dev/null 2>&1; then
+        launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
       fi
-      [[ -n "${rollback_backup}" ]] && rm -f "${rollback_backup}"
+      if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+        cp -p "${rollback_backup}" "${ollama_plist}"
+      fi
+      if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}" "${ollama_plist}" "${ollama_exe}"; then
+        warn "Recovered ${ollama_label} after reload failure: original plist restored and service verified registered with matching identity and HTTP 200 at ${ready_url}"
+      else
+        warn "Recovery failed for ${ollama_label} after reload failure: original plist restored at ${ollama_plist}, but service failed registration, identity, or readiness verification at ${ready_url}"
+      fi
+      rm -f "${rollback_backup}"
       return 1
     fi
   fi
 
-  [[ -n "${rollback_backup}" ]] && rm -f "${rollback_backup}"
+  rm -f "${rollback_backup}"
   return 0
 }
 
