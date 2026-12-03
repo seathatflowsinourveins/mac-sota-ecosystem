@@ -56,7 +56,15 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
     cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
     cbm_shim.parent.mkdir(parents=True, exist_ok=True)
     cbm_shim.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  case "${3:-}" in\n'
+        "    index_max_files) printf '50000\\n'; exit 0 ;;\n"
+        "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "fi\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)

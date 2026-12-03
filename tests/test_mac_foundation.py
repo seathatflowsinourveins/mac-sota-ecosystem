@@ -884,7 +884,15 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
     (shims_dir / "omniroute").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     cbm_shim = shims_dir / "codebase-memory-mcp"
     cbm_shim.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  case "${3:-}" in\n'
+        "    index_max_files) printf '50000\\n'; exit 0 ;;\n"
+        "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "fi\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -1056,7 +1064,15 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
     cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
     cbm_shim.parent.mkdir(parents=True, exist_ok=True)
     cbm_shim.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  case "${3:-}" in\n'
+        "    index_max_files) printf '50000\\n'; exit 0 ;;\n"
+        "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "fi\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -3344,6 +3360,17 @@ def _setup_non_dry_run_installer_env(
         '  mkdir -p "${HOME}/.local/share/mise/shims"\n'
         "  cat > \"${HOME}/.local/share/mise/shims/codebase-memory-mcp\" <<'EOF'\n"
         "#!/usr/bin/env bash\n"
+        'cfg_dir="${HOME}/.cache/codebase-memory-mcp"\n'
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  f="${cfg_dir}/${3:-}"\n'
+        '  if [ -f "${f}" ]; then cat "${f}"; else printf "off\\n"; fi\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "set" ]; then\n'
+        '  mkdir -p "${cfg_dir}"\n'
+        '  printf "%s\\n" "${4:-}" > "${cfg_dir}/${3:-}"\n'
+        "  exit 0\n"
+        "fi\n"
         "printf 'codebase-memory-mcp 0.12.1\\n'\n"
         "exit 0\n"
         "EOF\n"

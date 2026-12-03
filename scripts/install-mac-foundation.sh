@@ -36,6 +36,13 @@ SKIP_DOCTOR=false
 FORCE_RUNTIME_CONFIGS=false
 DRY_RUN=false
 
+# Approved Mac foundation daemon resource caps (persisted idempotently; never mutates other caches)
+readonly CODEBASE_MEMORY_INDEX_MAX_FILES="50000"
+readonly CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB="512"
+readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
+readonly OLLAMA_KEEP_ALIVE_CAP="2m"
+readonly OLLAMA_NUM_PARALLEL_CAP="1"
+
 usage() {
   cat <<'EOF'
 Usage: install-mac-foundation.sh [OPTIONS]
@@ -236,6 +243,340 @@ install_mise_toolchain() {
       die "codebase-memory-mcp shim failed exact version check (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
     fi
   fi
+}
+
+configure_codebase_memory_caps() {
+  local cbm_shim="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] %s config set index_max_files %s && %s config set index_max_source_mb %s\n' \
+      "${cbm_shim}" "${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
+      "${cbm_shim}" "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}"
+    return 0
+  fi
+
+  if [[ ! -f "${cbm_shim}" || ! -x "${cbm_shim}" ]]; then
+    die "codebase-memory-mcp shim missing or not executable (${cbm_shim}); cannot persist resource caps"
+  fi
+  if ! "${cbm_shim}" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+    die "codebase-memory-mcp shim failed exact version check before config set (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
+  fi
+
+  local pair key want cur readback
+  for pair in \
+    "index_max_files:${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
+    "index_max_source_mb:${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}"; do
+    key="${pair%%:*}"
+    want="${pair#*:}"
+    cur=""
+    cur="$("${cbm_shim}" config get "${key}" 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')" || cur=""
+    if [[ "${cur}" == "${want}" ]]; then
+      log "codebase-memory-mcp ${key} already persisted as ${want}"
+      continue
+    fi
+    if ! "${cbm_shim}" config set "${key}" "${want}" >/dev/null </dev/null; then
+      die "Failed to set codebase-memory-mcp ${key}=${want} via native config set"
+    fi
+    readback=""
+    readback="$("${cbm_shim}" config get "${key}" 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')" || readback=""
+    if [[ "${readback}" != "${want}" ]]; then
+      die "codebase-memory-mcp ${key} read-back mismatch after config set (got '${readback:-<empty>}', expected '${want}')"
+    fi
+    log "Persisted codebase-memory-mcp ${key}=${want} via native config set (verified read-back)"
+  done
+}
+
+probe_loopback_http_ready() {
+  local uid_num="$1"
+  local label="$2"
+  local ready_url="$3"
+  if ! command -v curl >/dev/null 2>&1; then
+    warn "curl unavailable; cannot verify ${label} readiness"
+    return 1
+  fi
+  local max_attempts="${OLLAMA_READY_RETRIES:-5}"
+  local sleep_secs="${OLLAMA_READY_INTERVAL:-0.2}"
+  local attempt=1
+  while [[ "${attempt}" -le "${max_attempts}" ]]; do
+    if ! launchctl print "gui/${uid_num}/${label}" >/dev/null 2>&1; then
+      return 1
+    fi
+    local http_code="000"
+    local curl_rc=0
+    set +e
+    http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
+    curl_rc=$?
+    set -e
+    if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
+      return 0
+    fi
+    if [[ "${attempt}" -lt "${max_attempts}" ]]; then
+      sleep "${sleep_secs}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+configure_ollama_resource_caps() {
+  if [[ "${WITH_LAUNCHD}" != true ]]; then
+    log "Skipping Ollama LaunchAgent resource cap persistence (pass --with-launchd to manage LaunchAgents)"
+    return 0
+  fi
+
+  local ollama_label="local.knowledge.ollama"
+  local ollama_plist="${HOME}/Library/LaunchAgents/${ollama_label}.plist"
+  if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
+    log "Existing ${ollama_label} LaunchAgent plist absent (${ollama_plist}); skipping Ollama resource cap persistence"
+    return 0
+  fi
+  if [[ -L "${ollama_plist}" || ! -f "${ollama_plist}" || ! -r "${ollama_plist}" ]]; then
+    warn "Refusing to update ${ollama_plist}: must be a readable regular file (not a symlink)"
+    return 1
+  fi
+  if command -v plutil >/dev/null 2>&1; then
+    if ! plutil -lint "${ollama_plist}" >/dev/null 2>&1; then
+      warn "Refusing to update ${ollama_plist}: plutil -lint failed"
+      return 1
+    fi
+  fi
+
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    warn "Python 3 interpreter unavailable; cannot inspect or update ${ollama_plist}"
+    return 1
+  fi
+
+  local tmp_plist=""
+  tmp_plist="$(mktemp)"
+  local py_res=""
+  py_res="$("${py_bin}" -I - \
+    "${ollama_plist}" \
+    "${tmp_plist}" \
+    "${DRY_RUN}" \
+    "${OLLAMA_MAX_LOADED_MODELS_CAP}" \
+    "${OLLAMA_KEEP_ALIVE_CAP}" \
+    "${OLLAMA_NUM_PARALLEL_CAP}" <<'PY' 2>/dev/null || echo "INVALID:plist_update_failed"
+import os, plistlib, sys
+from urllib.parse import urlsplit
+
+src_path, tmp_path, dry_run_s, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:7]
+dry_run = dry_run_s == "true"
+
+try:
+    with open(src_path, "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception as exc:
+    print(f"INVALID:plist_parse_error:{type(exc).__name__}")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("INVALID:plist_root_not_dict")
+    sys.exit(0)
+
+if doc.get("Label") != "local.knowledge.ollama":
+    print("INVALID:unexpected_label")
+    sys.exit(0)
+
+if "Program" in doc:
+    prog = doc["Program"]
+    if (
+        type(prog) is not str
+        or not prog
+        or prog != prog.strip()
+        or any(ch in prog for ch in ("\n", "\r", "\x00"))
+        or not os.path.isabs(prog)
+    ):
+        print("INVALID:invalid_program")
+        sys.exit(0)
+    exe = prog
+else:
+    prog_args = doc.get("ProgramArguments")
+    if not isinstance(prog_args, list) or not prog_args or not all(type(x) is str for x in prog_args):
+        print("INVALID:missing_program_arguments")
+        sys.exit(0)
+    exe = prog_args[0]
+    if (
+        not exe
+        or exe != exe.strip()
+        or any(ch in exe for ch in ("\n", "\r", "\x00"))
+        or not os.path.isabs(exe)
+    ):
+        print("INVALID:invalid_program_arguments")
+        sys.exit(0)
+
+if os.path.basename(exe) != "ollama":
+    print("INVALID:unexpected_executable_identity")
+    sys.exit(0)
+if not dry_run and not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+    print("INVALID:ollama_executable_missing_or_not_executable")
+    sys.exit(0)
+
+env_vars = doc.get("EnvironmentVariables")
+if env_vars is None:
+    env_vars = {}
+elif not isinstance(env_vars, dict) or not all(type(k) is str and type(v) is str for k, v in env_vars.items()):
+    print("INVALID:invalid_environment_variables")
+    sys.exit(0)
+
+raw_host = env_vars.get("OLLAMA_HOST", "127.0.0.1:11434").strip()
+if not raw_host:
+    raw_host = "127.0.0.1:11434"
+if any(ch.isspace() for ch in raw_host):
+    print("INVALID:invalid_ollama_host")
+    sys.exit(0)
+host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+try:
+    parsed = urlsplit(host_url)
+    port = parsed.port if parsed.port is not None else 11434
+except ValueError:
+    print("INVALID:invalid_ollama_host")
+    sys.exit(0)
+host = (parsed.hostname or "").lower()
+if parsed.scheme != "http" or parsed.username is not None or parsed.password is not None:
+    print("INVALID:invalid_ollama_host")
+    sys.exit(0)
+if host not in ("127.0.0.1", "localhost", "::1"):
+    print("INVALID:non_loopback_ollama_host")
+    sys.exit(0)
+if port < 1 or port > 65535:
+    print("INVALID:invalid_ollama_port")
+    sys.exit(0)
+ready_host = f"[{host}]" if ":" in host else host
+ready_url = f"http://{ready_host}:{port}/api/tags"
+
+desired = {
+    "OLLAMA_MAX_LOADED_MODELS": cap_max_models,
+    "OLLAMA_KEEP_ALIVE": cap_keep_alive,
+    "OLLAMA_NUM_PARALLEL": cap_num_parallel,
+}
+if all(env_vars.get(k) == v for k, v in desired.items()):
+    print(f"UNCHANGED:{ready_url}")
+    sys.exit(0)
+
+if dry_run:
+    print(f"DRY_RUN:{ready_url}")
+    sys.exit(0)
+
+new_env = dict(env_vars)
+new_env.update(desired)
+new_doc = dict(doc)
+new_doc["EnvironmentVariables"] = new_env
+with open(tmp_path, "wb") as out_fh:
+    plistlib.dump(new_doc, out_fh, fmt=plistlib.FMT_XML, sort_keys=True)
+print(f"UPDATED:{ready_url}")
+PY
+)"
+
+  if [[ "${py_res}" == INVALID:* ]]; then
+    rm -f "${tmp_plist}"
+    warn "Refusing to update ${ollama_plist} (${py_res#INVALID:})"
+    return 1
+  fi
+
+  local ready_url="${py_res#*:}"
+  if [[ "${py_res}" == DRY_RUN:* ]]; then
+    rm -f "${tmp_plist}"
+    printf '[dry-run] persist OLLAMA_MAX_LOADED_MODELS=%s OLLAMA_KEEP_ALIVE=%s OLLAMA_NUM_PARALLEL=%s in %s (preserving unrelated keys)\n' \
+      "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" "${ollama_plist}"
+    return 0
+  fi
+
+  local plist_updated=false
+  local rollback_backup=""
+  if [[ "${py_res}" == UPDATED:* ]]; then
+    if command -v plutil >/dev/null 2>&1; then
+      if ! plutil -lint "${tmp_plist}" >/dev/null 2>&1; then
+        rm -f "${tmp_plist}"
+        warn "Refusing to install updated ${ollama_plist}: plutil -lint failed"
+        return 1
+      fi
+    fi
+    rollback_backup="$(mktemp)"
+    cp -p "${ollama_plist}" "${rollback_backup}"
+    backup_if_diff "${tmp_plist}" "${ollama_plist}"
+    mv "${tmp_plist}" "${ollama_plist}"
+    plist_updated=true
+    log "Persisted Ollama resource caps in ${ollama_plist} (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}; unrelated keys preserved)"
+  else
+    rm -f "${tmp_plist}"
+    log "Existing ${ollama_label} plist already persists OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}"
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    [[ -n "${rollback_backup}" ]] && rm -f "${rollback_backup}"
+    return 0
+  fi
+
+  local uid_num=""
+  uid_num="$(id -u)"
+  local need_reload=false
+  if command -v launchctl >/dev/null 2>&1; then
+    local print_out=""
+    if print_out="$(launchctl print "gui/${uid_num}/${ollama_label}" 2>/dev/null)"; then
+      local live_state=""
+      live_state="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import os, sys
+
+want_plist, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:5]
+raw = sys.stdin.read()
+loaded_path = None
+in_env = False
+found = {}
+wanted = {
+    "OLLAMA_MAX_LOADED_MODELS": cap_max_models,
+    "OLLAMA_KEEP_ALIVE": cap_keep_alive,
+    "OLLAMA_NUM_PARALLEL": cap_num_parallel,
+}
+for line in raw.splitlines():
+    s = line.strip()
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("environment = {"):
+        in_env = True
+    elif in_env:
+        if s == "}":
+            in_env = False
+        elif "=>" in s:
+            k, v = s.split("=>", 1)
+            k = k.strip()
+            if k in wanted:
+                found[k] = v.strip()
+if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
+    print("OTHER_HOME")
+elif all(found.get(k) == v for k, v in wanted.items()):
+    print("MATCH")
+else:
+    print("MISMATCH")
+' "${ollama_plist}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "MISMATCH")"
+      if [[ "${live_state}" == "OTHER_HOME" ]]; then
+        need_reload=false
+      elif [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" ]]; then
+        need_reload=true
+      fi
+    fi
+  fi
+
+  if [[ "${need_reload}" == true ]]; then
+    log "Reloading ${ollama_label} LaunchAgent to apply persisted Ollama resource caps..."
+    launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+    if launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" && probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${ready_url}"; then
+      log "Reloaded and verified ${ollama_label} at ${ready_url}"
+    else
+      warn "Failed to reload/verify ${ollama_label} at ${ready_url}"
+      if [[ -n "${rollback_backup}" && -f "${rollback_backup}" ]]; then
+        launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+        cp -p "${rollback_backup}" "${ollama_plist}"
+        launchctl bootstrap "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+        warn "Restored previous ${ollama_plist} after reload failure"
+      fi
+      [[ -n "${rollback_backup}" ]] && rm -f "${rollback_backup}"
+      return 1
+    fi
+  fi
+
+  [[ -n "${rollback_backup}" ]] && rm -f "${rollback_backup}"
+  return 0
 }
 
 install_uv_tools_and_research() {
@@ -1890,6 +2231,7 @@ main() {
   log "Starting macOS Apple Silicon Layer-A Foundation install..."
   ensure_dirs
   install_mise_toolchain
+  configure_codebase_memory_caps
   install_uv_tools_and_research
   install_xerj_arm64
   install_runtimes
@@ -1897,6 +2239,7 @@ main() {
   wire_charter_and_runtimes
   install_core_plugins
   install_launchagents
+  configure_ollama_resource_caps
   install_optional_bundles
 
   if [[ "${SKIP_DOCTOR}" != true ]]; then

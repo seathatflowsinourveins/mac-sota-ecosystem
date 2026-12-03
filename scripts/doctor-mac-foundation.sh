@@ -26,6 +26,11 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 readonly CODEBASE_MEMORY_VERSION="0.12.1"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
+readonly CODEBASE_MEMORY_INDEX_MAX_FILES="50000"
+readonly CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB="512"
+readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
+readonly OLLAMA_KEEP_ALIVE_CAP="2m"
+readonly OLLAMA_NUM_PARALLEL_CAP="1"
 
 PASS_COUNT=0
 WARN_COUNT=0
@@ -1265,6 +1270,161 @@ PY
   printf ']\n}\n'
 }
 
+# 6. Approved Mac foundation daemon resource caps (persisted vs live effective; zero secret reads)
+check_daemon_resource_caps() {
+  local cbm_shim="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
+  if [[ -f "${cbm_shim}" && -x "${cbm_shim}" ]]; then
+    local cbm_ver=""
+    local cbm_ver_rc=0
+    set +e
+    cbm_ver="$("${cbm_shim}" --version 2>/dev/null </dev/null)"
+    cbm_ver_rc=$?
+    set -e
+    if [[ "${cbm_ver_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+      local cbm_files="" cbm_mb="" cbm_files_rc=0 cbm_mb_rc=0
+      set +e
+      cbm_files="$("${cbm_shim}" config get index_max_files 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      cbm_files_rc=$?
+      cbm_mb="$("${cbm_shim}" config get index_max_source_mb 2>/dev/null </dev/null | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      cbm_mb_rc=$?
+      set -e
+      if [[ "${cbm_files_rc}" -eq 0 && "${cbm_mb_rc}" -eq 0 && "${cbm_files}" == "${CODEBASE_MEMORY_INDEX_MAX_FILES}" && "${cbm_mb}" == "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}" ]]; then
+        pass "codebase-memory-mcp persisted resource caps verified (index_max_files=${cbm_files}, index_max_source_mb=${cbm_mb})"
+      else
+        fail "codebase-memory-mcp persisted resource caps drift (got index_max_files=${cbm_files:-<unset>}, index_max_source_mb=${cbm_mb:-<unset>}; expected ${CODEBASE_MEMORY_INDEX_MAX_FILES} and ${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB})"
+      fi
+    fi
+  fi
+
+  local ollama_label="local.knowledge.ollama"
+  local ollama_plist="${HOME}/Library/LaunchAgents/${ollama_label}.plist"
+  if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
+    return 0
+  fi
+  if [[ -L "${ollama_plist}" || ! -f "${ollama_plist}" || ! -r "${ollama_plist}" ]]; then
+    fail "Existing Ollama LaunchAgent plist is not a readable regular file: ${ollama_plist}"
+    return 0
+  fi
+  if [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot verify Ollama LaunchAgent resource caps (${ollama_plist})"
+    return 0
+  fi
+
+  local ollama_persisted=""
+  set +e
+  ollama_persisted="$("${PYTHON_BIN}" -I - \
+    "${ollama_plist}" \
+    "${OLLAMA_MAX_LOADED_MODELS_CAP}" \
+    "${OLLAMA_KEEP_ALIVE_CAP}" \
+    "${OLLAMA_NUM_PARALLEL_CAP}" <<'PY' 2>/dev/null
+import plistlib, sys
+from urllib.parse import urlsplit
+
+plist_path, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:5]
+try:
+    with open(plist_path, "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception as exc:
+    print(f"FAIL:plist_parse_error:{type(exc).__name__}")
+    sys.exit(0)
+if not isinstance(doc, dict) or doc.get("Label") != "local.knowledge.ollama":
+    print("FAIL:unexpected_label")
+    sys.exit(0)
+env_vars = doc.get("EnvironmentVariables")
+if not isinstance(env_vars, dict):
+    print("FAIL:missing_environment_variables")
+    sys.exit(0)
+raw_host = str(env_vars.get("OLLAMA_HOST", "127.0.0.1:11434")).strip() or "127.0.0.1:11434"
+host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+try:
+    parsed = urlsplit(host_url)
+    _ = parsed.port
+except ValueError:
+    print("FAIL:invalid_ollama_host")
+    sys.exit(0)
+if parsed.scheme != "http" or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+    print("FAIL:non_loopback_ollama_host")
+    sys.exit(0)
+desired = (
+    ("OLLAMA_MAX_LOADED_MODELS", cap_max_models),
+    ("OLLAMA_KEEP_ALIVE", cap_keep_alive),
+    ("OLLAMA_NUM_PARALLEL", cap_num_parallel),
+)
+mismatches = []
+for key, want in desired:
+    got = env_vars.get(key)
+    if got != want:
+        mismatches.append(f"{key}={got if got is not None else '<unset>'}!={want}")
+if mismatches:
+    print("FAIL:" + ",".join(mismatches))
+else:
+    print("OK")
+PY
+)"
+  set -e
+  if [[ "${ollama_persisted}" == "OK" ]]; then
+    pass "local.knowledge.ollama persisted plist resource caps verified (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP})"
+  else
+    fail "local.knowledge.ollama persisted plist resource caps drift (${ollama_persisted#FAIL:})"
+  fi
+
+  if [[ "${REQUIRE_XERJ_LIVE}" == true ]] && command -v launchctl >/dev/null 2>&1; then
+    local uid_num=""
+    uid_num="$(id -u)"
+    local print_out=""
+    if print_out="$(launchctl print "gui/${uid_num}/${ollama_label}" 2>/dev/null)"; then
+      local live_res=""
+      live_res="$(printf '%s\n' "${print_out}" | "${PYTHON_BIN}" -I -c '
+import os, sys
+
+want_plist, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:5]
+raw = sys.stdin.read()
+loaded_path = None
+in_env = False
+found = {}
+desired = (
+    ("OLLAMA_MAX_LOADED_MODELS", cap_max_models),
+    ("OLLAMA_KEEP_ALIVE", cap_keep_alive),
+    ("OLLAMA_NUM_PARALLEL", cap_num_parallel),
+)
+wanted_keys = {k for k, _ in desired}
+for line in raw.splitlines():
+    s = line.strip()
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("environment = {"):
+        in_env = True
+    elif in_env:
+        if s == "}":
+            in_env = False
+        elif "=>" in s:
+            k, v = s.split("=>", 1)
+            k = k.strip()
+            if k in wanted_keys:
+                found[k] = v.strip()
+if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
+    print("OTHER_HOME")
+    sys.exit(0)
+mismatches = []
+for key, want in desired:
+    got = found.get(key)
+    if got != want:
+        val = got if got is not None else "<unset>"
+        mismatches.append(f"{key}={val}!={want}")
+if mismatches:
+    print("FAIL:" + ",".join(mismatches))
+else:
+    print("OK")
+' "${ollama_plist}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "FAIL:launchctl_parse_error")"
+      if [[ "${live_res}" == "OK" ]]; then
+        pass "local.knowledge.ollama live launchd env matches persisted resource caps (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP})"
+      elif [[ "${live_res}" != "OTHER_HOME" ]]; then
+        fail "local.knowledge.ollama live launchd env differs from persisted resource caps (${live_res#FAIL:})"
+      fi
+    fi
+  fi
+}
+
 main() {
   if [[ "${JSON_MODE}" != true ]]; then
     printf '=== Mac Foundation Doctor ===\n'
@@ -1274,6 +1434,7 @@ main() {
   check_charter_and_hygiene
   check_agy_plugins
   check_core_bins
+  check_daemon_resource_caps
   if [[ "${JSON_MODE}" == true ]]; then
     emit_json
   else
