@@ -3,7 +3,7 @@ name: local-rag-ingest
 description: Use when ingesting curated domain-neutral reference docs, PDFs, Office docs, or live library docs via XERJ, Docling, MarkItDown, Context7, and Fetch on macOS. Route domain collections to project-scoped indices/ports. Do not use for code AST queries or secret files.
 metadata:
   author: Dual-Machine SOTA Foundation <foundation@local>
-  tags: [rag, xerj, docling, markitdown, context7, research, macos]
+  tags: "rag, xerj, docling, markitdown, context7, research, macos"
 ---
 
 # Local RAG & Research Ingestion Runbook

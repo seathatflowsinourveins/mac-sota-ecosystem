@@ -1,10 +1,9 @@
-"""Parity & extension tests for doctor-mac-foundation.sh retired shim & excluded harness checks.
+"""Parity tests for doctor-mac-foundation.sh retired shim & excluded harness checks.
 
 Verifies alignment with agy-sota-convergence scripts/audit_ecosystem_hygiene.py
-(core RETIRED_SHIM_NAMES: qmd/omc/omx/muse/dsh, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES,
-directory skipping, and dangling symlink detection), plus the Mac-specific retired-shim
-extensions ``rtk`` (tracked locally ahead of upstream Wave 4 convergence) and ``omniroute``
-(retired per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007).
+(RETIRED_SHIM_NAMES including rtk, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES,
+directory skipping, and dangling symlink detection).
+ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-0007.
 """
 
 from __future__ import annotations
@@ -22,8 +21,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCTOR_SCRIPT = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 EXPECTED_OMP_FAILURE = "Excluded standalone peer harness present (see ADR-0004): omp"
-UPSTREAM_RETIRED_SHIMS = ("qmd", "omc", "omx", "muse", "dsh")
-MAC_EXTENSION_RETIRED_SHIMS = ("rtk", "omniroute")
+UPSTREAM_RETIRED_SHIMS = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
+MAC_EXTENSION_RETIRED_SHIMS = ("omniroute",)
 ALL_RETIRED_SHIMS = (*UPSTREAM_RETIRED_SHIMS, *MAC_EXTENSION_RETIRED_SHIMS)
 
 
@@ -394,3 +393,27 @@ def test_doctor_empty_path_component_resolves_cwd_for_omp(tmp_path: Path, path_p
     assert proc.returncode != 0
     assert data["verdict"] == "FAIL"
     assert EXPECTED_OMP_FAILURE in data["failures"]
+
+
+def test_doctor_rtk_retired_shim_upstream_parity_and_non_exec_handling(tmp_path: Path) -> None:
+    doctor_src = DOCTOR_SCRIPT.read_text(encoding="utf-8")
+    assert "agy-sota-convergence scripts/audit_ecosystem_hygiene.py" in doctor_src
+    assert "rtk parity from Manifest v3.4.4" in doctor_src
+
+    # Non-executable rtk.txt and a real rtk/ directory must NOT false-positive.
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    (fake_home / ".local" / "bin" / "rtk").mkdir(parents=True)
+    (fake_home / ".local" / "bin" / "rtk.txt").write_text("notes\n", encoding="utf-8")
+    rc_clean, data_clean = _run_doctor_json(fake_home, mock_bin)
+    assert rc_clean == 0, f"Unexpected false positive on rtk dir/txt: {data_clean}"
+    assert data_clean["verdict"] == "PASS"
+
+    # Executable shim file ~/.local/npm-global/bin/rtk must be flagged.
+    rtk_shim = fake_home / ".local" / "npm-global" / "bin" / "rtk"
+    rtk_shim.parent.mkdir(parents=True, exist_ok=True)
+    rtk_shim.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    rtk_shim.chmod(0o755)
+    rc_fail, data_fail = _run_doctor_json(fake_home, mock_bin)
+    assert rc_fail != 0
+    assert data_fail["verdict"] == "FAIL"
+    assert "Retired global shim present: rtk" in data_fail["failures"]

@@ -747,10 +747,13 @@ def test_round15_plane2_pin_timeout_studio_ports_and_launchd_doctor(tmp_path: Pa
         encoding="utf-8"
     )
     sha_match = re.search(r'AGY_PRACTICE_COMMIT_SHA="([0-9a-f]{40})"', installer_text)
-    assert sha_match is not None
+    ver_match = re.search(r'AGY_PRACTICE_VERSION="([^"]+)"', installer_text)
+    assert sha_match is not None and ver_match is not None
     assert "tree/main" not in installer_text
     adr0004_text = (REPO_ROOT / "docs" / "adr" / "ADR-0004.md").read_text(encoding="utf-8")
     assert f"agy-sota-convergence@{sha_match.group(1)[:8]}" in adr0004_text
+    assert sha_match.group(1) in adr0004_text
+    assert f"`v{ver_match.group(1)}`" in adr0004_text
 
     # model_router_probe.sh enforces ADR-0004 1.5s timeout ceiling and blocks studio ports.
     probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
@@ -1676,7 +1679,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     assert "git fetch --depth 1" in res_stale.stdout
     assert pinned_sha in res_stale.stdout
 
-    # 2. Same plugin version (3.3.13) without commit stamp must still refresh (hotfix parity).
+    # 2. Same plugin version (3.4.0) without commit stamp must still refresh (hotfix parity).
     (plugin_dir / "plugin.json").write_text(
         json.dumps({"name": "agy-sota-practice", "version": pinned_ver}) + "\n",
         encoding="utf-8",

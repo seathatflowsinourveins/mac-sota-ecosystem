@@ -988,9 +988,9 @@ import os, pathlib, stat, sys
 home = pathlib.Path(sys.argv[1])
 path_env = sys.argv[2]
 
-# Core retired shims mirror agy-sota-convergence RETIRED_SHIM_NAMES (qmd, omc, omx, muse, dsh);
-# "rtk" and "omniroute" (retired per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007)
-# are Mac-specific retired-shim extensions.
+# Retired global shims matching upstream agy-sota-convergence scripts/audit_ecosystem_hygiene.py
+# (RETIRED_SHIM_NAMES, including rtk parity from Manifest v3.4.4).
+# ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-0007.
 retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk", "omniroute")
 retired_names = frozenset(retired_order)
 excluded_names = frozenset(("omp",))
