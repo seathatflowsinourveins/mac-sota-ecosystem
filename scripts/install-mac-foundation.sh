@@ -21,7 +21,8 @@ readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.4.0"
-readonly AGY_PRACTICE_COMMIT_SHA="473ddb579eca4b18e92103dac71952992c6ffb4a"
+readonly AGY_PRACTICE_COMMIT_SHA="82ed236a0786de4eb0bf9238a1efcc890348f693"
+readonly AGY_PRACTICE_TREE_SHA="9e33fc89088decf41bd3f55b56968aaedb071684"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
@@ -1720,8 +1721,8 @@ install_agy_practice_plugin() {
     else
       log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
     fi
-    printf '[dry-run] git fetch --depth 1 %s %s && verify rev-parse HEAD == %s && agy plugin validate --strict --json <tmp>/%s && agy plugin install <tmp>/%s\n' \
-      "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_SUBDIR}"
+    printf '[dry-run] git fetch --depth 1 %s %s && verify rev-parse HEAD == %s and HEAD:%s == %s && agy plugin validate --strict --json <tmp>/%s && agy plugin install <tmp>/%s\n' \
+      "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_TREE_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_SUBDIR}"
     return 0
   fi
 
@@ -1875,6 +1876,9 @@ install_agy_practice_plugin() {
 
     actual_sha="$(git -C "${checkout_dir}" rev-parse HEAD)"
     [[ "${actual_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]] || die "agy-sota-practice checkout SHA mismatch: got ${actual_sha}, expected ${AGY_PRACTICE_COMMIT_SHA}"
+
+    actual_tree="$(git -C "${checkout_dir}" rev-parse "HEAD:${AGY_PRACTICE_SUBDIR}")"
+    [[ "${actual_tree}" == "${AGY_PRACTICE_TREE_SHA}" ]] || die "agy-sota-practice tree SHA mismatch: got ${actual_tree}, expected ${AGY_PRACTICE_TREE_SHA}"
 
     staged_plugin="${checkout_dir}/${AGY_PRACTICE_SUBDIR}"
     [[ -d "${staged_plugin}" ]] || die "Staged plugin directory missing: ${staged_plugin}"

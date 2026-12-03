@@ -751,6 +751,8 @@ def test_round15_plane2_pin_timeout_studio_ports_and_launchd_doctor(tmp_path: Pa
     assert sha_match is not None and ver_match is not None
     assert "tree/main" not in installer_text
     adr0004_text = (REPO_ROOT / "docs" / "adr" / "ADR-0004.md").read_text(encoding="utf-8")
+    tree_match = re.search(r'AGY_PRACTICE_TREE_SHA="([0-9a-f]{40})"', installer_text)
+    assert tree_match is not None and f"plugin tree `{tree_match.group(1)}`" in adr0004_text
     assert f"agy-sota-convergence@{sha_match.group(1)[:8]}" in adr0004_text
     assert sha_match.group(1) in adr0004_text
     assert f"`v{ver_match.group(1)}`" in adr0004_text
@@ -1758,6 +1760,10 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
     commit_sha = subprocess.check_output(
         [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
     ).strip()
+    tree_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD:plugins/agy-sota-practice"],
+        text=True,
+    ).strip()
 
     # Mock agy binary: validates local path and copies it into $HOME/.gemini/config/plugins/.
     mock_bin = tmp_path / "mock_bin"
@@ -1780,13 +1786,16 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
     )
     (mock_bin / "agy").chmod(0o755)
 
-    def _run_install_fn(fake_home: Path) -> subprocess.CompletedProcess[str]:
+    def _run_install_fn(
+        fake_home: Path, *, tree_pin: str = tree_sha
+    ) -> subprocess.CompletedProcess[str]:
         py_dir = str(Path(sys.executable).parent)
         harness = (
             "set -euo pipefail; "
             f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
             f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
             f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_TREE_SHA="{tree_pin}"; '
             f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
             'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
             'log() { printf "[log] %s\\n" "$*"; }; '
@@ -1816,6 +1825,11 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
         json.dumps({"name": "agy-sota-practice", "version": "3.2.0"}) + "\n", encoding="utf-8"
     )
     (live_fail / "sentinel.txt").write_text("old-3.2.0-payload\n", encoding="utf-8")
+    wrong_tree = _run_install_fn(home_fail, tree_pin=commit_sha)
+    assert wrong_tree.returncode != 0
+    assert "practice tree SHA mismatch" in wrong_tree.stderr
+    assert (live_fail / "sentinel.txt").read_text() == "old-3.2.0-payload\n"
+
     # Make stamp target path an existing directory so atomic `mv stamp_tmp stamp` fails!
     bad_stamp = home_fail / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha"
     bad_stamp.mkdir(parents=True)
@@ -1912,6 +1926,7 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
         f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
         f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
         f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+        f'AGY_PRACTICE_TREE_SHA="{tree_sha}"; '
         f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
         'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
         'log() { printf "[log] %s\\n" "$*"; }; '
@@ -2169,6 +2184,10 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
     commit_sha = subprocess.check_output(
         [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
     ).strip()
+    tree_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD:plugins/agy-sota-practice"],
+        text=True,
+    ).strip()
 
     py_dir = str(Path(sys.executable).parent)
 
@@ -2183,6 +2202,7 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
             f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
             f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
             f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_TREE_SHA="{tree_sha}"; '
             f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
             'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
             'log() { printf "[log] %s\\n" "$*"; }; '
@@ -2703,6 +2723,10 @@ def test_installer_agy_practice_term_signal_races_preserve_payload_and_stamp_agr
     commit_sha = subprocess.check_output(
         [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
     ).strip()
+    tree_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD:plugins/agy-sota-practice"],
+        text=True,
+    ).strip()
 
     real_mv = shutil.which("mv") or "/bin/mv"
     py_dir = str(Path(sys.executable).parent)
@@ -2762,6 +2786,7 @@ def test_installer_agy_practice_term_signal_races_preserve_payload_and_stamp_agr
             f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
             f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
             f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_TREE_SHA="{tree_sha}"; '
             f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
             'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
             'log() { printf "[log] %s\\n" "$*"; }; '
