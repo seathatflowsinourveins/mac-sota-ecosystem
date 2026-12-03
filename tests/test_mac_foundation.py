@@ -3150,9 +3150,9 @@ def test_v343_orca_target_status_and_domain_neutral_global_rag_scoping() -> None
     ):
         txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert "post-close" not in txt.lower(), f"Stale post-close claim in {rel}"
-        assert "2026-12-02" in txt, f"Missing dated 2026-12-02 verification residual in {rel}"
-        assert "owner verification outstanding" in txt.lower(), (
-            f"Missing remote owner verification residual in {rel}"
+        assert "2026-12-03" in txt, f"Missing date of Mac runtime verification in {rel}"
+        assert "wsl headless cutover awaits owner verification" in txt.lower(), (
+            f"Missing WSL owner verification status in {rel}"
         )
 
     rag_skill = (

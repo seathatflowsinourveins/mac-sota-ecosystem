@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-02",
+  "as_of": "2026-12-03",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -18,7 +18,7 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.285",
+        "version_pin": "1.4.287",
         "port": 6768,
         "host_name": "Mac-SOTA",
         "environment_name": "Mac-SOTA",
@@ -93,9 +93,9 @@
       "strict_host_key_checking": true
     },
     "orca_server": {
-      "version_pin": "1.4.285",
-      "wsl_verification_status": "remote_wsl_windows_owner_verification_outstanding_as_of_2026-12-02",
-      "wsl_alignment_note": "Target 1.4.285: Mac-SOTA verified live at 1.4.285; remote Noesis-WSL-SOTA / Windows owner verification outstanding as of 2026-12-02.",
+      "version_pin": "1.4.287",
+      "wsl_verification_status": "pending_wsl_owner_verification_as_of_2026-12-03",
+      "wsl_alignment_note": "Mac-SOTA runs the 1.4.287 target. On 2026-12-03 the paired Noesis-WSL-GUI desktop reported 1.4.285. The separate WSL headless cutover awaits owner verification.",
       "port": 6768,
       "environment_name": "Noesis-WSL-SOTA",
       "legacy_environment_alias": "noesis",

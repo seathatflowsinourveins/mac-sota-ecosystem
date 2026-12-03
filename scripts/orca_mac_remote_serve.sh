@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hardened native macOS Orca v1.4.285 remote server helper (Direction 2: Noesis/MASTER -> Mac).
+# Hardened native macOS Orca v1.4.287 remote server helper (Direction 2: Noesis/MASTER -> Mac).
 # 100% upstream Orca primitives — zero custom plist templates or wrappers:
 #   - Persistent desktop-login service: native `orca serve service install` (writes profile LaunchAgent
 #     with internal `--supervise --no-pairing` and upstream SuccessfulExit=false crash-brake),
@@ -33,7 +33,7 @@ usage() {
   cat <<'EOF'
 Usage: scripts/orca_mac_remote_serve.sh [plan|headless-cmd|install|status] [options]
 
-Configure or inspect the hardened native macOS Orca v1.4.285 remote server so stationary
+Configure or inspect the hardened native macOS Orca v1.4.287 remote server so stationary
 Noesis-WSL-SOTA / MASTER can dispatch supervised tasks to Mac (`--on Mac-SOTA`) strictly
 over private Tailscale WireGuard (`--refuse-public`, zero custom LaunchAgent plists).
 
@@ -150,7 +150,7 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     *)
-      fail_closed "unsupported option '$1' (run with --help for native Orca v1.4.285 options)"
+      fail_closed "unsupported option '$1' (run with --help for native Orca v1.4.287 options)"
       ;;
   esac
 done
@@ -624,7 +624,7 @@ cmd_install() {
   if [ "${MAC_ORCA_ALLOW_NON_DARWIN_TEST:-0}" != "1" ] && [ "$(uname -s)" != "Darwin" ]; then
     fail_closed "live install is macOS-only (requires macOS GUI LaunchAgent domain gui/<uid>; use --dry-run or headless-cmd on non-Darwin hosts)"
   fi
-  command -v orca >/dev/null 2>&1 || fail_closed "orca CLI not found on PATH; install Orca v1.4.285 Desktop first"
+  command -v orca >/dev/null 2>&1 || fail_closed "orca CLI not found on PATH; install Orca v1.4.287 Desktop first"
 
   # 1. Cold-start safe: install/start native LaunchAgent FIRST so local runtime answers.
   "${SERVICE_INSTALL_ARGV[@]}"
@@ -665,7 +665,7 @@ cmd_status() {
   set +e
   host_raw="$(orca host name --environment local --json 2>/dev/null)"
   host_rc=$?
-  # Orca v1.4.285 rejects `--environment` on `orca auth status` (strictly local host);
+  # Orca v1.4.287 rejects `--environment` on `orca auth status` (strictly local host);
   # clear ambient ORCA_ENVIRONMENT / ORCA_PAIRING_CODE inside the subshell instead.
   auth_raw="$(unset ORCA_ENVIRONMENT ORCA_PAIRING_CODE; orca auth status --json 2>/dev/null)"
   auth_rc=$?
@@ -680,7 +680,7 @@ import sys
 
 host_rc_s, host_raw, auth_rc_s, auth_raw, svc_rc_s, svc_raw = sys.argv[1:7]
 
-# Recognized non-signed-in states in pinned Orca v1.4.285 (`orcaAccount.status` / `auth status`).
+# Recognized non-signed-in states in pinned Orca v1.4.287 (`orcaAccount.status` / `auth status`).
 KNOWN_NON_SIGNED_IN_STATES = {"signed-out", "reconnect-required", "unconfigured"}
 
 def parse_json_envelope(raw: str):
@@ -702,7 +702,7 @@ def parse_strict_probe(rc_s: str, raw: str):
     return True, doc
 
 def parse_auth_probe(rc_s: str, raw: str):
-    # Native Orca v1.4.285 contract:
+    # Native Orca v1.4.287 contract:
     #   - exit 0 ONLY when result.state == "signed-in"
     #   - exit 1 ONLY for recognized non-signed-in states (signed-out, reconnect-required, unconfigured)
     rc = int(rc_s)
