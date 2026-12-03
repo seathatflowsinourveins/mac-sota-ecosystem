@@ -17,6 +17,6 @@ The Mac SOTA Ecosystem (`M0`–`M7`) records its decisions in MADR 4.0 format wi
 
 ## Lifecycle Policy
 
-1. **Amendments and supersession.** Evaluate upstream replacements on technical quality and capability under Decision D3 in [ADR-0002](ADR-0002.md). Record the evidence for a change. When a new ADR replaces an existing one, set the earlier record’s `status` to `superseded` and link the two records through `superseded-by` and `supersedes`. Update this catalog and the tests that enumerate accepted records.
+1. **Amendments and supersession.** Evaluate upstream replacements on technical quality and capability under Decision D3 in [ADR-0002](ADR-0002.md). Record the evidence for a change. When a new ADR replaces an existing one, set the earlier record’s `status` to `superseded` and link the two records through `superseded-by` and `supersedes`. Update this catalog, the Zensical navigation, and the accepted-record checks in the tests and manifest generator before resealing the manifest.
 2. **Domain Neutrality:** Every ADR in this repository stays strictly domain-neutral and portable across general software, research, and creative workflows (`MAC_BROKER_PORTS=0`).
 3. **Mechanized Verification:** `tests/test_creative_plugins_and_adrs.py` validates YAML frontmatter, catalog completeness, `zensical.toml` navigation parity, and zero broken internal links on every commit.
