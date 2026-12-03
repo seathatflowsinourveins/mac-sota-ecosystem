@@ -10,12 +10,12 @@ The Mac SOTA Ecosystem operates as an independent, offline-capable primary lapto
 flowchart LR
     subgraph MAC["Mac Sovereign Workstation (Apple Silicon ARM64 · Zero Sudo · Offline-First)"]
         direction TB
-        M0["M0: Toolchain & Policy (mise 17 CLIs · uv.lock · ast-grep · trivy · gitleaks · zizmor · actionlint)"]
+        M0["M0: Toolchain & Policy (mise 18 CLIs · uv.lock · ast-grep · trivy · gitleaks · zizmor · actionlint)"]
         M1["M1: Local Memory & Metal RAG (codebase-memory · XERJ :9200 · Docling · MarkItDown · Context7 · Fetch)"]
         M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · Pi · Gemini CLI · Bifrost v2.7.0 :8080 · Ollama/mlx-lm)"]
         M3["M3: Research Convergence & Evals (Inspect AI :7775 · DSPy/GEPA · MLflow 3 :5250 · Optuna :8280 · marimo :2918 · SkillEvaluator · Promptfoo)"]
         M4["M4: Creative Studio Plugins (touchdesigner-sota-mcp :9981 + docs · creative-av-sota-mcp SuperCollider/Three.js/FFmpeg)"]
-        M6["M6: Automation & Self-Healing (launchd org.xerj.local + org.bifrost.local · Orca Automations · just bootstrap-full · CI)"]
+        M6["M6: Automation & Self-Healing (launchd org.xerj.node/org.xerj.local + org.bifrost.local · Orca Automations · just bootstrap-full · CI)"]
         M7["M7: Living MADR 4.0 Governance (ADR-0001..ADR-0008 · Zensical :8210 · Automated Drift Watch)"]
         M0 --> M1
         M1 --> M2

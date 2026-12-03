@@ -1,8 +1,10 @@
-"""Parity tests for doctor-mac-foundation.sh retired shim & excluded harness checks.
+"""Parity & extension tests for doctor-mac-foundation.sh retired shim & excluded harness checks.
 
-Verifies exact alignment with agy-sota-convergence scripts/audit_ecosystem_hygiene.py
-(RETIRED_SHIM_NAMES, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES, directory skipping,
-and dangling symlink detection).
+Verifies alignment with agy-sota-convergence scripts/audit_ecosystem_hygiene.py
+(core RETIRED_SHIM_NAMES: qmd/omc/omx/muse/dsh, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES,
+directory skipping, and dangling symlink detection), plus the Mac-specific retired-shim
+extensions ``rtk`` (tracked locally ahead of upstream Wave 4 convergence) and ``omniroute``
+(retired per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007).
 """
 
 from __future__ import annotations
@@ -20,6 +22,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCTOR_SCRIPT = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 EXPECTED_OMP_FAILURE = "Excluded standalone peer harness present (see ADR-0004): omp"
+UPSTREAM_RETIRED_SHIMS = ("qmd", "omc", "omx", "muse", "dsh")
+MAC_EXTENSION_RETIRED_SHIMS = ("rtk", "omniroute")
+ALL_RETIRED_SHIMS = (*UPSTREAM_RETIRED_SHIMS, *MAC_EXTENSION_RETIRED_SHIMS)
 
 
 def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
@@ -49,16 +54,13 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.symlink_to(fake_home / ".agents" / "skills")
 
-    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
-    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
-    mcp_cfg.write_text(
-        json.dumps(
-            {"mcpServers": {"codebase-memory-mcp": {"command": "c"}, "xerj": {"command": "x"}}}
-        )
-        + "\n",
+    cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
+    cbm_shim.parent.mkdir(parents=True, exist_ok=True)
+    cbm_shim.write_text(
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
-    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+    cbm_shim.chmod(0o755)
 
     mock_bin = tmp_path / "bin"
     mock_bin.mkdir()
@@ -77,7 +79,6 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "ast-grep",
         "gitleaks",
         "just",
-        "codebase-memory-mcp",
         "xerj",
         "agy",
         "zensical",
@@ -86,6 +87,22 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         cli_path = mock_bin / cli_name
         cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
+
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mcp_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "codebase-memory-mcp": {"command": str(cbm_shim)},
+                    "xerj": {"command": str(mock_bin / "xerj")},
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
     return fake_home, mock_bin
 
 
@@ -114,7 +131,7 @@ def test_doctor_shim_parity_clean_home_passes(tmp_path: Path) -> None:
     assert data["failures"] == []
 
 
-@pytest.mark.parametrize("shim_name", ["qmd", "omc", "omx", "muse", "dsh", "omniroute"])
+@pytest.mark.parametrize("shim_name", ALL_RETIRED_SHIMS)
 @pytest.mark.parametrize(
     "rel_dir",
     [
@@ -158,6 +175,14 @@ def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path)
     assert data_bad["verdict"] == "FAIL"
     assert any("Retired OmniRoute LaunchAgent present" in msg for msg in data_bad["failures"])
 
+    # Dangling symlink to retired org.omniroute.local.plist must also fail closed.
+    omni_plist.unlink()
+    omni_plist.symlink_to(tmp_path / "missing-omniroute.plist")
+    rc_link, data_link = _run_doctor_json(fake_home, mock_bin)
+    assert rc_link != 0
+    assert data_link["verdict"] == "FAIL"
+    assert any("Retired OmniRoute LaunchAgent present" in msg for msg in data_link["failures"])
+
 
 def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:
     fake_home, mock_bin = _make_clean_home(tmp_path)
@@ -180,6 +205,8 @@ def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:
         (".local/bin/qmd.sh", "Retired global shim present: qmd"),
         (".local/npm-global/bin/omc.ps1", "Retired global shim present: omc"),
         (".local/share/mise/shims/OMX.BAT", "Retired global shim present: omx"),
+        (".local/bin/rtk.sh", "Retired global shim present: rtk"),
+        (".local/share/mise/shims/RTK.CMD", "Retired global shim present: rtk"),
     ],
 )
 def test_doctor_flags_dangling_symlinks_and_exec_suffixes(
@@ -202,6 +229,7 @@ def test_doctor_ignores_real_directories_and_dir_symlinks(tmp_path: Path) -> Non
     (fake_home / ".local" / "npm-global" / "bin" / "omp").mkdir(parents=True)
     (fake_home / ".local" / "npm-global" / "bin" / "qmd").mkdir(parents=True)
     (fake_home / ".local" / "bin" / "omc.sh").mkdir(parents=True)
+    (fake_home / ".local" / "bin" / "rtk").mkdir(parents=True)
 
     # Symlink to an existing directory matches Path.is_dir() == True in audit_ecosystem_hygiene.
     real_dir = tmp_path / "real_dir_target"
@@ -295,6 +323,10 @@ def test_doctor_skips_scan_dir_symlink_resolving_into_upstream(
         f.chmod(0o755)
 
     scan_link = fake_home / rel_dir
+    if rel_dir == ".local/share/mise/shims" and scan_link.is_dir():
+        # Preserve the pinned codebase-memory-mcp shim inside upstream_bin before symlinking.
+        shutil.copy2(scan_link / "codebase-memory-mcp", upstream_bin / "codebase-memory-mcp")
+        shutil.rmtree(scan_link)
     scan_link.parent.mkdir(parents=True, exist_ok=True)
     scan_link.symlink_to(upstream_bin)
 

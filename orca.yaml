@@ -2,3 +2,4 @@
 setupAgentStartupPolicy: wait-for-setup
 scripts:
   setup: uv sync --locked --inexact --group dev
+  archive: rm -rf .venv .ruff_cache .pytest_cache .hypothesis .cache site reports

@@ -179,6 +179,14 @@ def test_upstream_map_disjoint_and_complete() -> None:
                 assert pin_entry["version"] == mise_tools[winner], (
                     f"UPSTREAM_MAP [pins.{winner}] != mise.toml"
                 )
+            mise_alias = pin_entry.get("mise_tool")
+            if mise_alias:
+                assert mise_alias in mise_tools, (
+                    f"UPSTREAM_MAP [pins.{winner}].mise_tool={mise_alias!r} missing from mise.toml"
+                )
+                assert str(mise_tools[mise_alias]).lstrip("v") == str(pin_entry["version"]).lstrip(
+                    "v"
+                ), f"UPSTREAM_MAP [pins.{winner}] != mise.toml[{mise_alias!r}]"
             elif layer_id == "M6" and winner in locked_py:
                 assert pin_entry["version"] == locked_py[winner], (
                     f"UPSTREAM_MAP [pins.{winner}] != uv.lock"

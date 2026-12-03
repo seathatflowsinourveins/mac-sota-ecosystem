@@ -57,7 +57,7 @@ converge target=".":
 eval *args="":
     uv run --group research inspect eval evals/mac_harness_eval.py {{args}}
 
-# Install & verify loopback-only native LaunchAgents (org.xerj.local + org.bifrost.local)
+# Install & verify loopback-only native LaunchAgents (preserves upstream org.xerj.node; org.xerj.local fallback + org.bifrost.local)
 launchd-install:
     bash scripts/install-mac-foundation.sh --with-launchd --skip-runtimes --skip-uv-sync --skip-doctor
 
