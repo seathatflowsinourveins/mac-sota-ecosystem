@@ -1785,18 +1785,19 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
 
 def test_creative_installer_refuses_incomplete_home_leak_scan(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
+    target = tmp_path / "offline-plugins"
     tools = tmp_path / "bin"
     tools.mkdir()
     grep = tools / "grep"
     grep.write_text('#!/bin/sh\n[ "$1" != "-rn" ] || exit 2\nexec /usr/bin/grep "$@"\n')
     grep.chmod(0o755)
     proc = subprocess.run(
-        [BASH_BIN, str(CREATIVE_INSTALLER), "--skip-validate"],
-        env={**os.environ, "HOME": str(fake_home), "PATH": f"{tools}:{os.environ['PATH']}"},
+        [BASH_BIN, str(CREATIVE_INSTALLER), f"--target-dir={target}", "--skip-validate"],
+        env={"HOME": str(fake_home), "PATH": f"{tools}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
     )
     assert proc.returncode != 0
     assert "scan failed" in proc.stderr
-    assert not (fake_home / ".gemini/config/plugins/touchdesigner-sota-mcp").exists()
+    assert not (target / "touchdesigner-sota-mcp").exists()
