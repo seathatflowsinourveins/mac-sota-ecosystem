@@ -647,14 +647,24 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     core_mise_tools = tomllib.loads(core_mise_path.read_text(encoding="utf-8")).get("tools", {})
     if mise_tools != core_mise_tools:
         errors.append("mise.toml [tools] != core/mise.config.toml [tools]")
+    mise_alias_to_pin: dict[str, str] = {}
+    for pin_key, pin_entry in pins.items():
+        mise_alias = str(pin_entry.get("mise_tool", "")).strip()
+        if mise_alias:
+            mise_alias_to_pin[mise_alias] = pin_key
+            if mise_alias not in mise_tools:
+                errors.append(
+                    f"mise.toml missing UPSTREAM_MAP [pins.{pin_key}] mise_tool {mise_alias!r}"
+                )
     for tool_name, tool_ver in sorted(mise_tools.items()):
         if tool_name in ("python", "node"):
             continue
-        if tool_name not in pins:
+        pin_key = mise_alias_to_pin.get(tool_name, tool_name)
+        if pin_key not in pins:
             errors.append(f"mise.toml tool {tool_name!r} missing from UPSTREAM_MAP.toml [pins.*]")
             continue
-        if str(tool_ver) != str(pins[tool_name].get("version", "")):
-            expected_ver = pins[tool_name].get("version")
+        expected_ver = str(pins[pin_key].get("version", ""))
+        if str(tool_ver).lstrip("v") != expected_ver.lstrip("v"):
             errors.append(
                 f"mise.toml {tool_name}={tool_ver!r} != UPSTREAM_MAP.toml {expected_ver!r}"
             )
@@ -799,12 +809,18 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                 f"(declared in UPSTREAM_MAP [pins.{key}])"
             )
 
-    # 4. install-mac-foundation.sh & plugins/*/bin/*.sh pins
+    # 4. install-mac-foundation.sh, doctor-mac-foundation.sh & plugins/*/bin/*.sh pins
     installer_text = installer_path.read_text(encoding="utf-8")
+    cbm_ver = str(pins["codebase-memory-mcp"]["version"]).lstrip("v")
     expected_installer_tokens = (
         f'MISE_VERSION_PIN="v{pins["mise"]["version"]}"',
         f'XERJ_VERSION="{str(pins["xerj"]["version"]).lstrip("v")}"',
-        f"codebase-memory-mcp=={pins['codebase-memory-mcp']['version']}",
+        f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"',
+        'readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"',
+        (
+            "readonly CODEBASE_MEMORY_MISE_SPEC="
+            '"github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"'
+        ),
         f"zensical=={pins['zensical']['version']}",
         f"skillevaluator=={pins['skillevaluator']['version']}",
         f"aqua:earendil-works/pi@{pins['pi']['version']}",
@@ -814,6 +830,43 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     for tok in expected_installer_tokens:
         if tok not in installer_text:
             errors.append(f"scripts/install-mac-foundation.sh missing pin token: {tok}")
+
+    # Verify executable `mise use -g` binds directly to canonical CODEBASE_MEMORY_MISE_SPEC
+    # (never accepts a stale dry-run echo or comment masking a drifted executable command).
+    exec_lines = [
+        ln.strip()
+        for ln in installer_text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    mise_use_exec_lines = [
+        ln for ln in exec_lines if re.match(r"^(?:run_cmd\s+)?mise\s+use\s+-g\b", ln)
+    ]
+    if 'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"' not in mise_use_exec_lines:
+        errors.append(
+            "scripts/install-mac-foundation.sh missing executable binding: "
+            'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"'
+        )
+    for ln in mise_use_exec_lines:
+        if "codebase-memory-mcp" in ln:
+            errors.append(
+                "scripts/install-mac-foundation.sh executable `mise use -g` must bind "
+                f'"${{CODEBASE_MEMORY_MISE_SPEC}}" rather than hardcoded spec: {ln}'
+            )
+    if not any(
+        ln.startswith("printf '[dry-run]") and '"${CODEBASE_MEMORY_MISE_SPEC}"' in ln
+        for ln in exec_lines
+    ):
+        errors.append(
+            "scripts/install-mac-foundation.sh dry-run output must reference "
+            '"${CODEBASE_MEMORY_MISE_SPEC}"'
+        )
+
+    doctor_path = repo_root / "scripts" / "doctor-mac-foundation.sh"
+    if doctor_path.is_file():
+        doctor_text = doctor_path.read_text(encoding="utf-8")
+        expected_doc_cbm = f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"'
+        if expected_doc_cbm not in doctor_text:
+            errors.append(f"scripts/doctor-mac-foundation.sh missing pin token: {expected_doc_cbm}")
 
     plugin_expected_tokens = (
         (

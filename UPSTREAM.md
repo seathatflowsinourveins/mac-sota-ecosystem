@@ -14,8 +14,8 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
 | **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.50.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`) |
 | **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.3.2` | Modern file encryption backend for `fnox` |
-| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` |
-| **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon |
+| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` (`mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1` authoritative on macOS; 16 KB PyPI `uv tool` downloader shim documented as secondary alternative) |
+| **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon (`org.xerj.node`, `--disable-feedback` / `XERJ_DISABLE_FEEDBACK=true`); adopted frictionlessly per Owner Decision D3 (`2026-12-02`, quality-and-SOTA-only policy); prebuilt release binaries since `rc.101` use index format 4/5 (`xerj-infer`/`xerj-serve`/`xerj-exec`), whereas source builds use index format 3 (not interchangeable) |
 | **M1** | `context7` | [upstash/context7](https://github.com/upstash/context7) | MIT | `4.9.1` | Live upstream library documentation MCP |
 | **M1** | `docling-mcp` | [docling-project/docling-mcp](https://github.com/docling-project/docling-mcp) | MIT | `3.5.1` | Local document parsing & RAG MCP server |
 | **M1** | `markitdown-mcp` | [microsoft/markitdown](https://github.com/microsoft/markitdown) | MIT | `0.0.1a8` | File-to-Markdown conversion MCP server |

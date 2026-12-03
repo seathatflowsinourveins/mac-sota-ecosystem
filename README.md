@@ -25,7 +25,7 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
 - **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.
 - **Layer A — Global General Foundation (`core/`, `mise.toml`, `launchd/`):**
   - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) wired via `5` charter symlinks (`~/.gemini/GEMINI.md` shared by Antigravity & Gemini CLI, plus Claude Code, Codex, OpenCode, Pi) and `4` skill symlinks across **6 interactive CLI runtimes** (`Antigravity 2.37.0` / `agy 1.5.20`, `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`) and **the 6 Orca native worker agent IDs adopted by this stack** (`claude`, `claude-agent-teams` via `~/.claude/`, `codex`, `opencode`, `pi`, `antigravity`).
-  - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`).
+  - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1` via `mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`, SHA-256 + exact `--version` verified).
   - Local loopback model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): passwordless loopback `OmniRoute` (`3.8.54`, `127.0.0.1:20128`) -> native Apple Silicon `Ollama` (`nemotron-3.5-embed:8b-q8_0`, `127.0.0.1:11434`) / `mlx-lm` -> native OAuth for interactive CLIs.
 - **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**
   1. `general-research-rag` *(enabled)*: native `XERJ` (`127.0.0.1:9200`), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
@@ -37,7 +37,7 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
   - AirPlay-safe passwordless Mac loopback portals (`CONVERGENCE_PORT_OFFSET=200`: `Zensical :8210`, `MLflow :5250`, `Optuna :8280`, `Inspect :7775`, `marimo --no-token :2918`; hard fail-closed refusal of macOS AirPlay ports `5000`/`7000`).
   - Standalone multi-runtime convergence loop (`just converge`) and `Inspect AI` harness evals (`just eval`).
 - **Full Automation & Living ADRs (`M7`, `launchd/`, `docs/adr/ADR-0001..0008.md`, `.github/workflows/`):**
-  - Strictly 2 native loopback-only `launchd` user agents (`org.xerj.local` on `127.0.0.1:9200` + passwordless `org.omniroute.local` on `127.0.0.1:20128`); scheduled audits run via native Orca automations and GitHub Actions (zero custom `com.mac-sota.*` cron LaunchAgents).
+  - Strictly 2 native loopback-only `launchd` user agent roles: upstream native `org.xerj.node` on `127.0.0.1:9200` (preserved when present/loaded; `org.xerj.local` template is a fallback only when `org.xerj.node` is absent) + passwordless `org.omniroute.local` on `127.0.0.1:20128`; scheduled audits run via native Orca automations and GitHub Actions (zero custom `com.mac-sota.*` cron LaunchAgents).
   - Dual-OS CI (`ubuntu-latest` + native Apple Silicon `macos-15`), weekly upstream drift detection, and `Dependabot`.
 
 ## Essential Commands
