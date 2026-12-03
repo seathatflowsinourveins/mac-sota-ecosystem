@@ -53,12 +53,13 @@ def test_charter_within_strict_budget_and_domain_neutral() -> None:
 def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
         "org.xerj.local.plist.template": ("org.xerj.local", True, True),
-        "org.omniroute.local.plist.template": ("org.omniroute.local", True, True),
+        "org.bifrost.local.plist.template": ("org.bifrost.local", True, False),
     }
     launchd_dir = REPO_ROOT / "launchd"
     found = sorted(p.name for p in launchd_dir.glob("*.plist.template"))
     assert found == sorted(expected.keys())
     assert not any(name.startswith("com.mac-sota.") for name in found)
+    assert "org.omniroute.local.plist.template" not in found
     assert not (REPO_ROOT / "core" / "org.xerj.local.plist.template").exists()
 
     for fname, (expected_label, requires_loopback, is_keepalive) in expected.items():
@@ -73,17 +74,20 @@ def test_launchd_plist_valid_xml_and_loopback_only() -> None:
         if is_keepalive:
             assert parsed.get("KeepAlive") is True
             assert parsed.get("ThrottleInterval") == 30
-        if expected_label == "org.omniroute.local":
-            env_vars = parsed.get("EnvironmentVariables", {})
-            assert env_vars.get("OMNIROUTE_SERVER_HOST") == "127.0.0.1"
-            assert env_vars.get("HOSTNAME") == "127.0.0.1"
-            assert env_vars.get("HOST") == "127.0.0.1"
-            assert env_vars.get("PORT") == "20128"
-            assert env_vars.get("OMNIROUTE_PORT") == "20128"
-            assert env_vars.get("OMNIROUTE_CLI_SKIP_REPO_ENV") == "1"
-            assert env_vars.get("INITIAL_PASSWORD") == ""
-            assert env_vars.get("REQUIRE_API_KEY") == "false"
-            assert env_vars.get("AUTH_COOKIE_SECURE") == "false"
+        if expected_label == "org.bifrost.local":
+            assert parsed.get("Disabled") is True
+            assert parsed.get("RunAtLoad") is False
+            assert parsed.get("KeepAlive") is False
+            args = parsed["ProgramArguments"]
+            assert args == [
+                "__HOME__/.local/share/mac-sota/bifrost/v2.7.0/launch_bifrost.py",
+                "-host",
+                "127.0.0.1",
+                "-port",
+                "8080",
+                "-app-dir",
+                "__HOME__/.config/bifrost",
+            ]
 
 
 def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
@@ -133,9 +137,19 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
         )
     )
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
-    assert local_models["endpoints"]["local_omniroute"]["loopback_only"] is True
-    assert local_models["endpoints"]["local_omniroute"]["passwordless_loopback"] is True
+    assert local_models["routing"]["consumer_oauth_proxy_banned"] is True
+    assert local_models["endpoints"]["local_bifrost"]["loopback_only"] is True
+    assert local_models["endpoints"]["local_bifrost"]["launch_admitted"] is False
+    assert local_models["endpoints"]["local_bifrost"]["admitted_gateway_inference"] is False
+    assert local_models["endpoints"]["local_bifrost"]["local_backends_only"] is True
+    assert local_models["endpoints"]["local_bifrost"]["direct_cloud_providers_allowed"] is False
+    assert local_models["endpoints"]["local_bifrost"]["consumer_oauth_proxy_allowed"] is False
+    assert local_models["endpoints"]["local_bifrost"]["transport_version"] == "v2.7.0"
+    assert (
+        local_models["endpoints"]["local_bifrost"]["app_config"] == "~/.config/bifrost/config.json"
+    )
     assert local_models["endpoints"]["local_ollama"]["loopback_only"] is True
+    assert "local_omniroute" not in local_models["endpoints"]
     assert "noesis_omniroute" not in local_models["endpoints"]
 
     assert not (REPO_ROOT / "core" / "runtime-configs" / "omp-models.yml.template").exists()
@@ -324,14 +338,14 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
         check=True,
     )
     assert "org.xerj.local.plist" in res_install.stdout
-    assert "org.omniroute.local.plist" in res_install.stdout
+    assert "org.bifrost.local.plist" in res_install.stdout
     assert "github:DeusData/codebase-memory-mcp@v0.12.1" in res_install.stdout
-    for retired_tok in ("com.mac-sota.", "@tobilu/qmd"):
+    for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "omniroute", "org.omniroute.local"):
         assert retired_tok not in res_install.stdout
     for excluded_tok in ("@oh-my-pi/pi-coding-agent",):
         assert excluded_tok not in res_install.stdout
     assert "aqua:earendil-works/pi@1.7.0" in res_install.stdout
-    assert "omniroute@3.8.54" in res_install.stdout
+    assert "darwin/arm64/bifrost-http" in res_install.stdout
     assert "promptfoo@0.126.0" in res_install.stdout
     assert "mise reshim" in res_install.stdout
     assert "uv sync --locked --group research" in res_install.stdout
@@ -346,13 +360,14 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     assert probe_data["schema_version"] == "mac-sota.model-router-probe.v1"
     assert probe_data["active_route"] == "native_oauth"
     assert probe_data["interactive_native_oauth_preserved"] is True
+    assert probe_data["consumer_oauth_proxy_banned"] is True
 
-    # Non-default base URLs must be honored consistently (loopback OmniRoute & Ollama).
+    # Non-default base URLs must be honored consistently (loopback Bifrost & Ollama).
     res_probe_custom = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "model_router_probe.sh"), "--dry-run"],
         env={
             **os.environ,
-            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:21128/v1",
+            "LOCAL_BIFROST_URL": "http://127.0.0.1:18080/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434",
         },
         capture_output=True,
@@ -361,15 +376,12 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     )
     custom_data = json.loads(res_probe_custom.stdout)
     assert sorted(custom_data["probes"].keys()) == [
+        "local_bifrost",
         "local_ollama",
-        "local_omniroute",
         "native_oauth",
     ]
-    assert (
-        custom_data["probes"]["local_omniroute"]["health_url"]
-        == "http://127.0.0.1:21128/api/health"
-    )
-    assert custom_data["probes"]["local_omniroute"]["base_url"] == "http://127.0.0.1:21128/v1"
+    assert custom_data["probes"]["local_bifrost"]["health_url"] == "http://127.0.0.1:18080/health"
+    assert custom_data["probes"]["local_bifrost"]["base_url"] == "http://127.0.0.1:18080/v1"
     assert custom_data["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
     assert custom_data["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
 
@@ -395,10 +407,12 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
 def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
     bad_cases = [
-        {"LOCAL_OMNIROUTE_URL": "https://public.example.com/v1"},
+        {"LOCAL_BIFROST_URL": "https://public.example.com/v1"},
         {"LOCAL_OLLAMA_URL": "http://192.168.1.50:11434"},
-        {"LOCAL_OMNIROUTE_URL": "http://user@127.0.0.1:20128/v1"},
-        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:4002/v1"},
+        {"LOCAL_BIFROST_URL": "http://user@127.0.0.1:8080/v1"},
+        {"LOCAL_BIFROST_URL": "http://127.0.0.1:4002/v1"},
+        {"LOCAL_BIFROST_URL": "http://127.0.0.1:20128/v1"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:20128/v1"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:5000"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:9223"},
         {"LOCAL_OLLAMA_URL": "ftp://127.0.0.1:11434"},
@@ -419,7 +433,7 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         [BASH_BIN, str(probe_script)],
         env={
             **os.environ,
-            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:1/v1",
+            "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
             "PROBE_TIMEOUT_SECS": "0.5",
         },
@@ -429,7 +443,7 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     )
     pdata = json.loads(proc_offline.stdout)
     assert pdata["active_route"] == "native_oauth"
-    assert pdata["probes"]["local_omniroute"]["status"] == "down"
+    assert pdata["probes"]["local_bifrost"]["status"] == "down"
     assert pdata["probes"]["local_ollama"]["status"] == "down"
 
     # Every loopback/tailnet curl probe must set --noproxy so ambient proxy env cannot hijack it.
@@ -877,11 +891,11 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         sp.parent.mkdir(parents=True, exist_ok=True)
         sp.symlink_to(fake_home / ".agents" / "skills")
 
-    # Approved loopback omniroute shim, pinned codebase-memory-mcp shim,
-    # and org.omniroute.local.plist must pass cleanly.
+    # Approved loopback bifrost shim, pinned codebase-memory-mcp shim,
+    # and org.bifrost.local.plist must pass cleanly.
     shims_dir = fake_home / ".local" / "share" / "mise" / "shims"
     shims_dir.mkdir(parents=True, exist_ok=True)
-    (shims_dir / "omniroute").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (shims_dir / "bifrost").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     cbm_shim = shims_dir / "codebase-memory-mcp"
     cbm_shim.write_text(
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
@@ -889,7 +903,7 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
     )
     cbm_shim.chmod(0o755)
     (fake_home / "Library" / "LaunchAgents").mkdir(parents=True, exist_ok=True)
-    (fake_home / "Library" / "LaunchAgents" / "org.omniroute.local.plist").write_text(
+    (fake_home / "Library" / "LaunchAgents" / "org.bifrost.local.plist").write_text(
         "<plist/>", encoding="utf-8"
     )
 
@@ -973,7 +987,7 @@ def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> N
         check=True,
     )
     assert "org.xerj.local" in res_help.stdout
-    assert "org.omniroute.local" in res_help.stdout
+    assert "org.bifrost.local" in res_help.stdout
 
     res_default = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
@@ -982,7 +996,7 @@ def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> N
         text=True,
         check=True,
     )
-    assert "org.omniroute.local.plist" not in res_default.stdout
+    assert "org.bifrost.local.plist" not in res_default.stdout
     assert "org.xerj.local.plist" not in res_default.stdout
 
     res_launchd = subprocess.run(
@@ -992,7 +1006,7 @@ def test_installer_gates_launchd_bootstrap_strictly_on_flag(tmp_path: Path) -> N
         text=True,
         check=True,
     )
-    assert "org.omniroute.local.plist" in res_launchd.stdout
+    assert "org.bifrost.local.plist" in res_launchd.stdout
     assert "org.xerj.local.plist" in res_launchd.stdout
 
     doctor_path = str(REPO_ROOT / "scripts" / "doctor-mac-foundation.sh")
@@ -1537,42 +1551,6 @@ def test_orca_yaml_and_gitignore_agent_state() -> None:
     assert ".omx/" in gitignore_lines
 
 
-def test_installer_provisions_omniroute_via_mise_npm_backend_even_with_stale_shim(
-    tmp_path: Path,
-) -> None:
-    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
-    installer_src = installer.read_text(encoding="utf-8")
-    assert 'mise use -g "npm:omniroute@3.8.54"' in installer_src
-    non_comment_lines = [ln for ln in installer_src.splitlines() if not ln.lstrip().startswith("#")]
-    assert not any("npm install -g" in ln for ln in non_comment_lines)
-
-    # Simulate a host where ~/.local/share/mise/shims/omniroute exists (from global node@26)
-    # so `command -v omniroute` succeeds, yet `mise which omniroute` fails under repo node@24.
-    fake_home = tmp_path / "home"
-    shims = fake_home / ".local" / "share" / "mise" / "shims"
-    shims.mkdir(parents=True)
-    (shims / "omniroute").write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
-    (shims / "omniroute").chmod(0o755)
-    mock_bin = fake_home / ".local" / "bin"
-    mock_bin.mkdir(parents=True)
-    (mock_bin / "mise").write_text(
-        '#!/usr/bin/env bash\nif [ "${1:-}" = "which" ] && [ "${2:-}" = "omniroute" ]; then\n'
-        "  exit 1\nfi\nexit 0\n",
-        encoding="utf-8",
-    )
-    (mock_bin / "mise").chmod(0o755)
-
-    res = subprocess.run(
-        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
-        env={"HOME": str(fake_home), "PATH": f"{shims}:{mock_bin}:/usr/bin:/bin"},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "[dry-run] mise use -g npm:omniroute@3.8.54" in res.stdout
-    assert "[dry-run] mise reshim" in res.stdout
-
-
 def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: Path) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
     installer_src = installer.read_text(encoding="utf-8")
@@ -1590,7 +1568,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     stamp_path = fake_home / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha"
     stamp_path.parent.mkdir(parents=True)
 
-    # Create mock install roots for npm:promptfoo, npm:omniroute, and a legacy node@26 binary.
+    # Create mock install roots for npm:promptfoo, npm:@maximhq/bifrost, and a legacy node@26 bin.
     pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
     pf_bin = pf_inst / "node_modules" / ".bin" / "promptfoo"
     pf_bin.parent.mkdir(parents=True)
@@ -1605,17 +1583,19 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     pf_stale_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     pf_stale_bin.chmod(0o755)
 
-    omni_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-omniroute" / "3.8.54"
-    omni_bin = omni_inst / "node_modules" / ".bin" / "omniroute"
-    omni_bin.parent.mkdir(parents=True)
-    omni_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    omni_bin.chmod(0o755)
+    bif_inst = (
+        fake_home / ".local" / "share" / "mise" / "installs" / "npm-maximhq-bifrost" / "1.6.3"
+    )
+    bif_bin = bif_inst / "node_modules" / ".bin" / "bifrost"
+    bif_bin.parent.mkdir(parents=True)
+    bif_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    bif_bin.chmod(0o755)
 
-    legacy_node_omni = fake_home / ".local" / "share" / "mise" / "installs" / "node" / "26" / "bin"
-    legacy_node_omni.mkdir(parents=True)
-    legacy_omni_bin = legacy_node_omni / "omniroute"
-    legacy_omni_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    legacy_omni_bin.chmod(0o755)
+    legacy_node_bif = fake_home / ".local" / "share" / "mise" / "installs" / "node" / "26" / "bin"
+    legacy_node_bif.mkdir(parents=True)
+    legacy_bif_bin = legacy_node_bif / "bifrost"
+    legacy_bif_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    legacy_bif_bin.chmod(0o755)
 
     (mock_bin / "agy").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "agy").chmod(0o755)
@@ -1627,15 +1607,15 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         pf_global_ver: str,
         pf_global_inst: Path,
         pf_which_bin: Path,
-        omni_global_ver: str = "3.8.54",
-        omni_global_inst: Path = omni_inst,
-        omni_which_bin: Path = omni_bin,
+        bif_global_ver: str = "1.6.3",
+        bif_global_inst: Path = bif_inst,
+        bif_which_bin: Path = bif_bin,
     ) -> None:
         pf_json = json.dumps(
             [{"version": pf_global_ver, "installed": True, "install_path": str(pf_global_inst)}]
         )
-        omni_json = json.dumps(
-            [{"version": omni_global_ver, "installed": True, "install_path": str(omni_global_inst)}]
+        bif_json = json.dumps(
+            [{"version": bif_global_ver, "installed": True, "install_path": str(bif_global_inst)}]
         )
         # Simulate a project mise.toml override when invoked outside $HOME ($PWD != $HOME):
         # if the installer failed to query from $HOME, it would see 0.126.0 instead of global state.
@@ -1646,8 +1626,8 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
             f"    printf '%s\\n' '{pf_json}'\n"
             "    exit 0\n"
             "  fi\n"
-            '  if [ "${4:-}" = "npm:omniroute" ]; then\n'
-            f"    printf '%s\\n' '{omni_json}'\n"
+            '  if [ "${4:-}" = "npm:@maximhq/bifrost" ]; then\n'
+            f"    printf '%s\\n' '{bif_json}'\n"
             "    exit 0\n"
             "  fi\n"
             "fi\n"
@@ -1659,8 +1639,8 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
             "  fi\n"
             "  exit 0\n"
             "fi\n"
-            'if [ "${1:-}" = "which" ] && [ "${2:-}" = "omniroute" ]; then\n'
-            f'  printf "%s\\n" "{omni_which_bin}"\n'
+            'if [ "${1:-}" = "which" ] && [ "${2:-}" = "bifrost" ]; then\n'
+            f'  printf "%s\\n" "{bif_which_bin}"\n'
             "  exit 0\n"
             "fi\n"
             "exit 0\n",
@@ -1672,7 +1652,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     env = {"HOME": str(fake_home), "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin"}
 
     # 1. Stale agy-sota-practice (3.2.0) + stale global promptfoo (0.125.0 masked by project PWD)
-    #    + alternate Node-provided omniroute binary must ALL trigger upgrades.
+    #    + alternate Node-provided bifrost binary must ALL trigger upgrades.
     (plugin_dir / "plugin.json").write_text(
         json.dumps({"name": "agy-sota-practice", "version": "3.2.0"}) + "\n",
         encoding="utf-8",
@@ -1681,7 +1661,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         pf_global_ver="0.125.0",
         pf_global_inst=pf_stale_inst,
         pf_which_bin=pf_stale_bin,
-        omni_which_bin=legacy_omni_bin,
+        bif_which_bin=legacy_bif_bin,
     )
     res_stale = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
@@ -1692,7 +1672,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         check=True,
     )
     assert "[dry-run] mise use -g npm:promptfoo@0.126.0" in res_stale.stdout
-    assert "[dry-run] mise use -g npm:omniroute@3.8.54" in res_stale.stdout
+    assert "darwin/arm64/bifrost-http" in res_stale.stdout
     assert "git fetch --depth 1" in res_stale.stdout
     assert pinned_sha in res_stale.stdout
 
@@ -1717,7 +1697,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         pf_global_ver="0.126.0",
         pf_global_inst=pf_inst,
         pf_which_bin=pf_bin,
-        omni_which_bin=omni_bin,
+        bif_which_bin=bif_bin,
     )
     res_current = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
@@ -1728,7 +1708,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         check=True,
     )
     assert "[dry-run] mise use -g npm:promptfoo@0.126.0" not in res_current.stdout
-    assert "[dry-run] mise use -g npm:omniroute@3.8.54" not in res_current.stdout
+    assert "[dry-run] mise use -g npm:@maximhq/bifrost@1.6.3" not in res_current.stdout
     assert "git fetch --depth 1" not in res_current.stdout
     assert f"already at pinned {pinned_ver}@{pinned_sha}" in res_current.stdout
 
@@ -1973,22 +1953,25 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
     node_prefix = fake_home / ".local" / "share" / "mise" / "installs" / "node" / "26.13.1"
     node_bin = node_prefix / "bin"
     node_bin.mkdir(parents=True)
-    npm_omni_inst = (
-        fake_home / ".local" / "share" / "mise" / "installs" / "npm-omniroute" / "3.8.54"
+    npm_bif_inst = (
+        fake_home / ".local" / "share" / "mise" / "installs" / "npm-maximhq-bifrost" / "1.6.3"
     )
-    npm_omni_bin = npm_omni_inst / "node_modules" / ".bin" / "omniroute"
+    npm_bif_bin = npm_bif_inst / "node_modules" / ".bin" / "bifrost"
     npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
     npm_pf_bin = npm_pf_inst / "node_modules" / ".bin" / "promptfoo"
 
     # Pre-plant stale Node-provided global npm binaries shadowing mise npm: tools.
-    for pkg, stale_ver in (("omniroute", "stale-3.8.53"), ("promptfoo", "stale-0.125.0")):
+    for pkg, bin_name, stale_ver in (
+        ("@maximhq/bifrost", "bifrost", "stale-1.6.2"),
+        ("promptfoo", "promptfoo", "stale-0.125.0"),
+    ):
         pkg_root = node_prefix / "lib" / "node_modules" / pkg
-        pkg_entry = pkg_root / "bin" / f"{pkg}.js"
+        pkg_entry = pkg_root / "bin" / f"{bin_name}.js"
         pkg_entry.parent.mkdir(parents=True, exist_ok=True)
         (pkg_root / "package.json").write_text(json.dumps({"name": pkg}) + "\n", encoding="utf-8")
         pkg_entry.write_text(f"#!/usr/bin/env bash\necho {stale_ver}\n", encoding="utf-8")
         pkg_entry.chmod(0o755)
-        (node_bin / pkg).symlink_to(pkg_entry)
+        (node_bin / bin_name).symlink_to(pkg_entry)
 
     evict_log = tmp_path / "npm_uninstall.log"
     (node_bin / "npm").write_text(
@@ -1999,7 +1982,11 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         "fi\n"
         f'printf "%s\\n" "$*" >> "{evict_log}"\n'
         'if [ "${1:-}" = "uninstall" ] && [ "${2:-}" = "-g" ] && [ -n "${3:-}" ]; then\n'
-        f'  rm -f "{node_bin}/${{3}}"\n'
+        '  if [ "${3}" = "@maximhq/bifrost" ]; then\n'
+        f'    rm -f "{node_bin}/bifrost"\n'
+        "  else\n"
+        f'    rm -f "{node_bin}/${{3}}"\n'
+        "  fi\n"
         "  exit 0\n"
         "fi\n"
         "exit 1\n",
@@ -2007,7 +1994,6 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
     )
     (node_bin / "npm").chmod(0o755)
 
-    setup_log = tmp_path / "mise_exec_setup.log"
     (mock_bin / "pi").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "pi").chmod(0o755)
     (mock_bin / "agy").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -2016,10 +2002,10 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         "#!/usr/bin/env bash\n"
         'case "${1:-}" in\n'
         "  use)\n"
-        '    if [ "${3:-}" = "npm:omniroute@3.8.54" ]; then\n'
-        f'      mkdir -p "{npm_omni_bin.parent}"\n'
-        f'      printf "#!/usr/bin/env bash\\nexit 0\\n" > "{npm_omni_bin}"\n'
-        f'      chmod +x "{npm_omni_bin}"\n'
+        '    if [ "${3:-}" = "npm:@maximhq/bifrost@1.6.3" ]; then\n'
+        f'      mkdir -p "{npm_bif_bin.parent}"\n'
+        f'      printf "#!/usr/bin/env bash\\nexit 0\\n" > "{npm_bif_bin}"\n'
+        f'      chmod +x "{npm_bif_bin}"\n'
         "    fi\n"
         '    if [ "${3:-}" = "npm:promptfoo@0.126.0" ]; then\n'
         f'      mkdir -p "{npm_pf_bin.parent}"\n'
@@ -2030,8 +2016,8 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         "    ;;\n"
         "  reshim)\n"
         f'    mkdir -p "{fake_home}/.local/share/mise/shims"\n'
-        f'    if [ -x "{npm_omni_bin}" ]; then\n'
-        f'      ln -sfn "{mock_bin}/mise" "{fake_home}/.local/share/mise/shims/omniroute"\n'
+        f'    if [ -x "{npm_bif_bin}" ]; then\n'
+        f'      ln -sfn "{mock_bin}/mise" "{fake_home}/.local/share/mise/shims/bifrost"\n'
         "    fi\n"
         f'    if [ -x "{npm_pf_bin}" ]; then\n'
         f'      ln -sfn "{mock_bin}/mise" "{fake_home}/.local/share/mise/shims/promptfoo"\n'
@@ -2039,9 +2025,9 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         "    exit 0\n"
         "    ;;\n"
         "  ls)\n"
-        '    if [ "${4:-}" = "npm:omniroute" ] && [ -x "' + str(npm_omni_bin) + '" ]; then\n'
-        '      printf \'[{"version":"3.8.54","installed":true,'
-        f'"install_path":"{npm_omni_inst}"}}]\\n\'\n'
+        '    if [ "${4:-}" = "npm:@maximhq/bifrost" ] && [ -x "' + str(npm_bif_bin) + '" ]; then\n'
+        '      printf \'[{"version":"1.6.3","installed":true,'
+        f'"install_path":"{npm_bif_inst}"}}]\\n\'\n'
         '    elif [ "${4:-}" = "npm:promptfoo" ] && [ -x "' + str(npm_pf_bin) + '" ]; then\n'
         '      printf \'[{"version":"0.126.0","installed":true,'
         f'"install_path":"{npm_pf_inst}"}}]\\n\'\n'
@@ -2051,11 +2037,11 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         "    exit 0\n"
         "    ;;\n"
         "  which)\n"
-        '    if [ "${2:-}" = "omniroute" ]; then\n'
-        f'      if [ -x "{node_bin}/omniroute" ]; then\n'
-        f'        printf "%s\\n" "{node_bin}/omniroute"; exit 0\n'
+        '    if [ "${2:-}" = "bifrost" ]; then\n'
+        f'      if [ -x "{node_bin}/bifrost" ]; then\n'
+        f'        printf "%s\\n" "{node_bin}/bifrost"; exit 0\n'
         "      fi\n"
-        f'      if [ -x "{npm_omni_bin}" ]; then printf "%s\\n" "{npm_omni_bin}"; exit 0; fi\n'
+        f'      if [ -x "{npm_bif_bin}" ]; then printf "%s\\n" "{npm_bif_bin}"; exit 0; fi\n'
         "      exit 1\n"
         "    fi\n"
         '    if [ "${2:-}" = "promptfoo" ]; then\n'
@@ -2066,11 +2052,6 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         "      exit 1\n"
         "    fi\n"
         "    exit 1\n"
-        "    ;;\n"
-        "  x)\n"
-        f'    printf "%s\\n" "$*" >> "{setup_log}"\n'
-        f'    mkdir -p "{fake_home}/.omniroute" && : > "{fake_home}/.omniroute/storage.sqlite"\n'
-        "    exit 0\n"
         "    ;;\n"
         "esac\n"
         "exit 0\n",
@@ -2098,7 +2079,7 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
     )
 
     # 1. Live install detects Node precedence shadows, evicts both stale global npm packages,
-    #    verifies pinned providers, and invokes setup via `mise x npm:omniroute@3.8.54`.
+    #    and verifies pinned providers.
     res_live = subprocess.run(
         [BASH_BIN, "-c", harness],
         env={**env, "DRY_RUN_MODE": "false"},
@@ -2108,15 +2089,12 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
     )
     assert res_live.returncode == 0, f"stdout={res_live.stdout}\nstderr={res_live.stderr}"
     evicted = evict_log.read_text(encoding="utf-8")
-    assert "uninstall -g omniroute" in evicted
+    assert "uninstall -g @maximhq/bifrost" not in evicted
     assert "uninstall -g promptfoo" in evicted
-    assert not (node_bin / "omniroute").exists()
+    assert (node_bin / "bifrost").exists()
     assert not (node_bin / "promptfoo").exists()
-    assert "x npm:omniroute@3.8.54 -- omniroute setup --non-interactive" in setup_log.read_text(
-        encoding="utf-8"
-    )
 
-    # 2. Second dry-run schedules 0 installs/evictions/setup ops (fully converged).
+    # 2. Second dry-run schedules 0 installs/evictions (fully converged).
     res_second = subprocess.run(
         [BASH_BIN, "-c", harness],
         env={**env, "DRY_RUN_MODE": "true"},
@@ -2124,10 +2102,9 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         text=True,
         check=True,
     )
-    assert "[dry-run] mise use -g npm:omniroute@3.8.54" not in res_second.stdout
+    assert "[dry-run] mise use -g npm:@maximhq/bifrost@1.6.3" not in res_second.stdout
     assert "[dry-run] mise use -g npm:promptfoo@0.126.0" not in res_second.stdout
     assert "[dry-run] evict conflicting global Node npm package" not in res_second.stdout
-    assert "omniroute setup --non-interactive" not in res_second.stdout
 
     # 3. Un-evictable shadowing binary fails closed with explicit remediation guidance.
     (node_bin / "promptfoo").write_text("#!/usr/bin/env bash\necho stuck\n", encoding="utf-8")
@@ -2326,13 +2303,13 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
     mock_bin.mkdir(parents=True)
     shims_dir = fake_home / ".local" / "share" / "mise" / "shims"
     shims_dir.mkdir(parents=True)
-    npm_omni_inst = (
-        fake_home / ".local" / "share" / "mise" / "installs" / "npm-omniroute" / "3.8.54"
+    npm_bif_inst = (
+        fake_home / ".local" / "share" / "mise" / "installs" / "npm-maximhq-bifrost" / "1.6.3"
     )
-    npm_omni_bin = npm_omni_inst / "node_modules" / ".bin" / "omniroute"
-    npm_omni_bin.parent.mkdir(parents=True)
-    npm_omni_bin.write_text("#!/usr/bin/env bash\necho omni-3.8.54\n", encoding="utf-8")
-    npm_omni_bin.chmod(0o755)
+    npm_bif_bin = npm_bif_inst / "node_modules" / ".bin" / "bifrost"
+    npm_bif_bin.parent.mkdir(parents=True)
+    npm_bif_bin.write_text("#!/usr/bin/env bash\necho bifrost-1.6.3\n", encoding="utf-8")
+    npm_bif_bin.chmod(0o755)
 
     npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
     npm_pf_bin = npm_pf_inst / "node_modules" / ".bin" / "promptfoo"
@@ -2340,16 +2317,12 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
     npm_pf_bin.write_text("#!/usr/bin/env bash\necho pf-0.126.0\n", encoding="utf-8")
     npm_pf_bin.chmod(0o755)
 
-    # Pre-seed omniroute storage so setup isn't needed in this focused CLI resolution test.
-    (fake_home / ".omniroute").mkdir(parents=True)
-    (fake_home / ".omniroute" / "storage.sqlite").write_text("", encoding="utf-8")
-
     (mock_bin / "pi").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "pi").chmod(0o755)
     (mock_bin / "agy").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "agy").chmod(0o755)
 
-    # Mock mise ALREADY reports pinned npm:omniroute@3.8.54 and npm:promptfoo@0.126.0 via `ls`
+    # Mock mise ALREADY reports pinned npm:@maximhq/bifrost@1.6.3 and npm:promptfoo@0.126.0 via `ls`
     # and `which`, simulating a host where mise itself is converged yet PATH still has stale bins.
     skip_reshim_flag = tmp_path / "skip_reshim.flag"
     (mock_bin / "mise").write_text(
@@ -2358,15 +2331,15 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         "  reshim)\n"
         f'    if [ ! -f "{skip_reshim_flag}" ]; then\n'
         f'      mkdir -p "{shims_dir}"\n'
-        f'      ln -sfn "{mock_bin}/mise" "{shims_dir}/omniroute"\n'
+        f'      ln -sfn "{mock_bin}/mise" "{shims_dir}/bifrost"\n'
         f'      ln -sfn "{mock_bin}/mise" "{shims_dir}/promptfoo"\n'
         "    fi\n"
         "    exit 0\n"
         "    ;;\n"
         "  ls)\n"
-        '    if [ "${4:-}" = "npm:omniroute" ]; then\n'
-        '      printf \'[{"version":"3.8.54","installed":true,'
-        f'"install_path":"{npm_omni_inst}"}}]\\n\'\n'
+        '    if [ "${4:-}" = "npm:@maximhq/bifrost" ]; then\n'
+        '      printf \'[{"version":"1.6.3","installed":true,'
+        f'"install_path":"{npm_bif_inst}"}}]\\n\'\n'
         '    elif [ "${4:-}" = "npm:promptfoo" ]; then\n'
         '      printf \'[{"version":"0.126.0","installed":true,'
         f'"install_path":"{npm_pf_inst}"}}]\\n\'\n'
@@ -2376,8 +2349,8 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         "    exit 0\n"
         "    ;;\n"
         "  which)\n"
-        '    if [ "${2:-}" = "omniroute" ]; then\n'
-        f'      printf "%s\\n" "{npm_omni_bin}"; exit 0\n'
+        '    if [ "${2:-}" = "bifrost" ]; then\n'
+        f'      printf "%s\\n" "{npm_bif_bin}"; exit 0\n'
         "    fi\n"
         '    if [ "${2:-}" = "promptfoo" ]; then\n'
         f'      printf "%s\\n" "{npm_pf_bin}"; exit 0\n'
@@ -2404,24 +2377,23 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         f'eval "$(sed -n "/^verify_or_evict_shadowed_npm_tool()/,/^}}/p" "{installer}")"; '
         f'eval "$(sed -n "/^install_runtimes()/,/^}}/p" "{installer}")"; '
         "install_runtimes; "
-        'printf "RESOLVED_OMNI=%s\\n" "$(type -P omniroute)"; '
         'printf "RESOLVED_PF=%s\\n" "$(type -P promptfoo)"'
     )
 
     # Case 1: Stale Node bin directory ahead of mise/shims in INITIAL_PATH is evicted via its
     # adjacent npm (after prefix+ownership verification), and post-apply unqualified
-    # omniroute/promptfoo resolve cleanly to mise shims.
+    # bifrost/promptfoo resolve cleanly to mise shims.
     stale_node_prefix = tmp_path / "node_26_prefix"
     stale_node_bin = stale_node_prefix / "bin"
     stale_node_bin.mkdir(parents=True)
-    for pkg in ("omniroute", "promptfoo"):
+    for pkg, bin_name in (("@maximhq/bifrost", "bifrost"), ("promptfoo", "promptfoo")):
         pkg_root = stale_node_prefix / "lib" / "node_modules" / pkg
-        pkg_entry = pkg_root / "bin" / f"{pkg}.js"
+        pkg_entry = pkg_root / "bin" / f"{bin_name}.js"
         pkg_entry.parent.mkdir(parents=True, exist_ok=True)
         (pkg_root / "package.json").write_text(json.dumps({"name": pkg}) + "\n", encoding="utf-8")
         pkg_entry.write_text("#!/usr/bin/env bash\necho stale\n", encoding="utf-8")
         pkg_entry.chmod(0o755)
-        (stale_node_bin / pkg).symlink_to(pkg_entry)
+        (stale_node_bin / bin_name).symlink_to(pkg_entry)
     evict_log = tmp_path / "path_evict.log"
     (stale_node_bin / "npm").write_text(
         "#!/usr/bin/env bash\n"
@@ -2431,7 +2403,11 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         "fi\n"
         f'printf "%s\\n" "$*" >> "{evict_log}"\n'
         'if [ "${1:-}" = "uninstall" ] && [ "${2:-}" = "-g" ] && [ -n "${3:-}" ]; then\n'
-        f'  rm -f "{stale_node_bin}/${{3}}"\n'
+        '  if [ "${3}" = "@maximhq/bifrost" ]; then\n'
+        f'    rm -f "{stale_node_bin}/bifrost"\n'
+        "  else\n"
+        f'    rm -f "{stale_node_bin}/${{3}}"\n'
+        "  fi\n"
         "  exit 0\n"
         "fi\n"
         "exit 1\n",
@@ -2451,11 +2427,10 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         check=False,
     )
     assert res_evict.returncode == 0, f"stdout={res_evict.stdout}\nstderr={res_evict.stderr}"
-    assert "uninstall -g omniroute" in evict_log.read_text(encoding="utf-8")
+    assert "uninstall -g @maximhq/bifrost" not in evict_log.read_text(encoding="utf-8")
     assert "uninstall -g promptfoo" in evict_log.read_text(encoding="utf-8")
-    assert not (stale_node_bin / "omniroute").exists()
+    assert (stale_node_bin / "bifrost").exists()
     assert not (stale_node_bin / "promptfoo").exists()
-    assert f"RESOLVED_OMNI={shims_dir}/omniroute" in res_evict.stdout
     assert f"RESOLVED_PF={shims_dir}/promptfoo" in res_evict.stdout
 
     # Case 2: Non-evictable shadowing binary ahead of mise/shims in caller PATH fails closed.
@@ -2478,7 +2453,7 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
     assert f"shadowing binary {rogue_bin}/promptfoo" in res_rogue.stderr
 
     # Case 3: Missing shim after reshim (post-apply unqualified CLI unresolved) fails closed.
-    (shims_dir / "omniroute").unlink()
+    (shims_dir / "bifrost").unlink()
     (shims_dir / "promptfoo").unlink()
     skip_reshim_flag.write_text("1\n", encoding="utf-8")
     res_missing_shim = subprocess.run(
@@ -2493,7 +2468,7 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         check=False,
     )
     assert res_missing_shim.returncode != 0
-    assert "Post-apply unqualified omniroute (<unresolved>)" in res_missing_shim.stderr
+    assert "Post-apply unqualified promptfoo (<unresolved>)" in res_missing_shim.stderr
 
 
 def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path) -> None:
@@ -2504,13 +2479,13 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
     shims_dir = fake_home / ".local" / "share" / "mise" / "shims"
     shims_dir.mkdir(parents=True)
 
-    npm_omni_inst = (
-        fake_home / ".local" / "share" / "mise" / "installs" / "npm-omniroute" / "3.8.54"
+    npm_bif_inst = (
+        fake_home / ".local" / "share" / "mise" / "installs" / "npm-maximhq-bifrost" / "1.6.3"
     )
-    npm_omni_bin = npm_omni_inst / "node_modules" / ".bin" / "omniroute"
-    npm_omni_bin.parent.mkdir(parents=True)
-    npm_omni_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    npm_omni_bin.chmod(0o755)
+    npm_bif_bin = npm_bif_inst / "node_modules" / ".bin" / "bifrost"
+    npm_bif_bin.parent.mkdir(parents=True)
+    npm_bif_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    npm_bif_bin.chmod(0o755)
 
     npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
     npm_pf_bin = npm_pf_inst / "node_modules" / ".bin" / "promptfoo"
@@ -2518,8 +2493,6 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
     npm_pf_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     npm_pf_bin.chmod(0o755)
 
-    (fake_home / ".omniroute").mkdir(parents=True)
-    (fake_home / ".omniroute" / "storage.sqlite").write_text("", encoding="utf-8")
     (mock_bin / "pi").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "pi").chmod(0o755)
     (mock_bin / "agy").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -2528,14 +2501,14 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
         "#!/usr/bin/env bash\n"
         'case "${1:-}" in\n'
         "  reshim)\n"
-        f'    ln -sfn "{mock_bin}/mise" "{shims_dir}/omniroute"\n'
+        f'    ln -sfn "{mock_bin}/mise" "{shims_dir}/bifrost"\n'
         f'    ln -sfn "{mock_bin}/mise" "{shims_dir}/promptfoo"\n'
         "    exit 0\n"
         "    ;;\n"
         "  ls)\n"
-        '    if [ "${4:-}" = "npm:omniroute" ]; then\n'
-        '      printf \'[{"version":"3.8.54","installed":true,'
-        f'"install_path":"{npm_omni_inst}"}}]\\n\'\n'
+        '    if [ "${4:-}" = "npm:@maximhq/bifrost" ]; then\n'
+        '      printf \'[{"version":"1.6.3","installed":true,'
+        f'"install_path":"{npm_bif_inst}"}}]\\n\'\n'
         '    elif [ "${4:-}" = "npm:promptfoo" ]; then\n'
         '      printf \'[{"version":"0.126.0","installed":true,'
         f'"install_path":"{npm_pf_inst}"}}]\\n\'\n'
@@ -2545,7 +2518,7 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
         "    exit 0\n"
         "    ;;\n"
         "  which)\n"
-        f'    if [ "${{2:-}}" = "omniroute" ]; then printf "%s\\n" "{npm_omni_bin}"; exit 0; fi\n'
+        f'    if [ "${{2:-}}" = "bifrost" ]; then printf "%s\\n" "{npm_bif_bin}"; exit 0; fi\n'
         f'    if [ "${{2:-}}" = "promptfoo" ]; then printf "%s\\n" "{npm_pf_bin}"; exit 0; fi\n'
         "    exit 1\n"
         "    ;;\n"
@@ -2554,7 +2527,7 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
         encoding="utf-8",
     )
     (mock_bin / "mise").chmod(0o755)
-    (shims_dir / "omniroute").symlink_to(mock_bin / "mise")
+    (shims_dir / "bifrost").symlink_to(mock_bin / "mise")
     (shims_dir / "promptfoo").symlink_to(mock_bin / "mise")
 
     py_dir = str(Path(sys.executable).parent)
@@ -3103,7 +3076,7 @@ def test_installer_preserves_native_org_xerj_node_over_org_xerj_local(tmp_path: 
     )
     assert "Detected verified upstream native XERJ LaunchAgent (org.xerj.node)" in res_plist.stdout
     assert "org.xerj.local.plist" not in res_plist.stdout
-    assert "org.omniroute.local.plist" in res_plist.stdout
+    assert "org.bifrost.local.plist" in res_plist.stdout
 
     # Case 2: org.xerj.node is loaded in launchd -> preserve native, skip competing org.xerj.local.
     home_loaded = tmp_path / "home_loaded"
@@ -3140,7 +3113,7 @@ def test_installer_preserves_native_org_xerj_node_over_org_xerj_local(tmp_path: 
     )
     assert "Detected verified upstream native XERJ LaunchAgent (org.xerj.node)" in res_loaded.stdout
     assert "org.xerj.local.plist" not in res_loaded.stdout
-    assert "org.omniroute.local.plist" in res_loaded.stdout
+    assert "org.bifrost.local.plist" in res_loaded.stdout
 
     # Case 3: org.xerj.node absent and unloaded -> fallback org.xerj.local is planned.
     res_fallback = subprocess.run(
@@ -3162,7 +3135,7 @@ def test_installer_preserves_native_org_xerj_node_over_org_xerj_local(tmp_path: 
         check=True,
     )
     assert "org.xerj.local.plist" in res_fallback.stdout
-    assert "org.omniroute.local.plist" in res_fallback.stdout
+    assert "org.bifrost.local.plist" in res_fallback.stdout
 
 
 def test_v343_orca_target_status_and_domain_neutral_global_rag_scoping() -> None:
@@ -3378,8 +3351,8 @@ def _setup_non_dry_run_installer_env(
     )
     (local_bin / "xerj").chmod(0o755)
 
-    (shims_dir / "omniroute").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    (shims_dir / "omniroute").chmod(0o755)
+    (shims_dir / "bifrost").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (shims_dir / "bifrost").chmod(0o755)
 
     # Stub plutil using Python plistlib so plist validation works identically on macOS and Linux.
     (local_bin / "plutil").write_text(
@@ -3877,7 +3850,7 @@ def test_p1_4_launchd_fallback_to_native_retirement_and_malformed_native_plist(
     )
     assert res_fallback.returncode == 0, res_fallback.stdout + res_fallback.stderr
     loaded_step1 = set(json.loads(state_file.read_text(encoding="utf-8")))
-    assert loaded_step1 == {"org.xerj.local", "org.omniroute.local"}
+    assert loaded_step1 == {"org.xerj.local"}
     fallback_plist = fake_home / "Library" / "LaunchAgents" / "org.xerj.local.plist"
     assert fallback_plist.is_file()
 
@@ -3926,7 +3899,7 @@ def test_p1_4_launchd_fallback_to_native_retirement_and_malformed_native_plist(
     )
     assert res_native.returncode == 0, res_native.stdout + res_native.stderr
     loaded_step2 = set(json.loads(state_file.read_text(encoding="utf-8")))
-    assert loaded_step2 == {"org.xerj.node", "org.omniroute.local"}, loaded_step2
+    assert loaded_step2 == {"org.xerj.node"}, loaded_step2
     assert "org.xerj.local" not in loaded_step2
     assert not fallback_plist.exists(), "org.xerj.local.plist must be removed from LaunchAgents/"
     assert native_plist.is_file()
@@ -4130,10 +4103,7 @@ def test_r2_p1_1_unloaded_native_plist_loads_verifies_and_rolls_back_fallback(
         check=False,
     )
     assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
-    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {
-        "org.xerj.local",
-        "org.omniroute.local",
-    }
+    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {"org.xerj.local"}
     fb_plist_ok = home_ok / "Library" / "LaunchAgents" / "org.xerj.local.plist"
     assert fb_plist_ok.is_file()
 
@@ -4154,10 +4124,7 @@ def test_r2_p1_1_unloaded_native_plist_loads_verifies_and_rolls_back_fallback(
         check=False,
     )
     assert res_switch.returncode == 0, res_switch.stdout + res_switch.stderr
-    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.omniroute.local",
-    }
+    assert set(json.loads(state_ok.read_text(encoding="utf-8"))) == {"org.xerj.node"}
     assert not fb_plist_ok.exists()
     assert native_ok.is_file()
 
@@ -4205,10 +4172,7 @@ def test_r2_p1_1_unloaded_native_plist_loads_verifies_and_rolls_back_fallback(
         check=False,
     )
     assert res_bf_fail.returncode != 0
-    assert set(json.loads(state_boot_fail.read_text(encoding="utf-8"))) == {
-        "org.xerj.local",
-        "org.omniroute.local",
-    }
+    assert set(json.loads(state_boot_fail.read_text(encoding="utf-8"))) == {"org.xerj.local"}
     assert fb_plist_bf.is_file(), "org.xerj.local.plist must stay intact after failed native switch"
 
     # (c) Native bootstrap succeeds but readiness probe fails -> unloads native, restores
@@ -4582,10 +4546,7 @@ def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
         "http://127.0.0.1:9200/health/ready",
         "http://127.0.0.1:9201/health/ready",
     ], probed_a2
-    assert set(json.loads(state_a2.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.omniroute.local",
-    }
+    assert set(json.loads(state_a2.read_text(encoding="utf-8"))) == {"org.xerj.node"}
     assert not fb_plist_a2.exists()
 
     # (b-i & b-ii) Already-loaded native org.xerj.node + loaded fallback org.xerj.local:
@@ -4614,7 +4575,7 @@ def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
     assert fb_plist_b.is_file()
     _write_native_plist(home_b)
     state_b.write_text(
-        json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+        json.dumps(["org.bifrost.local", "org.xerj.local", "org.xerj.node"]),
         encoding="utf-8",
     )
 
@@ -4665,7 +4626,7 @@ def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
     # (b-ii): already-loaded native 9200 returns 200 after pausing fallback -> archives cleanly
     #         without re-bootstrapping org.xerj.node.
     state_b.write_text(
-        json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+        json.dumps(["org.bifrost.local", "org.xerj.local", "org.xerj.node"]),
         encoding="utf-8",
     )
     lctl_log_b2 = tmp_path / "lctl_b2.jsonl"
@@ -4705,10 +4666,7 @@ def test_r3_p1_1_native_listener_url_and_already_loaded_readiness_guard(
     assert not any(
         len(c) >= 3 and c[0] == "bootstrap" and "org.xerj.node.plist" in c[2] for c in b2_calls
     ), b2_calls
-    assert set(json.loads(state_b.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.omniroute.local",
-    }
+    assert set(json.loads(state_b.read_text(encoding="utf-8"))) == {"org.xerj.node"}
     assert not fb_plist_b.exists()
 
 
@@ -4740,7 +4698,7 @@ def test_r3_p1_2_loaded_fallback_never_booted_out_without_valid_rollback_plist(
                     }
                 )
             )
-            initial_loaded = ["org.omniroute.local", "org.xerj.local"]
+            initial_loaded = ["org.bifrost.local", "org.xerj.local"]
             if native_loaded:
                 initial_loaded.append("org.xerj.node")
             state_p.write_text(json.dumps(sorted(initial_loaded)), encoding="utf-8")
@@ -5137,7 +5095,7 @@ def test_r4_p1_2_rollback_boots_out_unready_native_and_verifies_fallback_http_20
             )
         )
         state_p.write_text(
-            json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+            json.dumps(["org.bifrost.local", "org.xerj.local", "org.xerj.node"]),
             encoding="utf-8",
         )
         return fake_home, env, state_p, fb_plist
@@ -5262,7 +5220,7 @@ def test_r4_p1_3_launchd_program_precedence_over_program_arguments(tmp_path: Pat
             }
         )
     )
-    state1.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+    state1.write_text(json.dumps(["org.bifrost.local", "org.xerj.local"]), encoding="utf-8")
 
     res1 = subprocess.run(
         [
@@ -5304,7 +5262,7 @@ def test_r4_p1_3_launchd_program_precedence_over_program_arguments(tmp_path: Pat
     (la2 / "org.xerj.local.plist").write_bytes(
         plistlib.dumps({"Label": "org.xerj.local", "Program": xerj2, "ProgramArguments": ["xerj"]})
     )
-    state2.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+    state2.write_text(json.dumps(["org.bifrost.local", "org.xerj.local"]), encoding="utf-8")
 
     res2 = subprocess.run(
         [
@@ -5321,10 +5279,7 @@ def test_r4_p1_3_launchd_program_precedence_over_program_arguments(tmp_path: Pat
         check=False,
     )
     assert res2.returncode == 0, res2.stdout + res2.stderr
-    assert set(json.loads(state2.read_text(encoding="utf-8"))) == {
-        "org.xerj.node",
-        "org.omniroute.local",
-    }
+    assert set(json.loads(state2.read_text(encoding="utf-8"))) == {"org.xerj.node"}
 
     # 3. Native plist with invalid/missing Program + valid ProgramArguments[0] -> rejected loudly.
     case3 = tmp_path / "native_bad_program"
@@ -5522,7 +5477,7 @@ def test_r5_p1_2_warming_up_already_loaded_native_not_killed_when_fallback_dorma
     (la_dir / "org.xerj.node.plist").write_bytes(
         plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_exe]})
     )
-    state_p.write_text(json.dumps(["org.omniroute.local", "org.xerj.node"]), encoding="utf-8")
+    state_p.write_text(json.dumps(["org.bifrost.local", "org.xerj.node"]), encoding="utf-8")
 
     # Simulate warming-up native returning 503 during readiness window.
     curl_bin = fake_home / ".local" / "bin" / "curl"
@@ -5590,7 +5545,7 @@ def test_r5_p1_3_already_loaded_native_with_unusable_program_rejected_pre_bootou
         )
     )
     state_p.write_text(
-        json.dumps(["org.omniroute.local", "org.xerj.local", "org.xerj.node"]),
+        json.dumps(["org.bifrost.local", "org.xerj.local", "org.xerj.node"]),
         encoding="utf-8",
     )
 
@@ -5685,7 +5640,7 @@ def test_r5_p1_4_reject_whitespace_padded_program_and_argv0_without_strip(
         fb_plist = la_dir / "org.xerj.local.plist"
         fb_plist.write_bytes(plistlib.dumps(fb_doc))
         state_p.write_text(
-            json.dumps(["org.omniroute.local", "org.xerj.local"]),
+            json.dumps(["org.bifrost.local", "org.xerj.local"]),
             encoding="utf-8",
         )
 
@@ -5771,7 +5726,7 @@ def test_r6_p1_1_native_ownership_tracked_only_on_bootstrap_success(tmp_path: Pa
     (la_a / "org.xerj.node.plist").write_bytes(
         plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_a]})
     )
-    state_a.write_text(json.dumps(["org.omniroute.local"]), encoding="utf-8")
+    state_a.write_text(json.dumps(["org.bifrost.local"]), encoding="utf-8")
 
     res_a = subprocess.run(
         [
@@ -5815,7 +5770,7 @@ def test_r6_p1_1_native_ownership_tracked_only_on_bootstrap_success(tmp_path: Pa
     (la_b / "org.xerj.node.plist").write_bytes(
         plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_b]})
     )
-    state_b.write_text(json.dumps(["org.omniroute.local"]), encoding="utf-8")
+    state_b.write_text(json.dumps(["org.bifrost.local"]), encoding="utf-8")
 
     res_b = subprocess.run(
         [
@@ -5873,7 +5828,7 @@ def test_r6_p1_1_native_ownership_tracked_only_on_bootstrap_success(tmp_path: Pa
     (la_c / "org.xerj.node.plist").write_bytes(
         plistlib.dumps({"Label": "org.xerj.node", "ProgramArguments": [xerj_c]})
     )
-    state_c.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+    state_c.write_text(json.dumps(["org.bifrost.local", "org.xerj.local"]), encoding="utf-8")
 
     res_c = subprocess.run(
         [
@@ -6006,7 +5961,7 @@ def test_r6_p1_2_reject_relative_executable_paths_regardless_of_cwd(tmp_path: Pa
         (la_dir / "org.xerj.node.plist").write_bytes(plistlib.dumps(native_doc))
         fb_plist = la_dir / "org.xerj.local.plist"
         fb_plist.write_bytes(plistlib.dumps(fb_doc))
-        state_p.write_text(json.dumps(["org.omniroute.local", "org.xerj.local"]), encoding="utf-8")
+        state_p.write_text(json.dumps(["org.bifrost.local", "org.xerj.local"]), encoding="utf-8")
 
         res = subprocess.run(
             [

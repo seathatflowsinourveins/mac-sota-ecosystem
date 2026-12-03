@@ -183,7 +183,7 @@ import json, re, sys
 tool, raw = sys.argv[1], sys.argv[2]
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 loopback_only_ports = {
-    9200, 8181, 20128, 11434,
+    9200, 8181, 8080, 20128, 11434,
     8210, 5250, 8280, 7775, 2918,
     9981, 9870, 13316, 9876, 9877,
 }
@@ -256,7 +256,7 @@ PY
   if [[ "${non_loopback_count}" -gt 0 ]]; then
     fail "Non-loopback listener detected on local foundation/research/creative port: ${check_out}"
   else
-    pass "Local foundation, research, and TD ports (9200/8181/20128/11434/8210/5250/8280/7775/2918/9981) strictly loopback-only"
+    pass "Local foundation, research, and TD ports (9200/8181/8080/11434/8210/5250/8280/7775/2918/9981) strictly loopback-only"
   fi
 }
 
@@ -989,8 +989,9 @@ home = pathlib.Path(sys.argv[1])
 path_env = sys.argv[2]
 
 # Core retired shims mirror agy-sota-convergence RETIRED_SHIM_NAMES (qmd, omc, omx, muse, dsh);
-# "rtk" is a Mac-specific retired-shim extension ahead of upstream Wave 4 convergence.
-retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
+# "rtk" and "omniroute" (retired per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007)
+# are Mac-specific retired-shim extensions.
+retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk", "omniroute")
 retired_names = frozenset(retired_order)
 excluded_names = frozenset(("omp",))
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
@@ -1164,10 +1165,13 @@ check_core_bins() {
   check_retired_shims_and_excluded_harnesses
   local rogue_plist
   for rogue_plist in "${HOME}"/Library/LaunchAgents/com.mac-sota.*.plist; do
-    if [[ -e "${rogue_plist}" ]]; then
+    if [[ -e "${rogue_plist}" || -L "${rogue_plist}" ]]; then
       fail "Retired custom LaunchAgent present: ${rogue_plist}"
     fi
   done
+  if [[ -e "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" || -L "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" ]]; then
+    fail "Retired OmniRoute LaunchAgent present (converge to org.bifrost.local.plist per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007): ${HOME}/Library/LaunchAgents/org.omniroute.local.plist"
+  fi
 }
 
 json_escape() {

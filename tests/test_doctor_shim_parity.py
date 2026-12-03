@@ -3,7 +3,8 @@
 Verifies alignment with agy-sota-convergence scripts/audit_ecosystem_hygiene.py
 (core RETIRED_SHIM_NAMES: qmd/omc/omx/muse/dsh, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES,
 directory skipping, and dangling symlink detection), plus the Mac-specific retired-shim
-extension ``rtk`` (tracked locally ahead of upstream Wave 4 convergence).
+extensions ``rtk`` (tracked locally ahead of upstream Wave 4 convergence) and ``omniroute``
+(retired per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ DOCTOR_SCRIPT = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 EXPECTED_OMP_FAILURE = "Excluded standalone peer harness present (see ADR-0004): omp"
 UPSTREAM_RETIRED_SHIMS = ("qmd", "omc", "omx", "muse", "dsh")
-MAC_EXTENSION_RETIRED_SHIMS = ("rtk",)
+MAC_EXTENSION_RETIRED_SHIMS = ("rtk", "omniroute")
 ALL_RETIRED_SHIMS = (*UPSTREAM_RETIRED_SHIMS, *MAC_EXTENSION_RETIRED_SHIMS)
 
 
@@ -151,6 +152,36 @@ def test_doctor_flags_retired_shims_across_all_bin_dirs(
     assert rc != 0
     assert data["verdict"] == "FAIL"
     assert f"Retired global shim present: {shim_name}" in data["failures"]
+
+
+def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    (fake_home / ".local" / "share" / "mise" / "shims").mkdir(parents=True, exist_ok=True)
+    (fake_home / ".local" / "share" / "mise" / "shims" / "bifrost").write_text(
+        "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+    )
+    la_dir = fake_home / "Library" / "LaunchAgents"
+    la_dir.mkdir(parents=True, exist_ok=True)
+    (la_dir / "org.bifrost.local.plist").write_text("<plist/>", encoding="utf-8")
+
+    rc_ok, data_ok = _run_doctor_json(fake_home, mock_bin)
+    assert rc_ok == 0, f"Approved bifrost shim/plist failed: {data_ok}"
+    assert data_ok["verdict"] == "PASS"
+
+    omni_plist = la_dir / "org.omniroute.local.plist"
+    omni_plist.write_text("<plist/>", encoding="utf-8")
+    rc_bad, data_bad = _run_doctor_json(fake_home, mock_bin)
+    assert rc_bad != 0
+    assert data_bad["verdict"] == "FAIL"
+    assert any("Retired OmniRoute LaunchAgent present" in msg for msg in data_bad["failures"])
+
+    # Dangling symlink to retired org.omniroute.local.plist must also fail closed.
+    omni_plist.unlink()
+    omni_plist.symlink_to(tmp_path / "missing-omniroute.plist")
+    rc_link, data_link = _run_doctor_json(fake_home, mock_bin)
+    assert rc_link != 0
+    assert data_link["verdict"] == "FAIL"
+    assert any("Retired OmniRoute LaunchAgent present" in msg for msg in data_link["failures"])
 
 
 def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:

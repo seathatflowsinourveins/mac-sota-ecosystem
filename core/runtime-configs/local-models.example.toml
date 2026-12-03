@@ -1,25 +1,37 @@
 # core/runtime-configs/local-models.example.toml
-# Native Apple Silicon Local Inference & Direct First-Party OAuth Routing Configuration
-# Strictly post-2026-11-30 frontier & local models only (zero retiring model slugs, zero OAuth proxies).
+# Native Apple Silicon Local Inference, Staged-Disabled Bifrost Gateway & Direct First-Party OAuth Routing Configuration
+# Strictly post-2026-11-30 frontier & local models only (zero retiring model slugs, zero consumer-OAuth proxies).
 #
 # Failover cascade (inspected read-only by scripts/model_router_probe.sh):
-#   1. Local On-Device Apple Silicon Inference (Zero-Network Air-Gapped):
-#      - Ollama (Metal GPU, 127.0.0.1:11434) for local embeddings & offline inference
-#      - mlx-lm (Apple Silicon unified memory native) for offline reasoning/coding
-#   2. Interactive First-Party CLIs (Antigravity App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi):
+#   1. Loopback Maxim Bifrost Gateway (Apache-2.0, transports/v2.7.0, 127.0.0.1:8080 — STAGED DISABLED BEFORE LAUNCH):
+#      - Configured local Ollama/vLLM backends in ~/.config/bifrost/config.json are validated offline only; direct cloud providers (openai/anthropic) are disabled.
+#      - Zero gateway inference is admitted on transports/v2.7.0 (d979e72f205e5ae445002af5cd60d37ee09d22da) because it unconditionally registers /chatgpt_passthrough/backend-api/codex/responses (WSCodexPassthroughHandler) without a release-supported disablement control or pre-dial provider allowlist check.
+#      - Reopening launch requires an upstream maximhq/bifrost release adding a supported control to disable the Codex relay while retaining local-only inference.
+#      - Hard-bans consumer-OAuth proxying (CLIProxyAPI, OAuth-mode OmniRoute) per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007.
+#   2. Active Direct Local On-Device Apple Silicon Inference (Zero-Network Air-Gapped):
+#      - Direct Ollama (Metal GPU, 127.0.0.1:11434) for local embeddings & offline inference
+#      - Direct mlx-lm (127.0.0.1:11435) or direct local vLLM (127.0.0.1:8000) for offline reasoning/coding
+#   3. Interactive First-Party CLIs (Antigravity App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi):
 #      - ALWAYS preserve native OAuth sign-in; zero local/consumer OAuth proxy daemons.
 
 [routing]
-priority = ["local_omniroute", "local_ollama", "native_oauth"]
+priority = ["local_bifrost", "local_ollama", "native_oauth"]
 probe_timeout_seconds = 1.5
 interactive_native_oauth_preserved = true
+consumer_oauth_proxy_banned = true
 
-[endpoints.local_omniroute]
-base_url = "http://127.0.0.1:20128/v1"
-health_url = "http://127.0.0.1:20128/api/health"
-dashboard_url = "http://127.0.0.1:20128/dashboard"
+[endpoints.local_bifrost]
+base_url = "http://127.0.0.1:8080/v1"
+health_url = "http://127.0.0.1:8080/health"
 loopback_only = true
-passwordless_loopback = true
+launch_admitted = false
+admitted_gateway_inference = false
+local_backends_only = true
+direct_cloud_providers_allowed = false
+consumer_oauth_proxy_allowed = false
+transport_version = "v2.7.0"
+app_config = "~/.config/bifrost/config.json"
+upstream_reopen_dependency = "Release-supported upstream maximhq/bifrost control to disable /chatgpt_passthrough/backend-api/codex/responses (WSCodexPassthroughHandler + NewChatGPTPassthroughRouter) or enforce pre-dial provider allowlist while retaining local-only Ollama/vLLM inference."
 
 [endpoints.local_ollama]
 base_url = "http://127.0.0.1:11434"
