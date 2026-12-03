@@ -24,9 +24,10 @@ readonly AGY_PRACTICE_VERSION="3.3.13"
 readonly AGY_PRACTICE_COMMIT_SHA="4cf2fe2042e793fbbd6c1664f094a903b17cf9b5"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
-readonly BIFROST_NPM_PACKAGE="@maximhq/bifrost"
-readonly BIFROST_NPM_VERSION="1.6.3"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
+readonly BIFROST_SHA256="68e74bd068542af482c6f8a7c38cf74d587c13da94ceed74893a1df5b09b16bd"
+readonly BIFROST_DIR="${HOME}/.local/share/mac-sota/bifrost/${BIFROST_TRANSPORT_VERSION}"
+readonly BIFROST_URL="https://downloads.getmaxim.ai/bifrost/${BIFROST_TRANSPORT_VERSION}/darwin/arm64/bifrost-http"
 
 WITH_RESEARCH=false
 WITH_LAUNCHD=false
@@ -310,6 +311,33 @@ install_xerj_arm64() {
   )
   log "Installed verified xerj: $("${xerj_bin}" --version)"
 }
+
+install_bifrost_transport() (
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] verify SHA-256 %s and install %s -> %s/bifrost-http\n' "${BIFROST_SHA256}" "${BIFROST_URL}" "${BIFROST_DIR}"
+    return
+  fi
+  local dest="${BIFROST_DIR}/bifrost-http" staged
+  mkdir -p "${BIFROST_DIR}" || return 1
+  if [[ -x "${dest}" ]] && printf '%s  %s\n' "${BIFROST_SHA256}" "${dest}" | shasum -a 256 -c - >/dev/null 2>&1; then
+    return
+  fi
+  staged="$(mktemp "${BIFROST_DIR}/.download.XXXXXX")" || return 1
+  trap 'rm -f "${staged}"' EXIT
+  curl -fsSL -o "${staged}" "${BIFROST_URL}" || return 1
+  printf '%s  %s\n' "${BIFROST_SHA256}" "${staged}" | shasum -a 256 -c - || return 1
+  chmod 755 "${staged}" && mv -f "${staged}" "${dest}"
+)
+
+configure_bifrost() (
+  umask 077
+  run_cmd mkdir -p "${BIFROST_DIR}" "${HOME}/.config/bifrost" || return 1
+  run_cmd install -m 755 "${SCRIPT_DIR}/launch_bifrost.py" "${BIFROST_DIR}/launch_bifrost.py" || return 1
+  if [[ "${DRY_RUN}" != true ]]; then
+    printf '%s\n' "${BIFROST_SHA256}" > "${BIFROST_DIR}/bifrost-http.sha256" || return 1
+  fi
+  run_cmd "${BIFROST_DIR}/launch_bifrost.py" --configure
+)
 
 install_launchagent() {
   local tpl="$1"
@@ -1286,21 +1314,14 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), loopback Bifrost API-key/Ollama gateway (npm:${BIFROST_NPM_PACKAGE}@${BIFROST_NPM_VERSION}, transport ${BIFROST_TRANSPORT_VERSION}), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
-  fi
-  # Install Bifrost and Promptfoo via mise's Node-version-independent `npm:` backend
-  # (not `npm install -g`), so repo `mise.toml` (`node = "24"`) never breaks global shims.
-  # Bifrost is strictly for pay-as-you-go API keys & local Ollama/vLLM routing (zero consumer-OAuth proxying).
-  if ! mise_tool_matches_version "npm:${BIFROST_NPM_PACKAGE}" "bifrost" "${BIFROST_NPM_VERSION}"; then
-    run_cmd mise use -g "npm:${BIFROST_NPM_PACKAGE}@${BIFROST_NPM_VERSION}"
   fi
   if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.126.0"; then
     run_cmd mise use -g "npm:promptfoo@0.126.0"
   fi
   run_cmd mise reshim
-  verify_or_evict_shadowed_npm_tool "npm:${BIFROST_NPM_PACKAGE}" "${BIFROST_NPM_PACKAGE}" "bifrost" "${BIFROST_NPM_VERSION}"
   verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.126.0"
 }
 
@@ -1887,6 +1908,10 @@ install_optional_bundles() {
 main() {
   log "Starting macOS Apple Silicon Layer-A Foundation install..."
   ensure_dirs
+  configure_bifrost
+  if [[ "${SKIP_RUNTIMES}" != true ]]; then
+    install_bifrost_transport
+  fi
   install_mise_toolchain
   install_uv_tools_and_research
   install_xerj_arm64
