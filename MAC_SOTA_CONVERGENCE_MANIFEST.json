@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 17908,
-      "sha256": "2ac658fd7d4d892c402d72eea01bd5c2e1d8f9506bb0cac2b7c74397e25d1f8e"
+      "bytes": 18311,
+      "sha256": "de7215902ce01f9c7c7778520abda9431911a5e09e403ee1dee02ce10150ee03"
     },
     {
       "id": "ADR-0005",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "21112405e7ef544eb7f5ac4051a4843eac8b80630d7a5146c4d5f70cf9667309"
+      "sha256": "962afe2d0d65576f28daad06039c6162114803b79885009eeb832c6a0359b58b"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -446,8 +446,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 17908,
-      "sha256": "2ac658fd7d4d892c402d72eea01bd5c2e1d8f9506bb0cac2b7c74397e25d1f8e"
+      "bytes": 18311,
+      "sha256": "de7215902ce01f9c7c7778520abda9431911a5e09e403ee1dee02ce10150ee03"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -672,7 +672,7 @@
     {
       "path": "scripts/install-mac-foundation.sh",
       "bytes": 79068,
-      "sha256": "21112405e7ef544eb7f5ac4051a4843eac8b80630d7a5146c4d5f70cf9667309"
+      "sha256": "962afe2d0d65576f28daad06039c6162114803b79885009eeb832c6a0359b58b"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "9f82d7ab3da8c8505a4972a010b5400116e7a4564adbb4a4799f245750a85eff"
+  "corpus_sha256": "607436e30cd48961cab96ef5d0edb182bad05860be578efcce04d28403078089"
 }
