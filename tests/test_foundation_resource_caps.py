@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -2369,3 +2370,546 @@ def test_ollama_rollback_preserves_same_plist_concurrent_registration(tmp_path: 
     assert any(
         "unresolved rollback recovery state" in f for f in json.loads(doc_c.stdout)["failures"]
     )
+
+
+def test_ollama_overlapping_cooperating_installers_serialize_rollback_and_handoff(
+    tmp_path: Path,
+) -> None:
+    """Serialize cooperating installers across rollback check/bootout boundary and SIGKILL."""
+    py_exe = sys.executable
+
+    # --- (a) Overlapping cooperating invocations across lines 1421-1423 boundary ---
+    home_a, bin_a, _ = _make_doctor_home(tmp_path / "case_overlap")
+    ollama_a = home_a / ".local" / "opt" / "ollama" / "ollama"
+    ollama_a.parent.mkdir(parents=True)
+    ollama_a.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_a.chmod(0o755)
+    plist_a = _write_ollama_plist(
+        home_a,
+        ollama_a,
+        env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+    )
+    st_a = tmp_path / "st_overlap.json"
+    st_a.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_a),
+                "program": str(ollama_a),
+                "pid": 10000,
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+                "inv1_bs_done": False,
+                "inv2_pid": None,
+                "inv2_killed": False,
+                "print_after_inv1_bs": 0,
+                "events": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    gate_enter = tmp_path / "gate_enter"
+    gate_release = tmp_path / "gate_release"
+    (bin_a / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, os, pathlib, plistlib, sys, time",
+                f"sp = pathlib.Path({str(st_a)!r})",
+                f"ge = pathlib.Path({str(gate_enter)!r})",
+                f"gr = pathlib.Path({str(gate_release)!r})",
+                "who = os.environ.get('TEST_INV', 'inv1')",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if not st['loaded']:",
+                "        sys.exit(113)",
+                "    lines = [",
+                "        'gui/501/local.knowledge.ollama = {',",
+                "        '  path = ' + st['path'],",
+                "        '  state = running',",
+                "        '  program = ' + st['program'],",
+                "        '  pid = ' + str(st['pid']),",
+                "        '  environment = {',",
+                "    ]",
+                "    for k, v in sorted(st['env'].items()):",
+                "        lines.append(f'    {k} => {v}')",
+                "    lines.extend([",
+                "        '  }',",
+                "        '  resource coalition = {',",
+                "        '    state = active',",
+                "        '  }',",
+                "        '}',",
+                "    ])",
+                "    out = '\\n'.join(lines) + '\\n'",
+                "    if who == 'inv1' and st['inv1_bs_done']:",
+                "        st['print_after_inv1_bs'] += 1",
+                "        sp.write_text(json.dumps(st), encoding='utf-8')",
+                "        if st['print_after_inv1_bs'] == 4:",
+                "            sys.stdout.write(out)",
+                "            sys.stdout.flush()",
+                "            ge.write_text('at_rollback_check', encoding='utf-8')",
+                "            while not gr.exists():",
+                "                time.sleep(0.02)",
+                "            sys.exit(0)",
+                "    sys.stdout.write(out)",
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    st['events'].append(f\"{who}:bootout:{st['pid']}\")",
+                "    if (",
+                "        who == 'inv1'",
+                "        and st['inv2_pid']",
+                "        and st['pid'] == st['inv2_pid']",
+                "        and st['loaded']",
+                "    ):",
+                "        st['inv2_killed'] = True",
+                "    st['loaded'] = False",
+                "    st['pid'] = None",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    doc = plistlib.loads(pathlib.Path(sys.argv[3]).read_bytes())",
+                "    st['loaded'] = True",
+                "    st['path'] = sys.argv[3]",
+                "    st['program'] = doc['ProgramArguments'][0]",
+                "    if who == 'inv1' and not st['inv1_bs_done']:",
+                "        st['pid'] = 30001",
+                "        st['inv1_bs_done'] = True",
+                "        st['env'] = {'OLLAMA_HOST': '127.0.0.1:11434', 'OLLAMA_KEEP_ALIVE': '5m'}",
+                "    elif who == 'inv1':",
+                "        st['pid'] = 30002",
+                "        st['env'] = dict(doc.get('EnvironmentVariables', {}))",
+                "    else:",
+                "        st['pid'] = 44444",
+                "        st['inv2_pid'] = 44444",
+                "        st['env'] = dict(doc.get('EnvironmentVariables', {}))",
+                "    st['events'].append(f\"{who}:bootstrap:{st['pid']}\")",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bin_a / "launchctl").chmod(0o755)
+    _write_mock_lsof(bin_a, st_a)
+    (bin_a / "curl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, pathlib, sys",
+                f"st = json.loads(pathlib.Path({str(st_a)!r}).read_text(encoding='utf-8'))",
+                "url = sys.argv[-1]",
+                "if '/health/ready' in url:",
+                "    sys.stdout.write('200')",
+                "elif not st['loaded'] or st['pid'] == 30001:",
+                "    sys.stdout.write('503')",
+                "else:",
+                "    sys.stdout.write('200')",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bin_a / "curl").chmod(0o755)
+
+    source = INSTALLER.read_text(encoding="utf-8")
+    harness = tmp_path / "run_overlap.sh"
+    harness.write_text(
+        source[: -len("main\n")]
+        + "\nDRY_RUN=false\nWITH_LAUNCHD=true\n"
+        + 'ROOT_DIR="${TEST_ROOT}"\nSCRIPT_DIR="${ROOT_DIR}/scripts"\n'
+        + 'CORE_DIR="${ROOT_DIR}/core"\nLAUNCHD_DIR="${ROOT_DIR}/launchd"\n'
+        + "configure_ollama_resource_caps\n",
+        encoding="utf-8",
+    )
+    base_env = {
+        "HOME": str(home_a),
+        "TEST_ROOT": str(REPO_ROOT),
+        "PATH": f"{bin_a}:/usr/bin:/bin",
+        "PYTHON_BIN": py_exe,
+        "OLLAMA_READY_RETRIES": "1",
+        "OLLAMA_READY_INTERVAL": "0.01",
+    }
+    p1 = subprocess.Popen(
+        [BASH_BIN, str(harness), "--dry-run"],
+        env={**base_env, "TEST_INV": "inv1"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    for _ in range(250):
+        if gate_enter.exists():
+            break
+        time.sleep(0.02)
+    assert gate_enter.exists(), "inv1 never reached rollback ownership-check boundary"
+
+    p2 = subprocess.Popen(
+        [BASH_BIN, str(harness), "--dry-run"],
+        env={**base_env, "TEST_INV": "inv2"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    time.sleep(0.25)
+    assert p2.poll() is None, "inv2 must wait on lock until inv1 hands off rollback ownership"
+    gate_release.write_text("go", encoding="utf-8")
+    _, p1_err = p1.communicate(timeout=15)
+    p2_out, p2_err = p2.communicate(timeout=15)
+    assert p1.returncode != 0, p1_err
+    assert p2.returncode == 0, p2_out + p2_err
+
+    st_after = json.loads(st_a.read_text(encoding="utf-8"))
+    assert st_after["inv2_killed"] is False
+    assert st_after["loaded"] is True
+    assert st_after["pid"] == 44444
+    assert st_after["events"] == [
+        "inv1:bootout:10000",
+        "inv1:bootstrap:30001",
+        "inv1:bootout:30001",
+        "inv1:bootstrap:30002",
+        "inv2:bootout:30002",
+        "inv2:bootstrap:44444",
+    ]
+    final_plist = plistlib.loads(plist_a.read_bytes())["EnvironmentVariables"]
+    assert final_plist["OLLAMA_KEEP_ALIVE"] == "2m"
+    assert not (home_a / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json").exists()
+
+    # Surviving endpoint, doctor, and repeat install all pass cleanly with PID 44444 intact.
+    p_http = subprocess.run(
+        [str(bin_a / "curl"), "http://127.0.0.1:11434/api/tags"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert p_http.stdout == "200"
+    doc_after = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env={"HOME": str(home_a), "PATH": f"{bin_a}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doc_after.returncode == 0, doc_after.stdout + doc_after.stderr
+    reinst = subprocess.run(
+        [BASH_BIN, str(harness), "--dry-run"],
+        env={**base_env, "TEST_INV": "inv3"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert reinst.returncode == 0, reinst.stdout + reinst.stderr
+    assert json.loads(st_a.read_text(encoding="utf-8"))["pid"] == 44444
+
+    # --- (b) SIGKILL of lock holder releases flock cleanly with zero stale-lock deadlock ---
+    home_k, bin_k, _ = _make_doctor_home(tmp_path / "case_sigkill")
+    ollama_k = home_k / ".local" / "opt" / "ollama" / "ollama"
+    ollama_k.parent.mkdir(parents=True)
+    ollama_k.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_k.chmod(0o755)
+    plist_k = _write_ollama_plist(
+        home_k,
+        ollama_k,
+        env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+    )
+    st_k = tmp_path / "st_sigkill.json"
+    st_k.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist_k),
+                "program": str(ollama_k),
+                "pid": 50001,
+                "next_pid": 50002,
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    kill_gate = tmp_path / "kill_gate"
+    (bin_k / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, os, pathlib, plistlib, sys, time",
+                f"sp = pathlib.Path({str(st_k)!r})",
+                f"kg = pathlib.Path({str(kill_gate)!r})",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if os.environ.get('TEST_INV') == 'victim' and not kg.exists():",
+                "        kg.write_text('holding_lock', encoding='utf-8')",
+                "        time.sleep(30)",
+                "    if not st['loaded']:",
+                "        sys.exit(113)",
+                "    print('  path = ' + st['path'])",
+                "    print('  program = ' + st['program'])",
+                "    print('  pid = ' + str(st['pid']))",
+                "    print('  state = running')",
+                "    print('  environment = {')",
+                "    for k, v in sorted(st['env'].items()):",
+                "        print(f'    {k} => {v}')",
+                "    print('  }')",
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    st['loaded'] = False",
+                "    st['pid'] = None",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    doc = plistlib.loads(pathlib.Path(sys.argv[3]).read_bytes())",
+                "    st['loaded'] = True",
+                "    st['pid'] = st['next_pid']",
+                "    st['next_pid'] += 1",
+                "    st['env'] = dict(doc.get('EnvironmentVariables', {}))",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (bin_k / "launchctl").chmod(0o755)
+    _write_mock_lsof(bin_k, st_k)
+    (bin_k / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (bin_k / "curl").chmod(0o755)
+    env_k = {**base_env, "HOME": str(home_k), "PATH": f"{bin_k}:/usr/bin:/bin"}
+    p_victim = subprocess.Popen(
+        [BASH_BIN, str(harness), "--dry-run"],
+        env={**env_k, "TEST_INV": "victim"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    for _ in range(250):
+        if kill_gate.exists():
+            break
+        time.sleep(0.02)
+    assert kill_gate.exists()
+    p_victim.kill()
+    p_victim.wait(timeout=5)
+    r_after_kill = subprocess.run(
+        [BASH_BIN, str(harness), "--dry-run"],
+        env={**env_k, "TEST_INV": "survivor", "OLLAMA_LOCK_TIMEOUT": "5"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_after_kill.returncode == 0, r_after_kill.stdout + r_after_kill.stderr
+
+    # --- (c) Symlink lock file is refused fail-closed ---
+    home_s = tmp_path / "case_symlink_lock" / "home"
+    home_s.mkdir(parents=True)
+    ollama_s = home_s / ".local" / "opt" / "ollama" / "ollama"
+    ollama_s.parent.mkdir(parents=True)
+    ollama_s.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama_s.chmod(0o755)
+    plist_s = _write_ollama_plist(
+        home_s,
+        ollama_s,
+        env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+    )
+    orig_s_bytes = plist_s.read_bytes()
+    state_s = home_s / ".local" / "state" / "mac-sota"
+    state_s.mkdir(parents=True)
+    target_s = tmp_path / "outside_lock_target"
+    target_s.write_text("do-not-touch\n", encoding="utf-8")
+    (state_s / "local.knowledge.ollama.lock").symlink_to(target_s)
+    r_sym = _run_installer_fn(
+        tmp_path / "case_symlink_lock", home_s, "configure_ollama_resource_caps"
+    )
+    assert r_sym.returncode != 0
+    assert "symlink" in r_sym.stderr
+    assert plist_s.read_bytes() == orig_s_bytes
+
+
+def test_ollama_darwin_launchctl_outer_state_ignores_nested_coalitions(tmp_path: Path) -> None:
+    """Read outer launchd job state/fields independently of nested coalition/sub-blocks."""
+    py_exe = sys.executable
+    home, mock_bin, _ = _make_doctor_home(tmp_path / "case_darwin_blocks")
+    ollama = home / ".local" / "opt" / "ollama" / "ollama"
+    ollama.parent.mkdir(parents=True)
+    ollama.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    ollama.chmod(0o755)
+    plist = _write_ollama_plist(
+        home,
+        ollama,
+        env_vars={"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+    )
+    st_p = tmp_path / "st_darwin.json"
+    st_p.write_text(
+        json.dumps(
+            {
+                "loaded": True,
+                "path": str(plist),
+                "program": str(ollama),
+                "pid": 60001,
+                "next_pid": 60002,
+                "outer_state": "running",
+                "nested_order": "after",
+                "env": {"OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_KEEP_ALIVE": "5m"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (mock_bin / "launchctl").write_text(
+        "\n".join(
+            [
+                f"#!{py_exe}",
+                "import json, pathlib, plistlib, sys",
+                f"sp = pathlib.Path({str(st_p)!r})",
+                "st = json.loads(sp.read_text(encoding='utf-8'))",
+                "cmd = sys.argv[1] if len(sys.argv) > 1 else ''",
+                "if cmd == 'print':",
+                "    if not st['loaded']:",
+                "        sys.exit(113)",
+                "    print('gui/501/local.knowledge.ollama = {')",
+                "    nested = [",
+                "        '\\tresource coalition = {',",
+                "        '\\t\\tID = 100',",
+                "        '\\t\\tstate = active',",
+                "        '\\t\\tpath = /nested/bogus.plist',",
+                "        '\\t\\tprogram = /nested/bogus',",
+                "        '\\t\\tpid = 99999',",
+                "        '\\t\\tenvironment = {',",
+                "        '\\t\\t\\tOLLAMA_KEEP_ALIVE => 99m',",
+                "        '\\t\\t}',",
+                "        '\\t}',",
+                "        '\\tjetsam coalition = {',",
+                "        '\\t\\tID = 101',",
+                "        '\\t\\tstate = running',",
+                "        '\\t}',",
+                "    ]",
+                "    if st['nested_order'] == 'before':",
+                "        for ln in nested:",
+                "            print(ln)",
+                "    print('\\tpath = ' + st['path'])",
+                "    print('\\tstate = ' + st['outer_state'])",
+                "    print('\\tprogram = ' + st['program'])",
+                "    print('\\tpid = ' + str(st['pid']))",
+                "    print('\\tinherited environment = {')",
+                "    print('\\t\\tOLLAMA_KEEP_ALIVE => 99m')",
+                "    print('\\t}')",
+                "    print('\\tdefault environment = {')",
+                "    print('\\t\\tPATH => /usr/bin:/bin')",
+                "    print('\\t}')",
+                "    print('\\tenvironment = {')",
+                "    for k, v in sorted(st['env'].items()):",
+                "        print(f'\\t\\t{k} => {v}')",
+                "    print('\\t}')",
+                "    if st['nested_order'] == 'after':",
+                "        for ln in nested:",
+                "            print(ln)",
+                "    print('}')",
+                "    sys.exit(0)",
+                "if cmd == 'bootout':",
+                "    st['loaded'] = False",
+                "    st['pid'] = None",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "if cmd == 'bootstrap':",
+                "    doc = plistlib.loads(pathlib.Path(sys.argv[3]).read_bytes())",
+                "    st['loaded'] = True",
+                "    st['path'] = sys.argv[3]",
+                "    st['program'] = doc['ProgramArguments'][0]",
+                "    st['pid'] = st['next_pid']",
+                "    st['next_pid'] += 1",
+                "    st['env'] = dict(doc.get('EnvironmentVariables', {}))",
+                "    sp.write_text(json.dumps(st), encoding='utf-8')",
+                "    sys.exit(0)",
+                "sys.exit(0)",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "launchctl").chmod(0o755)
+    _write_mock_lsof(mock_bin, st_p)
+    (mock_bin / "curl").write_text("#!/usr/bin/env bash\nprintf '200'\n", encoding="utf-8")
+    (mock_bin / "curl").chmod(0o755)
+    doc_env = {"HOME": str(home), "PATH": f"{mock_bin}:/usr/bin:/bin"}
+
+    # --- (a) Healthy outer state=running with nested coalition state=active: 0/0/0/0 ---
+    r_i1 = _run_installer_fn(
+        tmp_path / "case_darwin_blocks",
+        home,
+        "configure_ollama_resource_caps",
+        extra_bin=mock_bin,
+    )
+    d1 = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=doc_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    r_i2 = _run_installer_fn(
+        tmp_path / "case_darwin_blocks",
+        home,
+        "configure_ollama_resource_caps",
+        extra_bin=mock_bin,
+    )
+    d2 = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=doc_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (r_i1.returncode, d1.returncode, r_i2.returncode, d2.returncode) == (0, 0, 0, 0), (
+        r_i1.stderr,
+        d1.stdout,
+        r_i2.stderr,
+        d2.stdout,
+    )
+
+    # --- (b) Reordered nested blocks placed BEFORE outer fields: still 0/0 ---
+    st_data = json.loads(st_p.read_text(encoding="utf-8"))
+    st_data["nested_order"] = "before"
+    st_p.write_text(json.dumps(st_data), encoding="utf-8")
+    r_reord = _run_installer_fn(
+        tmp_path / "case_darwin_blocks",
+        home,
+        "configure_ollama_resource_caps",
+        extra_bin=mock_bin,
+    )
+    d_reord = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=doc_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (r_reord.returncode, d_reord.returncode) == (0, 0), (r_reord.stderr, d_reord.stdout)
+
+    # --- (c) Genuinely non-running outer job (state=waiting) rejected even when nested=running ---
+    st_data["outer_state"] = "waiting"
+    st_data["env"]["OLLAMA_KEEP_ALIVE"] = "5m"
+    st_p.write_text(json.dumps(st_data), encoding="utf-8")
+    r_wait = _run_installer_fn(
+        tmp_path / "case_darwin_blocks",
+        home,
+        "configure_ollama_resource_caps",
+        extra_bin=mock_bin,
+    )
+    d_wait = subprocess.run(
+        [BASH_BIN, str(DOCTOR), "--json"],
+        env=doc_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_wait.returncode != 0
+    assert d_wait.returncode != 0
+    assert any("outer_state=waiting!=running" in f for f in json.loads(d_wait.stdout)["failures"])
+    # Recovery marker written on failed reload stays uncleared while outer state != running.
+    marker = home / ".local" / "state" / "mac-sota" / "ollama-recovery-pending.json"
+    assert marker.is_file()
+    r_wait_repeat = _run_installer_fn(
+        tmp_path / "case_darwin_blocks",
+        home,
+        "configure_ollama_resource_caps",
+        extra_bin=mock_bin,
+    )
+    assert r_wait_repeat.returncode != 0
+    assert marker.is_file()

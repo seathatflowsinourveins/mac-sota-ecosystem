@@ -1451,9 +1451,12 @@ PY
 import os, sys
 
 want_plist, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:5]
-raw = sys.stdin.read()
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
 loaded_path = None
-in_env = False
+loaded_state = None
 found = {}
 desired = (
     ("OLLAMA_MAX_LOADED_MODELS", cap_max_models),
@@ -1461,22 +1464,43 @@ desired = (
     ("OLLAMA_NUM_PARALLEL", cap_num_parallel),
 )
 wanted_keys = {k for k, _ in desired}
-for line in raw.splitlines():
-    s = line.strip()
-    if s.startswith("path = "):
-        loaded_path = s[len("path = "):].strip()
-    elif s.startswith("environment = {"):
-        in_env = True
-    elif in_env:
+for s in lines[outer_depth:]:
+    if env_depth is not None:
         if s == "}":
-            in_env = False
-        elif "=>" in s:
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
             k, v = s.split("=>", 1)
             k = k.strip()
             if k in wanted_keys:
                 found[k] = v.strip()
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("state = "):
+        loaded_state = s[len("state = "):].strip().lower()
 if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
     print("OTHER_HOME")
+    sys.exit(0)
+if loaded_state is not None and loaded_state != "running":
+    print(f"FAIL:outer_state={loaded_state}!=running")
     sys.exit(0)
 mismatches = []
 for key, want in desired:

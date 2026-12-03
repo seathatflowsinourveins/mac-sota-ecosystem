@@ -410,18 +410,36 @@ get_launchd_service_meta() {
   printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
 import sys
 
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
 loaded_path = None
 loaded_prog = None
 loaded_pid = None
-in_env = False
-for line in sys.stdin.read().splitlines():
-    s = line.strip()
-    if s.startswith("environment = {"):
-        in_env = True
-        continue
-    if in_env:
+for s in lines[outer_depth:]:
+    if env_depth is not None:
         if s == "}":
-            in_env = False
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
         continue
     if s.startswith("path = "):
         loaded_path = s[len("path = "):].strip()
@@ -468,18 +486,36 @@ check_launchd_service_ownership() {
 import os, sys
 
 want_plist, want_prog, want_pid = sys.argv[1:4]
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
 loaded_path = None
 loaded_prog = None
 loaded_pid = None
-in_env = False
-for line in sys.stdin.read().splitlines():
-    s = line.strip()
-    if s.startswith("environment = {"):
-        in_env = True
-        continue
-    if in_env:
+for s in lines[outer_depth:]:
+    if env_depth is not None:
         if s == "}":
-            in_env = False
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
         continue
     if s.startswith("path = "):
         loaded_path = s[len("path = "):].strip()
@@ -779,24 +815,41 @@ import os, sys
 from urllib.parse import urlsplit
 
 want_plist, want_prog, want_pid, ready_url = sys.argv[1:5]
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
 loaded_path = None
 loaded_prog = None
 loaded_pid = None
 loaded_state = None
 live_host = None
-in_env = False
-for line in sys.stdin.read().splitlines():
-    s = line.strip()
-    if s.startswith("environment = {"):
-        in_env = True
-        continue
-    if in_env:
+for s in lines[outer_depth:]:
+    if env_depth is not None:
         if s == "}":
-            in_env = False
-        elif "=>" in s:
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
             k, v = s.split("=>", 1)
             if k.strip() == "OLLAMA_HOST":
                 live_host = v.strip()
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
         continue
     if s.startswith("path = "):
         loaded_path = s[len("path = "):].strip()
@@ -894,6 +947,127 @@ probe_loopback_http_ready() {
   return 1
 }
 
+OLLAMA_LOCK_HOLDER_PID=""
+OLLAMA_LOCK_TMP_DIR=""
+
+acquire_ollama_caps_lock() {
+  local label="$1"
+  local py_bin="$2"
+  local state_dir="${HOME}/.local/state/mac-sota"
+  local lock_file="${state_dir}/${label}.lock"
+  local lock_timeout="${OLLAMA_LOCK_TIMEOUT:-30}"
+  if [[ -L "${state_dir}" || -L "${lock_file}" ]]; then
+    warn "Refusing to acquire ${label} installer lock: symlink detected at ${lock_file}"
+    return 1
+  fi
+  mkdir -p "${state_dir}"
+  if [[ -L "${lock_file}" || ( -e "${lock_file}" && ! -f "${lock_file}" ) ]]; then
+    warn "Refusing to acquire ${label} installer lock: non-regular file at ${lock_file}"
+    return 1
+  fi
+  local tmp_dir=""
+  tmp_dir="$(mktemp -d)"
+  local ready_fifo="${tmp_dir}/ready"
+  if ! mkfifo "${ready_fifo}"; then
+    rm -rf "${tmp_dir}"
+    warn "Unable to create lock synchronization fifo for ${label}"
+    return 1
+  fi
+  "${py_bin}" -I -c '
+import fcntl, os, signal, sys, time
+
+lock_path, ready_path, timeout_s = sys.argv[1:4]
+orig_ppid = os.getppid()
+stop_requested = False
+
+def _on_term(_signum, _frame):
+    global stop_requested
+    stop_requested = True
+
+signal.signal(signal.SIGTERM, _on_term)
+signal.signal(signal.SIGINT, _on_term)
+
+try:
+    timeout = max(0.1, float(timeout_s))
+except ValueError:
+    timeout = 30.0
+
+def notify(msg: str) -> None:
+    try:
+        with open(ready_path, "w", encoding="utf-8") as fh:
+            fh.write(msg + "\n")
+            fh.flush()
+    except OSError:
+        pass
+
+open_flags = os.O_CREAT | os.O_RDWR
+if hasattr(os, "O_NOFOLLOW"):
+    open_flags |= os.O_NOFOLLOW
+try:
+    fd = os.open(lock_path, open_flags, 0o600)
+except OSError as exc:
+    notify(f"ERR:open:{type(exc).__name__}")
+    sys.exit(1)
+
+deadline = time.monotonic() + timeout
+acquired = False
+while not stop_requested:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquired = True
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline or os.getppid() != orig_ppid:
+            break
+        time.sleep(0.02)
+    except OSError as exc:
+        os.close(fd)
+        notify(f"ERR:flock:{type(exc).__name__}")
+        sys.exit(1)
+
+if not acquired:
+    os.close(fd)
+    notify("ERR:timeout")
+    sys.exit(1)
+
+notify("LOCKED")
+while not stop_requested and os.getppid() == orig_ppid:
+    time.sleep(0.05)
+try:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+except OSError:
+    pass
+os.close(fd)
+' "${lock_file}" "${ready_fifo}" "${lock_timeout}" </dev/null >/dev/null 2>&1 &
+  local holder_pid=$!
+  local lock_status=""
+  if ! IFS= read -r lock_status < "${ready_fifo}"; then
+    lock_status="ERR:fifo_eof"
+  fi
+  if [[ "${lock_status}" != "LOCKED" ]]; then
+    kill "${holder_pid}" 2>/dev/null || true
+    wait "${holder_pid}" 2>/dev/null || true
+    rm -rf "${tmp_dir}"
+    warn "Failed to acquire ${label} installer lock (${lock_file}: ${lock_status}); refusing concurrent modification"
+    return 1
+  fi
+  OLLAMA_LOCK_HOLDER_PID="${holder_pid}"
+  OLLAMA_LOCK_TMP_DIR="${tmp_dir}"
+  return 0
+}
+
+release_ollama_caps_lock() {
+  if [[ -n "${OLLAMA_LOCK_HOLDER_PID:-}" ]]; then
+    kill "${OLLAMA_LOCK_HOLDER_PID}" 2>/dev/null || true
+    wait "${OLLAMA_LOCK_HOLDER_PID}" 2>/dev/null || true
+    OLLAMA_LOCK_HOLDER_PID=""
+  fi
+  if [[ -n "${OLLAMA_LOCK_TMP_DIR:-}" ]]; then
+    rm -rf "${OLLAMA_LOCK_TMP_DIR}"
+    OLLAMA_LOCK_TMP_DIR=""
+  fi
+}
+
 configure_ollama_resource_caps() {
   if [[ "${WITH_LAUNCHD}" != true ]]; then
     log "Skipping Ollama LaunchAgent resource cap persistence (pass --with-launchd to manage LaunchAgents)"
@@ -902,6 +1076,38 @@ configure_ollama_resource_caps() {
 
   local ollama_label="local.knowledge.ollama"
   local ollama_plist="${HOME}/Library/LaunchAgents/${ollama_label}.plist"
+  if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
+    log "Existing ${ollama_label} LaunchAgent plist absent (${ollama_plist}); skipping Ollama resource cap persistence"
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    _configure_ollama_resource_caps_locked "${ollama_label}" "${ollama_plist}"
+    return $?
+  fi
+
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    warn "Python 3 interpreter unavailable; cannot inspect or update ${ollama_plist}"
+    return 1
+  fi
+
+  if ! acquire_ollama_caps_lock "${ollama_label}" "${py_bin}"; then
+    return 1
+  fi
+  local rc=0
+  set +e
+  _configure_ollama_resource_caps_locked "${ollama_label}" "${ollama_plist}"
+  rc=$?
+  set -e
+  release_ollama_caps_lock
+  return "${rc}"
+}
+
+_configure_ollama_resource_caps_locked() {
+  local ollama_label="$1"
+  local ollama_plist="$2"
   if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
     log "Existing ${ollama_label} LaunchAgent plist absent (${ollama_plist}); skipping Ollama resource cap persistence"
     return 0
@@ -1111,11 +1317,13 @@ import os, sys
 from urllib.parse import urlsplit
 
 want_plist, want_prog, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:6]
-raw = sys.stdin.read()
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
 loaded_path = None
 loaded_prog = None
 loaded_pid = None
-in_env = False
 found = {}
 live_host = None
 wanted = {
@@ -1123,15 +1331,14 @@ wanted = {
     "OLLAMA_KEEP_ALIVE": cap_keep_alive,
     "OLLAMA_NUM_PARALLEL": cap_num_parallel,
 }
-for line in raw.splitlines():
-    s = line.strip()
-    if s.startswith("environment = {"):
-        in_env = True
-        continue
-    if in_env:
+for s in lines[outer_depth:]:
+    if env_depth is not None:
         if s == "}":
-            in_env = False
-        elif "=>" in s:
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
             k, v = s.split("=>", 1)
             k = k.strip()
             v = v.strip()
@@ -1139,6 +1346,21 @@ for line in raw.splitlines():
                 found[k] = v
             elif k == "OLLAMA_HOST":
                 live_host = v
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
         continue
     if s.startswith("path = "):
         loaded_path = s[len("path = "):].strip()
