@@ -24,7 +24,7 @@ scripts/noesis_dispatch.sh probe
 
 ## 2. Orca `v1.4.288` Bidirectional Remote Pairing, Bots & Phone Portable Control
 
-Orca `v1.4.288` (target `1.4.288`; `Mac-SOTA` verified live at `1.4.287`; WSL headless cutover awaits owner verification as of `2026-12-04`) provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
+Orca `v1.4.288` (target `1.4.288`; `Mac-SOTA` observed live at `1.4.288` with its graph ready on `2026-12-04`; WSL headless cutover awaits owner verification as of `2026-12-04`) provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
 
 ### Distinct Host Naming Hygiene (Required Before Pairing)
 

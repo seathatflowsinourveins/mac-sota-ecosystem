@@ -72,7 +72,7 @@
         },
         {
           "lane": "foundation",
-          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), loopback sshd :2222, and headless user-space Orca server on 127.0.0.1:6768 (target 1.4.288; Mac-SOTA verified live at 1.4.287; WSL headless cutover awaits owner verification as of 2026-12-04; legacy OmniRoute :20128 retired per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007)"
+          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), loopback sshd :2222, and headless user-space Orca server on 127.0.0.1:6768 (target 1.4.288; Mac-SOTA observed live at 1.4.288 with its graph ready on 2026-12-04; WSL headless cutover awaits owner verification as of 2026-12-04; legacy OmniRoute :20128 retired per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007)"
         }
       ],
       "owner": "noesis-owner",
@@ -190,7 +190,7 @@
       ],
       "notes": [
         "Enforces MAC_BROKER_PORTS=0 and AirPlay port refusal (5000, 7000); local foundation/research/creative services bind strictly to 127.0.0.1 with zero wildcard binds (separate from Orca Desktop vs native `com.stablyai.orca.serve` Tailscale-bound :6768 failover).",
-        "Primary bidirectional control with Noesis-WSL-SOTA (:6768, superseding retiring Windows :6770; target 1.4.288, Mac-SOTA verified live at 1.4.287, WSL headless cutover awaits owner verification as of 2026-12-04) runs directly over paired Orca environments (`Noesis-WSL-SOTA` <-> `Mac-SOTA`) without requiring `NOESIS_TAILSCALE_HOST` or `~/.ssh/config.d/noesis` (`ssh noesis`) on Mac; optional SSH alias `noesis` (:2222 via `templates/ssh_config.noesis`) and `NOESIS_TAILSCALE_HOST` are only needed for `scripts/noesis_dispatch.sh` or the disabled-by-default `noesis-remote-bridge` remote XERJ MCP."
+        "Primary bidirectional control with Noesis-WSL-SOTA (:6768, superseding retiring Windows :6770; target 1.4.288, Mac-SOTA observed live at 1.4.288 with its graph ready on 2026-12-04, WSL headless cutover awaits owner verification as of 2026-12-04) runs directly over paired Orca environments (`Noesis-WSL-SOTA` <-> `Mac-SOTA`) without requiring `NOESIS_TAILSCALE_HOST` or `~/.ssh/config.d/noesis` (`ssh noesis`) on Mac; optional SSH alias `noesis` (:2222 via `templates/ssh_config.noesis`) and `NOESIS_TAILSCALE_HOST` are only needed for `scripts/noesis_dispatch.sh` or the disabled-by-default `noesis-remote-bridge` remote XERJ MCP."
       ]
     }
   ]
