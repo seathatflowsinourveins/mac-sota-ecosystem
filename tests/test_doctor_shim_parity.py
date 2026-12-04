@@ -56,7 +56,15 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
     cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
     cbm_shim.parent.mkdir(parents=True, exist_ok=True)
     cbm_shim.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  case "${3:-}" in\n'
+        "    index_max_files) printf '50000\\n'; exit 0 ;;\n"
+        "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "fi\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -430,7 +438,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
     version = "3.4.0"
-    sha = "ea915833d272dec691087c164e508c207254de82"
+    sha = "8ce3d075555d8f29468c480f92ec3db43f25be41"
     manifest.write_text(json.dumps({"version": version}))
     for old in (
         None,
@@ -443,6 +451,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
         "9b895a8799940a0ffe66b3fe284e823c9a7314f7\n",
         "4ab89fe2015d67833d95c985518345d9e9fda45f\n",
         "31fdce49f1c84b53644205316ece7d3830c46435\n",
+        "ea915833d272dec691087c164e508c207254de82\n",
         sha + "\nextra\n",
     ):
         if old is not None:

@@ -1766,15 +1766,18 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
         line for line in adr0004.splitlines() if "loads `agy-sota-practice`" in line
     )
     for token in (
-        "ea915833d272dec691087c164e508c207254de82",
-        "67e15fd11ed96a2299c246890c8b7d7ce4057cbf",
+        "8ce3d075555d8f29468c480f92ec3db43f25be41",
+        "e5d5e317176e72bf4fc1bec6fa6a00cbd91aea7a",
         "25 tracked files",
-        "131,530 bytes",
+        "131,970 bytes",
     ):
         assert token in practice_pin
     for token in (
         "`v3.4.0`",
         "1086d874832ae0d7b17b71b50d74ae2e2c69aad4",
+        "ea915833d272dec691087c164e508c207254de82",
+        "67e15fd11ed96a2299c246890c8b7d7ce4057cbf",
+        "PR 36 updated only `skills/cross-session-handoff/references/dispatch.md`",
         "31fdce49f1c84b53644205316ece7d3830c46435",
         "413471d79464befdff3a51cc9f173d24de7051ed",
         "4ab89fe2015d67833d95c985518345d9e9fda45f",
