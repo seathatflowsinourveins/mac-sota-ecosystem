@@ -1762,10 +1762,49 @@ def test_skill_scalar_metadata_and_agent_tool_allowlist_contract(tmp_path: Path)
 
 def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
+    practice_pin = next(
+        line for line in adr0004.splitlines() if "loads `agy-sota-practice`" in line
+    )
+    for token in (
+        "8ce3d075555d8f29468c480f92ec3db43f25be41",
+        "e5d5e317176e72bf4fc1bec6fa6a00cbd91aea7a",
+        "25 tracked files",
+        "131,970 bytes",
+    ):
+        assert token in practice_pin
     for token in (
         "`v3.4.0`",
         "1086d874832ae0d7b17b71b50d74ae2e2c69aad4",
-        "agy-sota-convergence@1086d874",
+        "ea915833d272dec691087c164e508c207254de82",
+        "67e15fd11ed96a2299c246890c8b7d7ce4057cbf",
+        "PR 36 updated only `skills/cross-session-handoff/references/dispatch.md`",
+        "31fdce49f1c84b53644205316ece7d3830c46435",
+        "413471d79464befdff3a51cc9f173d24de7051ed",
+        "4ab89fe2015d67833d95c985518345d9e9fda45f",
+        "ca5fc44da4c080da7fa405c45ce64b8cc94ab6db",
+        "temporary workspace plugin",
+        "counts of executed, passed, failed and denied gates remain unmeasured",
+        "bash scripts/check.sh",
+        "9b895a8799940a0ffe66b3fe284e823c9a7314f7",
+        "3fd754d85e0c1d0ce75c5fcadfe6534f886608eb",
+        "3598c20d8b8eaa769de737157c81063d2c5e3da6",
+        "4f519822c52d8d7516c44c5bcae294be8071124c",
+        "5bd255a1fb5b191a13d17d03d6ec5b167bf155a7",
+        "56f9a85e4e5b5eb6c396494467047e421db5722d",
+        "2cd55fe4392c9a217a976c1e9209a571fd6c3e78",
+        "82ed236a0786de4eb0bf9238a1efcc890348f693",
+        "9e33fc89088decf41bd3f55b56968aaedb071684",
+        "473ddb579eca4b18e92103dac71952992c6ffb4a",
+        "29d1891beb90a721f00b83986e23005e196bba49",
+        "465bce66e30c8aa100ab7d5cbba64d4b1afd9428",
+        "0a489e8763749a6ef4d0338f1000a96bb94e4362",
+        "12c298a0f572fe6d82a53c666a9dd033889696a2",
+        "be998f79422333e186d1b9971a0d0a93b30a7e8c",
+        "ea4a5bcd48a47dfe208bda9b56c95e15bd17d72e",
+        "8ce8186626cffb0cb3fb0efab9e5fee970a9fe08",
+        "caee4b5b602c2bcf5324f88d903a50588d456bfd",
+        "8dd48e1f7aa76c772240265bde335d82c198042939ae67054accf6aeb7c7ee45",
+        "7586f385e7de731080add5801233abe629219f4b",
         "Manifest `v3.4.4`",
         "4186c7ae",
         "f9851501",
@@ -1774,3 +1813,23 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
         "`rtk` hygiene parity",
     ):
         assert token in adr0004, f"ADR-0004.md missing Wave 4 verification token: {token}"
+
+
+def test_creative_installer_refuses_incomplete_home_leak_scan(tmp_path: Path) -> None:
+    fake_home = tmp_path / "home"
+    target = tmp_path / "offline-plugins"
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    grep = tools / "grep"
+    grep.write_text('#!/bin/sh\n[ "$1" != "-rn" ] || exit 2\nexec /usr/bin/grep "$@"\n')
+    grep.chmod(0o755)
+    proc = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER), f"--target-dir={target}", "--skip-validate"],
+        env={"HOME": str(fake_home), "PATH": f"{tools}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "scan failed" in proc.stderr
+    assert not (target / "touchdesigner-sota-mcp").exists()

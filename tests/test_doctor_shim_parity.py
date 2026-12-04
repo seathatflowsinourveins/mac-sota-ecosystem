@@ -56,7 +56,15 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
     cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
     cbm_shim.parent.mkdir(parents=True, exist_ok=True)
     cbm_shim.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  case "${3:-}" in\n'
+        "    index_max_files) printf '50000\\n'; exit 0 ;;\n"
+        "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "fi\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -84,7 +92,10 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_body = (
+            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+        )
+        cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
     mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
@@ -417,3 +428,56 @@ def test_doctor_rtk_retired_shim_upstream_parity_and_non_exec_handling(tmp_path:
     assert rc_fail != 0
     assert data_fail["verdict"] == "FAIL"
     assert "Retired global shim present: rtk" in data_fail["failures"]
+
+
+def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    practice = fake_home / ".gemini/config/plugins/agy-sota-practice"
+    practice.mkdir()
+    manifest = practice / "plugin.json"
+    stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
+    stamp.parent.mkdir(parents=True)
+    version = "3.4.0"
+    sha = "8ce3d075555d8f29468c480f92ec3db43f25be41"
+    manifest.write_text(json.dumps({"version": version}))
+    for old in (
+        None,
+        "1086d874832ae0d7b17b71b50d74ae2e2c69aad4\n",
+        "0a489e8763749a6ef4d0338f1000a96bb94e4362\n",
+        "473ddb579eca4b18e92103dac71952992c6ffb4a\n",
+        "82ed236a0786de4eb0bf9238a1efcc890348f693\n",
+        "5bd255a1fb5b191a13d17d03d6ec5b167bf155a7\n",
+        "3598c20d8b8eaa769de737157c81063d2c5e3da6\n",
+        "9b895a8799940a0ffe66b3fe284e823c9a7314f7\n",
+        "4ab89fe2015d67833d95c985518345d9e9fda45f\n",
+        "31fdce49f1c84b53644205316ece7d3830c46435\n",
+        "ea915833d272dec691087c164e508c207254de82\n",
+        sha + "\nextra\n",
+    ):
+        if old is not None:
+            stamp.write_text(old)
+        rc, data = _run_doctor_json(fake_home, mock_bin)
+        assert rc != 0
+        assert any("practice commit stamp" in message for message in data["failures"])
+    stamp.write_text(sha + "\n")
+    assert _run_doctor_json(fake_home, mock_bin)[0] == 0
+    manifest.write_text(json.dumps({"version": "3.3.13"}))
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0
+    assert any("practice version" in message for message in data["failures"])
+
+
+def test_agy_cli_pin_parity_and_mismatch_warning(tmp_path: Path) -> None:
+    version = "1.5.22"
+    for name in (
+        "README.md",
+        "UPSTREAM.md",
+        "UPSTREAM_MAP.toml",
+        "scripts/doctor-mac-foundation.sh",
+    ):
+        assert version in (REPO_ROOT / name).read_text()
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    (mock_bin / "agy").write_text("#!/bin/sh\necho 1.5.20\n")
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc == 0
+    assert any("agy CLI" in message and version in message for message in data["warnings"])

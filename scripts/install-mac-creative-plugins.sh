@@ -477,6 +477,9 @@ linux_home_leak="/home/""sota"
 if grep -rn "${linux_home_leak}" "${TD_STAGED}" "${AV_STAGED}" 9>&- >/dev/null 2>&1; then
   printf 'ERROR: hardcoded Linux home path detected in staged creative plugins\n' >&2
   exit 1
+elif [[ $? -ne 1 ]]; then
+  printf 'ERROR: staged creative plugin home-path scan failed\n' >&2
+  exit 1
 fi
 
 # 4. Run strict Antigravity plugin validation on BOTH staged directories BEFORE touching live dirs

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -440,7 +441,7 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
         "verify_clean_install_layers.sh",
         "zensical build --clean --strict",
         "osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock",
-        "syft dir:.",
+        "syft dir:. --exclude './.venv/**'",
         "plutil -lint",
         "install-mac-foundation.sh --dry-run --skip-doctor",
         "research_portals.sh --dry-run",
@@ -509,6 +510,8 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
         if "syft dir:." in str(step.get("run", ""))
     ]
     assert len(sbom_steps) == 1
+    syft_line = next(line for line in sbom_steps[0]["run"].splitlines() if "syft dir:." in line)
+    assert shlex.split(syft_line)[2:-2] == ["--exclude", "./.venv/**"]
     sbom_match = re.search(r"python3?\s+-c\s+'([^']+)'", sbom_steps[0]["run"], re.DOTALL)
     assert sbom_match is not None, "Could not extract inline Python SBOM check from ci.yml"
     sbom_snippet = sbom_match.group(1)

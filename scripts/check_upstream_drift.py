@@ -824,7 +824,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             '"github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"'
         ),
         f"zensical=={pins['zensical']['version']}",
-        f"skillevaluator=={pins['skillevaluator']['version']}",
+        f"skillevaluator[tier2,tier3]=={pins['skillevaluator']['version']}",
         f"aqua:earendil-works/pi@{pins['pi']['version']}",
         f'BIFROST_SHA256="{bifrost_pin.get("darwin_arm64_sha256", "")}"',
         f'BIFROST_TRANSPORT_VERSION="{bifrost_transport_tag}"',

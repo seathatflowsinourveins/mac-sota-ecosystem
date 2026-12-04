@@ -21,7 +21,8 @@ readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.4.0"
-readonly AGY_PRACTICE_COMMIT_SHA="1086d874832ae0d7b17b71b50d74ae2e2c69aad4"
+readonly AGY_PRACTICE_COMMIT_SHA="8ce3d075555d8f29468c480f92ec3db43f25be41"
+readonly AGY_PRACTICE_TREE_SHA="e5d5e317176e72bf4fc1bec6fa6a00cbd91aea7a"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
@@ -39,6 +40,14 @@ SKIP_UV_SYNC=false
 SKIP_DOCTOR=false
 FORCE_RUNTIME_CONFIGS=false
 DRY_RUN=false
+PRACTICE_ONLY=false
+
+# Approved Mac foundation daemon resource caps (persisted idempotently; never mutates other caches)
+readonly CODEBASE_MEMORY_INDEX_MAX_FILES="50000"
+readonly CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB="512"
+readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
+readonly OLLAMA_KEEP_ALIVE_CAP="2m"
+readonly OLLAMA_NUM_PARALLEL_CAP="1"
 
 usage() {
   cat <<'EOF'
@@ -48,6 +57,7 @@ Idempotent, zero-sudo installer for macOS Apple Silicon (arm64) Layer-A Foundati
 and Layer-B general-research-rag off-repo Antigravity plugin.
 
 Options:
+  --practice-only          Run only the pinned native AGY plugin transaction (may combine with --dry-run)
   --with-research          Run `uv sync --locked --group research` in repo root
   --with-launchd           Install & bootstrap loopback-only native LaunchAgents (preserves upstream org.xerj.node if present/loaded; org.xerj.local fallback + org.bifrost.local; zero custom cron daemons)
   --with-creative          Also run scripts/install-mac-creative-plugins.sh
@@ -62,8 +72,10 @@ Options:
 EOF
 }
 
+option_count=$#
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --practice-only) PRACTICE_ONLY=true ;;
     --with-research) WITH_RESEARCH=true ;;
     --with-launchd) WITH_LAUNCHD=true ;;
     --with-creative) WITH_CREATIVE=true ;;
@@ -243,13 +255,1522 @@ install_mise_toolchain() {
   fi
 }
 
+read_canonical_cbm_persisted_cap() {
+  local key="$1"
+  local db_path="${HOME}/.cache/codebase-memory-mcp/_config.db"
+  if [[ -L "${db_path}" || ! -f "${db_path}" || ! -r "${db_path}" ]]; then
+    return 1
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    return 1
+  fi
+  local val=""
+  if ! val="$("${py_bin}" -I - "${db_path}" "${key}" <<'PY' 2>/dev/null
+import sqlite3, sys
+from urllib.parse import quote
+
+db_path, key = sys.argv[1], sys.argv[2]
+uri = "file:" + quote(db_path, safe="/:") + "?mode=ro"
+try:
+    con = sqlite3.connect(uri, uri=True, timeout=2.0)
+    try:
+        row = con.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
+    finally:
+        con.close()
+except Exception:
+    sys.exit(1)
+if row is None or row[0] is None:
+    sys.exit(1)
+print(str(row[0]).strip())
+PY
+)"; then
+    return 1
+  fi
+  printf '%s' "${val}"
+  return 0
+}
+
+configure_codebase_memory_caps() {
+  local cbm_shim="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
+  if [[ "${DRY_RUN}" == true ]]; then
+    printf '[dry-run] env -u CBM_CACHE_DIR -u XDG_CACHE_HOME %s config set index_max_files %s && env -u CBM_CACHE_DIR -u XDG_CACHE_HOME %s config set index_max_source_mb %s\n' \
+      "${cbm_shim}" "${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
+      "${cbm_shim}" "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}"
+    return 0
+  fi
+
+  if [[ ! -f "${cbm_shim}" || ! -x "${cbm_shim}" ]]; then
+    die "codebase-memory-mcp shim missing or not executable (${cbm_shim}); cannot persist resource caps"
+  fi
+  if ! env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+    die "codebase-memory-mcp shim failed exact version check before config set (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
+  fi
+
+  local pair key want cur_raw cur_rc cur rb_raw rb_rc readback fb_val
+  for pair in \
+    "index_max_files:${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
+    "index_max_source_mb:${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}"; do
+    key="${pair%%:*}"
+    want="${pair#*:}"
+    cur_raw=""
+    cur_rc=0
+    set +e
+    cur_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get "${key}" 2>/dev/null </dev/null)"
+    cur_rc=$?
+    set -e
+    cur="$(printf '%s\n' "${cur_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+    if [[ "${cur_rc}" -eq 0 && "${cur}" == "${want}" ]]; then
+      log "codebase-memory-mcp ${key} already persisted as ${want}"
+      continue
+    fi
+    if [[ "${cur_rc}" -ne 0 ]]; then
+      fb_val=""
+      if fb_val="$(read_canonical_cbm_persisted_cap "${key}")" && [[ "${fb_val}" == "${want}" ]]; then
+        log "codebase-memory-mcp ${key} already persisted as ${want} (verified via canonical _config.db fallback)"
+        continue
+      fi
+    fi
+    if ! env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config set "${key}" "${want}" >/dev/null </dev/null; then
+      die "Failed to set codebase-memory-mcp ${key}=${want} via native config set"
+    fi
+    rb_raw=""
+    rb_rc=0
+    set +e
+    rb_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get "${key}" 2>/dev/null </dev/null)"
+    rb_rc=$?
+    set -e
+    readback="$(printf '%s\n' "${rb_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+    if [[ "${rb_rc}" -eq 0 ]]; then
+      if [[ "${readback}" != "${want}" ]]; then
+        die "codebase-memory-mcp ${key} read-back mismatch after config set (got '${readback:-<empty>}', expected '${want}')"
+      fi
+      log "Persisted codebase-memory-mcp ${key}=${want} via native config set (verified read-back)"
+    else
+      fb_val=""
+      if fb_val="$(read_canonical_cbm_persisted_cap "${key}")" && [[ "${fb_val}" == "${want}" ]]; then
+        log "Persisted codebase-memory-mcp ${key}=${want} via native config set (verified via canonical _config.db fallback)"
+      else
+        die "codebase-memory-mcp ${key} read-back failed after config set (CLI rc=${rb_rc}, canonical _config.db='${fb_val:-<unset>}', expected '${want}')"
+      fi
+    fi
+  done
+}
+
+resolve_lsof_bin() {
+  local cand=""
+  cand="$(command -v lsof 2>/dev/null || true)"
+  if [[ -n "${cand}" && -x "${cand}" ]]; then
+    printf '%s' "${cand}"
+    return 0
+  fi
+  if [[ -x "/usr/sbin/lsof" ]]; then
+    printf '%s' "/usr/sbin/lsof"
+    return 0
+  fi
+  return 1
+}
+
+resolve_ss_bin() {
+  local cand=""
+  cand="$(command -v ss 2>/dev/null || true)"
+  if [[ -n "${cand}" && -x "${cand}" ]]; then
+    printf '%s' "${cand}"
+    return 0
+  fi
+  local fallback=""
+  for fallback in /usr/sbin/ss /sbin/ss /usr/bin/ss; do
+    if [[ -x "${fallback}" ]]; then
+      printf '%s' "${fallback}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+get_launchd_service_meta() {
+  local uid_num="$1"
+  local label="$2"
+  local print_out=""
+  local print_rc=0
+  set +e
+  print_out="$(launchctl print "gui/${uid_num}/${label}" 2>&1)"
+  print_rc=$?
+  set -e
+  if [[ "${print_rc}" -ne 0 ]]; then
+    if [[ "${print_rc}" -eq 113 ]] || printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+      printf 'ABSENT'
+    else
+      printf 'UNKNOWN_ERROR'
+    fi
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'UNESTABLISHED'
+    return 0
+  fi
+  printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import sys
+
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
+loaded_path = None
+loaded_prog = None
+loaded_pid = None
+for s in lines[outer_depth:]:
+    if env_depth is not None:
+        if s == "}":
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
+if not loaded_path or not loaded_prog or "|" in loaded_path or "|" in loaded_prog:
+    print("UNESTABLISHED")
+else:
+    print(f"LOADED|{loaded_path}|{loaded_prog}|{loaded_pid or '\''NO_PID'\''}")
+' 2>/dev/null || printf 'UNESTABLISHED'
+}
+
+check_launchd_service_ownership() {
+  local uid_num="$1"
+  local label="$2"
+  local expected_plist="$3"
+  local expected_program="$4"
+  local expected_pid_mode="${5:-}"
+  local print_out=""
+  local print_rc=0
+  set +e
+  print_out="$(launchctl print "gui/${uid_num}/${label}" 2>&1)"
+  print_rc=$?
+  set -e
+  if [[ "${print_rc}" -ne 0 ]]; then
+    if [[ "${print_rc}" -eq 113 ]] || printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+      printf 'ABSENT'
+    else
+      printf 'UNKNOWN_ERROR'
+    fi
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'UNESTABLISHED'
+    return 0
+  fi
+  printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import os, sys
+
+want_plist, want_prog, want_pid = sys.argv[1:4]
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
+loaded_path = None
+loaded_prog = None
+loaded_pid = None
+for s in lines[outer_depth:]:
+    if env_depth is not None:
+        if s == "}":
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
+if not loaded_path or not loaded_prog:
+    print("UNESTABLISHED")
+elif (
+    os.path.realpath(loaded_path) == os.path.realpath(want_plist)
+    and os.path.realpath(loaded_prog) == os.path.realpath(want_prog)
+):
+    if not want_pid:
+        print("OWNED")
+    elif want_pid == "NO_PID":
+        print("OWNED" if loaded_pid is None else "CONCURRENT_OWNER")
+    else:
+        print("OWNED" if loaded_pid == want_pid else "CONCURRENT_OWNER")
+else:
+    print("FOREIGN_OWNER")
+' "${expected_plist}" "${expected_program}" "${expected_pid_mode}" 2>/dev/null || printf 'UNESTABLISHED'
+}
+
+write_ollama_recovery_pending() {
+  local plist_path="$1"
+  local prog_path="$2"
+  local orig_url="$3"
+  local target_url="$4"
+  local reason="$5"
+  local state_dir="${HOME}/.local/state/mac-sota"
+  local marker="${state_dir}/ollama-recovery-pending.json"
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  mkdir -p "${state_dir}"
+  local tmp_marker=""
+  tmp_marker="$(mktemp "${state_dir}/.ollama-recovery-pending.tmp.XXXXXX")"
+  if [[ -n "${py_bin}" ]]; then
+    "${py_bin}" -I - "${tmp_marker}" "${plist_path}" "${prog_path}" "${orig_url}" "${target_url}" "${reason}" <<'PY'
+import json, pathlib, sys
+tmp_p, plist_p, prog_p, orig_u, target_u, reason = sys.argv[1:7]
+payload = {
+    "schema_version": "mac-sota.ollama-recovery-pending.v1",
+    "label": "local.knowledge.ollama",
+    "plist_path": plist_p,
+    "program": prog_p,
+    "original_ready_url": orig_u,
+    "target_ready_url": target_u,
+    "reason": reason,
+}
+pathlib.Path(tmp_p).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY
+  else
+    printf '{"schema_version":"mac-sota.ollama-recovery-pending.v1","label":"local.knowledge.ollama","reason":"%s"}\n' "${reason}" > "${tmp_marker}"
+  fi
+  mv -f "${tmp_marker}" "${marker}"
+}
+
+read_ollama_recovery_pending() {
+  local marker="${HOME}/.local/state/mac-sota/ollama-recovery-pending.json"
+  if [[ ! -e "${marker}" && ! -L "${marker}" ]]; then
+    printf 'NONE'
+    return 0
+  fi
+  if [[ -L "${marker}" || ! -f "${marker}" || ! -r "${marker}" ]]; then
+    printf 'CORRUPT:unreadable_or_symlink'
+    return 0
+  fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'CORRUPT:python3_unavailable'
+    return 0
+  fi
+  "${py_bin}" -I - "${marker}" <<'PY' 2>/dev/null || printf 'CORRUPT:parse_failed'
+import json, os, sys
+from urllib.parse import urlsplit
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+except Exception as exc:
+    print(f"CORRUPT:{type(exc).__name__}")
+    sys.exit(0)
+if not isinstance(doc, dict) or doc.get("label") != "local.knowledge.ollama":
+    print("CORRUPT:invalid_marker_schema")
+    sys.exit(0)
+plist_p = str(doc.get("plist_path", "")).strip()
+prog_p = str(doc.get("program", "")).strip()
+orig_u = str(doc.get("original_ready_url", "")).strip()
+reason = str(doc.get("reason", "")).strip() or "unresolved"
+if not plist_p or not prog_p or not orig_u or not os.path.isabs(plist_p) or not os.path.isabs(prog_p):
+    print("CORRUPT:missing_fields")
+    sys.exit(0)
+try:
+    parsed = urlsplit(orig_u)
+    _ = parsed.port
+except ValueError:
+    print("CORRUPT:invalid_url")
+    sys.exit(0)
+if parsed.scheme != "http" or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+    print("CORRUPT:non_loopback_url")
+    sys.exit(0)
+if any("|" in s or "\n" in s for s in (plist_p, prog_p, orig_u, reason)):
+    print("CORRUPT:invalid_chars")
+    sys.exit(0)
+print(f"PENDING|{plist_p}|{prog_p}|{orig_u}|{reason}")
+PY
+}
+
+clear_ollama_recovery_pending() {
+  local marker="${HOME}/.local/state/mac-sota/ollama-recovery-pending.json"
+  if [[ -e "${marker}" || -L "${marker}" ]]; then
+    rm -f "${marker}"
+  fi
+}
+
+verify_listener_pid_for_url() {
+  local job_pid="$1"
+  local ready_url="$2"
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    return 1
+  fi
+  local lsof_bin=""
+  lsof_bin="$(resolve_lsof_bin || true)"
+  local ss_bin=""
+  if [[ -z "${lsof_bin}" ]]; then
+    ss_bin="$(resolve_ss_bin || true)"
+  fi
+  if [[ -z "${lsof_bin}" && -z "${ss_bin}" ]]; then
+    return 1
+  fi
+  local check_res=""
+  check_res="$("${py_bin}" -I - "${job_pid}" "${ready_url}" "${lsof_bin}" "${ss_bin}" <<'PY' 2>/dev/null || echo "FAIL:python_error"
+import re, subprocess, sys
+from urllib.parse import urlsplit
+
+raw_pid, ready_url, lsof_bin, ss_bin = sys.argv[1:5]
+if not raw_pid.isdigit() or int(raw_pid) <= 0:
+    print("FAIL:invalid_pid")
+    sys.exit(0)
+target_pid = int(raw_pid)
+
+try:
+    parsed = urlsplit(ready_url)
+    target_port = parsed.port if parsed.port is not None else 11434
+except ValueError:
+    print("FAIL:invalid_url")
+    sys.exit(0)
+target_host = (parsed.hostname or "").lower()
+if (
+    parsed.scheme != "http"
+    or target_host not in ("127.0.0.1", "localhost", "::1")
+    or target_port < 1
+    or target_port > 65535
+):
+    print("FAIL:non_loopback_url")
+    sys.exit(0)
+
+def is_owned_pid(cand_pid: int) -> bool:
+    if cand_pid == target_pid:
+        return True
+    if cand_pid <= 1 or target_pid <= 1:
+        return False
+    cur = cand_pid
+    seen = {cur}
+    for _ in range(16):
+        p = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(cur)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if p.returncode != 0:
+            return False
+        raw = p.stdout.strip()
+        if not raw.isdigit():
+            return False
+        parent = int(raw)
+        if parent == target_pid:
+            return True
+        if parent <= 1 or parent in seen:
+            return False
+        seen.add(parent)
+        cur = parent
+    return False
+
+def addr_matches(bind_host: str, bind_port: int) -> bool:
+    if bind_port != target_port:
+        return False
+    bh = bind_host.strip().strip("[]").lower()
+    if bh in ("*", "0.0.0.0", "::", ""):
+        return True
+    if target_host == "127.0.0.1":
+        return bh == "127.0.0.1"
+    if target_host == "::1":
+        return bh == "::1"
+    if target_host == "localhost":
+        return bh in ("127.0.0.1", "::1")
+    return False
+
+def is_loopback_bind(bind_host: str) -> bool:
+    bh = bind_host.strip().strip("[]").lower()
+    if target_host == "127.0.0.1":
+        return bh == "127.0.0.1"
+    if target_host == "::1":
+        return bh == "::1"
+    if target_host == "localhost":
+        return bh in ("127.0.0.1", "::1")
+    return False
+
+listeners = []
+if lsof_bin:
+    proc = subprocess.run(
+        [lsof_bin, "-nP", f"-iTCP:{target_port}", "-sTCP:LISTEN"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or not parts[1].isdigit():
+            continue
+        if parts[-1] != "(LISTEN)" or "TCP" not in parts:
+            continue
+        name_tok = parts[-2]
+        if ":" not in name_tok:
+            continue
+        bhost, bport_s = name_tok.rsplit(":", 1)
+        if not bport_s.isdigit():
+            continue
+        listeners.append((int(parts[1]), bhost, int(bport_s)))
+elif ss_bin:
+    proc = subprocess.run(
+        [ss_bin, "-H", "-lntp", f"sport = :{target_port}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print("FAIL:ss_error")
+        sys.exit(0)
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or ":" not in parts[3]:
+            continue
+        bhost, bport_s = parts[3].rsplit(":", 1)
+        if not bport_s.isdigit():
+            continue
+        bport = int(bport_s)
+        if not addr_matches(bhost, bport):
+            continue
+        pids = re.findall(r"pid=(\d+)", line)
+        if not pids:
+            print("FAIL:unestablished_listener_pid")
+            sys.exit(0)
+        for p_s in pids:
+            listeners.append((int(p_s), bhost, bport))
+
+matched = [(pid, bh, bp) for (pid, bh, bp) in listeners if addr_matches(bh, bp)]
+if not matched:
+    print("FAIL:no_matching_listener")
+    sys.exit(0)
+owned = [(pid, bh, bp) for (pid, bh, bp) in matched if is_owned_pid(pid)]
+foreign = [(pid, bh, bp) for (pid, bh, bp) in matched if not is_owned_pid(pid)]
+if foreign:
+    print("FAIL:foreign_listener")
+    sys.exit(0)
+if not owned or not any(is_loopback_bind(bh) for (_, bh, _) in owned):
+    print("FAIL:no_owned_loopback_listener")
+    sys.exit(0)
+print("OK")
+PY
+)"
+  [[ "${check_res}" == "OK" ]]
+}
+
+verify_launchd_service_identity() {
+  local print_out="$1"
+  local expected_plist="${2:-}"
+  local expected_program="${3:-}"
+  local expected_pid="${4:-}"
+  local ready_url="${5:-}"
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'MISMATCH:python3_unavailable'
+    return 1
+  fi
+  local id_res=""
+  id_res="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import os, sys
+from urllib.parse import urlsplit
+
+want_plist, want_prog, want_pid, ready_url = sys.argv[1:5]
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
+loaded_path = None
+loaded_prog = None
+loaded_pid = None
+loaded_state = None
+live_host = None
+for s in lines[outer_depth:]:
+    if env_depth is not None:
+        if s == "}":
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
+            k, v = s.split("=>", 1)
+            if k.strip() == "OLLAMA_HOST":
+                live_host = v.strip()
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
+    elif s.startswith("state = "):
+        loaded_state = s[len("state = "):].strip().lower()
+if want_plist:
+    if not loaded_path or os.path.realpath(loaded_path) != os.path.realpath(want_plist):
+        print("MISMATCH:path")
+        sys.exit(0)
+if want_prog:
+    if not loaded_prog or os.path.realpath(loaded_prog) != os.path.realpath(want_prog):
+        print("MISMATCH:program")
+        sys.exit(0)
+if loaded_state is not None and loaded_state != "running":
+    print(f"MISMATCH:state:{loaded_state}")
+    sys.exit(0)
+if not loaded_pid:
+    print("MISMATCH:missing_pid")
+    sys.exit(0)
+if want_pid and loaded_pid != want_pid:
+    print("MISMATCH:pid")
+    sys.exit(0)
+if ready_url and live_host:
+    raw_host = live_host.strip()
+    host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+    try:
+        lp = urlsplit(host_url)
+        rp = urlsplit(ready_url)
+        lport = lp.port if lp.port is not None else 11434
+        rport = rp.port if rp.port is not None else 11434
+    except ValueError:
+        print("MISMATCH:live_host_parse")
+        sys.exit(0)
+    lhost = (lp.hostname or "").lower()
+    rhost = (rp.hostname or "").lower()
+    if lhost != rhost or lport != rport:
+        print("MISMATCH:live_host")
+        sys.exit(0)
+print(f"OK|{loaded_pid}")
+' "${expected_plist}" "${expected_program}" "${expected_pid}" "${ready_url}" 2>/dev/null || echo "MISMATCH:parse")"
+  printf '%s' "${id_res}"
+  [[ "${id_res}" == OK\|* ]]
+}
+
+probe_loopback_http_ready() {
+  local uid_num="$1"
+  local label="$2"
+  local ready_url="$3"
+  local expected_plist="${4:-}"
+  local expected_program="${5:-}"
+  local expected_pid="${6:-}"
+  if ! command -v curl >/dev/null 2>&1; then
+    warn "curl unavailable; cannot verify ${label} readiness"
+    return 1
+  fi
+  local max_attempts="${OLLAMA_READY_RETRIES:-5}"
+  local sleep_secs="${OLLAMA_READY_INTERVAL:-0.2}"
+  local attempt=1
+  while [[ "${attempt}" -le "${max_attempts}" ]]; do
+    local print_out=""
+    local id_out=""
+    if print_out="$(launchctl print "gui/${uid_num}/${label}" 2>/dev/null)" && \
+       id_out="$(verify_launchd_service_identity "${print_out}" "${expected_plist}" "${expected_program}" "${expected_pid}" "${ready_url}")"; then
+      local job_pid="${id_out#OK|}"
+      if verify_listener_pid_for_url "${job_pid}" "${ready_url}"; then
+        local http_code="000"
+        local curl_rc=0
+        set +e
+        http_code="$(curl -sS --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "${ready_url}" 2>/dev/null)"
+        curl_rc=$?
+        set -e
+        if [[ "${curl_rc}" -eq 0 && "${http_code}" == "200" ]]; then
+          local post_print=""
+          local post_id=""
+          if post_print="$(launchctl print "gui/${uid_num}/${label}" 2>/dev/null)" && \
+             post_id="$(verify_launchd_service_identity "${post_print}" "${expected_plist}" "${expected_program}" "${job_pid}" "${ready_url}")" && \
+             [[ "${post_id}" == "OK|${job_pid}" ]] && \
+             verify_listener_pid_for_url "${job_pid}" "${ready_url}"; then
+            return 0
+          fi
+        fi
+      fi
+    fi
+    if [[ "${attempt}" -lt "${max_attempts}" ]]; then
+      sleep "${sleep_secs}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+OLLAMA_LOCK_HOLDER_PID=""
+OLLAMA_LOCK_TMP_DIR=""
+
+acquire_ollama_caps_lock() {
+  local label="$1"
+  local py_bin="$2"
+  local state_dir="${HOME}/.local/state/mac-sota"
+  local lock_file="${state_dir}/${label}.lock"
+  local lock_timeout="${OLLAMA_LOCK_TIMEOUT:-30}"
+  if [[ -L "${state_dir}" || -L "${lock_file}" ]]; then
+    warn "Refusing to acquire ${label} installer lock: symlink detected at ${lock_file}"
+    return 1
+  fi
+  mkdir -p "${state_dir}"
+  if [[ -L "${lock_file}" || ( -e "${lock_file}" && ! -f "${lock_file}" ) ]]; then
+    warn "Refusing to acquire ${label} installer lock: non-regular file at ${lock_file}"
+    return 1
+  fi
+  local tmp_dir=""
+  tmp_dir="$(mktemp -d)"
+  local ready_fifo="${tmp_dir}/ready"
+  if ! mkfifo "${ready_fifo}"; then
+    rm -rf "${tmp_dir}"
+    warn "Unable to create lock synchronization fifo for ${label}"
+    return 1
+  fi
+  "${py_bin}" -I -c '
+import fcntl, os, signal, sys, time
+
+lock_path, ready_path, timeout_s = sys.argv[1:4]
+orig_ppid = os.getppid()
+stop_requested = False
+
+def _on_term(_signum, _frame):
+    global stop_requested
+    stop_requested = True
+
+signal.signal(signal.SIGTERM, _on_term)
+signal.signal(signal.SIGINT, _on_term)
+
+try:
+    timeout = max(0.1, float(timeout_s))
+except ValueError:
+    timeout = 30.0
+
+def notify(msg: str) -> None:
+    try:
+        with open(ready_path, "w", encoding="utf-8") as fh:
+            fh.write(msg + "\n")
+            fh.flush()
+    except OSError:
+        pass
+
+open_flags = os.O_CREAT | os.O_RDWR
+if hasattr(os, "O_NOFOLLOW"):
+    open_flags |= os.O_NOFOLLOW
+try:
+    fd = os.open(lock_path, open_flags, 0o600)
+except OSError as exc:
+    notify(f"ERR:open:{type(exc).__name__}")
+    sys.exit(1)
+
+deadline = time.monotonic() + timeout
+acquired = False
+while not stop_requested:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquired = True
+        break
+    except BlockingIOError:
+        if time.monotonic() >= deadline or os.getppid() != orig_ppid:
+            break
+        time.sleep(0.02)
+    except OSError as exc:
+        os.close(fd)
+        notify(f"ERR:flock:{type(exc).__name__}")
+        sys.exit(1)
+
+if not acquired:
+    os.close(fd)
+    notify("ERR:timeout")
+    sys.exit(1)
+
+notify("LOCKED")
+while not stop_requested and os.getppid() == orig_ppid:
+    time.sleep(0.05)
+try:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+except OSError:
+    pass
+os.close(fd)
+' "${lock_file}" "${ready_fifo}" "${lock_timeout}" </dev/null >/dev/null 2>&1 &
+  local holder_pid=$!
+  local lock_status=""
+  if ! IFS= read -r lock_status < "${ready_fifo}"; then
+    lock_status="ERR:fifo_eof"
+  fi
+  if [[ "${lock_status}" != "LOCKED" ]]; then
+    kill "${holder_pid}" 2>/dev/null || true
+    wait "${holder_pid}" 2>/dev/null || true
+    rm -rf "${tmp_dir}"
+    warn "Failed to acquire ${label} installer lock (${lock_file}: ${lock_status}); refusing concurrent modification"
+    return 1
+  fi
+  OLLAMA_LOCK_HOLDER_PID="${holder_pid}"
+  OLLAMA_LOCK_TMP_DIR="${tmp_dir}"
+  return 0
+}
+
+release_ollama_caps_lock() {
+  if [[ -n "${OLLAMA_LOCK_HOLDER_PID:-}" ]]; then
+    kill "${OLLAMA_LOCK_HOLDER_PID}" 2>/dev/null || true
+    wait "${OLLAMA_LOCK_HOLDER_PID}" 2>/dev/null || true
+    OLLAMA_LOCK_HOLDER_PID=""
+  fi
+  if [[ -n "${OLLAMA_LOCK_TMP_DIR:-}" ]]; then
+    rm -rf "${OLLAMA_LOCK_TMP_DIR}"
+    OLLAMA_LOCK_TMP_DIR=""
+  fi
+}
+
+configure_ollama_resource_caps() {
+  if [[ "${WITH_LAUNCHD}" != true ]]; then
+    log "Skipping Ollama LaunchAgent resource cap persistence (pass --with-launchd to manage LaunchAgents)"
+    return 0
+  fi
+
+  local ollama_label="local.knowledge.ollama"
+  local ollama_plist="${HOME}/Library/LaunchAgents/${ollama_label}.plist"
+  if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
+    log "Existing ${ollama_label} LaunchAgent plist absent (${ollama_plist}); skipping Ollama resource cap persistence"
+    return 0
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    _configure_ollama_resource_caps_locked "${ollama_label}" "${ollama_plist}"
+    return $?
+  fi
+
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    warn "Python 3 interpreter unavailable; cannot inspect or update ${ollama_plist}"
+    return 1
+  fi
+
+  if ! acquire_ollama_caps_lock "${ollama_label}" "${py_bin}"; then
+    return 1
+  fi
+  local rc=0
+  set +e
+  _configure_ollama_resource_caps_locked "${ollama_label}" "${ollama_plist}"
+  rc=$?
+  set -e
+  release_ollama_caps_lock
+  return "${rc}"
+}
+
+_configure_ollama_resource_caps_locked() {
+  local ollama_label="$1"
+  local ollama_plist="$2"
+  if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
+    log "Existing ${ollama_label} LaunchAgent plist absent (${ollama_plist}); skipping Ollama resource cap persistence"
+    return 0
+  fi
+  if [[ -L "${ollama_plist}" || ! -f "${ollama_plist}" || ! -r "${ollama_plist}" ]]; then
+    warn "Refusing to update ${ollama_plist}: must be a readable regular file (not a symlink)"
+    return 1
+  fi
+  if command -v plutil >/dev/null 2>&1; then
+    if ! plutil -lint "${ollama_plist}" >/dev/null 2>&1; then
+      warn "Refusing to update ${ollama_plist}: plutil -lint failed"
+      return 1
+    fi
+  fi
+
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    warn "Python 3 interpreter unavailable; cannot inspect or update ${ollama_plist}"
+    return 1
+  fi
+
+  local tmp_plist=""
+  tmp_plist="$(mktemp)"
+  local py_res=""
+  py_res="$("${py_bin}" -I - \
+    "${ollama_plist}" \
+    "${tmp_plist}" \
+    "${DRY_RUN}" \
+    "${OLLAMA_MAX_LOADED_MODELS_CAP}" \
+    "${OLLAMA_KEEP_ALIVE_CAP}" \
+    "${OLLAMA_NUM_PARALLEL_CAP}" <<'PY' 2>/dev/null || echo "INVALID:plist_update_failed"
+import os, plistlib, sys
+from urllib.parse import urlsplit
+
+src_path, tmp_path, dry_run_s, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:7]
+dry_run = dry_run_s == "true"
+
+try:
+    with open(src_path, "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception as exc:
+    print(f"INVALID:plist_parse_error:{type(exc).__name__}")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("INVALID:plist_root_not_dict")
+    sys.exit(0)
+
+if doc.get("Label") != "local.knowledge.ollama":
+    print("INVALID:unexpected_label")
+    sys.exit(0)
+
+if "Program" in doc:
+    prog = doc["Program"]
+    if (
+        type(prog) is not str
+        or not prog
+        or prog != prog.strip()
+        or any(ch in prog for ch in ("\n", "\r", "\x00"))
+        or not os.path.isabs(prog)
+    ):
+        print("INVALID:invalid_program")
+        sys.exit(0)
+    exe = prog
+else:
+    prog_args = doc.get("ProgramArguments")
+    if not isinstance(prog_args, list) or not prog_args or not all(type(x) is str for x in prog_args):
+        print("INVALID:missing_program_arguments")
+        sys.exit(0)
+    exe = prog_args[0]
+    if (
+        not exe
+        or exe != exe.strip()
+        or any(ch in exe for ch in ("\n", "\r", "\x00"))
+        or not os.path.isabs(exe)
+    ):
+        print("INVALID:invalid_program_arguments")
+        sys.exit(0)
+
+if os.path.basename(exe) != "ollama":
+    print("INVALID:unexpected_executable_identity")
+    sys.exit(0)
+if not dry_run and not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+    print("INVALID:ollama_executable_missing_or_not_executable")
+    sys.exit(0)
+
+env_vars = doc.get("EnvironmentVariables")
+if env_vars is None:
+    env_vars = {}
+elif not isinstance(env_vars, dict) or not all(type(k) is str and type(v) is str for k, v in env_vars.items()):
+    print("INVALID:invalid_environment_variables")
+    sys.exit(0)
+
+raw_host = env_vars.get("OLLAMA_HOST", "127.0.0.1:11434").strip()
+if not raw_host:
+    raw_host = "127.0.0.1:11434"
+if any(ch.isspace() for ch in raw_host):
+    print("INVALID:invalid_ollama_host")
+    sys.exit(0)
+host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+try:
+    parsed = urlsplit(host_url)
+    port = parsed.port if parsed.port is not None else 11434
+except ValueError:
+    print("INVALID:invalid_ollama_host")
+    sys.exit(0)
+host = (parsed.hostname or "").lower()
+if parsed.scheme != "http" or parsed.username is not None or parsed.password is not None:
+    print("INVALID:invalid_ollama_host")
+    sys.exit(0)
+if host not in ("127.0.0.1", "localhost", "::1"):
+    print("INVALID:non_loopback_ollama_host")
+    sys.exit(0)
+if port < 1 or port > 65535:
+    print("INVALID:invalid_ollama_port")
+    sys.exit(0)
+ready_host = f"[{host}]" if ":" in host else host
+ready_url = f"http://{ready_host}:{port}/api/tags"
+
+desired = {
+    "OLLAMA_MAX_LOADED_MODELS": cap_max_models,
+    "OLLAMA_KEEP_ALIVE": cap_keep_alive,
+    "OLLAMA_NUM_PARALLEL": cap_num_parallel,
+}
+if all(env_vars.get(k) == v for k, v in desired.items()):
+    print(f"UNCHANGED:{ready_url}|{exe}")
+    sys.exit(0)
+
+if dry_run:
+    print(f"DRY_RUN:{ready_url}|{exe}")
+    sys.exit(0)
+
+new_env = dict(env_vars)
+new_env.update(desired)
+new_doc = dict(doc)
+new_doc["EnvironmentVariables"] = new_env
+with open(tmp_path, "wb") as out_fh:
+    plistlib.dump(new_doc, out_fh, fmt=plistlib.FMT_XML, sort_keys=True)
+print(f"UPDATED:{ready_url}|{exe}")
+PY
+)"
+
+  if [[ "${py_res}" == INVALID:* ]]; then
+    rm -f "${tmp_plist}"
+    warn "Refusing to update ${ollama_plist} (${py_res#INVALID:})"
+    return 1
+  fi
+
+  local py_payload="${py_res#*:}"
+  local ready_url="${py_payload%%|*}"
+  local ollama_exe="${py_payload#*|}"
+
+  local recovery_pending=false
+  local pending_plist="${ollama_plist}"
+  local pending_prog="${ollama_exe}"
+  local pending_orig_url="${ready_url}"
+  local pending_reason=""
+  local marker_res=""
+  marker_res="$(read_ollama_recovery_pending)"
+  if [[ "${marker_res}" == CORRUPT:* ]]; then
+    rm -f "${tmp_plist}"
+    warn "Unreadable or corrupt Ollama recovery marker (${marker_res#CORRUPT:}); refusing to hide unresolved recovery state"
+    return 1
+  elif [[ "${marker_res}" == PENDING\|* ]]; then
+    recovery_pending=true
+    local rest="${marker_res#PENDING|}"
+    pending_plist="${rest%%|*}"
+    rest="${rest#*|}"
+    pending_prog="${rest%%|*}"
+    rest="${rest#*|}"
+    pending_orig_url="${rest%%|*}"
+    pending_reason="${rest#*|}"
+  fi
+
+  if [[ "${py_res}" == DRY_RUN:* ]]; then
+    rm -f "${tmp_plist}"
+    if [[ "${recovery_pending}" == true ]]; then
+      printf '[dry-run] unresolved Ollama recovery pending (original_ready_url=%s; reason=%s)\n' \
+        "${pending_orig_url}" "${pending_reason}"
+      return 1
+    fi
+    printf '[dry-run] persist OLLAMA_MAX_LOADED_MODELS=%s OLLAMA_KEEP_ALIVE=%s OLLAMA_NUM_PARALLEL=%s in %s (preserving unrelated keys)\n' \
+      "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" "${ollama_plist}"
+    return 0
+  fi
+
+  local uid_num=""
+  uid_num="$(id -u)"
+  local was_loaded=false
+  local live_state="UNLOADED"
+  local orig_plist="${ollama_plist}"
+  local orig_prog="${ollama_exe}"
+  local orig_ready_url="${ready_url}"
+  local orig_pid="NO_PID"
+  if [[ "${DRY_RUN}" != true ]] && command -v launchctl >/dev/null 2>&1; then
+    local print_out=""
+    local print_rc=0
+    set +e
+    print_out="$(launchctl print "gui/${uid_num}/${ollama_label}" 2>&1)"
+    print_rc=$?
+    set -e
+    if [[ "${print_rc}" -eq 0 ]]; then
+      local live_inspect=""
+      live_inspect="$(printf '%s\n' "${print_out}" | "${py_bin}" -I -c '
+import os, sys
+from urllib.parse import urlsplit
+
+want_plist, want_prog, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:6]
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
+loaded_path = None
+loaded_prog = None
+loaded_pid = None
+found = {}
+live_host = None
+wanted = {
+    "OLLAMA_MAX_LOADED_MODELS": cap_max_models,
+    "OLLAMA_KEEP_ALIVE": cap_keep_alive,
+    "OLLAMA_NUM_PARALLEL": cap_num_parallel,
+}
+for s in lines[outer_depth:]:
+    if env_depth is not None:
+        if s == "}":
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
+            k, v = s.split("=>", 1)
+            k = k.strip()
+            v = v.strip()
+            if k in wanted:
+                found[k] = v
+            elif k == "OLLAMA_HOST":
+                live_host = v
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("program = "):
+        loaded_prog = s[len("program = "):].strip()
+    elif s.startswith("pid = "):
+        raw_pid = s[len("pid = "):].strip()
+        if raw_pid.isdigit() and int(raw_pid) > 0:
+            loaded_pid = raw_pid
+if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
+    print("OTHER_HOME")
+    sys.exit(0)
+if loaded_prog and want_prog and os.path.realpath(loaded_prog) != os.path.realpath(want_prog):
+    print("INVALID_IDENTITY")
+    sys.exit(0)
+if not loaded_path or not loaded_prog:
+    print("UNESTABLISHED")
+    sys.exit(0)
+raw_host = (live_host or "127.0.0.1:11434").strip() or "127.0.0.1:11434"
+if any(ch.isspace() for ch in raw_host):
+    print("INVALID_LIVE_HOST")
+    sys.exit(0)
+host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+try:
+    parsed = urlsplit(host_url)
+    port = parsed.port if parsed.port is not None else 11434
+except ValueError:
+    print("INVALID_LIVE_HOST")
+    sys.exit(0)
+host = (parsed.hostname or "").lower()
+if (
+    parsed.scheme != "http"
+    or parsed.username is not None
+    or parsed.password is not None
+    or host not in ("127.0.0.1", "localhost", "::1")
+    or port < 1
+    or port > 65535
+):
+    print("INVALID_LIVE_HOST")
+    sys.exit(0)
+rhost = f"[{host}]" if ":" in host else host
+orig_url = f"http://{rhost}:{port}/api/tags"
+state = "MATCH" if all(found.get(k) == v for k, v in wanted.items()) else "MISMATCH"
+print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}|{loaded_pid or '\''NO_PID'\''}")
+' "${ollama_plist}" "${ollama_exe}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "UNESTABLISHED")"
+      case "${live_inspect}" in
+        INVALID_IDENTITY)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: loaded launchd service program identity does not match ${ollama_exe}"
+          return 1
+          ;;
+        INVALID_LIVE_HOST)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: loaded launchd service has invalid or non-loopback OLLAMA_HOST"
+          return 1
+          ;;
+        UNESTABLISHED)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: unable to establish current launchd service ownership"
+          return 1
+          ;;
+        OTHER_HOME)
+          live_state="OTHER_HOME"
+          was_loaded=false
+          ;;
+        MATCH\|*|MISMATCH\|*)
+          live_state="${live_inspect%%|*}"
+          local lrest="${live_inspect#*|}"
+          orig_plist="${lrest%%|*}"
+          lrest="${lrest#*|}"
+          orig_prog="${lrest%%|*}"
+          lrest="${lrest#*|}"
+          orig_ready_url="${lrest%%|*}"
+          orig_pid="${lrest#*|}"
+          was_loaded=true
+          ;;
+        *)
+          rm -f "${tmp_plist}"
+          warn "Refusing to manage ${ollama_label}: unexpected launchd inspection output"
+          return 1
+          ;;
+      esac
+    elif [[ "${print_rc}" -ne 113 ]] && ! printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+      rm -f "${tmp_plist}"
+      warn "Refusing to manage ${ollama_label}: launchctl print failed with rc=${print_rc} (cannot establish ownership)"
+      return 1
+    fi
+  fi
+
+  local rollback_backup=""
+  rollback_backup="$(mktemp)"
+  cp -p "${ollama_plist}" "${rollback_backup}"
+
+  local plist_updated=false
+  if [[ "${py_res}" == UPDATED:* ]]; then
+    if command -v plutil >/dev/null 2>&1; then
+      if ! plutil -lint "${tmp_plist}" >/dev/null 2>&1; then
+        rm -f "${tmp_plist}" "${rollback_backup}"
+        warn "Refusing to install updated ${ollama_plist}: plutil -lint failed"
+        return 1
+      fi
+    fi
+    backup_if_diff "${tmp_plist}" "${ollama_plist}"
+    mv "${tmp_plist}" "${ollama_plist}"
+    plist_updated=true
+    log "Persisted Ollama resource caps in ${ollama_plist} (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}; unrelated keys preserved)"
+  else
+    rm -f "${tmp_plist}"
+    log "Existing ${ollama_label} plist already persists OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP}"
+  fi
+
+  if [[ "${DRY_RUN}" == true ]]; then
+    rm -f "${rollback_backup}"
+    return 0
+  fi
+
+  if [[ "${was_loaded}" != true ]]; then
+    if [[ "${recovery_pending}" == true ]]; then
+      if ! command -v launchctl >/dev/null 2>&1; then
+        warn "Unresolved Ollama recovery pending (${pending_reason}), but launchctl is unavailable"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+      if [[ "${ready_url}" != "${pending_orig_url}" ]]; then
+        if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+          cp -p "${rollback_backup}" "${ollama_plist}"
+        fi
+        warn "Unresolved Ollama recovery pending (${pending_reason}): persisted plist endpoint (${ready_url}) differs from original serving endpoint (${pending_orig_url}); refusing to bootstrap mismatched endpoint"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+      local pend_owner=""
+      pend_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}")"
+      if [[ "${pend_owner}" != "ABSENT" ]]; then
+        warn "Unresolved Ollama recovery pending (${pending_reason}): label ownership is ${pend_owner} (preserving existing registration)"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+      log "Attempting recovery of previously serving ${ollama_label} (${pending_reason})..."
+      local pend_acquired_bootstrap=false
+      local pend_acquired_owned=false
+      local pend_acquired_pid=""
+      local pend_bs_rc=0
+      set +e
+      launchctl bootstrap "gui/${uid_num}" "${ollama_plist}"
+      pend_bs_rc=$?
+      set -e
+      if [[ "${pend_bs_rc}" -eq 0 ]]; then
+        pend_acquired_bootstrap=true
+        local pend_meta=""
+        pend_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+        if [[ "${pend_meta}" == LOADED\|* ]]; then
+          local pm_rest="${pend_meta#LOADED|}"
+          pm_rest="${pm_rest#*|}"
+          local pm_pid="${pm_rest#*|}"
+          if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}" "${pm_pid}")" == "OWNED" ]]; then
+            pend_acquired_owned=true
+            pend_acquired_pid="${pm_pid}"
+          fi
+        fi
+      fi
+      local pend_probe_pid=""
+      if [[ "${pend_acquired_pid}" != "" && "${pend_acquired_pid}" != "NO_PID" ]]; then
+        pend_probe_pid="${pend_acquired_pid}"
+      fi
+      if [[ "${pend_acquired_bootstrap}" == true && "${pend_acquired_owned}" == true ]] && \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}" "${pend_probe_pid}"; then
+        clear_ollama_recovery_pending
+        log "Restored and verified ${ollama_label} at ${pending_orig_url}; cleared pending recovery state"
+        rm -f "${rollback_backup}"
+        return 0
+      fi
+      if [[ "${pend_acquired_bootstrap}" == true && "${pend_acquired_owned}" == true ]] && \
+         [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${pending_plist}" "${pending_prog}" "${pend_acquired_pid}")" == "OWNED" ]]; then
+        launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+      fi
+      write_ollama_recovery_pending "${pending_plist}" "${pending_prog}" "${pending_orig_url}" "${ready_url}" "recovery_retry_failed"
+      warn "Unresolved Ollama recovery remains failed: ${ollama_label} could not be restored and verified at ${pending_orig_url}"
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+    log "${ollama_label} was not loaded; preserving prior unloaded LaunchAgent state"
+    rm -f "${rollback_backup}"
+    return 0
+  fi
+
+  local need_reload=false
+  if [[ "${plist_updated}" == true || "${live_state}" == "MISMATCH" ]]; then
+    need_reload=true
+  fi
+
+  if [[ "${need_reload}" == true ]]; then
+    local expected_clear_url="${orig_ready_url}"
+    local expected_clear_plist="${orig_plist}"
+    local expected_clear_prog="${orig_prog}"
+    if [[ "${recovery_pending}" == true ]]; then
+      expected_clear_url="${pending_orig_url}"
+      expected_clear_plist="${pending_plist}"
+      expected_clear_prog="${pending_prog}"
+    fi
+    if [[ "${orig_ready_url}" != "${ready_url}" || "${expected_clear_url}" != "${ready_url}" ]]; then
+      if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+        cp -p "${rollback_backup}" "${ollama_plist}"
+      fi
+      warn "Refusing to reload ${ollama_label}: persisted plist endpoint (${ready_url}) differs from original serving endpoint (${expected_clear_url}); preserving live service at ${orig_ready_url} without bootout (original plist restored)"
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+
+    local pre_owner=""
+    pre_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}" "${orig_pid}")"
+    if [[ "${pre_owner}" == "OWNED" ]]; then
+      log "Reloading ${ollama_label} LaunchAgent to apply persisted Ollama resource caps..."
+      launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+      if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}" "${orig_pid}")" == "OWNED" ]]; then
+        launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+      fi
+    elif [[ "${pre_owner}" != "ABSENT" ]]; then
+      if [[ "${pre_owner}" != "CONCURRENT_OWNER" && -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+        cp -p "${rollback_backup}" "${ollama_plist}"
+      fi
+      warn "Refusing to unload ${ollama_label} before reload: current label ownership is ${pre_owner} (preserving existing registration without bootout)"
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+
+    local acquired_bootstrap=false
+    local acquired_owned=false
+    local acquired_pid=""
+    local bs_rc=0
+    set +e
+    launchctl bootstrap "gui/${uid_num}" "${ollama_plist}"
+    bs_rc=$?
+    set -e
+    if [[ "${bs_rc}" -eq 0 ]]; then
+      acquired_bootstrap=true
+      local acq_meta=""
+      acq_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+      if [[ "${acq_meta}" == LOADED\|* ]]; then
+        local am_rest="${acq_meta#LOADED|}"
+        am_rest="${am_rest#*|}"
+        local am_pid="${am_rest#*|}"
+        if [[ "${am_pid}" == "NO_PID" ]]; then
+          sleep "${OLLAMA_READY_INTERVAL:-0.2}"
+          acq_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+          if [[ "${acq_meta}" == LOADED\|* ]]; then
+            am_rest="${acq_meta#LOADED|}"
+            am_rest="${am_rest#*|}"
+            am_pid="${am_rest#*|}"
+          fi
+        fi
+        if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${ollama_plist}" "${ollama_exe}" "${am_pid}")" == "OWNED" ]]; then
+          acquired_owned=true
+          acquired_pid="${am_pid}"
+        fi
+      fi
+    fi
+
+    local probe_pid=""
+    if [[ "${acquired_pid}" != "" && "${acquired_pid}" != "NO_PID" ]]; then
+      probe_pid="${acquired_pid}"
+    fi
+    if [[ "${acquired_bootstrap}" == true && "${acquired_owned}" == true ]] && \
+       probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${expected_clear_url}" "${expected_clear_plist}" "${expected_clear_prog}" "${probe_pid}"; then
+      clear_ollama_recovery_pending
+      log "Reloaded and verified ${ollama_label} at ${expected_clear_url}"
+    else
+      warn "Failed to reload/verify ${ollama_label} at ${expected_clear_url}; reconciling original plist and service state..."
+      local rb_verify_url="${orig_ready_url}"
+      local rb_verify_plist="${orig_plist}"
+      local rb_verify_prog="${orig_prog}"
+      if [[ "${recovery_pending}" == true ]]; then
+        rb_verify_url="${pending_orig_url}"
+        rb_verify_plist="${pending_plist}"
+        rb_verify_prog="${pending_prog}"
+      fi
+
+      if [[ "${acquired_bootstrap}" == true && "${acquired_owned}" == true ]]; then
+        local rb_owner=""
+        rb_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${ollama_plist}" "${ollama_exe}" "${acquired_pid}")"
+        if [[ "${rb_owner}" == "OWNED" ]]; then
+          launchctl bootout "gui/${uid_num}/${ollama_label}" 2>/dev/null || true
+          if [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${ollama_plist}" "${ollama_exe}" "${acquired_pid}")" == "OWNED" ]]; then
+            launchctl bootout "gui/${uid_num}" "${ollama_plist}" 2>/dev/null || true
+          fi
+        elif [[ "${rb_owner}" == "CONCURRENT_OWNER" ]]; then
+          if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+            warn "Recovery skipped for ${ollama_label} after reload failure: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
+          else
+            write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_CONCURRENT_OWNER"
+            warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is CONCURRENT_OWNER (preserving existing registration without bootout)"
+          fi
+          rm -f "${rollback_backup}"
+          return 1
+        elif [[ "${rb_owner}" != "ABSENT" ]]; then
+          if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+            cp -p "${rollback_backup}" "${ollama_plist}"
+          fi
+          write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_${rb_owner}"
+          warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is ${rb_owner} (preserving existing registration without bootout; original plist restored at ${ollama_plist})"
+          rm -f "${rollback_backup}"
+          return 1
+        fi
+      else
+        local rb_unacq_owner=""
+        rb_unacq_owner="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
+        if [[ "${rb_unacq_owner}" == "OWNED" ]]; then
+          if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+            warn "Recovery skipped for ${ollama_label} after unacquired reload failure: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
+          else
+            write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_CONCURRENT_OWNER"
+            warn "Recovery aborted for ${ollama_label} after unacquired reload failure: current label ownership is CONCURRENT_OWNER (preserving existing registration without bootout)"
+          fi
+          rm -f "${rollback_backup}"
+          return 1
+        elif [[ "${rb_unacq_owner}" != "ABSENT" ]]; then
+          if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+            cp -p "${rollback_backup}" "${ollama_plist}"
+          fi
+          write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_blocked_by_${rb_unacq_owner}"
+          warn "Recovery aborted for ${ollama_label} after reload failure: current label ownership is ${rb_unacq_owner} (preserving existing registration without bootout; original plist restored at ${ollama_plist})"
+          rm -f "${rollback_backup}"
+          return 1
+        fi
+      fi
+
+      local rb_pre_boot=""
+      rb_pre_boot="$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")"
+      if [[ "${rb_pre_boot}" == "OWNED" ]]; then
+        if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+          warn "Recovery skipped for ${ollama_label} before rollback bootstrap: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
+        else
+          write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_pre_bootstrap_CONCURRENT_OWNER"
+          warn "Recovery aborted for ${ollama_label} before rollback bootstrap: current label ownership is CONCURRENT_OWNER (preserving existing registration without bootout)"
+        fi
+        rm -f "${rollback_backup}"
+        return 1
+      elif [[ "${rb_pre_boot}" != "ABSENT" ]]; then
+        if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+          cp -p "${rollback_backup}" "${ollama_plist}"
+        fi
+        write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_pre_bootstrap_${rb_pre_boot}"
+        warn "Recovery aborted for ${ollama_label} before rollback bootstrap: label ownership is ${rb_pre_boot} (preserving existing registration; original plist restored at ${ollama_plist})"
+        rm -f "${rollback_backup}"
+        return 1
+      fi
+
+      if [[ -f "${rollback_backup}" ]] && ! cmp -s "${rollback_backup}" "${ollama_plist}"; then
+        cp -p "${rollback_backup}" "${ollama_plist}"
+      fi
+      local rb_bs_rc=0
+      set +e
+      launchctl bootstrap "gui/${uid_num}" "${ollama_plist}"
+      rb_bs_rc=$?
+      set -e
+      local rb_probe_pid=""
+      if [[ "${rb_bs_rc}" -eq 0 ]]; then
+        local rb_meta=""
+        rb_meta="$(get_launchd_service_meta "${uid_num}" "${ollama_label}")"
+        if [[ "${rb_meta}" == LOADED\|* ]]; then
+          local rbm_rest="${rb_meta#LOADED|}"
+          rbm_rest="${rbm_rest#*|}"
+          local rbm_pid="${rbm_rest#*|}"
+          if [[ "${rbm_pid}" != "" && "${rbm_pid}" != "NO_PID" ]]; then
+            rb_probe_pid="${rbm_pid}"
+          fi
+        fi
+      fi
+      if [[ "${rb_bs_rc}" -eq 0 ]] && \
+         probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}" "${rb_probe_pid}"; then
+        clear_ollama_recovery_pending
+        warn "Recovered ${ollama_label} after reload failure: original plist restored and service verified registered with matching identity and HTTP 200 at ${rb_verify_url}"
+      elif [[ "${rb_bs_rc}" -ne 0 ]] && \
+           [[ "$(check_launchd_service_ownership "${uid_num}" "${ollama_label}" "${orig_plist}" "${orig_prog}")" == "OWNED" ]] && \
+           probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${rb_verify_url}" "${rb_verify_plist}" "${rb_verify_prog}"; then
+        warn "Recovery skipped for ${ollama_label} after unacquired rollback bootstrap: preserving concurrent same-plist registration verified ready at ${rb_verify_url} without bootout"
+      else
+        write_ollama_recovery_pending "${rb_verify_plist}" "${rb_verify_prog}" "${rb_verify_url}" "${ready_url}" "rollback_verification_failed"
+        warn "Recovery failed for ${ollama_label} after reload failure: original plist restored at ${ollama_plist}, but service failed registration, identity, or readiness verification at ${rb_verify_url}"
+      fi
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+  elif [[ "${recovery_pending}" == true ]]; then
+    if probe_loopback_http_ready "${uid_num}" "${ollama_label}" "${pending_orig_url}" "${pending_plist}" "${pending_prog}"; then
+      clear_ollama_recovery_pending
+      log "Verified previously failed ${ollama_label} at ${pending_orig_url}; cleared pending recovery state"
+    else
+      warn "Unresolved Ollama recovery remains failed: ${ollama_label} did not verify ready with matching registered listener at ${pending_orig_url}"
+      rm -f "${rollback_backup}"
+      return 1
+    fi
+  fi
+
+  rm -f "${rollback_backup}"
+  return 0
+}
+
 install_uv_tools_and_research() {
   # Note: codebase-memory-mcp is installed authoritatively via mise GitHub backend
   # (CODEBASE_MEMORY_MISE_SPEC); the 16 KB PyPI `uv tool` downloader
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
-  run_cmd uv tool install --python 3.13 --force "skillevaluator==1.2.1"
+  run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.2.1"
 
   if [[ "${SKIP_UV_SYNC}" == true ]]; then
     log "Skipping repo uv sync (--skip-uv-sync; existing environment preserved)"
@@ -1673,6 +3194,7 @@ install_agy_practice_plugin() {
   local stamp_dir
   stamp_dir="$(dirname "${agy_practice_stamp}")"
   local lock_dir="${stamp_dir}/agy-sota-practice.lock"
+  [[ ! -L "${agy_practice_stamp}" ]] || die "Refusing symlinked agy-sota-practice commit stamp"
 
   if ! command -v agy >/dev/null 2>&1; then
     warn "agy CLI not in PATH; install agy-sota-practice ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA} later via local git checkout of ${AGY_PRACTICE_REPO_URL}"
@@ -1704,22 +3226,19 @@ install_agy_practice_plugin() {
       printf '[dry-run] recover interrupted upgrade: mv %s %s\n' "${dry_bak}" "${agy_practice_dir}"
     fi
     local dry_ver=""
-    local dry_sha=""
     if [[ -d "${agy_practice_dir}" ]]; then
       dry_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
-      if [[ -f "${agy_practice_stamp}" ]]; then
-        dry_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
-      fi
-      if [[ "${dry_ver}" == "${AGY_PRACTICE_VERSION}" && "${dry_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+      if [[ "${dry_ver}" == "${AGY_PRACTICE_VERSION}" && -f "${agy_practice_stamp}" ]] &&
+        cmp -s "${agy_practice_stamp}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}"); then
         log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
         return 0
       fi
-      log "Upgrading agy-sota-practice (${dry_ver:-unknown}@${dry_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+      log "Upgrading agy-sota-practice (${dry_ver:-unknown} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
     else
       log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
     fi
-    printf '[dry-run] git fetch --depth 1 %s %s && verify rev-parse HEAD == %s && agy plugin validate --strict --json <tmp>/%s && agy plugin install <tmp>/%s\n' \
-      "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_SUBDIR}"
+    printf '[dry-run] git fetch --depth 1 %s %s && verify rev-parse HEAD == %s and HEAD:%s == %s && agy plugin validate --strict --json <tmp>/%s && agy plugin install <tmp>/%s\n' \
+      "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_COMMIT_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_TREE_SHA}" "${AGY_PRACTICE_SUBDIR}" "${AGY_PRACTICE_SUBDIR}"
     return 0
   fi
 
@@ -1849,20 +3368,17 @@ install_agy_practice_plugin() {
     fi
 
     installed_ver=""
-    installed_sha=""
     if [[ -d "${agy_practice_dir}" ]]; then
       installed_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
-      if [[ -f "${agy_practice_stamp}" ]]; then
-        installed_sha="$(head -n 1 "${agy_practice_stamp}" 2>/dev/null | tr -d '[:space:]')" || true
-      fi
-      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && "${installed_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]]; then
+      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && -f "${agy_practice_stamp}" ]] &&
+        cmp -s "${agy_practice_stamp}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}"); then
         for cand in "${backup_dir}" "${agy_practice_dir}".upgrade-bak.*; do
           [[ -d "${cand}" ]] && rm -rf "${cand}"
         done
         log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
         exit 0
       fi
-      log "Upgrading agy-sota-practice (${installed_ver:-unknown}@${installed_sha:-untracked} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
+      log "Upgrading agy-sota-practice (${installed_ver:-unknown} -> ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA})..."
     else
       log "Installing agy-sota-practice plugin (${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}) via commit-verified local checkout..."
     fi
@@ -1876,6 +3392,9 @@ install_agy_practice_plugin() {
 
     actual_sha="$(git -C "${checkout_dir}" rev-parse HEAD)"
     [[ "${actual_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]] || die "agy-sota-practice checkout SHA mismatch: got ${actual_sha}, expected ${AGY_PRACTICE_COMMIT_SHA}"
+
+    actual_tree="$(git -C "${checkout_dir}" rev-parse "HEAD:${AGY_PRACTICE_SUBDIR}")"
+    [[ "${actual_tree}" == "${AGY_PRACTICE_TREE_SHA}" ]] || die "agy-sota-practice tree SHA mismatch: got ${actual_tree}, expected ${AGY_PRACTICE_TREE_SHA}"
 
     staged_plugin="${checkout_dir}/${AGY_PRACTICE_SUBDIR}"
     [[ -d "${staged_plugin}" ]] || die "Staged plugin directory missing: ${staged_plugin}"
@@ -1915,7 +3434,11 @@ install_agy_practice_plugin() {
       printf 'fresh\n' > "${tx_swap_marker}"
     fi
 
-    if agy plugin install "${staged_plugin}" && [[ -d "${tx_live_dir}" ]] && [[ ! -d "${tx_stamp_file}" ]] && mv -f "${stamp_tmp}" "${tx_stamp_file}"; then
+    # Commit the stamp only after the native CLI publishes every file from the verified checkout.
+    if agy plugin install "${staged_plugin}" &&
+      [[ -d "${tx_live_dir}" && ! -L "${tx_live_dir}" ]] &&
+      git -c core.filemode=true diff --no-index --quiet --no-ext-diff -- "${staged_plugin}" "${tx_live_dir}" &&
+      [[ ! -d "${tx_stamp_file}" ]] && mv -f "${stamp_tmp}" "${tx_stamp_file}"; then
       stamp_tmp=""
       : > "${tx_commit_marker}"
       if [[ -d "${tx_backup_dir}" ]]; then
@@ -1969,6 +3492,15 @@ install_optional_bundles() {
 }
 
 main() {
+  if [[ "${PRACTICE_ONLY}" == true ]]; then
+    case "${option_count}:${DRY_RUN}" in
+      1:false|2:true) ;;
+      *) die "--practice-only accepts only --dry-run" ;;
+    esac
+    command -v agy >/dev/null 2>&1 || die "--practice-only requires the installed agy CLI"
+    install_agy_practice_plugin
+    return
+  fi
   log "Starting macOS Apple Silicon Layer-A Foundation install..."
   ensure_dirs
   configure_bifrost
@@ -1979,6 +3511,7 @@ main() {
   fi
   migrate_legacy_gateway
   install_mise_toolchain
+  configure_codebase_memory_caps
   install_uv_tools_and_research
   install_xerj_arm64
   install_runtimes
@@ -1986,6 +3519,7 @@ main() {
   wire_charter_and_runtimes
   install_core_plugins
   install_launchagents
+  configure_ollama_resource_caps
   install_optional_bundles
 
   if [[ "${SKIP_DOCTOR}" != true ]]; then
