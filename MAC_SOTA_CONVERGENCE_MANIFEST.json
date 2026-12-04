@@ -752,7 +752,7 @@
     {
       "path": "uv.lock",
       "bytes": 186296,
-      "sha256": "6280620657d0034da3d5de7aa7e809611c8a72a0ee267e45fd27ebd329043f8e"
+      "sha256": "a70682f8433d6934cebed80253fe06ba7e7136b404cf1bdf10971d5339394ecb"
     },
     {
       "path": "zensical.toml",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "2c2d53a01c733a28347df8e7d60ee3ea2352a09c53c05a3fb6fe5f1967d9ea4a"
+  "corpus_sha256": "7f05160caed14e6ecf71ceb3e1b84f914599f0e3185f0c295e2f50e7541fb9fb"
 }
