@@ -176,8 +176,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 8866,
-      "sha256": "cd245c8ad3a024a192e3a4e894139707a8f9ee4f84200fc24b4ef5e0401c66b6"
+      "bytes": 9424,
+      "sha256": "ec41e88a11d27c9df7b54dc9f26a85924ac8c5bad697a73c71b76329f47ca42a"
     },
     {
       "id": "ADR-0008",
@@ -461,8 +461,8 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 8866,
-      "sha256": "cd245c8ad3a024a192e3a4e894139707a8f9ee4f84200fc24b4ef5e0401c66b6"
+      "bytes": 9424,
+      "sha256": "ec41e88a11d27c9df7b54dc9f26a85924ac8c5bad697a73c71b76329f47ca42a"
     },
     {
       "path": "docs/adr/ADR-0008.md",
@@ -596,8 +596,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 16325,
-      "sha256": "7afa52866fdd09a759488ff2d1fd811d3ed9ccda5b4acc03789bd10b6f07ceca"
+      "bytes": 16362,
+      "sha256": "637f17abcd57c184901c16a875a2da436ced9fdec15cf28087039108c93aac25"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -731,8 +731,8 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 11208,
-      "sha256": "2cfcf3e94347c42e7fd9be46ae05a16e96026527b5e16ffe85d8ae0df2a5ec03"
+      "bytes": 11278,
+      "sha256": "670d6190de9af71d0c9d3fb37d44a9fa3545c6a316e619e2878ec4fd8703ed2f"
     },
     {
       "path": "templates/noesis_federation_contract.json",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "047dfc0f8f261d7e9ea4ee3fdbdfd20b652cb142ff1160cb0668d7d6b44e847f"
+  "corpus_sha256": "8f2cc3c03ea573aa58371785738c7e9e86af21fb79d099e3cb5c3e55a6cf1c11"
 }
