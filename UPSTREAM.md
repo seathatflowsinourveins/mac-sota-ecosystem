@@ -47,7 +47,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M4** | `ffmpeg-mcp-lite` | [kevinwatt/ffmpeg-mcp-lite](https://github.com/kevinwatt/ffmpeg-mcp-lite) | MIT | `0.2.2` | Lightweight FFmpeg media processing MCP |
 | **M4** | `mcp-for-blender` | [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) | MIT | `2.3.4` | Blender 3D MCP bridge (`DISABLE_TELEMETRY=true`) |
 | **M4** | `ableton-mcp` | [ahujasid/ableton-mcp](https://github.com/ahujasid/ableton-mcp) | MIT | `1.5.0` | Ableton Live MCP bridge (`DISABLE_TELEMETRY=true`) |
-| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.285` | Heterogeneous worktree, terminal, mail & automation orchestrator |
+| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.288` | Heterogeneous worktree, terminal, mail & automation orchestrator |
 | **M6** | `prek` | [j178/prek](https://github.com/j178/prek) | MIT | `0.5.12` | Fast Rust pre-commit hook runner |
 | **M6** | `ruff` | [astral-sh/ruff](https://github.com/astral-sh/ruff) | MIT | `0.17.6` | Fast Python linter & formatter |
 | **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `0.0.113` | Fast Rust Python static type checker |

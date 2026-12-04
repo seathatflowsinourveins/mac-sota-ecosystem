@@ -176,8 +176,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 7630,
-      "sha256": "e488967cf52559ae0783f9d2567380c7cb40ca7838aab4712412f24f249c3cfc"
+      "bytes": 7592,
+      "sha256": "76c1d14ec5f64415c846b9d4c00b648171ef1b248966c12f41964768a1a29650"
     },
     {
       "id": "ADR-0008",
@@ -222,8 +222,8 @@
       "version": "1.0.0",
       "disabled": true,
       "path": "plugins/noesis-remote-bridge/plugin.json",
-      "bytes": 979,
-      "sha256": "6daab05f82a73cb58fa02ee284b7a9f623ae2bb1382260cad818f60ef03d59d8"
+      "bytes": 971,
+      "sha256": "528a1be9ca4d85bd6f90d7d5f4bdb5dbbaafe09f880f94211d07a8bb735208d8"
     },
     {
       "dir": "touchdesigner-sota-mcp",
@@ -319,7 +319,7 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "sha256": "f4e9200d7af69105c47b070c54a3471009838b94eb0f936e81302fb5a2f53d92"
+      "sha256": "90913c4c8f7668b7155e2e597c49cfed1a7799bfd4d07a669b0b897703793947"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -422,12 +422,12 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 11548,
-      "sha256": "9578a3b5f14ccd4462097731bbf4808360d1857e03cea05d605fb729e78ceb4f"
+      "sha256": "32fa970d8169ea155ac2d1ac2c1638b6c57e7ca2cf09b6b05a47d82fb09a1e14"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 12656,
-      "sha256": "0419277cbf27d8919c3b60023c2cd0634124da6333257c22a455604ffbea7ca2"
+      "sha256": "15cc0f3aa689dd190df523d087d80c723a84f1d431b03ff046e493dde77ff6b4"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -461,8 +461,8 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 7630,
-      "sha256": "e488967cf52559ae0783f9d2567380c7cb40ca7838aab4712412f24f249c3cfc"
+      "bytes": 7592,
+      "sha256": "76c1d14ec5f64415c846b9d4c00b648171ef1b248966c12f41964768a1a29650"
     },
     {
       "path": "docs/adr/ADR-0008.md",
@@ -586,8 +586,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/plugin.json",
-      "bytes": 979,
-      "sha256": "6daab05f82a73cb58fa02ee284b7a9f623ae2bb1382260cad818f60ef03d59d8"
+      "bytes": 971,
+      "sha256": "528a1be9ca4d85bd6f90d7d5f4bdb5dbbaafe09f880f94211d07a8bb735208d8"
     },
     {
       "path": "plugins/noesis-remote-bridge/rules/AGENTS.md",
@@ -596,8 +596,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 14466,
-      "sha256": "8ef07a6a837b561f1ef4cb92ef8462547eb439e7fd90cdec5321a85daaf255e2"
+      "bytes": 14447,
+      "sha256": "9ac3a65e6fd740e562744e3656439c71b6b1f8db669d35d7c1af21e85c18f950"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -697,7 +697,7 @@
     {
       "path": "scripts/orca_mac_remote_serve.sh",
       "bytes": 29461,
-      "sha256": "f4e9200d7af69105c47b070c54a3471009838b94eb0f936e81302fb5a2f53d92"
+      "sha256": "90913c4c8f7668b7155e2e597c49cfed1a7799bfd4d07a669b0b897703793947"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -731,13 +731,13 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 10554,
-      "sha256": "5e5ea81488417c0c90fd9edf9b7d867359cecb01b14e92a6e5f057b263530b6f"
+      "bytes": 10706,
+      "sha256": "ded333db8d338ed7f0a03cec7bee2741078bdf2df4d75247abb6d3952a0ae470"
     },
     {
       "path": "templates/noesis_federation_contract.json",
-      "bytes": 6406,
-      "sha256": "ac7e5644f448b6b1b01cd3452eb81e92d2d825ae2d69c74bee145cdc8135ba07"
+      "bytes": 6553,
+      "sha256": "3683f6de8ca1a441615c875dafa9ec80ffacf4cd3b90ab0d0114c99428c152af"
     },
     {
       "path": "templates/ssh_config.noesis",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "1ed010474650711f77beb9ed418d91b184a4b7b25cf25f74f6c37a8284453605"
+  "corpus_sha256": "f9dd3c58a1590bf8345e7e08b9783e1049c68541b693fe320d281b2a8ea45f41"
 }
