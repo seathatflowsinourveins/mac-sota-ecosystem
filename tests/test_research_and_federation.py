@@ -2719,6 +2719,10 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     registry_doc = json.loads(registry_text)
     mac_host = next(h for h in registry_doc["hosts"] if h["id"] == "mac-portable")
     assert mac_host["status"] == "active"
+    remote_host = next(h for h in registry_doc["hosts"] if h["id"] == "noesis-sota")
+    remote_orca = next(s for s in remote_host["services"] if s["name"] == "orca-serve")
+    assert remote_orca["target_version"] == mac_orca["version_pin"]
+    assert remote_orca["version"] == "1.4.285"
     assert "unenrolled" not in registry_text
     assert "com.stablyai.orca.serve" in registry_text
     assert "orca serve service install --supervise" not in registry_text

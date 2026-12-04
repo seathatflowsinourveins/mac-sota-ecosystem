@@ -92,6 +92,7 @@
         {
           "name": "orca-serve",
           "target_version": "1.4.288",
+          "version": "1.4.285",
           "verification_status": "pending-wsl-owner-verification-as-of-2026-12-04",
           "bind": "127.0.0.1:6768",
           "manager": "systemd --user orca-serve.service (Linger=yes, ORCA_TERMINAL_MEMORY_MAX=16G; target 1.4.288 — WSL headless cutover awaits owner verification as of 2026-12-04)"

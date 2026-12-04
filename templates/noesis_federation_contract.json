@@ -95,7 +95,7 @@
     "orca_server": {
       "version_pin": "1.4.288",
       "wsl_verification_status": "pending_wsl_owner_verification_as_of_2026-12-04",
-      "wsl_alignment_note": "The pinned target is 1.4.288. On 2026-12-04, native status reported Mac-SOTA 1.4.287, Noesis Windows 1.4.287 and Noesis-WSL-GUI 1.4.285. The separate WSL headless cutover awaits owner verification.",
+      "wsl_alignment_note": "The pinned target is 1.4.288. On 2026-12-04 the Windows owner verified the native Windows app and CLI at 1.4.288 and authenticated Mac-SOTA at 1.4.287. WSL MASTER verified Noesis-WSL-GUI and Noesis-WSL-SOTA ready at 1.4.285. The WSL headless cutover awaits owner verification on the target release.",
       "port": 6768,
       "environment_name": "Noesis-WSL-SOTA",
       "legacy_environment_alias": "noesis",
