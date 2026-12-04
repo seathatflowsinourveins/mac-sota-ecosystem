@@ -18,13 +18,13 @@ Or install only the minimal Layer-A general foundation + research RAG plugin (ze
 bash scripts/install-mac-foundation.sh
 ```
 
-Once `mise` and `just` are installed, you can re-run idempotent updates anytime via `just bootstrap-full` or `just bootstrap`.
+Once `mise` and `just` are installed, you can re-run idempotent updates anytime via `just bootstrap-full` or `just bootstrap`. To update the pinned practice plugin on a provisioned Mac, run `/bin/bash scripts/install-mac-foundation.sh --practice-only`. The installer uses the same verified checkout, native AGY install, rollback and commit stamp as bootstrap.
 
 ## Sovereign Architecture (`M0`–`M7`)
 
 - **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.
 - **Layer A — Global General Foundation (`core/`, `mise.toml`, `launchd/`):**
-  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) wired via `5` charter symlinks (`~/.gemini/GEMINI.md` shared by Antigravity & Gemini CLI, plus Claude Code, Codex, OpenCode, Pi) and `4` skill symlinks across **6 interactive CLI runtimes** (`Antigravity 2.37.0` / `agy 1.5.20`, `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`) and **the 6 Orca native worker agent IDs adopted by this stack** (`claude`, `claude-agent-teams` via `~/.claude/`, `codex`, `opencode`, `pi`, `antigravity`).
+  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) wired via `5` charter symlinks (`~/.gemini/GEMINI.md` shared by Antigravity & Gemini CLI, plus Claude Code, Codex, OpenCode, Pi) and `4` skill symlinks across **6 interactive CLI runtimes** (`Antigravity 2.37.0` / `agy 1.5.22`, `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`) and **the 6 Orca native worker agent IDs adopted by this stack** (`claude`, `claude-agent-teams` via `~/.claude/`, `codex`, `opencode`, `pi`, `antigravity`).
   - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1` via `mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`, SHA-256 + exact `--version` verified).
   - Local loopback model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): Apache-2.0 `maximhq/bifrost` (`transports/v2.7.0`, `127.0.0.1:8080`, staged disabled before launch with zero admitted gateway inference pending an upstream control to disable its Codex WebSocket relay; local Ollama/vLLM config validated offline only) -> active direct Apple Silicon `Ollama` (`nemotron-3.5-embed:8b-q8_0`, `127.0.0.1:11434`) / `mlx-lm` / local `vLLM` -> native OAuth for interactive CLIs.
 - **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**

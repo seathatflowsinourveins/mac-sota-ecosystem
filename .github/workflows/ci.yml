@@ -103,7 +103,7 @@ jobs:
           osv-scanner --version
           osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
           syft version
-          syft dir:. -o "cyclonedx-json=${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
+          syft dir:. --exclude './.venv/**' -o "cyclonedx-json=${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
           python3 -c '
           import json, sys
           with open(sys.argv[1], encoding="utf-8") as fh:
