@@ -18,20 +18,20 @@ Or install only the minimal Layer-A general foundation + research RAG plugin (ze
 bash scripts/install-mac-foundation.sh
 ```
 
-Once `mise` and `just` are installed, you can re-run idempotent updates anytime via `just bootstrap-full` or `just bootstrap`.
+Once `mise` and `just` are installed, you can re-run idempotent updates anytime via `just bootstrap-full` or `just bootstrap`. To update the pinned practice plugin on a provisioned Mac, run `/bin/bash scripts/install-mac-foundation.sh --practice-only`. The installer uses the same verified checkout, native AGY install, rollback and commit stamp as bootstrap.
 
 ## Sovereign Architecture (`M0`–`M7`)
 
 - **Clean-Perspective Independence (`ADR-0001`):** `MAC_BROKER_PORTS=0`, zero trading rules/MCPs/env in global scope, per-host memory isolation, and zero hardcoded Linux paths.
 - **Layer A — Global General Foundation (`core/`, `mise.toml`, `launchd/`):**
-  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) wired via `5` charter symlinks (`~/.gemini/GEMINI.md` shared by Antigravity & Gemini CLI, plus Claude Code, Codex, OpenCode, Pi) and `4` skill symlinks across **6 interactive CLI runtimes** (`Antigravity 2.37.0` / `agy 1.5.20`, `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`) and **the 6 Orca native worker agent IDs adopted by this stack** (`claude`, `claude-agent-teams` via `~/.claude/`, `codex`, `opencode`, `pi`, `antigravity`).
+  - Single canonical domain-neutral charter (`~/.agents/CHARTER.md`, `<=30L / <=1,200c`) and skill root (`~/.agents/skills`) wired via `5` charter symlinks (`~/.gemini/GEMINI.md` shared by Antigravity & Gemini CLI, plus Claude Code, Codex, OpenCode, Pi) and `4` skill symlinks across **6 interactive CLI runtimes** (`Antigravity 2.37.0` / `agy 1.5.22`, `Claude Code`, `Codex`, `OpenCode`, `Pi`, `Gemini CLI`) and **the 6 Orca native worker agent IDs adopted by this stack** (`claude`, `claude-agent-teams` via `~/.claude/`, `codex`, `opencode`, `pi`, `antigravity`).
   - Strictly **2 global stdio MCPs**: `codebase-memory-mcp` (`v0.12.1` via `mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1`) and native ARM64 `xerj` (`v1.0.0-rc.105`, loopback `127.0.0.1:9200`, SHA-256 + exact `--version` verified).
   - Local loopback model routing (`scripts/model_router_probe.sh` + `core/runtime-configs/local-models.example.toml`): Apache-2.0 `maximhq/bifrost` (`transports/v2.7.0`, `127.0.0.1:8080`, staged disabled before launch with zero admitted gateway inference pending an upstream control to disable its Codex WebSocket relay; local Ollama/vLLM config validated offline only) -> active direct Apple Silicon `Ollama` (`nemotron-3.5-embed:8b-q8_0`, `127.0.0.1:11434`) / `mlx-lm` / local `vLLM` -> native OAuth for interactive CLIs.
 - **Layer B — Toggleable Off-Repo AGY Plugins (`plugins/`):**
   1. `general-research-rag` *(enabled)*: native `XERJ` (`127.0.0.1:9200`), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
   2. `touchdesigner-sota-mcp` *(creative, disabled by default)*: MIT `8beeeaaat/touchdesigner-mcp` (`2.3.0`, `127.0.0.1:9981`) + offline `@bottobot/td-mcp` (`2.8.0`) + GLSL shader skills (with opt-in `Embody` & Derivative Official `TDMCP` variants).
   3. `creative-av-sota-mcp` *(disabled by default)*: MIT `SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite` (+ opt-in telemetry-disabled Blender & Ableton launchers).
-  4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + bidirectional Orca federation targeting `v1.4.287` (`Mac-SOTA` <-> `Noesis-WSL-SOTA` `:6768`, `--on-client` bot mail, Phone E2EE v2 Relay/Push) + `systemd-run` / `tmux` sleep-proof dispatch.
+  4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + bidirectional Orca federation targeting `v1.4.288` (`Mac-SOTA` <-> `Noesis-WSL-SOTA` `:6768`, `--on-client` bot mail, Phone E2EE v2 Relay/Push) + `systemd-run` / `tmux` sleep-proof dispatch.
 - **Independent Research Convergence & Evals (`M3`, `pyproject.toml`, `scripts/research_portals.sh`, `evals/`):**
   - Pure-OSI `uv.lock` (`dev` + `research` groups: `inspect-ai`, `dspy`, `gepa`, `mlflow`, `optuna`, `optuna-dashboard`, `marimo`, `polars`, `duckdb`, `pydantic`), paired with isolated `skillevaluator` (`uv tool install` so `uv.lock` stays free of banned packages) and local/interactive Node CLI `promptfoo` (`mise use -g "npm:promptfoo@0.126.0"`).
   - AirPlay-safe passwordless Mac loopback portals (`CONVERGENCE_PORT_OFFSET=200`: `Zensical :8210`, `MLflow :5250`, `Optuna :8280`, `Inspect :7775`, `marimo --no-token :2918`; hard fail-closed refusal of macOS AirPlay ports `5000`/`7000`).
@@ -49,5 +49,5 @@ just security          # Gitleaks, Zizmor (offline), actionlint, and Trivy vuln/
 just research-up       # Start AirPlay-safe Mac loopback research portals
 just converge          # Run multi-runtime read-only convergence loop in isolated /tmp worktree
 just noesis-probe      # Check hybrid model router + Noesis Tailscale reachability (<=1.5s)
-just orca-remote-plan  # Preview hardened native Mac Orca v1.4.287 remote serve plan (--refuse-public)
+just orca-remote-plan  # Preview hardened native Mac Orca v1.4.288 remote serve plan (--refuse-public)
 ```

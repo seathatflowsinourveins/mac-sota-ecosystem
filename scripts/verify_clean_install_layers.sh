@@ -146,7 +146,7 @@ expected_installer_tokens = [
     'readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"',
     'readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"',
     f'zensical=={pins["zensical"]["version"]}',
-    f'skillevaluator=={pins["skillevaluator"]["version"]}',
+    f'skillevaluator[tier2,tier3]=={pins["skillevaluator"]["version"]}',
     f'aqua:earendil-works/pi@{pins["pi"]["version"]}',
     f'BIFROST_SHA256="{bifrost_pin.get("darwin_arm64_sha256", "")}"',
     f'BIFROST_TRANSPORT_VERSION="{bifrost_transport_tag}"',

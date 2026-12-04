@@ -751,6 +751,8 @@ def test_round15_plane2_pin_timeout_studio_ports_and_launchd_doctor(tmp_path: Pa
     assert sha_match is not None and ver_match is not None
     assert "tree/main" not in installer_text
     adr0004_text = (REPO_ROOT / "docs" / "adr" / "ADR-0004.md").read_text(encoding="utf-8")
+    tree_match = re.search(r'AGY_PRACTICE_TREE_SHA="([0-9a-f]{40})"', installer_text)
+    assert tree_match is not None and f"plugin tree `{tree_match.group(1)}`" in adr0004_text
     assert f"agy-sota-convergence@{sha_match.group(1)[:8]}" in adr0004_text
     assert sha_match.group(1) in adr0004_text
     assert f"`v{ver_match.group(1)}`" in adr0004_text
@@ -901,7 +903,15 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
     (shims_dir / "bifrost").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     cbm_shim = shims_dir / "codebase-memory-mcp"
     cbm_shim.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  case "${3:-}" in\n'
+        "    index_max_files) printf '50000\\n'; exit 0 ;;\n"
+        "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "fi\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -933,7 +943,10 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_body = (
+            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+        )
+        cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
     mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
@@ -1073,7 +1086,15 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
     cbm_shim = fake_home / ".local" / "share" / "mise" / "shims" / "codebase-memory-mcp"
     cbm_shim.parent.mkdir(parents=True, exist_ok=True)
     cbm_shim.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  case "${3:-}" in\n'
+        "    index_max_files) printf '50000\\n'; exit 0 ;;\n"
+        "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
+        "    *) exit 1 ;;\n"
+        "  esac\n"
+        "fi\n"
+        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -1104,7 +1125,10 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        cli_body = (
+            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+        )
+        cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
     mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
@@ -1752,6 +1776,10 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
     commit_sha = subprocess.check_output(
         [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
     ).strip()
+    tree_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD:plugins/agy-sota-practice"],
+        text=True,
+    ).strip()
 
     # Mock agy binary: validates local path and copies it into $HOME/.gemini/config/plugins/.
     mock_bin = tmp_path / "mock_bin"
@@ -1774,13 +1802,16 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
     )
     (mock_bin / "agy").chmod(0o755)
 
-    def _run_install_fn(fake_home: Path) -> subprocess.CompletedProcess[str]:
+    def _run_install_fn(
+        fake_home: Path, *, tree_pin: str = tree_sha
+    ) -> subprocess.CompletedProcess[str]:
         py_dir = str(Path(sys.executable).parent)
         harness = (
             "set -euo pipefail; "
             f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
             f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
             f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_TREE_SHA="{tree_pin}"; '
             f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
             'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
             'log() { printf "[log] %s\\n" "$*"; }; '
@@ -1810,6 +1841,11 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
         json.dumps({"name": "agy-sota-practice", "version": "3.2.0"}) + "\n", encoding="utf-8"
     )
     (live_fail / "sentinel.txt").write_text("old-3.2.0-payload\n", encoding="utf-8")
+    wrong_tree = _run_install_fn(home_fail, tree_pin=commit_sha)
+    assert wrong_tree.returncode != 0
+    assert "practice tree SHA mismatch" in wrong_tree.stderr
+    assert (live_fail / "sentinel.txt").read_text() == "old-3.2.0-payload\n"
+
     # Make stamp target path an existing directory so atomic `mv stamp_tmp stamp` fails!
     bad_stamp = home_fail / ".local" / "state" / "mac-sota" / "agy-sota-practice.commit-sha"
     bad_stamp.mkdir(parents=True)
@@ -1906,6 +1942,7 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
         f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
         f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
         f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+        f'AGY_PRACTICE_TREE_SHA="{tree_sha}"; '
         f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
         'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
         'log() { printf "[log] %s\\n" "$*"; }; '
@@ -2142,6 +2179,9 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
         encoding="utf-8",
     )
     (plugin_src / "sentinel.txt").write_text("new-release-payload\n", encoding="utf-8")
+    nested = plugin_src / "skills/handoff/scripts/dispatch.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("print('fixture')\n")
     git_env = {
         **os.environ,
         "GIT_AUTHOR_NAME": "Test",
@@ -2160,6 +2200,10 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
     commit_sha = subprocess.check_output(
         [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
     ).strip()
+    tree_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD:plugins/agy-sota-practice"],
+        text=True,
+    ).strip()
 
     py_dir = str(Path(sys.executable).parent)
 
@@ -2174,6 +2218,7 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
             f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
             f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
             f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_TREE_SHA="{tree_sha}"; '
             f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
             'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
             'log() { printf "[log] %s\\n" "$*"; }; '
@@ -2266,6 +2311,18 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
         "fi\n"
         "exit 1\n"
     )
+    # A native install that omits a nested helper must also roll back its stamp.
+    old_stamp = home_install_fail / ".local/state/mac-sota/agy-sota-practice.commit-sha"
+    old_stamp.write_text("0" * 40 + "\n")
+    partial_install_agy = succeeding_install_agy.replace(
+        'cp -R "${src}/." "${dst}/"',
+        'cp -R "${src}/." "${dst}/" && rm "${dst}/skills/handoff/scripts/dispatch.py"',
+    )
+    partial = _run_with_agy(home_install_fail, partial_install_agy)
+    assert partial.returncode != 0
+    assert (live_dir / "entry-only.txt").read_text() == "must-survive-rollback\n"
+    assert old_stamp.read_text() == "0" * 40 + "\n"
+
     res_stamp_fail = _run_with_agy(home_stamp_fail, succeeding_install_agy)
     assert res_stamp_fail.returncode != 0
     assert (live_dir2 / "sentinel.txt").read_text(encoding="utf-8") == "entry-live-3.2.9\n"
@@ -2682,6 +2739,10 @@ def test_installer_agy_practice_term_signal_races_preserve_payload_and_stamp_agr
     commit_sha = subprocess.check_output(
         [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD"], text=True
     ).strip()
+    tree_sha = subprocess.check_output(
+        [git_bin, "-C", str(upstream_repo), "rev-parse", "HEAD:plugins/agy-sota-practice"],
+        text=True,
+    ).strip()
 
     real_mv = shutil.which("mv") or "/bin/mv"
     py_dir = str(Path(sys.executable).parent)
@@ -2741,6 +2802,7 @@ def test_installer_agy_practice_term_signal_races_preserve_payload_and_stamp_agr
             f'ROOT_DIR="{REPO_ROOT}"; DRY_RUN=false; '
             f'AGY_PRACTICE_VERSION="{pinned_ver}"; '
             f'AGY_PRACTICE_COMMIT_SHA="{commit_sha}"; '
+            f'AGY_PRACTICE_TREE_SHA="{tree_sha}"; '
             f'AGY_PRACTICE_REPO_URL="file://{upstream_repo}"; '
             'AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"; '
             'log() { printf "[log] %s\\n" "$*"; }; '
@@ -3150,7 +3212,7 @@ def test_v343_orca_target_status_and_domain_neutral_global_rag_scoping() -> None
     ):
         txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert "post-close" not in txt.lower(), f"Stale post-close claim in {rel}"
-        assert "2026-12-03" in txt, f"Missing date of Mac runtime verification in {rel}"
+        assert "2026-12-04" in txt, f"Missing date of host verification in {rel}"
         assert "wsl headless cutover awaits owner verification" in txt.lower(), (
             f"Missing WSL owner verification status in {rel}"
         )
@@ -3320,6 +3382,17 @@ def _setup_non_dry_run_installer_env(
         '  mkdir -p "${HOME}/.local/share/mise/shims"\n'
         "  cat > \"${HOME}/.local/share/mise/shims/codebase-memory-mcp\" <<'EOF'\n"
         "#!/usr/bin/env bash\n"
+        'cfg_dir="${HOME}/.cache/codebase-memory-mcp"\n'
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
+        '  f="${cfg_dir}/${3:-}"\n'
+        '  if [ -f "${f}" ]; then cat "${f}"; else printf "off\\n"; fi\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "${1:-}" = "config" ] && [ "${2:-}" = "set" ]; then\n'
+        '  mkdir -p "${cfg_dir}"\n'
+        '  printf "%s\\n" "${4:-}" > "${cfg_dir}/${3:-}"\n'
+        "  exit 0\n"
+        "fi\n"
         "printf 'codebase-memory-mcp 0.12.1\\n'\n"
         "exit 0\n"
         "EOF\n"

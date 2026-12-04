@@ -26,6 +26,11 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 readonly CODEBASE_MEMORY_VERSION="0.12.1"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
+readonly CODEBASE_MEMORY_INDEX_MAX_FILES="50000"
+readonly CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB="512"
+readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
+readonly OLLAMA_KEEP_ALIVE_CAP="2m"
+readonly OLLAMA_NUM_PARALLEL_CAP="1"
 
 PASS_COUNT=0
 WARN_COUNT=0
@@ -935,8 +940,37 @@ PY
   fi
 }
 
-# 4. AGY plugin strict validation across all installed off-repo plugins
+# 4. Verify the installed practice against the same pins the foundation installer uses.
+check_agy_practice_pin() {
+  local plugin="${HOME}/.gemini/config/plugins/agy-sota-practice"
+  local stamp="${HOME}/.local/state/mac-sota/agy-sota-practice.commit-sha"
+  [[ -e "${plugin}" || -L "${plugin}" || -e "${stamp}" || -L "${stamp}" ]] || return 0
+  local installer="${SCRIPT_DIR}/install-mac-foundation.sh"
+  local version sha
+  version="$(sed -nE 's/^readonly AGY_PRACTICE_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "${installer}")"
+  sha="$(sed -nE 's/^readonly AGY_PRACTICE_COMMIT_SHA="([0-9a-f]{40})"$/\1/p' "${installer}")"
+  if [[ -z "${version}" || -z "${sha}" ]]; then
+    fail "Cannot resolve agy-sota-practice installer pins"
+    return
+  fi
+  if [[ -n "${PYTHON_BIN}" && ! -L "${plugin}" && -f "${plugin}/plugin.json" && ! -L "${plugin}/plugin.json" ]] &&
+    "${PYTHON_BIN}" -I -c 'import json, sys
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    sys.exit(json.load(manifest).get("version") != sys.argv[2])' "${plugin}/plugin.json" "${version}" 2>/dev/null; then
+    pass "agy-sota-practice version matches ${version}"
+  else
+    fail "agy-sota-practice version missing or different from ${version}"
+  fi
+  if [[ -f "${stamp}" && ! -L "${stamp}" ]] && cmp -s "${stamp}" <(printf '%s\n' "${sha}"); then
+    pass "agy-sota-practice commit stamp matches ${sha}"
+  else
+    fail "agy-sota-practice commit stamp missing or different from ${sha}"
+  fi
+}
+
+# Strict validation across all installed off-repo plugins
 check_agy_plugins() {
+  check_agy_practice_pin
   local plugins_dir="${HOME}/.gemini/config/plugins"
   if ! command -v agy >/dev/null 2>&1; then
     warn "agy CLI not in PATH; skipping agy plugin validate --strict"
@@ -1155,7 +1189,21 @@ check_core_bins() {
   else
     fail "Required Layer-A mise shim missing or not executable: ${cbm_shim}"
   fi
-  for bin in agy zensical skillevaluator; do
+  if has_executable_bin agy; then
+    local agy_version agy_rc
+    set +e
+    agy_version="$(agy --version 2>/dev/null </dev/null)"
+    agy_rc=$?
+    set -e
+    if [[ "${agy_rc}" -eq 0 && "${agy_version}" == "1.5.22" ]]; then
+      pass "agy CLI version matches 1.5.22"
+    else
+      warn "agy CLI version differs from 1.5.22 or could not be verified"
+    fi
+  else
+    warn "Harness CLI not found in PATH: agy"
+  fi
+  for bin in zensical skillevaluator; do
     if has_executable_bin "${bin}"; then
       pass "Optional/harness CLI present: ${bin}"
     else
@@ -1269,6 +1317,254 @@ PY
   printf ']\n}\n'
 }
 
+# 6. Approved Mac foundation daemon resource caps (persisted vs live effective; zero secret reads)
+check_daemon_resource_caps() {
+  local cbm_shim="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
+  if [[ -f "${cbm_shim}" && -x "${cbm_shim}" ]]; then
+    local cbm_ver=""
+    local cbm_ver_rc=0
+    set +e
+    cbm_ver="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" --version 2>/dev/null </dev/null)"
+    cbm_ver_rc=$?
+    set -e
+    if [[ "${cbm_ver_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+      local cbm_files_raw="" cbm_mb_raw="" cbm_files="" cbm_mb="" cbm_files_rc=0 cbm_mb_rc=0
+      set +e
+      cbm_files_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get index_max_files 2>/dev/null </dev/null)"
+      cbm_files_rc=$?
+      cbm_mb_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get index_max_source_mb 2>/dev/null </dev/null)"
+      cbm_mb_rc=$?
+      set -e
+      cbm_files="$(printf '%s\n' "${cbm_files_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      cbm_mb="$(printf '%s\n' "${cbm_mb_raw}" | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+      if [[ "${cbm_files_rc}" -eq 0 && "${cbm_mb_rc}" -eq 0 ]]; then
+        if [[ "${cbm_files}" == "${CODEBASE_MEMORY_INDEX_MAX_FILES}" && "${cbm_mb}" == "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}" ]]; then
+          pass "codebase-memory-mcp persisted resource caps verified (index_max_files=${cbm_files}, index_max_source_mb=${cbm_mb})"
+        else
+          fail "codebase-memory-mcp persisted resource caps drift (got index_max_files=${cbm_files:-<unset>}, index_max_source_mb=${cbm_mb:-<unset>}; expected ${CODEBASE_MEMORY_INDEX_MAX_FILES} and ${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB})"
+        fi
+      else
+        local cbm_db="${HOME}/.cache/codebase-memory-mcp/_config.db"
+        local cbm_fb="UNAVAILABLE"
+        if [[ ! -L "${cbm_db}" && -f "${cbm_db}" && -r "${cbm_db}" && -n "${PYTHON_BIN}" ]]; then
+          set +e
+          cbm_fb="$("${PYTHON_BIN}" -I - \
+            "${cbm_db}" \
+            "${CODEBASE_MEMORY_INDEX_MAX_FILES}" \
+            "${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}" <<'PY' 2>/dev/null
+import sqlite3, sys
+from urllib.parse import quote
+
+db_path, want_files, want_mb = sys.argv[1:4]
+uri = "file:" + quote(db_path, safe="/:") + "?mode=ro"
+try:
+    con = sqlite3.connect(uri, uri=True, timeout=2.0)
+    try:
+        rows = dict(
+            con.execute(
+                "SELECT key, value FROM config WHERE key IN ('index_max_files', 'index_max_source_mb')"
+            ).fetchall()
+        )
+    finally:
+        con.close()
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+got_files = str(rows.get("index_max_files", "")).strip() if rows.get("index_max_files") is not None else ""
+got_mb = str(rows.get("index_max_source_mb", "")).strip() if rows.get("index_max_source_mb") is not None else ""
+if got_files == want_files and got_mb == want_mb:
+    print("OK")
+else:
+    f_disp = got_files or "<unset>"
+    m_disp = got_mb or "<unset>"
+    print(f"DRIFT:index_max_files={f_disp},index_max_source_mb={m_disp}")
+PY
+)"
+          set -e
+          cbm_fb="${cbm_fb:-ERR:python_failed}"
+        fi
+        if [[ "${cbm_fb}" == "OK" ]]; then
+          pass "codebase-memory-mcp persisted resource caps verified via canonical _config.db fallback (index_max_files=${CODEBASE_MEMORY_INDEX_MAX_FILES}, index_max_source_mb=${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB}; CLI config get rc=${cbm_files_rc}/${cbm_mb_rc})"
+        else
+          fail "codebase-memory-mcp persisted resource caps drift (CLI config get rc=${cbm_files_rc}/${cbm_mb_rc}; canonical _config.db fallback=${cbm_fb}; expected ${CODEBASE_MEMORY_INDEX_MAX_FILES} and ${CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB})"
+        fi
+      fi
+    fi
+  fi
+
+  local ollama_label="local.knowledge.ollama"
+  local recovery_marker="${HOME}/.local/state/mac-sota/ollama-recovery-pending.json"
+  if [[ -e "${recovery_marker}" || -L "${recovery_marker}" ]]; then
+    local marker_desc="unreadable_or_symlink"
+    if [[ ! -L "${recovery_marker}" && -f "${recovery_marker}" && -r "${recovery_marker}" && -n "${PYTHON_BIN}" ]]; then
+      marker_desc="$("${PYTHON_BIN}" -I - "${recovery_marker}" <<'PY' 2>/dev/null || echo "corrupt_recovery_marker"
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+    reason = str(doc.get("reason", "")).strip() or "unknown"
+    orig_url = str(doc.get("original_ready_url", "")).strip() or "unknown"
+    print(f"reason={reason},original_ready_url={orig_url}")
+except Exception as exc:
+    print(f"corrupt_recovery_marker:{type(exc).__name__}")
+PY
+)"
+    fi
+    fail "local.knowledge.ollama has unresolved rollback recovery state (${recovery_marker}; ${marker_desc}); restore and verify the service before clearing recovery state"
+  fi
+
+  local ollama_plist="${HOME}/Library/LaunchAgents/${ollama_label}.plist"
+  if [[ ! -e "${ollama_plist}" && ! -L "${ollama_plist}" ]]; then
+    return 0
+  fi
+  if [[ -L "${ollama_plist}" || ! -f "${ollama_plist}" || ! -r "${ollama_plist}" ]]; then
+    fail "Existing Ollama LaunchAgent plist is not a readable regular file: ${ollama_plist}"
+    return 0
+  fi
+  if [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot verify Ollama LaunchAgent resource caps (${ollama_plist})"
+    return 0
+  fi
+
+  local ollama_persisted=""
+  set +e
+  ollama_persisted="$("${PYTHON_BIN}" -I - \
+    "${ollama_plist}" \
+    "${OLLAMA_MAX_LOADED_MODELS_CAP}" \
+    "${OLLAMA_KEEP_ALIVE_CAP}" \
+    "${OLLAMA_NUM_PARALLEL_CAP}" <<'PY' 2>/dev/null
+import plistlib, sys
+from urllib.parse import urlsplit
+
+plist_path, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:5]
+try:
+    with open(plist_path, "rb") as fh:
+        doc = plistlib.load(fh)
+except Exception as exc:
+    print(f"FAIL:plist_parse_error:{type(exc).__name__}")
+    sys.exit(0)
+if not isinstance(doc, dict) or doc.get("Label") != "local.knowledge.ollama":
+    print("FAIL:unexpected_label")
+    sys.exit(0)
+env_vars = doc.get("EnvironmentVariables")
+if not isinstance(env_vars, dict):
+    print("FAIL:missing_environment_variables")
+    sys.exit(0)
+raw_host = str(env_vars.get("OLLAMA_HOST", "127.0.0.1:11434")).strip() or "127.0.0.1:11434"
+host_url = raw_host if "://" in raw_host else f"http://{raw_host}"
+try:
+    parsed = urlsplit(host_url)
+    _ = parsed.port
+except ValueError:
+    print("FAIL:invalid_ollama_host")
+    sys.exit(0)
+if parsed.scheme != "http" or (parsed.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+    print("FAIL:non_loopback_ollama_host")
+    sys.exit(0)
+desired = (
+    ("OLLAMA_MAX_LOADED_MODELS", cap_max_models),
+    ("OLLAMA_KEEP_ALIVE", cap_keep_alive),
+    ("OLLAMA_NUM_PARALLEL", cap_num_parallel),
+)
+mismatches = []
+for key, want in desired:
+    got = env_vars.get(key)
+    if got != want:
+        mismatches.append(f"{key}={got if got is not None else '<unset>'}!={want}")
+if mismatches:
+    print("FAIL:" + ",".join(mismatches))
+else:
+    print("OK")
+PY
+)"
+  set -e
+  if [[ "${ollama_persisted}" == "OK" ]]; then
+    pass "local.knowledge.ollama persisted plist resource caps verified (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP})"
+  else
+    fail "local.knowledge.ollama persisted plist resource caps drift (${ollama_persisted#FAIL:})"
+  fi
+
+  if [[ "${REQUIRE_XERJ_LIVE}" == true ]] && command -v launchctl >/dev/null 2>&1; then
+    local uid_num=""
+    uid_num="$(id -u)"
+    local print_out=""
+    if print_out="$(launchctl print "gui/${uid_num}/${ollama_label}" 2>/dev/null)"; then
+      local live_res=""
+      live_res="$(printf '%s\n' "${print_out}" | "${PYTHON_BIN}" -I -c '
+import os, sys
+
+want_plist, cap_max_models, cap_keep_alive, cap_num_parallel = sys.argv[1:5]
+lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+outer_depth = 1 if (lines and lines[0].endswith("= {")) else 0
+depth = outer_depth
+env_depth = None
+loaded_path = None
+loaded_state = None
+found = {}
+desired = (
+    ("OLLAMA_MAX_LOADED_MODELS", cap_max_models),
+    ("OLLAMA_KEEP_ALIVE", cap_keep_alive),
+    ("OLLAMA_NUM_PARALLEL", cap_num_parallel),
+)
+wanted_keys = {k for k, _ in desired}
+for s in lines[outer_depth:]:
+    if env_depth is not None:
+        if s == "}":
+            depth = max(0, depth - 1)
+            if depth < env_depth:
+                env_depth = None
+            continue
+        if depth == env_depth and "=>" in s:
+            k, v = s.split("=>", 1)
+            k = k.strip()
+            if k in wanted_keys:
+                found[k] = v.strip()
+            continue
+        if s.endswith("{") and not s.endswith("{}"):
+            depth += 1
+        continue
+    if s == "}":
+        depth = max(0, depth - 1)
+        continue
+    if s.endswith("{") and not s.endswith("{}"):
+        if depth == outer_depth and s == "environment = {":
+            depth += 1
+            env_depth = depth
+        else:
+            depth += 1
+        continue
+    if depth != outer_depth:
+        continue
+    if s.startswith("path = "):
+        loaded_path = s[len("path = "):].strip()
+    elif s.startswith("state = "):
+        loaded_state = s[len("state = "):].strip().lower()
+if loaded_path and os.path.realpath(loaded_path) != os.path.realpath(want_plist):
+    print("OTHER_HOME")
+    sys.exit(0)
+if loaded_state is not None and loaded_state != "running":
+    print(f"FAIL:outer_state={loaded_state}!=running")
+    sys.exit(0)
+mismatches = []
+for key, want in desired:
+    got = found.get(key)
+    if got != want:
+        val = got if got is not None else "<unset>"
+        mismatches.append(f"{key}={val}!={want}")
+if mismatches:
+    print("FAIL:" + ",".join(mismatches))
+else:
+    print("OK")
+' "${ollama_plist}" "${OLLAMA_MAX_LOADED_MODELS_CAP}" "${OLLAMA_KEEP_ALIVE_CAP}" "${OLLAMA_NUM_PARALLEL_CAP}" 2>/dev/null || echo "FAIL:launchctl_parse_error")"
+      if [[ "${live_res}" == "OK" ]]; then
+        pass "local.knowledge.ollama live launchd env matches persisted resource caps (OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS_CAP}, OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE_CAP}, OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL_CAP})"
+      elif [[ "${live_res}" != "OTHER_HOME" ]]; then
+        fail "local.knowledge.ollama live launchd env differs from persisted resource caps (${live_res#FAIL:})"
+      fi
+    fi
+  fi
+}
+
 main() {
   if [[ "${JSON_MODE}" != true ]]; then
     printf '=== Mac Foundation Doctor ===\n'
@@ -1278,6 +1574,7 @@ main() {
   check_charter_and_hygiene
   check_agy_plugins
   check_core_bins
+  check_daemon_resource_caps
   if [[ "${JSON_MODE}" == true ]]; then
     emit_json
   else

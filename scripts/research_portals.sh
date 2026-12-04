@@ -191,7 +191,7 @@ check_host_broker_ports_closed() {
 
   local bport
   for bport in 4001 4002 7496 7497 8796 8798 9223; do
-    if printf '%s\n' "${raw_out}" | grep -Eq "[:.]${bport}([[:space:]]|$)"; then
+    if grep -Eq "[:.]${bport}([[:space:]]|$)" <<< "${raw_out}"; then
       echo "FAIL-CLOSED: MAC_BROKER_PORTS=0 violated — active TCP listener on broker/CDP port ${bport}" >&2
       exit 78
     fi
