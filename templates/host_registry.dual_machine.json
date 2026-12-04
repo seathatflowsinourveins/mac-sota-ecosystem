@@ -53,7 +53,7 @@
       "notes": [
         "Sovereign general-purpose, creative studio (TouchDesigner/AV), independent research convergence, and optional Noesis coordination workstation.",
         "Enforces MAC_BROKER_PORTS=0 (no broker ports, no live trading keys, no global trading MCPs).",
-        "Enrolled on Tailscale (direct /Applications/Tailscale.app/Contents/MacOS/Tailscale fallback when tailscale CLI is not on PATH) with live native Orca 1.4.287 LaunchAgent com.stablyai.orca.serve."
+        "Enrolled on Tailscale (direct /Applications/Tailscale.app/Contents/MacOS/Tailscale fallback when tailscale CLI is not on PATH) with live native Orca 1.4.288 LaunchAgent com.stablyai.orca.serve, verified on the Mac and by authenticated Windows and WSL peers on 2026-12-04."
       ]
     }
   },
@@ -173,7 +173,7 @@
         {
           "name": "orca-serve-mac",
           "target_version": "1.4.288",
-          "version": "1.4.287",
+          "version": "1.4.288",
           "bind": "<MAC_TAILSCALE_IP>:6768",
           "manager": "Native LaunchAgent `com.stablyai.orca.serve` via `orca serve service install --port 6768 --bind '<MAC_TAILSCALE_IP>' --pairing-address '<MAC_TAILSCALE_HOST>:6768' --refuse-public` (internally adds `--supervise --no-pairing`)",
           "notes": "Signed Mac Orca server verified live at 1.4.287 on 2026-12-03 (`orca serve service install ...` first, then `orca host name --environment local --name Mac-SOTA`; `--grant-desktop-control` OFF by default; GUI login domain via `com.stablyai.orca.serve` or foreground `env ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH). Local foundation/research/creative ports stay strictly loopback-only (zero wildcard binds), while Orca Desktop interactive listeners coordinate failover with persistent Tailscale-bound `com.stablyai.orca.serve` (:6768, `--refuse-public`)."

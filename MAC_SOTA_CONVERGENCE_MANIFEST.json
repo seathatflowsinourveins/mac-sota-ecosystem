@@ -731,8 +731,8 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 11130,
-      "sha256": "f08edda35d6cbe8d2b76d822db5800aa484a5bfd4bab1c8926d9690ef6ecac4c"
+      "bytes": 11208,
+      "sha256": "2cfcf3e94347c42e7fd9be46ae05a16e96026527b5e16ffe85d8ae0df2a5ec03"
     },
     {
       "path": "templates/noesis_federation_contract.json",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "caa3a68f66da3ccb4b6d68810a485c6ac37418d0d14aa1c98967e5ed44205f48"
+  "corpus_sha256": "2c2d53a01c733a28347df8e7d60ee3ea2352a09c53c05a3fb6fe5f1967d9ea4a"
 }
