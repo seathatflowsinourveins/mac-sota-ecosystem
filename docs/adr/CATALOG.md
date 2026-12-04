@@ -1,6 +1,6 @@
 # Architecture Decision Record Catalog (`mac.adr.v1`)
 
-Living, evolvable MADR 4.0 decision contracts governing the **Mac SOTA Ecosystem** (`M0`–`M7`). Every ADR uses standardized `mac.adr.v1` YAML frontmatter with mechanized `fitness-checks` enforced in CI (`tests/test_creative_plugins_and_adrs.py` and `zensical build --clean --strict`). Amend or supersede any ADR whenever a superior OSI-licensed upstream emerges with empirical evidence.
+The Mac SOTA Ecosystem (`M0`–`M7`) records its decisions in MADR 4.0 format with `mac.adr.v1` YAML frontmatter. Each ADR lists its verification steps under `fitness-checks`.
 
 **Summary:** `8/8` Accepted · `0` Superseded · Schema: `mac.adr.v1`
 
@@ -17,6 +17,6 @@ Living, evolvable MADR 4.0 decision contracts governing the **Mac SOTA Ecosystem
 
 ## Lifecycle Policy
 
-1. **Living Contracts:** ADRs are never frozen dogma; supersede (`status: superseded`, `superseded-by: ADR-XXXX`) whenever an upstream framework replaces a prior choice cleanly.
+1. **Amendments and supersession.** Evaluate upstream replacements on technical quality and capability under Decision D3 in [ADR-0002](ADR-0002.md). Record the evidence for a change. When a new ADR replaces an existing one, set the earlier record’s `status` to `superseded` and link the two records through `superseded-by` and `supersedes`. Update this catalog, the Zensical navigation, and the accepted-record checks in the contract tests, clean-install verifier, and manifest generator before resealing the manifest.
 2. **Domain Neutrality:** Every ADR in this repository stays strictly domain-neutral and portable across general software, research, and creative workflows (`MAC_BROKER_PORTS=0`).
 3. **Mechanized Verification:** `tests/test_creative_plugins_and_adrs.py` validates YAML frontmatter, catalog completeness, `zensical.toml` navigation parity, and zero broken internal links on every commit.

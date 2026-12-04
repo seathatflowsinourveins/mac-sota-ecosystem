@@ -13,7 +13,7 @@ Domain-neutral Apple Silicon (`arm64`) local RAG and external research MCP bundl
 
 ## Local Markdown Vault & Knowledge Search (`XERJ`)
 
-Personal Markdown vaults, ingested notes, and repo documentation are indexed directly by native local `xerj` (`v1.0.0-rc.105`, managed via `xerj service install` on `127.0.0.1:9200`) with zero separate daemon overlap.
+Use native `xerj` (`v1.0.0-rc.105`) on `127.0.0.1:9200` for curated, domain-neutral reference material. Index private Markdown vaults, creative assets, and project-specific documentation on a dedicated project-local port. The [local ingestion runbook](skills/local-rag-ingest/SKILL.md#examples) gives commands for both scopes.
 
 ## Optional Neural Web Search (`rag-exa`)
 
