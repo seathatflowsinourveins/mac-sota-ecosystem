@@ -12,10 +12,10 @@ flowchart LR
         direction TB
         M0["M0: Toolchain & Policy (mise 18 CLIs · uv.lock · ast-grep · trivy · gitleaks · zizmor · actionlint)"]
         M1["M1: Local Memory & Metal RAG (codebase-memory · XERJ :9200 · Docling · MarkItDown · Context7 · Fetch)"]
-        M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · Pi · Gemini CLI · Bifrost v2.7.0 :8080 · Ollama/mlx-lm)"]
+        M2["M2: 6-Runtime Parity & Routing (AGY · Claude · Codex · OpenCode · Pi · Gemini CLI · Bifrost v2.7.0 staged disabled · Ollama/mlx-lm)"]
         M3["M3: Research Convergence & Evals (Inspect AI :7775 · DSPy/GEPA · MLflow 3 :5250 · Optuna :8280 · marimo :2918 · SkillEvaluator · Promptfoo)"]
         M4["M4: Creative Studio Plugins (touchdesigner-sota-mcp :9981 + docs · creative-av-sota-mcp SuperCollider/Three.js/FFmpeg)"]
-        M6["M6: Automation & Self-Healing (launchd org.xerj.node/org.xerj.local + org.bifrost.local · Orca Automations · just bootstrap-full · CI)"]
+        M6["M6: Automation & Self-Healing (launchd org.xerj.node/org.xerj.local · org.bifrost.local staged disabled · Orca Automations · just bootstrap-full · CI)"]
         M7["M7: Living MADR 4.0 Governance (ADR-0001..ADR-0008 · Zensical :8210 · Automated Drift Watch)"]
         M0 --> M1
         M1 --> M2
@@ -34,7 +34,7 @@ flowchart LR
 
     subgraph NOESIS["Noesis Stationary Compute Host (Optional Remote Target)"]
         direction TB
-        NWORK["Isolated Remote Worktrees (/mnt/z/workspaces · PR-Only Merge · Sleep-Proof systemd/tmux)"]
+        NWORK["Isolated Remote Worktrees (executing project base · PR-Only Merge · Sleep-Proof systemd/tmux)"]
     end
 
     M2 -.-> BRIDGE
@@ -43,7 +43,7 @@ flowchart LR
 
 ## Layer Summary (`M0`–`M7`)
 
-| Layer | Responsibility | Pinned OSI Upstream Winners | Governing ADR |
+| Layer | Responsibility | Components and operator tools | Governing ADR |
 |---|---|---|---|
 | **M0** | Core Toolchain, Supply Chain & Zero-Self-Invention | `mise`, `uv` (`uv.lock`), `just`, `fnox`, `age`, `prek`, `ruff`, `ty`, `ast-grep`, `gitleaks`, `trivy`, `zizmor`, `osv-scanner`, `syft`, `shellcheck`, `actionlint` | [ADR-0001](adr/ADR-0001.md), [ADR-0002](adr/ADR-0002.md) |
 | **M1** | Local Memory, Code Intelligence & Metal RAG | `codebase-memory-mcp`, `XERJ` (`127.0.0.1:9200`), `Docling-MCP`, `MarkItDown-MCP`, `Context7`, SSRF-hardened `mcp-server-fetch` | [ADR-0003](adr/ADR-0003.md) |

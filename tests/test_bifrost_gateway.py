@@ -4,8 +4,11 @@ import hashlib
 import json
 import os
 import plistlib
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts/install-mac-foundation.sh"
@@ -55,6 +58,52 @@ def launch(home, env=None):
         env={"HOME": str(home), "PATH": os.defpath, **(env or {})},
         capture_output=True,
         text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("release", "health", "ollama", "expected_route"),
+    [
+        ("transports/v2.7.0", "200", "200", "local_ollama"),
+        ("transports/v2.8.0", "200", "503", "native_oauth"),
+        ("admitted-fixture", "200", "200", "local_bifrost"),
+        ("admitted-fixture", "503", "200", "local_ollama"),
+    ],
+)
+def test_probe_requires_health_and_launcher_admission(
+    tmp_path, release, health, ollama, expected_route
+):
+    probe = tmp_path / ROUTER_PROBE.name
+    shutil.copy(ROUTER_PROBE, probe)
+    launcher = tmp_path / "launch_bifrost.py"
+    if release == "admitted-fixture":
+        launcher.write_text('#!/bin/sh\ntest "$#" = 1 && test "$1" = --check-admission\n')
+    else:
+        policy = ROOT / "scripts/launch_bifrost.py"
+        denial = subprocess.run(
+            [str(policy), "--check-admission", release], capture_output=True, text=True
+        )
+        assert denial.returncode == 1
+        assert release in denial.stderr and "requested model" in denial.stderr
+        launcher.write_text(f'#!/bin/sh\nexec "{policy}" "$@" "{release}"\n')
+    launcher.chmod(0o755)
+    curl = tmp_path / "curl"
+    curl.write_text(
+        '#!/bin/sh\nfor url do :; done\ncase "$url" in\n'
+        f"*/health) printf %s {health};;\n*/api/tags) printf %s {ollama};;\n*) exit 1;; esac\n"
+    )
+    curl.chmod(0o755)
+    out = subprocess.check_output(
+        ["/bin/bash", str(probe)],
+        env={"HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.defpath}"},
+        text=True,
+    )
+    doc = json.loads(out)
+    assert doc["probes"]["local_bifrost"]["status"] == ("up" if health == "200" else "down")
+    assert doc["active_route"] == expected_route
+    admission = "admitted" if release == "admitted-fixture" else "refused"
+    assert doc["probes"]["local_bifrost"]["admission"] == (
+        admission if health == "200" else "unchecked"
     )
 
 

@@ -34,15 +34,22 @@ OLLAMA = {
     "ollama_key_config": {"url": "http://127.0.0.1:11434"},
 }
 DISABLED_CLOUD_PROVIDERS = frozenset({"openai", "anthropic"})
+PINNED_TRANSPORT = "transports/v2.7.0"
+HELD_TRANSPORTS = {PINNED_TRANSPORT, "transports/v2.8.0"}
 LAUNCH_DISABLED_REASON = (
-    "pinned maximhq/bifrost transports/v2.7.0 (d979e72f205e5ae445002af5cd60d37ee09d22da) "
-    "is disabled before launch: it unconditionally registers "
+    "is disabled before launch: it registers "
     "/chatgpt_passthrough/backend-api/codex/responses (WSCodexPassthroughHandler) and "
     "NewChatGPTPassthroughRouter without a release-supported disablement control or pre-dial "
-    "provider allowlist check; zero gateway inference is admitted on v2.7.0 — use direct local "
-    "Ollama (http://127.0.0.1:11434), direct local vLLM (http://127.0.0.1:8000), and native CLI "
-    "logins until an upstream release adds a supported control to disable the Codex relay"
+    "provider allowlist check. Use direct local Ollama (http://127.0.0.1:11434) and native CLI "
+    "logins. Direct vLLM is available for approved offline workloads only when a compatible "
+    "server on the executing host serves the requested model on loopback."
 )
+
+
+def check_admission(transport=PINNED_TRANSPORT):
+    if transport in HELD_TRANSPORTS:
+        raise ValueError(f"maximhq/bifrost {transport} {LAUNCH_DISABLED_REASON}")
+    raise ValueError("unreviewed Bifrost transport: no admission decision")
 
 
 def unique_fields(pairs):
@@ -107,8 +114,8 @@ def main():
                 out.write("\n")
         check_config(config)
         return
-    if sys.argv[1:] == ["--check-admission"]:
-        raise ValueError(LAUNCH_DISABLED_REASON)
+    if sys.argv[1:2] == ["--check-admission"] and len(sys.argv) in (2, 3):
+        return check_admission(*sys.argv[2:])
     transport = Path(__file__).parent / "bifrost-http"
     if (
         len(sys.argv) != 7
@@ -124,7 +131,7 @@ def main():
             digest.update(block)
     if digest.hexdigest() != expected:
         raise ValueError("Bifrost transport SHA-256 mismatch")
-    raise ValueError(LAUNCH_DISABLED_REASON)
+    check_admission()
 
 
 if __name__ == "__main__":

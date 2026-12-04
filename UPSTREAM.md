@@ -30,7 +30,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M3** | `inspect-ai` | [UKGovernmentBEIS/inspect_ai](https://github.com/UKGovernmentBEIS/inspect_ai) | MIT | `0.3.292` | Reproducible agent evaluation framework (`evals/`) |
 | **M3** | `dspy` | [stanfordnlp/dspy](https://github.com/stanfordnlp/dspy) | MIT | `3.5.0` | Declarative prompt/module optimization library |
 | **M3** | `gepa` | [gepa-ai/gepa](https://github.com/gepa-ai/gepa) | MIT | `0.1.4` | Genetic-Pareto trace-reflective prompt & skill optimizer |
-| **M3** | `mlflow` | [mlflow/mlflow](https://github.com/mlflow/mlflow) | Apache-2.0 | `3.18.0` | Local experiment & eval trace portal (`127.0.0.1:5200`) |
+| **M3** | `mlflow` | [mlflow/mlflow](https://github.com/mlflow/mlflow) | Apache-2.0 | `3.18.0` | Local experiment & eval trace portal (`127.0.0.1:5250`) |
 | **M3** | `optuna` | [optuna/optuna](https://github.com/optuna/optuna) | MIT | `5.1.0` | Hyperparameter & convergence search optimizer |
 | **M3** | `optuna-dashboard` | [optuna/optuna-dashboard](https://github.com/optuna/optuna-dashboard) | MIT | `0.21.0` | Loopback Optuna study dashboard (`127.0.0.1:8280`) |
 | **M3** | `marimo` | [marimo-team/marimo](https://github.com/marimo-team/marimo) | Apache-2.0 | `0.26.0` | Reactive Python research notebooks (`127.0.0.1:2718`) |

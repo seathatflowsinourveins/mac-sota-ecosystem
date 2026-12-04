@@ -10,7 +10,8 @@
 #      - Hard-bans consumer-OAuth proxying (CLIProxyAPI, OAuth-mode OmniRoute) per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007.
 #   2. Active Direct Local On-Device Apple Silicon Inference (Zero-Network Air-Gapped):
 #      - Direct Ollama (Metal GPU, 127.0.0.1:11434) for local embeddings & offline inference
-#      - Direct mlx-lm (127.0.0.1:11435) or direct local vLLM (127.0.0.1:8000) for offline reasoning/coding
+#      - Direct mlx-lm (127.0.0.1:11435) for offline reasoning/coding. An approved workload may use direct vLLM only when a compatible
+#        server on the executing host serves the requested model on loopback (example: 127.0.0.1:8000).
 #   3. Interactive First-Party CLIs (Antigravity App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi):
 #      - ALWAYS preserve native OAuth sign-in; zero local/consumer OAuth proxy daemons.
 
