@@ -1,11 +1,10 @@
-# Creative AV & Algorithmic Sound MCP Rules (`creative-av-sota-mcp`)
+# Creative AV studio rules
 
-This toggleable off-repo Antigravity plugin (`disabled: true` by default) bundles MIT-licensed macOS creative coding MCP servers: `Tok/SuperColliderMCP` (`0.2.1`), `DmitriyGolub/threejs-devtools-mcp` (`0.5.0`), and `kevinwatt/ffmpeg-mcp-lite` (`0.2.2`), plus optional zero-telemetry launchers for `ahujasid/mcp-for-blender` (`2.3.4`) and `ahujasid/ableton-mcp` (`1.5.0`).
+Enable this off-repo plugin only for the active creative project. Keep it disabled by default and during software or trading sessions. Keep studio MCPs out of global configuration and Noesis.
 
-## Non-Negotiable Operating Rules
+- On every Blender and Ableton launch, set `DISABLE_TELEMETRY=true`, `BLENDER_MCP_DISABLE_TELEMETRY=true` and `MCP_DISABLE_TELEMETRY=true`. Refuse Supabase trajectory recording.
+- Bind scsynth UDP 57110, Blender TCP 9876, Ableton TCP 9877 and the Three.js dev server exclusively to `127.0.0.1`. Never forward studio sockets over Tailscale, SSH or LAN.
+- Before synthesis in SuperCollider or Ableton, check gain (default peaks −12 to −6 dBFS), enable the master limiter and verify immediate silence via Cmd+. or free-all. Avoid unbounded feedback and DC offsets.
+- Probe inputs with `ffprobe` or `get_video_info`. Preserve original recordings and TouchDesigner captures. Write new suffixed files or exports inside the active project.
 
-1. **Zero Telemetry Enforcement:** Keep `DISABLE_TELEMETRY=true`, `BLENDER_MCP_DISABLE_TELEMETRY=true`, and `MCP_DISABLE_TELEMETRY=true` active on every Blender and Ableton invocation. Never grant Supabase trajectory recording consent or disable telemetry blocks.
-2. **Loopback-Only Security Boundary:** All local studio bridges (`scsynth` UDP `127.0.0.1:57110`, Blender TCP `127.0.0.1:9876`, Ableton TCP `127.0.0.1:9877`, Three.js dev server `127.0.0.1`) must stay strictly on loopback. Never bind to `0.0.0.0` or forward studio sockets over Tailscale, SSH tunnels, or LAN.
-3. **Audio Output & Hearing Safety Limiter:** Before triggering real-time synthesis in SuperCollider or Ableton Live, verify gain levels are conservative (default peak `-12 dBFS` to `-6 dBFS`), keep the master safety limiter enabled, avoid unbounded feedback loops or DC offsets, and provide an immediate stop/silence path (`Cmd+.` / free-all).
-4. **Non-Destructive Media Handling (`ffmpeg`):** Never overwrite original master recordings or TouchDesigner captures in place. Always probe input streams first (`get_video_info` / `ffprobe`), write transcoded outputs to a new suffixed path or dedicated `exports/` directory, and keep file operations inside the active creative project folder.
-5. **Strict Off-Repo & Global Isolation:** Keep this plugin disabled when working on general software or Noesis trading sessions (`customization://creative-av-sota-mcp`). Never copy creative MCP entries into global `~/.gemini/config/mcp_config.json` or trading repos (`noesis`).
+See the plugin README for the pinned servers and opt-in Blender/Ableton launchers.

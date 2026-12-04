@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Read-only loopback local model route probe for macOS Apple Silicon (<=1.5s per probe, zero secrets).
-# Cascade: Local Bifrost Ollama/vLLM gateway (127.0.0.1:8080) -> Local Ollama (127.0.0.1:11434) -> native_oauth (first-party CLIs).
+# A healthy Bifrost endpoint also requires launcher admission. Fall back to direct Ollama, then native OAuth.
 # Accepts base URLs or bare origins via env overrides and strips path/query/fragment cleanly.
 # Fails closed (exit 78) on retired LOCAL_OMNIROUTE_URL or port 20128 per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007.
 set -euo pipefail
@@ -123,10 +123,18 @@ probe_http() {
 
 local_bifrost_state="$(probe_http "${LOCAL_BIFROST_HEALTH_URL}")"
 local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}")"
+admission="unchecked"
+if [[ "${local_bifrost_state}" == "up" ]]; then
+  if "$(dirname "${BASH_SOURCE[0]}")/launch_bifrost.py" --check-admission >/dev/null 2>&1; then
+    admission="admitted"
+  else
+    admission="refused"
+  fi
+fi
 
 active_route="native_oauth"
 active_endpoint=""
-if [[ "${local_bifrost_state}" == "up" ]]; then
+if [[ "${admission}" == "admitted" ]]; then
   active_route="local_bifrost"
   active_endpoint="${LOCAL_BIFROST_BASE}"
 elif [[ "${local_ollama_state}" == "up" ]]; then
@@ -138,6 +146,7 @@ fi
   "${active_route}" \
   "${active_endpoint}" \
   "${local_bifrost_state}" \
+  "${admission}" \
   "${LOCAL_BIFROST_HEALTH_URL}" \
   "${LOCAL_BIFROST_BASE}" \
   "${local_ollama_state}" \
@@ -150,6 +159,7 @@ import datetime, json, sys
     active_route,
     active_endpoint,
     local_bifrost_state,
+    admission,
     local_bifrost_health,
     local_bifrost_base,
     local_ollama_state,
@@ -157,7 +167,7 @@ import datetime, json, sys
     local_ollama_base,
     timeout_s,
     dry_run,
-) = sys.argv[1:11]
+) = sys.argv[1:]
 print(json.dumps({
     "schema_version": "mac-sota.model-router-probe.v1",
     "probed_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -168,7 +178,7 @@ print(json.dumps({
     "interactive_native_oauth_preserved": True,
     "consumer_oauth_proxy_banned": True,
     "probes": {
-        "local_bifrost": {"status": local_bifrost_state, "health_url": local_bifrost_health, "base_url": local_bifrost_base},
+        "local_bifrost": {"status": local_bifrost_state, "admission": admission, "health_url": local_bifrost_health, "base_url": local_bifrost_base},
         "local_ollama": {"status": local_ollama_state, "health_url": local_ollama_health, "base_url": local_ollama_base},
         "native_oauth": {"status": "available", "note": "AGY App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi interactive default"},
     },

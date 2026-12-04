@@ -15,7 +15,7 @@ NOESIS_ALLOWED_TAILNET_SUFFIX="${NOESIS_ALLOWED_TAILNET_SUFFIX:-.ts.net}"
 NOESIS_SSH_PORT="${NOESIS_SSH_PORT:-2222}"
 NOESIS_ORCA_PORT="${NOESIS_ORCA_PORT:-6768}"
 NOESIS_REPO_ROOT="${NOESIS_REPO_ROOT:-/mnt/z/noesis}"
-NOESIS_WORKSPACES_ROOT="${NOESIS_WORKSPACES_ROOT:-/mnt/z/workspaces}"
+NOESIS_WORKSPACES_ROOT="${NOESIS_WORKSPACES_ROOT:-}"
 NOESIS_MANIFESTS_ROOT="${NOESIS_MANIFESTS_ROOT:-/mnt/z/sota-data/manifests}"
 PROBE_TIMEOUT_SECS="${NOESIS_PROBE_TIMEOUT_SECS:-1.5}"
 
@@ -34,12 +34,21 @@ Usage: scripts/noesis_dispatch.sh <command> [options]
 Environment:
   NOESIS_TAILSCALE_HOST   Private tailnet FQDN (default placeholder: noesis.example.ts.net)
   NOESIS_SSH_HOST         SSH config alias (default: noesis)
+  NOESIS_REPO_ROOT        Selected remote primary (absolute path, default /mnt/z/noesis)
+  NOESIS_ORCA_USER_DATA_PATH  Optional remote Orca profile directory (absolute path or ~/path)
+  NOESIS_WORKSPACES_ROOT  Explicit final parent of the job worktree (absolute path or ~/path)
+
+On 2026-12-03 headless noesis and mac-sota-ecosystem used /mnt/z/workspaces.
+Their ext4 migration target was workspaces under the WSL user's home. Headless
+AGY and recent GUI children used orca/workspaces under that user's home.
+The December 4 owner check confirmed these bases and nesting on both profiles.
+Resolve the executing profile and project before dispatch (see ADR-0007).
 
 Commands:
   probe                                   Fast (<=1.5s) Tailscale TCP/HTTPS reachability probe (JSON)
-  run-job --id <id> --cmd <shell-cmd>     Sleep-proof systemd-run --user job in isolated /mnt/z/workspaces/<id>
+  run-job --id <id> --cmd <shell-cmd>     Sleep-proof systemd-run --user job in an isolated remote project worktree
           [--base-ref origin/main] [--memory-high 16G] [--memory-max 24G] [--cpu-quota 800%] [--readonly]
-  tmux-job --id <id> --cmd <shell-cmd>    Detached tmux job in isolated /mnt/z/workspaces/<id>
+  tmux-job --id <id> --cmd <shell-cmd>    Detached tmux job in an isolated remote project worktree
            [--base-ref origin/main] [--readonly]
   portal-tunnel start|stop|status         Manage SSH LocalForward tunnel (1420,8000,6900,4213,2718; zero broker ports)
   sync-mirror                             Bounded read-only mirror of Noesis manifests (native_dashboard, H111..H113, persymbol_e2e) & tearsheets
@@ -434,12 +443,80 @@ PY
   "${PYTHON_BIN}" -c 'import json, sys; sys.exit(0 if json.loads(sys.argv[1])["online"] else 1)' "${probe_json}"
 }
 
+resolve_remote_workspaces_root() {
+  validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
+  case "${NOESIS_REPO_ROOT}" in
+    /*) ;;
+    *) die "NOESIS_REPO_ROOT must be an absolute remote path" ;;
+  esac
+  local primary_path="${NOESIS_REPO_ROOT%/}"
+  case "${NOESIS_WORKSPACES_ROOT%/}/" in
+    "${primary_path}/"*) die "worktree base must not equal or reside inside NOESIS_REPO_ROOT" ;;
+  esac
+  local lookup remote_cmd resolved
+  # Resolve the Orca project and home on the SSH host. Never expand its settings on the Mac.
+  lookup='import json, os, pathlib, sqlite3, subprocess, sys
+repo, override, job, profile_override = sys.argv[1:]
+primary = pathlib.Path(repo).resolve()
+base = override
+nest = False
+if not base:
+    config_home = pathlib.Path(os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config")
+    profile = pathlib.Path(profile_override or os.environ.get("ORCA_USER_DATA_PATH") or config_home / "orca").expanduser()
+    if not profile.is_absolute():
+        sys.exit("expected an absolute remote Orca profile directory")
+    cli = os.environ.get("ORCA_CLI_COMMAND") or "orca-ide"
+    def native(*args):
+        response = subprocess.run([cli, *args, "--environment", "local", "--json"], check=True,
+                                  env={**os.environ, "ORCA_USER_DATA_PATH": str(profile)},
+                                  capture_output=True, text=True)
+        return json.loads(response.stdout)["result"]
+    project = native("repo", "show", "--repo", "path:" + repo)["repo"]
+    setups = [row for row in native("project", "setups", "--host", "local")["setups"]
+              if row.get("repoId") == project["id"] and row.get("hostId") == "local"
+              and row.get("kind") == "git" and row.get("setupState") == "ready"
+              and pathlib.Path(row["path"]).resolve() == primary]
+    if len(setups) != 1:
+        sys.exit("expected one ready Orca setup for the selected remote primary")
+    db = profile / "profiles/local-default/profile-state.db"
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        settings = conn.execute(
+            "SELECT json_extract(payload, ?), json_extract(payload, ?) "
+            "FROM profile_state_documents WHERE domain=?", ("$.workspaceDir", "$.nestWorkspaces", "settings")
+        ).fetchone()
+    if not settings or settings[1] not in (0, 1):
+        sys.exit("remote Orca workspace settings unavailable")
+    base = setups[0].get("worktreeBasePath") or settings[0]
+    nest = settings[1]
+if not isinstance(base, str) or not base:
+    sys.exit("Orca did not report a worktree base; set NOESIS_WORKSPACES_ROOT to the verified remote base")
+root = pathlib.Path(base).expanduser()
+if not override:
+    root = primary / root
+    if nest:
+        root /= primary.name.removesuffix(".git")
+if not root.is_absolute() or not str(root).isprintable():
+    sys.exit("expected an absolute remote worktree base or ~/path")
+root = root.resolve()
+child = root / job
+for protected in (primary, pathlib.Path("/mnt/z/noesis").resolve()):
+    if root == protected or protected in root.parents or child == protected or child in protected.parents:
+        sys.exit("worktree must not equal or reside inside the production tree")
+if child.is_symlink():
+    sys.exit("worktree destination is a symbolic link")
+print(root)'
+  printf -v remote_cmd 'python3 -I -c %q %q %q %q %q' "${lookup}" "${NOESIS_REPO_ROOT}" "${NOESIS_WORKSPACES_ROOT}" "$1" "${NOESIS_ORCA_USER_DATA_PATH:-}"
+  resolved="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 -- "${NOESIS_SSH_HOST}" "${remote_cmd}")" || die "cannot resolve remote worktree base"
+  [[ "${resolved}" == /* && "${resolved}" != *[[:cntrl:]]* ]] || die "invalid remote worktree base"
+  printf '%s\n' "${resolved}"
+}
+
 remote_prepare_worktree_cmd() {
   local job_id="$1"
   local base_ref="$2"
   local readonly_flag="$3"
   local norm_repo="${NOESIS_REPO_ROOT%/}"
-  local norm_ws="${NOESIS_WORKSPACES_ROOT%/}"
+  local norm_ws="$4"
   if [ "${norm_ws}" = "${norm_repo}" ] || [ "${norm_ws#"${norm_repo}/"}" != "${norm_ws}" ]; then
     die "NOESIS_WORKSPACES_ROOT (${norm_ws}) must not equal or reside inside NOESIS_REPO_ROOT (${norm_repo})"
   fi
@@ -465,12 +542,12 @@ for dp, ds, fs in os.walk(root):
             print(f"FAIL-CLOSED: --readonly worktree path retains write bits: {p}", file=sys.stderr)
             sys.exit(78)'
     # shellcheck disable=SC2016 # $(id -u) intentionally expands on the remote Noesis shell
-    printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add --detach %q %q && chmod -R a-w %q && if [ "$(id -u)" -ne 0 ] && [ -w %q ]; then echo "FAIL-CLOSED: --readonly worktree remains writable" >&2; exit 78; fi && python3 -c %q %q' \
-      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}" "${wt_dir}" "${wt_dir}" "${ro_verify_py}" "${wt_dir}"
+    printf '%s && if [ -d %q ]; then echo %q >&2; exit 1; fi && git -C %q worktree add --detach %q %q && chmod -R a-w %q && if [ "$(id -u)" -ne 0 ] && [ -w %q ]; then echo "FAIL-CLOSED: --readonly worktree remains writable" >&2; exit 78; fi && python3 -c %q %q' \
+      "${fetch_cmd}" "${wt_dir}" "error: worktree ${wt_dir} already exists; pass a unique --id" "${NOESIS_REPO_ROOT}" "${wt_dir}" "${base_ref}" "${wt_dir}" "${wt_dir}" "${ro_verify_py}" "${wt_dir}"
   else
     local branch="mac-dispatch/${job_id}"
-    printf '%s && if [ -d %q ]; then echo "error: worktree %s already exists; pass a unique --id" >&2; exit 1; fi && git -C %q worktree add -B %q %q %q' \
-      "${fetch_cmd}" "${wt_dir}" "${wt_dir}" "${NOESIS_REPO_ROOT}" "${branch}" "${wt_dir}" "${base_ref}"
+    printf '%s && if [ -d %q ]; then echo %q >&2; exit 1; fi && git -C %q worktree add -B %q %q %q' \
+      "${fetch_cmd}" "${wt_dir}" "error: worktree ${wt_dir} already exists; pass a unique --id" "${NOESIS_REPO_ROOT}" "${branch}" "${wt_dir}" "${base_ref}"
   fi
 }
 
@@ -507,12 +584,14 @@ cmd_run_job() {
   assert_zero_mac_broker_ports
   ensure_python
 
-  local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
+  local ws_root
+  ws_root="$(resolve_remote_workspaces_root "${job_id}")" || return 1
+  local wt_dir="${ws_root}/${job_id}"
   local log_dir="${NOESIS_MANIFESTS_ROOT}/jobs"
   local log_file="${log_dir}/${job_id}.log"
   local unit="tier0-job-${job_id}"
   local prep_cmd ro_guard
-  prep_cmd="$(remote_prepare_worktree_cmd "${job_id}" "${base_ref}" "${readonly_flag}")"
+  prep_cmd="$(remote_prepare_worktree_cmd "${job_id}" "${base_ref}" "${readonly_flag}" "${ws_root}")" || return 1
   ro_guard="$(build_readonly_runtime_guard "${readonly_flag}" "${wt_dir}")"
 
   local inner_script
@@ -521,7 +600,7 @@ cmd_run_job() {
 
   local remote_cmd
   remote_cmd="$(printf 'set -euo pipefail; mkdir -p %q %q; %s; systemd-run --user --unit=%q --working-directory=%q -p MemoryHigh=%q -p MemoryMax=%q -p CPUQuota=%q -p Nice=10 -p StandardOutput=append:%q -p StandardError=inherit -- bash -lc %q; systemctl --user show %q --property=Id,ActiveState,SubState,MainPID' \
-    "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${unit}" "${wt_dir}" \
+    "${ws_root}" "${log_dir}" "${prep_cmd}" "${unit}" "${wt_dir}" \
     "${mem_high}" "${mem_max}" "${cpu_quota}" "${log_file}" "${inner_script}" "${unit}")"
 
   validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
@@ -546,17 +625,19 @@ cmd_tmux_job() {
   assert_zero_mac_broker_ports
   ensure_python
 
-  local wt_dir="${NOESIS_WORKSPACES_ROOT}/${job_id}"
+  local ws_root
+  ws_root="$(resolve_remote_workspaces_root "${job_id}")" || return 1
+  local wt_dir="${ws_root}/${job_id}"
   local log_dir="${NOESIS_MANIFESTS_ROOT}/jobs"
   local done_file="${log_dir}/${job_id}.tmux.done"
   local sess="job-${job_id}"
   local prep_cmd ro_guard remote_cmd
-  prep_cmd="$(remote_prepare_worktree_cmd "${job_id}" "${base_ref}" "${readonly_flag}")"
+  prep_cmd="$(remote_prepare_worktree_cmd "${job_id}" "${base_ref}" "${readonly_flag}" "${ws_root}")" || return 1
   ro_guard="$(build_readonly_runtime_guard "${readonly_flag}" "${wt_dir}")"
 
   # Build single-quoted POSIX shlex layers so $HOME, $rc, and $(date ...) expand ONLY inside the inner bash.
   remote_cmd="$("${PYTHON_BIN}" - \
-    "${NOESIS_WORKSPACES_ROOT}" "${log_dir}" "${prep_cmd}" "${sess}" "${wt_dir}" \
+    "${ws_root}" "${log_dir}" "${prep_cmd}" "${sess}" "${wt_dir}" \
     "${readonly_flag}" "${ro_guard}" "${job_cmd}" "${done_file}" <<'PY'
 import shlex, sys
 

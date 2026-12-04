@@ -58,8 +58,38 @@
         "live_broker_ports_open": 0,
         "production_tree_immutable": true,
         "production_repo_path": "/mnt/z/noesis",
-        "isolated_worktrees_root": "/mnt/z/workspaces",
+        "worktree_base_selection": "Executing profile: use the project setup worktreeBasePath or inherit workspaceDir. Apply nestWorkspaces. NOESIS_WORKSPACES_ROOT overrides the final parent.",
         "land_changes_via_pr_only": true
+      },
+      "observed_worktree_topology": {
+        "window_utc": "2026-12-03 11:47–11:50",
+        "wsl_user": "sota",
+        "wsl_home_parent": "/home",
+        "headless": {
+          "endpoint": "127.0.0.1:6768",
+          "version": "1.4.285",
+          "ready": true,
+          "reachable_bots_per_read": [0, 0],
+          "projects": ["noesis", "mac-sota-ecosystem"],
+          "observed_base": "/mnt/z/workspaces",
+          "non_main_worktrees_30_days": 53,
+          "ext4_migration_target_relative_to_remote_home": "workspaces",
+          "agy_override_relative_to_remote_home": "orca/workspaces"
+        },
+        "gui": {
+          "port": 6771,
+          "unpaused_bots": 11,
+          "recent_noesis_and_mac_children_base_relative_to_remote_home": "orca/workspaces"
+        }
+      },
+      "worktree_topology_recheck": {
+        "as_of_utc": "2026-12-04T03:10:15Z",
+        "orca_version": "1.4.285",
+        "headless_reachable_bots": 0,
+        "gui_unpaused_bots": 12,
+        "nest_workspaces_both_profiles": true,
+        "headless_default": "/mnt/z/workspaces",
+        "project_base_observation": "The three headless overrides retain their December 3 bases. The three ready GUI projects inherit orca/workspaces under the GUI user's home."
       },
       "unified_cockpit_and_observability": {
         "native_dashboard_manifest": "native_dashboard_manifest.json",

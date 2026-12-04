@@ -32,7 +32,7 @@ Never leave two Orca profiles sharing the default `Noesis` hostname, or `--on-cl
 
 | Orca Profile | Recommended `orca host name` | Role |
 |---|---|---|
-| Noesis WSL2 headless server (`~/.config/orca`, `:6768`) | `Noesis-WSL-SOTA` | Heavy compute, isolated `/mnt/z/workspaces` worktrees, `--refuse-public` |
+| Noesis WSL2 headless server (`~/.config/orca`, `:6768`) | `Noesis-WSL-SOTA` | Heavy compute, project-scoped worktrees, `--refuse-public` |
 | Noesis WSL2 desktop GUI (`~/.config/orca-wsl-gui`) | `Noesis-WSL-GUI` | Bot host (`MASTER`, `FABLE`, `SENTINEL-REVIEW`) + primary Phone Relay & Push |
 | MacBook Pro (`Mac-SOTA`, `:6768` opt-in) | `Mac-SOTA` | Portable coordinator + optional remote worker target (`--on Mac-SOTA`) |
 
@@ -172,7 +172,17 @@ Keep mobile access resilient anywhere (cellular, away-from-home Wi-Fi, and acros
 
 ## 3. Sleep-Proof Headless Job Runners (`systemd-run --user` & `tmux`)
 
-Never execute write commands inside `/mnt/z/noesis`. Always isolate work into `/mnt/z/workspaces/<job-id>` (or read-only ephemeral `/tmp/tier0_*` worktrees):
+Keep the live primary `/mnt/z/noesis` immutable. Run each job in its own worktree and land through a PR. Use detached `/tmp/tier0_*` only for read-only audits. Native Orca resolves the worktree base for the executing profile and selected project. The SSH helper uses `NOESIS_REPO_ROOT` to select the remote project. Select the remote profile with `NOESIS_ORCA_USER_DATA_PATH` when needed. On that profile, match the native `project setups` row by repository ID. Inherit `workspaceDir` when the project omits `worktreeBasePath`, and append the repo basename when `nestWorkspaces` is enabled. The helper reads only those two settings from the profile database in read-only mode. Supply `NOESIS_WORKSPACES_ROOT` to choose the final parent directory explicitly. Quote home-relative overrides on the Mac (for example, `NOESIS_WORKSPACES_ROOT='~/orca/workspaces'`) so the WSL account resolves them.
+
+On 2026-12-03 at 11:47–11:50 UTC, WSL MASTER observed headless 1.4.285 ready on `127.0.0.1:6768`. Two native reads saw zero reachable bots. GUI `:6771` returned 11 unpaused bots. The executing user was `sota` under `/home`.
+
+| Profile and projects | Worktree base observed on WSL | Migration target |
+|---|---|---|
+| Headless noesis and mac-sota-ecosystem | `/mnt/z/workspaces` for all 53 non-main worktrees in the 30-day inventory | `workspaces` under the WSL user's home on ext4 |
+| Headless agy-sota-convergence | Project override `orca/workspaces` under the WSL user's home | Keep the override |
+| GUI noesis and mac-sota-ecosystem | Recent children under `orca/workspaces` in the GUI user's home | No migration recorded |
+
+WSL MASTER rechecked both 1.4.285 profiles on 2026-12-04 at 03:10 UTC. All three setups were ready on each profile. Both used nested worktrees. The headless profile default and the three project overrides retained the bases above. All three GUI projects inherited its base. The reopened GUI returned 12 unpaused bots, including NOESIS-TV-META. The headless server again returned zero bots.
 
 ```bash
 # Primary: cgroup-bounded systemd-run --user transient unit (survives SSH disconnect & Mac sleep)
@@ -198,7 +208,7 @@ ssh -t noesis 'tmux attach -t job-multi-runtime-audit'
 
 | Access Mode | Portals | URL / Command on Mac |
 |---|---|---|
-| **Tailscale Serve HTTPS (14 Portals)** *(direct browser/API)* | FINOS Workspace (`:1420`), OpenBB Unified API (`:6900`, `49/49` widgets / `8` tabs), Caddy Tearsheets/Allure (`:8793`), MLflow (`:5000`), Optuna (`:8080`), Dagster (`:3000`), Grafana + `tier0-loki` (`:3001`), Prometheus (`:9090`, 17 rules), Alertmanager (`:9093`), `ntfy` alert sink (`:8090`), Zensical (`:8010`), XERJ (`:9200`), Inspect (`:7575`), marimo (`:2718`) *(legacy OmniRoute `:20128` retired per `ADR-0004` / `agy-sota-convergence` `ADR-0006` & `ADR-0007`)* | `https://${NOESIS_TAILSCALE_HOST}:<port>/` |
+| **Tailscale Serve HTTPS (14 Portals)** *(direct browser/API)* | FINOS Workspace (`:1420`), OpenBB Unified API (`:6900`, `52/52` widgets / `8` tabs per the documented cockpit snapshot), Caddy Tearsheets/Allure (`:8793`), MLflow (`:5000`), Optuna (`:8080`), Dagster (`:3000`), Grafana + `tier0-loki` (`:3001`), Prometheus (`:9090`, 17 rules), Alertmanager (`:9093`), `ntfy` alert sink (`:8090`), Zensical (`:8010`), XERJ (`:9200`), Inspect (`:7575`), marimo (`:2718`) *(legacy OmniRoute `:20128` retired per `ADR-0004` / `agy-sota-convergence` `ADR-0006` & `ADR-0007`)* | `https://${NOESIS_TAILSCALE_HOST}:<port>/` |
 | **SSH Loopback Tunnel (`noesis-portals`)** *(preserves strict loopback Origins & internal links)* | FINOS Workspace (`:1420`), FINOS API (`:8000`), OpenBB (`:6900`), DuckDB SQL UI (`:4213`), marimo Workbench (`:2718`) | `scripts/noesis_dispatch.sh portal-tunnel start` -> `http://127.0.0.1:<port>/` |
 | **Internal Loopback Only on Noesis** *(never forwarded raw)* | `Loki` (`127.0.0.1:3100`, queried inside Grafana `:3001` via `tier0-loki`), `OTel Collector` (`:9464`/`:13133`), `Valkey` (`:6379`, `tier0:live:execution` Pub/Sub backing OpenBB live streams) | Inspect via Grafana `:3001` / OpenBB `:6900` |
 
@@ -208,7 +218,7 @@ Never open or forward broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `879
 
 ```bash
 # Refresh local read-only bounded mirror (<=10m manifests, <=25m tearsheets) while Noesis is online.
-# Syncs native_dashboard_manifest.json (9/9 surfaces, 49/49 OpenBB widgets, zero_custom_html_js=true),
+# Syncs native_dashboard_manifest.json (9/9 surfaces, 52/52 OpenBB widgets, zero_custom_html_js=true),
 # h111/h112/h113_prewall_dossier.json, persymbol_e2e*.json, and HTML tearsheets:
 scripts/noesis_dispatch.sh sync-mirror
 

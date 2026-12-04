@@ -1,14 +1,9 @@
-# General Research & Local RAG Routing Rules
+# General research and local RAG
 
-1. **Tool Selection Without Overlap:**
-   - **Source code AST, symbols & ADRs:** Use global `codebase-memory` and local `xerj` (`127.0.0.1:9200`).
-   - **Curated domain-neutral reference corpus (global `127.0.0.1:9200`):** Use native local `xerj` (`xerj autoindex` + `xerj search`) strictly for curated domain-neutral documentation/ADRs (`0` domain-specific indices globally per `ADR-0002` + `ADR-0009`); route domain collections (creative/AV, private personal vaults, and project repos) to dedicated project-scoped indices/ports.
-   - **Live version-specific framework/library API docs:** Use `rag-context7` (`resolve-library-id` -> `query-docs`) instead of guessing APIs from memory.
-   - **Complex PDFs, academic papers, dense tables, formulas & OCR:** Use `rag-docling` (`DOCLING_MCP_CONVERSION_MODE=local`, Apple Silicon MPS).
-   - **Lightweight everyday files (DOCX, XLSX, PPTX, CSV, EPUB) & quick URIs:** Use `rag-markitdown` (`convert_to_markdown`).
-   - **Public web page Markdown extraction:** Use `rag-fetch` (`fetch`), keeping SSRF protection strictly enabled.
-2. **Security & Isolation Invariants:**
-   - Never pass `--allow-private-ips` to `rag-fetch` or bind `markitdown-mcp` to `0.0.0.0`.
-   - Never store API keys in `mcp_config.json`; manage optional research keys (`CONTEXT7_API_KEY`, `EXA_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`) strictly inside `fnox --profile research`.
-   - Keep this plugin strictly domain-neutral: never mix trading brokerage credentials or domain rules into `general-research-rag`.
-3. **Optional Neural Web Search:** When the owner opts in to `rag-exa` (`https://mcp.exa.ai/mcp`), prefer `rag-context7` for library docs and `rag-exa` only for open-web conceptual discovery.
+- Query codebase-memory for source symbols and call graphs. Use local XERJ at `127.0.0.1:9200` for curated domain-neutral documentation and ADRs. Keep domain-specific indices off the global node (ADR-0002 and ADR-0009). Ingest private vaults, project repositories and creative collections in project-scoped indices on dedicated ports.
+- Resolve library IDs and query versioned API docs with rag-context7. Use rag-docling locally (`DOCLING_MCP_CONVERSION_MODE=local`, Apple Silicon MPS) for complex PDFs, tables, formulas and OCR. Use rag-markitdown for everyday office files and quick URI conversion.
+- For public page Markdown use rag-fetch with SSRF protection enabled. Never pass `--allow-private-ips` or bind markitdown-mcp to `0.0.0.0`.
+- Keep optional Context7, Exa, Brave and Tavily credentials in `fnox --profile research`. Keep keys out of MCP configuration and trading credentials and rules out of this plugin.
+- Use owner-opted-in rag-exa only for open-web discovery. Keep library API lookup on Context7.
+
+The local-rag-ingest skill gives ingestion examples.

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,8 @@ import threading
 import time
 import tomllib
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -466,6 +469,9 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             "#!/usr/bin/env bash\n"
             "set -euo pipefail\n"
             "cat >/dev/null\n"
+            'if [[ "${!#}" == python3* ]]; then\n'
+            '  [[ -z "${FAIL_LOOKUP:-}" ]] || exit 1\n'
+            "  echo /mnt/z/workspaces; exit 0\nfi\n"
             f'printf "%s\\n" "$*" >> "{ssh_log}"\n'
             'if [[ "$*" == *"job-01"* ]]; then\n'
             f'  NOESIS_QUEUE_DIR="{queue_dir}" "{BASH_BIN}" "{script}" '
@@ -479,7 +485,7 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
         # Local ephemeral TCP listener so cmd_probe sees ssh_ok=true immediately on loopback.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
             srv.bind(("127.0.0.1", 0))
-            srv.listen(5)
+            srv.listen(16)
             ephemeral_port = srv.getsockname()[1]
 
             env = dict(os.environ)
@@ -547,7 +553,19 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             assert "fetch --quiet origin -- main" in ssh_log_text
             assert "-- feature-alpha --quiet" not in ssh_log_text
             assert "-- main --quiet" not in ssh_log_text
-            assert "already exists; pass a unique --id" in ssh_log_text
+            assert "already exists; pass a unique --id" in ssh_log_text.replace("\\", "")
+
+            # A missing remote project base must leave the queued job pending on replay.
+            subprocess.run(
+                [BASH_BIN, str(script), "queue-flush", "--confirm"],
+                env={**env, "FAIL_LOOKUP": "1"},
+                capture_output=True,
+                check=True,
+            )
+            assert ssh_log.read_text() == ssh_log_text
+            assert (
+                json.loads((queue_dir / "pending_jobs.jsonl").read_text())["id"] == "concurrent-04"
+            )
 
             # Malformed queue line must be quarantined without aborting valid jobs or leaving temps.
             (queue_dir / "pending_jobs.jsonl").write_text(
@@ -606,6 +624,7 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
                 "#!/usr/bin/env bash\n"
                 "set -euo pipefail\n"
                 "cat >/dev/null\n"
+                'if [[ "${!#}" == python3* ]]; then echo /mnt/z/workspaces; exit 0; fi\n'
                 'if [[ "$*" == *"atom-01"* ]]; then\n'
                 f'  : > "{trip_file}"\n'
                 "fi\n"
@@ -685,7 +704,7 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
                 text=True,
                 check=False,
             )
-            assert r_mir.returncode == 23
+            assert r_mir.returncode == 23, (r_mir.stderr, r_mir.stdout)
             receipt = json.loads((mirror_tmp / "mirror_receipt.json").read_text(encoding="utf-8"))
             assert receipt["manifests_ok"] is True
             assert receipt["tearsheets_ok"] is False
@@ -1133,6 +1152,7 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
                 "#!/usr/bin/env bash\n"
                 "set -euo pipefail\n"
                 "cat >/dev/null\n"
+                'if [[ "${!#}" == python3* ]]; then echo /mnt/z/workspaces; exit 0; fi\n'
                 'if [[ "$*" == *"inc-02"* ]]; then\n'
                 f'  cp "{queue_dir}/pending_jobs.jsonl" "{job2_seen_pending}"\n'
                 "fi\n"
@@ -2802,3 +2822,135 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
 
     dispatch_text = (SCRIPTS_DIR / "noesis_dispatch.sh").read_text(encoding="utf-8")
     assert "for paired Orca WS (:6770)" not in dispatch_text
+
+
+@pytest.mark.parametrize(
+    ("mode", "project", "configured", "inherited", "nested", "override", "expected"),
+    [
+        (
+            "run-job",
+            "noesis",
+            "/mnt/z/workspaces",
+            "~/unused",
+            True,
+            "",
+            "/mnt/z/workspaces/noesis",
+        ),
+        (
+            "tmux-job",
+            "mac-sota-ecosystem",
+            None,
+            "~/orca/workspaces",
+            True,
+            "",
+            "REMOTE/orca/workspaces/mac-sota-ecosystem",
+        ),
+        (
+            "tmux-job",
+            "agy-sota-convergence",
+            "~/orca/workspaces",
+            "/mnt/z/workspaces",
+            True,
+            "",
+            "REMOTE/orca/workspaces/agy-sota-convergence",
+        ),
+        (
+            "run-job",
+            "noesis",
+            "/mnt/z/workspaces",
+            "~/unused",
+            True,
+            "~/custom base",
+            "REMOTE/custom base",
+        ),
+        (
+            "tmux-job",
+            "noesis",
+            "../other-project-trees",
+            "~/unused",
+            False,
+            "",
+            "/mnt/z/other-project-trees",
+        ),
+        ("run-job", "noesis", None, "~/flat", False, "", "REMOTE/flat"),
+        ("tmux-job", "noesis", None, None, True, "", None),
+        ("run-job", "noesis", "relative/path", "~/unused", False, "", None),
+    ],
+)
+def test_dispatch_uses_executing_projects_worktree_root(
+    tmp_path, mode, project, configured, inherited, nested, override, expected
+):
+    remote_home = tmp_path / "wsl-account"
+    remote_home.mkdir()
+    primary = f"/mnt/z/{project}"
+    repo = {"path": primary, "kind": "git", "id": "selected-id"}
+    setup = {
+        "path": primary,
+        "kind": "git",
+        "repoId": repo["id"],
+        "hostId": "local",
+        "setupState": "ready",
+    }
+    if configured is not None:
+        setup["worktreeBasePath"] = configured
+    profile = remote_home / ".config" / ("orca-wsl-gui" if configured is None else "orca")
+    db = profile / "profiles/local-default/profile-state.db"
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE profile_state_documents (domain TEXT, payload TEXT)")
+        conn.execute(
+            "INSERT INTO profile_state_documents VALUES (?, ?)",
+            ("settings", json.dumps({"workspaceDir": inherited, "nestWorkspaces": nested})),
+        )
+    native = tmp_path / "orca-ide"
+    native.write_text(
+        "#!/bin/sh\n"
+        f'test "$ORCA_USER_DATA_PATH" = "{profile}" || exit 1\n'
+        f'case " $* " in *" repo show "*" path:{primary} "*) cat "$HOME/repo-response";;\n'
+        '*" project setups "*) cat "$HOME/setup-response";; *) exit 2;; esac\n'
+    )
+    native.chmod(0o755)
+    (remote_home / "repo-response").write_text(json.dumps({"ok": True, "result": {"repo": repo}}))
+    setups = [{"repoId": "another-id", "path": "/elsewhere", "worktreeBasePath": "/wrong"}, setup]
+    (remote_home / "setup-response").write_text(
+        json.dumps({"ok": True, "result": {"setups": setups}})
+    )
+    ssh = tmp_path / "ssh"
+    ssh.write_text(
+        '#!/bin/bash\ncmd="${!#}"\n'
+        'case "$cmd" in *"git -C "*) printf "%s" "$cmd" > "$CAPTURE";;\n'
+        f'*) HOME="{remote_home}" /bin/bash -c "$cmd";; esac\n'
+    )
+    ssh.chmod(0o755)
+    capture = tmp_path / "dispatch"
+    env = {
+        "HOME": str(tmp_path / "mac-account"),
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "NOESIS_REPO_ROOT": primary,
+        "NOESIS_WORKSPACES_ROOT": override,
+        "NOESIS_ORCA_USER_DATA_PATH": f"~/.config/{profile.name}",
+        "CAPTURE": str(capture),
+        "PYTHON_BIN": sys.executable,
+    }
+    result = subprocess.run(
+        [
+            BASH_BIN,
+            str(SCRIPTS_DIR / "noesis_dispatch.sh"),
+            mode,
+            "--id",
+            "investigation",
+            "--cmd",
+            "true",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if expected is None:
+        assert result.returncode != 0
+        assert not capture.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        worktree = expected.replace("REMOTE", str(remote_home)) + "/investigation"
+        # The generated systemd and tmux commands use Bash and POSIX shell quoting respectively.
+        assert worktree in capture.read_text().replace("\\ ", " ")
