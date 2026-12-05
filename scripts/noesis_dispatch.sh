@@ -870,6 +870,28 @@ def read_prior(receipt_p: pathlib.Path, src: str, source_id: str):
     if schema == RECEIPT_SCHEMA and prior.get("source") == src and verified.get("source_id") == source_id:
         last = prior.get("last_successful_synced_at_utc")
     return prior, schema, last
+
+# One bounded copy of the last verified receipt: member identities, digests, row counts and the
+# publication and transfer metadata. It never contains history, so it cannot nest.
+SNAPSHOT_KEYS = ("source", "synced_at_utc", "publication", "expected_key_manifests",
+                 "key_manifests_current", "manifest_sha256", "manifest_rows", "tearsheets_mirrored")
+
+def verified_snapshot(doc):
+    publication = doc.get("publication") or {}
+    if not (doc.get("receipt_schema") == RECEIPT_SCHEMA and doc.get("online") is True
+            and publication.get("verified") is True and doc.get("manifest_sha256")):
+        return None
+    return {key: doc.get(key) for key in SNAPSHOT_KEYS}
+
+def carried_snapshot(prior, src, source_id, last):
+    """Carry the last verified receipt for this endpoint and publisher; never invent one."""
+    if not prior or last is None:
+        return None
+    snapshot = prior.get("last_verified_receipt") or verified_snapshot(prior)
+    if (not isinstance(snapshot, dict) or snapshot.get("source") != src
+            or (snapshot.get("publication") or {}).get("source_id") != source_id):
+        return None
+    return {key: snapshot.get(key) for key in SNAPSHOT_KEYS}
 ts, src, mdir, max_m, max_t, problem, reachable, source_id = sys.argv[1:9]
 mdir_root = pathlib.Path(mdir)
 mdir_p = mdir_root / "manifests"
@@ -896,6 +918,7 @@ offline_doc = {
     "last_successful_synced_at_utc": last_sync_ts,
     "publication": {"verified": False, "problem": problem, "source_id": source_id},
     "last_verified_publication": (prior or {}).get("last_verified_publication") if prior_verified else None,
+    "last_verified_receipt": carried_snapshot(prior, src, source_id, last_sync_ts),
     "max_manifest_size": max_m,
     "max_tearsheet_size": max_t,
     "manifests_ok": False,
@@ -907,7 +930,7 @@ offline_doc = {
     "key_manifests_current": [],
     "key_manifests_stale": present,
     "persymbol_e2e_manifests_present": persym_glob,
-    "previous_receipt": prior,
+    "previous_receipt": {k: v for k, v in prior.items() if k != "last_verified_receipt"} if prior else None,
 }
 rendered = json.dumps(offline_doc) + "\n"
 if reachable != "true":
@@ -1180,6 +1203,28 @@ def read_prior(receipt_p: pathlib.Path, src: str, source_id: str):
     if schema == RECEIPT_SCHEMA and prior.get("source") == src and verified.get("source_id") == source_id:
         last = prior.get("last_successful_synced_at_utc")
     return prior, schema, last
+
+# One bounded copy of the last verified receipt: member identities, digests, row counts and the
+# publication and transfer metadata. It never contains history, so it cannot nest.
+SNAPSHOT_KEYS = ("source", "synced_at_utc", "publication", "expected_key_manifests",
+                 "key_manifests_current", "manifest_sha256", "manifest_rows", "tearsheets_mirrored")
+
+def verified_snapshot(doc):
+    publication = doc.get("publication") or {}
+    if not (doc.get("receipt_schema") == RECEIPT_SCHEMA and doc.get("online") is True
+            and publication.get("verified") is True and doc.get("manifest_sha256")):
+        return None
+    return {key: doc.get(key) for key in SNAPSHOT_KEYS}
+
+def carried_snapshot(prior, src, source_id, last):
+    """Carry the last verified receipt for this endpoint and publisher; never invent one."""
+    if not prior or last is None:
+        return None
+    snapshot = prior.get("last_verified_receipt") or verified_snapshot(prior)
+    if (not isinstance(snapshot, dict) or snapshot.get("source") != src
+            or (snapshot.get("publication") or {}).get("source_id") != source_id):
+        return None
+    return {key: snapshot.get(key) for key in SNAPSHOT_KEYS}
 ts, src, mdir, mrc_s, trc_s, max_m, max_t, pre_rej_raw, stage = sys.argv[1:10]
 source_id, max_age_hours_s, source_role = sys.argv[10:13]
 mrc = int(mrc_s)
@@ -1336,6 +1381,9 @@ doc = {
     "persymbol_e2e_manifests_present": persym_glob,
     "tearsheets_mirrored": tearsheets_mirrored,
 }
+doc["last_verified_receipt"] = (
+    verified_snapshot(doc) if sync_ok else carried_snapshot(prior, src, source_id, prior_last_sync)
+)
 rendered = json.dumps(doc) + "\n"
 atomic_write_text(receipt_p, rendered, 0o600)
 sys.stdout.write(rendered)

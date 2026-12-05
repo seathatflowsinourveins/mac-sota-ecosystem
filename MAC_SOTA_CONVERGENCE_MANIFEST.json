@@ -176,8 +176,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 12063,
-      "sha256": "6bca2b55f3afae1ee95b89488f5bec1843b7e9edd1c2fbe45b655bc2dbee9646"
+      "bytes": 12448,
+      "sha256": "113b39792ce73accd5918ad5ec379d626187175753cf1bcfb900a68638495417"
     },
     {
       "id": "ADR-0008",
@@ -315,7 +315,7 @@
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "sha256": "7bd8d1ae6ead9c6c91ca8025b91be35a8a05dee2fe1daaa0f632a5cdd64d56d1"
+      "sha256": "5be071b7b5a24e45ea138dacb68c7c6913ee39751ab931bb0105a4f196b22b92"
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
@@ -461,8 +461,8 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 12063,
-      "sha256": "6bca2b55f3afae1ee95b89488f5bec1843b7e9edd1c2fbe45b655bc2dbee9646"
+      "bytes": 12448,
+      "sha256": "113b39792ce73accd5918ad5ec379d626187175753cf1bcfb900a68638495417"
     },
     {
       "path": "docs/adr/ADR-0008.md",
@@ -596,8 +596,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 19336,
-      "sha256": "f10f5de5486c7ec06b4c9f4539d7681e361348a7c6c201184f90e408d4c5c466"
+      "bytes": 19469,
+      "sha256": "cef72137b9b8a1bc30911faddaecf092300dc98abc24aef7addc26fd0c00782e"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -691,8 +691,8 @@
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "bytes": 70146,
-      "sha256": "7bd8d1ae6ead9c6c91ca8025b91be35a8a05dee2fe1daaa0f632a5cdd64d56d1"
+      "bytes": 72847,
+      "sha256": "5be071b7b5a24e45ea138dacb68c7c6913ee39751ab931bb0105a4f196b22b92"
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "f55cf44d1eca2fcb7f9fe62aecf2eba0c73b1a7032f04b7d56c14fc1273882e0"
+  "corpus_sha256": "594d1e0e6a74c976d298ece1297ef5c95f0484108a61eddba259d40d388d3913"
 }

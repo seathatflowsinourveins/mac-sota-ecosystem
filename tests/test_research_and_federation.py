@@ -3518,3 +3518,190 @@ def test_mirror_writer_defaults_match_the_federation_contract() -> None:
     assert f"NOESIS_MIRROR_MAX_AGE_HOURS:-{spec['max_age_hours']}" in text
     assert f'PUBLICATION_SCHEMA = "{spec["schema"]}"' in text
     assert f'ATTESTATION = "{spec["file"]}"' in text
+
+
+def test_sync_mirror_retains_last_verified_receipt_across_failures(tmp_path: Path) -> None:
+    """A verified receipt survives failed updates intact and only a new success replaces it."""
+    real_rsync = shutil.which("rsync")
+    if real_rsync is None:
+        pytest.skip("rsync is not installed")
+    keys = _contract_key_manifests()
+    spec = _mirror_contract()["publication_attestation"]
+    source = tmp_path / "remote-manifests"
+    (source / "tearsheets").mkdir(parents=True)
+    transport = tmp_path / "transport"
+    transport.mkdir()
+    (transport / "rsync").write_text(
+        '#!/bin/bash\nargs=()\nfor a in "$@"; do args+=("${a#noesis:}"); done\n'
+        f'exec "{real_rsync}" "${{args[@]}}"\n',
+        encoding="utf-8",
+    )
+    (transport / "rsync").chmod(0o755)
+    mirror = tmp_path / "mirror"
+
+    def publish(generation: str, rows: dict[str, int], *, attest: bool = True) -> dict:
+        for old in source.glob("*.json"):
+            old.unlink()
+        members = {}
+        for name in keys:
+            body = json.dumps({"member": name, "generation": generation, "rows": [1] * rows[name]})
+            (source / name).write_text(body, encoding="utf-8")
+            members[name] = {
+                "sha256": hashlib.sha256(body.encode()).hexdigest(),
+                "rows": rows[name],
+            }
+        if attest:
+            (source / "mirror_publication.json").write_text(
+                json.dumps(
+                    {
+                        "schema": spec["schema"],
+                        "source_id": spec["source_id"],
+                        "generation": generation,
+                        "produced_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "members": members,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return members
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(64)
+        srv.settimeout(0.2)
+
+        def drain() -> None:
+            while True:
+                try:
+                    srv.accept()[0].close()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+
+        threading.Thread(target=drain, daemon=True).start()
+        env = {
+            **os.environ,
+            "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+            "NOESIS_SSH_PORT": str(srv.getsockname()[1]),
+            "NOESIS_ORCA_PORT": "1",
+            "NOESIS_PROBE_TIMEOUT_SECS": "0.5",
+            "NOESIS_MANIFESTS_ROOT": str(source),
+            "NOESIS_OFFLINE_MIRROR_DIR": str(mirror),
+            "PATH": f"{transport}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "PYTHON_BIN": sys.executable,
+        }
+        repo = tmp_path / "consumer-repo"
+        (repo / "scripts").mkdir(parents=True)
+        for script_name in ("sync_and_doctor_launchd.sh", "noesis_dispatch.sh"):
+            shutil.copy2(SCRIPTS_DIR / script_name, repo / "scripts" / script_name)
+        doctor = repo / "scripts" / "doctor-mac-foundation.sh"
+        doctor.write_text("#!/bin/bash\necho '{\"passed\": true}'\n", encoding="utf-8")
+        doctor.chmod(0o755)
+        wrapper_env = {
+            **env,
+            "MAC_SOTA_REPO_DIR": str(repo),
+            "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+        }
+
+        def writer(**extra: str) -> tuple[int, dict]:
+            run = subprocess.run(
+                [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
+                env={**env, **extra},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return run.returncode, json.loads((mirror / "mirror_receipt.json").read_text("utf-8"))
+
+        def wrapper(*args: str, **extra: str) -> tuple[int, str, dict]:
+            run = subprocess.run(
+                [BASH_BIN, str(repo / "scripts" / "sync_and_doctor_launchd.sh"), *args],
+                env={**wrapper_env, **extra},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            receipt = json.loads((mirror / "mirror_receipt.json").read_text("utf-8"))
+            return run.returncode, json.loads(run.stdout)["noesis_mirror_status"], receipt
+
+        def accepted(snapshot: dict) -> dict:
+            return {
+                n: {"sha256": snapshot["manifest_sha256"][n], "rows": snapshot["manifest_rows"][n]}
+                for n in snapshot["key_manifests_current"]
+            }
+
+        # Baseline: a verified generation with distinct members, one of them zero rows.
+        baseline_rows = dict(zip(keys, (0, 1, 2, 3, 4, 5), strict=True))
+        baseline_map = publish("g-base", baseline_rows)
+        rc, status, base = wrapper("--require-mirror")
+        assert (rc, status) == (0, "mirrored_ok")
+        snapshot = base["last_verified_receipt"]
+        assert accepted(snapshot) == baseline_map
+        assert snapshot["publication"]["generation"] == "g-base"
+        assert snapshot["synced_at_utc"] == base["synced_at_utc"]
+        assert "last_verified_receipt" not in snapshot and "previous_receipt" not in snapshot
+
+        # Failure one: reachable partial update. The effective receipt fails; the snapshot stays.
+        publish("g-partial", baseline_rows)
+        (source / keys[3]).unlink()
+        rc, failure_one = writer()
+        assert rc == 1 and failure_one["online"] is False
+        assert failure_one["key_manifests_missing"] == [keys[3]]
+        assert failure_one["last_verified_receipt"] == snapshot
+
+        # Failure two: invalid member JSON through the required wrapper, exit 3, snapshot intact.
+        publish("g-invalid", baseline_rows)
+        (source / keys[1]).write_text('{"broken": ', encoding="utf-8")
+        rc, status, failure_two = wrapper("--require-mirror")
+        assert (rc, status) == (3, "mirror_failed")
+        assert failure_two["online"] is False and failure_two["invalid_manifests"] == [keys[1]]
+        assert failure_two["last_verified_receipt"] == snapshot
+
+        # Required offline fails with exit 3; optional offline stays an optional skip.
+        offline = {"NOESIS_TAILSCALE_HOST": "noesis.example.ts.net"}
+        rc, status, failure_three = wrapper("--require-mirror", **offline)
+        assert (rc, status) == (3, "mirror_failed")
+        assert failure_three["publication"]["problem"] == "transport-unreachable"
+        assert failure_three["last_verified_receipt"] == snapshot
+        assert "last_verified_receipt" not in (failure_three["previous_receipt"] or {})
+        rc, status, untouched = wrapper(**offline)
+        assert (rc, status, untouched) == (0, "noesis_offline_skipped", failure_three)
+
+        # Recovery: a later verified generation with different contents and rows replaces it all.
+        recovery_rows = dict(zip(keys, (10, 11, 12, 13, 14, 15), strict=True))
+        recovery_map = publish("g-recovery", recovery_rows)
+        rc, status, recovered = wrapper("--require-mirror")
+        assert (rc, status) == (0, "mirrored_ok")
+        new_snapshot = recovered["last_verified_receipt"]
+        assert accepted(new_snapshot) == recovery_map
+        for name in keys:
+            assert new_snapshot["manifest_sha256"][name] != baseline_map[name]["sha256"]
+            assert new_snapshot["manifest_rows"][name] != baseline_map[name]["rows"]
+        assert new_snapshot["publication"]["generation"] == "g-recovery"
+        assert new_snapshot["synced_at_utc"] == recovered["synced_at_utc"]
+
+        # A producer-attested empty publication is a genuine success and becomes the snapshot.
+        empty_map = publish("g-empty", dict.fromkeys(keys, 0))
+        rc, empty = writer()
+        assert rc == 0 and accepted(empty["last_verified_receipt"]) == empty_map
+
+        # Another publisher on the same endpoint never inherits this publisher's snapshot.
+        foreign = {"NOESIS_MIRROR_SOURCE_ID": "other-publisher:sota-data/manifests"}
+        rc, isolated = writer(**foreign)
+        assert rc == 1 and isolated["last_verified_receipt"] is None
+
+        # Compatibility: a verified receipt written before snapshots existed yields one; a failed
+        # receipt without one never gains a manufactured snapshot.
+        publish("g-compat", baseline_rows)
+        rc, compat = writer()
+        assert rc == 0
+        legacy = {k: v for k, v in compat.items() if k != "last_verified_receipt"}
+        (mirror / "mirror_receipt.json").write_text(json.dumps(legacy), encoding="utf-8")
+        (source / keys[0]).unlink()
+        rc, derived = writer()
+        assert rc == 1 and accepted(derived["last_verified_receipt"]) == accepted(compat)
+        stripped = {k: v for k, v in derived.items() if k != "last_verified_receipt"}
+        (mirror / "mirror_receipt.json").write_text(json.dumps(stripped), encoding="utf-8")
+        rc, still_failed = writer()
+        assert rc == 1 and still_failed["last_verified_receipt"] is None

@@ -230,8 +230,9 @@ scripts/noesis_dispatch.sh sync-mirror
 # The v3 receipt lists current, missing, stale, invalid and unattested members and keeps the
 # transfer time (synced_at_utc) apart from the producer time. Without producer evidence the run
 # fails with attestation-missing. Every attempt, including offline and writer errors, replaces
-# mirror_receipt.json with its effective result; last success carries only for the same endpoint
-# and publisher. sync_and_doctor_launchd.sh exits 3 when an attempted mirror fails after a passing
+# mirror_receipt.json with its effective result. last_verified_receipt keeps the six accepted
+# member digests and row counts of the last verified run for the same endpoint and publisher
+# across failures; only a new verified success replaces it. sync_and_doctor_launchd.sh exits 3 when an attempted mirror fails after a passing
 # doctor; --require-mirror also runs the writer when offline and exits 3 without a verified sync.
 
 # Queue a job while Noesis is offline (never auto-dispatches on reconnect)
