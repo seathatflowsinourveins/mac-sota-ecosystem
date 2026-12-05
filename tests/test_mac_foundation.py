@@ -6246,7 +6246,7 @@ for raw in sys.stdin:
 OFFICIAL_PROJECT_MCP_IDENTITIES = {
     "github": ("github-mcp-server", "api.githubcopilot.com/mcp"),
     "chrome-devtools": ("chrome-devtools-mcp",),
-    "playwright": ("@playwright/mcp",),
+    "playwright": ("@playwright/mcp", "playwright-mcp"),
 }
 PROJECT_BROWSER_FORBIDDEN_ARGS = (
     "--autoConnect",
@@ -6447,6 +6447,12 @@ def _project_mcp_pin_violations(servers: dict, root: Path) -> list[str]:
         url = str(desc.get("url", ""))
         problem: str | None = None
         if url:
+            # A URL is governed when it is an official endpoint, is registered under an
+            # official server name, or carries release evidence. Other project URLs stay
+            # under their project owner's control.
+            official_name = re.search(r"github|chrome-devtools|playwright", str(name), re.I)
+            if kind is None and official_name is None and ev is None:
+                continue
             problem = _url_deployment_violation(root, url, ev)
         elif kind in OFFICIAL_NPM_PACKAGES:
             problem = _npm_release_violation(root, kind, desc)
@@ -6883,6 +6889,107 @@ PIN_CASES: list[tuple[str, str, str, dict, Callable[[Path], object], str | None]
         lambda r: _setup_pw_lock(r, lock=False),
         "no root package-lock.json",
     ),
+    # Playwright's direct project bin (`playwright-mcp`, from @playwright/mcp 0.0.86), with and
+    # without the leading ./, under a neutral registration name (181/e6010).
+    (
+        "pw-bin-locked",
+        "npm-lock",
+        "project-example",
+        _pw([], "node_modules/.bin/playwright-mcp"),
+        _setup_pw_lock,
+        None,
+    ),
+    (
+        "pw-bin-no-package",
+        "npm-lock",
+        "project-example",
+        _pw([], "node_modules/.bin/playwright-mcp"),
+        _no_setup,
+        "no root package-lock.json",
+    ),
+    (
+        "pw-dot-bin-locked",
+        "npm-lock",
+        "project-example",
+        _pw([], "./node_modules/.bin/playwright-mcp"),
+        _setup_pw_lock,
+        None,
+    ),
+    (
+        "pw-dot-bin-no-package",
+        "npm-lock",
+        "project-example",
+        _pw([], "./node_modules/.bin/playwright-mcp"),
+        _no_setup,
+        "no root package-lock.json",
+    ),
+    (
+        "pw-dot-bin-installed-unlocked",
+        "npm-lock",
+        "project-example",
+        _pw([], "./node_modules/.bin/playwright-mcp"),
+        lambda r: _setup_pw_lock(r, lock=False),
+        "no root package-lock.json",
+    ),
+    (
+        "cdm-dot-bin-no-package",
+        "npm-lock",
+        "project-example",
+        _cdm([], "./node_modules/.bin/chrome-devtools-mcp"),
+        _no_setup,
+        "no root package-lock.json",
+    ),
+    # URL scope: official endpoints and official-named or evidenced URLs are governed;
+    # unrelated project URLs stay with their owners.
+    (
+        "unrelated-https-url",
+        "url-scope",
+        "project-example",
+        {"type": "http", "url": "https://example.invalid/mcp"},
+        _no_setup,
+        None,
+    ),
+    (
+        "unrelated-loopback-url",
+        "url-scope",
+        "project-example",
+        {"type": "http", "url": "http://127.0.0.1:18491/mcp"},
+        _no_setup,
+        None,
+    ),
+    (
+        "official-named-loopback-url-unbound",
+        "url-scope",
+        "playwright",
+        {"type": "http", "url": "http://127.0.0.1:18491/mcp"},
+        _no_setup,
+        "without deployment evidence",
+    ),
+    (
+        "official-endpoint-neutral-name-unbound",
+        "url-scope",
+        "project-example",
+        {"type": "http", "url": "https://api.githubcopilot.com/mcp/"},
+        _no_setup,
+        "without deployment evidence",
+    ),
+    (
+        "unrelated-url-with-invalid-claim",
+        "url-scope",
+        "project-example",
+        {"type": "http", "url": "https://example.invalid/mcp"},
+        lambda r: _pin_evidence(
+            r,
+            {
+                "project-example": {
+                    "url": "https://example.invalid/mcp",
+                    "deployment": "publisher-managed",
+                    "owner": "Example",
+                }
+            },
+        ),
+        "not a recognized publisher",
+    ),
     # GitHub executable (stdio and local http launch forms): the selected file and its digest.
     (
         "gh-stdio-bound",
@@ -7035,7 +7142,7 @@ PIN_CASES: list[tuple[str, str, str, dict, Callable[[Path], object], str | None]
     (
         "gh-url-local-no-evidence",
         "http-local",
-        "local-mcp",
+        "github",
         {"type": "http", "url": "http://127.0.0.1:18492/"},
         lambda r: _pin_executable(r),
         "without deployment evidence",
@@ -7174,6 +7281,16 @@ def test_adr0001_project_mcp_isolation_failure_and_empty_project_stay_separate(
     assert _project_mcp_registration_violations(tmp_path) == [
         f"{project_file}:playwright:missing --isolated"
     ]
+    # The same holds for the locked direct project bin without isolation.
+    _setup_pw_lock(tmp_path)
+    for command in ("node_modules/.bin/playwright-mcp", "./node_modules/.bin/playwright-mcp"):
+        target.write_text(
+            json.dumps({"mcpServers": {"project-example": {"command": command, "args": []}}}),
+            encoding="utf-8",
+        )
+        assert _project_mcp_registration_violations(tmp_path) == [
+            f"{project_file}:project-example:missing --isolated"
+        ]
 
 
 NPM_BIN = shutil.which("npm")
@@ -7215,6 +7332,15 @@ def test_adr0001_project_mcp_npm_launcher_resolves_the_locked_package(tmp_path: 
             assert res.returncode == 0, (argv, res.stdout, res.stderr)
             assert res.stdout.strip() == f"{package}@{version}", (argv, res.stdout)
         assert run(locked, npm, "ls", "--offline", "--json").returncode == 0
+        for direct in (f"node_modules/.bin/{bin_name}", f"./node_modules/.bin/{bin_name}"):
+            res = run(locked, str(locked / direct))
+            assert res.returncode == 0, (direct, res.stderr)
+            assert res.stdout.strip() == f"{package}@{version}", (direct, res.stdout)
+        unbound = tmp_path / f"unbound-{bin_name}"
+        unbound.mkdir()
+        missing = run(unbound, npx, "--no", package)
+        assert missing.returncode != 0, missing.stdout
+        assert not (unbound / "node_modules" / ".bin" / bin_name).exists()
 
         # Installed drift: `npx --no` runs whatever is installed, so the launcher alone binds
         # no release; the lock comparison is what rejects it.
