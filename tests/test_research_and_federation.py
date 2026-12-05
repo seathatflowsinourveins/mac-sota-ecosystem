@@ -2018,7 +2018,7 @@ def test_round18_tmux_job_quoting_and_readonly_worktree_enforcement(tmp_path: Pa
     )
     (mock_bin / "ssh").chmod(0o755)
     # The local stand-in host reports every operational path on native ext4.
-    (mock_bin / "findmnt").write_text("#!/bin/sh\necho '/ ext4'\n", encoding="utf-8")
+    (mock_bin / "findmnt").write_text("#!/bin/sh\necho '/ ext4 8:1 /'\n", encoding="utf-8")
     (mock_bin / "findmnt").chmod(0o755)
 
     # Mock systemd-run & systemctl to run the inner bash -lc command synchronously for verification.
@@ -2914,16 +2914,23 @@ def _dispatch_resolution(
     # Disk-Z's optional cold mount: 9p as observed, ext4-backed, or detached entirely.
     cold_mount = env_extra.pop("_COLD_MOUNT", "9p")
     mounts = tmp_path / "mounts"
+    # Columns: TARGET FSTYPE MAJ:MIN FSROOT. "coldbind" is a bind alias of the cold volume's
+    # sota-data tree (same device), "activebind" a bind of a genuine active ext4 tree, and
+    # "opaque" an entry whose device and root are not reported.
+    home = remote_home.resolve()
     mounts.write_text(
-        "/ ext4\n"
-        + ("" if cold_mount == "absent" else f"/mnt/z {cold_mount}\n")
-        + f"{drvfs.resolve()} 9p\n"
-        f"{(remote_home / 'bound').resolve()} 9p\n"
-        f"{remote_home.resolve()}/spaced\\x20drvfs 9p\n"
+        "/ ext4 8:1 /\n"
+        + ("" if cold_mount == "absent" else f"/mnt/z {cold_mount} 0:60 /\n")
+        + ("" if cold_mount == "absent" else f"{home}/coldbind {cold_mount} 0:60 /sota-data\n")
+        + f"{drvfs.resolve()} 9p 0:61 /\n"
+        f"{(remote_home / 'bound').resolve()} 9p 0:61 /bound\n"
+        f"{home}/spaced\\x20drvfs 9p 0:61 /spaced\\x20drvfs\n"
+        f"{home}/activebind ext4 8:1 /srv/active\n"
+        f"{home}/opaque ext4\n"
     )
     findmnt = tmp_path / "findmnt"
     findmnt.write_text(
-        '#!/bin/sh\ntest "$*" = "-rn -o TARGET,FSTYPE" || exit 2\n'
+        '#!/bin/sh\ntest "$*" = "-rn -o TARGET,FSTYPE,MAJ:MIN,FSROOT" || exit 2\n'
         'if [ -n "$NO_MOUNT_TABLE" ]; then exit 1; fi\n'
         f'cat "{mounts}"\n'
     )
@@ -3077,6 +3084,20 @@ def test_dispatch_uses_executing_projects_worktree_root(
                 ("NOESIS_WORKSPACES_ROOT", "/mnt/z/workspaces", "worktree base"),
             )
         ],
+        # Same-filesystem bind aliases of the cold volume are refused in every role; a bind of a
+        # genuine active ext4 tree is admitted; an unattributable mount entry is refused.
+        *[
+            ({"_COLD_MOUNT": "ext4", var: value}, f"{role} ")
+            for var, value, role in (
+                ("NOESIS_REPO_ROOT", "~/coldbind/noesis", "primary"),
+                ("NOESIS_DATA_ROOT", "~/coldbind", "data root"),
+                ("NOESIS_MANIFESTS_ROOT", "~/coldbind/manifests", "jobs directory"),
+                ("NOESIS_WORKSPACES_ROOT", "~/coldbind/workspaces", "worktree base"),
+            )
+        ],
+        ({"_COLD_MOUNT": "ext4", "NOESIS_DATA_ROOT": "~/activebind"}, None),
+        ({"_COLD_MOUNT": "absent", "NOESIS_DATA_ROOT": "~/activebind"}, None),
+        ({"NOESIS_DATA_ROOT": "~/opaque"}, "cannot be attributed to a backing device"),
         # An alias that resolves into a declared cold root is refused under that role too.
         (
             {"NOESIS_COLD_ROOTS": "/mnt/z:TMP/coldvol", "NOESIS_DATA_ROOT": "~/data-alias"},
@@ -3094,7 +3115,12 @@ def test_dispatch_requires_native_ext4_operational_paths(tmp_path, mode, env_ext
     if refused:
         assert result.returncode != 0
         assert refused in result.stderr
-        assert "use a native ext4 path" in result.stderr or "declared cold root" in result.stderr
+        if "coldbind" in str(env_extra):
+            assert "is backed by declared cold root /mnt/z (device 0:60" in result.stderr
+        assert any(
+            reason in result.stderr
+            for reason in ("use a native ext4 path", "declared cold root", "refused as ambiguous")
+        )
         assert not capture.exists(), "the launcher must not write before the check passes"
         return
     assert result.returncode == 0, result.stderr
@@ -3103,7 +3129,8 @@ def test_dispatch_requires_native_ext4_operational_paths(tmp_path, mode, env_ext
     # Defaults land on the WSL home: ~/noesis, ~/sota-data and ~/sota-data/manifests/jobs.
     assert f"git -C {home}/noesis" in launch
     assert f"{home}/sota-data/manifests/jobs" in launch
-    assert f"TIER0_DATA_ROOT={home}/sota-data" in launch.replace("'", "")
+    data_root = env_extra.get("NOESIS_DATA_ROOT", "~/sota-data").replace("~", home, 1)
+    assert f"TIER0_DATA_ROOT={data_root}" in launch.replace("'", "")
     assert "/mnt/z" not in launch
 
 
@@ -3361,6 +3388,63 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
         assert cold["publication"]["source_role"] == "cold-backup"
         assert cold["publication"]["problem"] == "publication-stale"
 
+        # 13. An impossible producer date after a verified run is recorded as the effective result.
+        publish(key_manifests, generation="g10")
+        assert sync()[0].returncode == 0
+        publish(key_manifests, produced_at="2026-02-30T00:00:00Z")
+        bad_date_run, bad_date = sync()
+        assert bad_date_run.returncode == 1
+        assert (bad_date["online"], bad_date["key_manifests_current"]) == (False, [])
+        assert bad_date["publication"]["problem"] == "produced-at-invalid"
+
+        # 14. A writer error after transfer still replaces the receipt with the failed attempt.
+        publish(key_manifests, generation="g11")
+        (mirror / "manifests").chmod(0o500)
+        try:
+            crash_run, crash = sync()
+        finally:
+            (mirror / "manifests").chmod(0o700)
+        assert crash_run.returncode == 1
+        assert "recorded as the effective receipt" in crash_run.stderr
+        assert crash["online"] is False and crash["transport_reachable"] is True
+        assert crash["publication"]["problem"] == "writer-error"
+
+        # 15. History binds to the publisher identity, not only the endpoint.
+        publish(key_manifests, generation="g12")
+        verified_run, verified = sync()
+        assert verified_run.returncode == 0
+        assert verified["last_verified_publication"]["generation"] == "g12"
+        republished = subprocess.run(
+            [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
+            env={
+                **env,
+                "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net",
+                "NOESIS_MIRROR_SOURCE_ID": "other-publisher:sota-data/manifests",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert republished.returncode == 1
+        foreign_history = json.loads((mirror / "mirror_receipt.json").read_text("utf-8"))
+        assert foreign_history["last_successful_synced_at_utc"] is None
+        assert foreign_history["last_verified_publication"] is None
+        same_again = subprocess.run(
+            [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
+            env={**env, "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert same_again.returncode == 1
+        # The foreign-identity receipt broke the chain, so the old success is not resurrected.
+        assert (
+            json.loads((mirror / "mirror_receipt.json").read_text("utf-8"))[
+                "last_successful_synced_at_utc"
+            ]
+            is None
+        )
+
         # The scheduled consumer with a passing doctor: a failed mirror fails the wrapper.
         consumer_repo = tmp_path / "consumer-repo"
         (consumer_repo / "scripts").mkdir(parents=True)
@@ -3390,6 +3474,41 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
             out = json.loads(consumer.stdout)
             assert (out["doctor_verdict"], out["noesis_mirror_status"]) == ("PASS", verdict)
             assert consumer.returncode == rc, consumer.stderr
+
+        # Offline: optional health stays green; a caller requiring publication sees the failure
+        # and the writer's effective offline receipt replaces the last verified one.
+        publish(key_manifests)
+        offline_env = {**consumer_env, "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net"}
+        for args, verdict, rc, receipt_online in (
+            ([], "mirrored_ok", 0, True),
+            ([], "noesis_offline_skipped", 0, True),
+            (["--require-mirror"], "mirror_failed", 3, False),
+        ):
+            run_env = consumer_env if verdict == "mirrored_ok" else offline_env
+            consumer = subprocess.run(
+                [BASH_BIN, str(consumer_repo / "scripts" / "sync_and_doctor_launchd.sh"), *args],
+                env=run_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert json.loads(consumer.stdout)["noesis_mirror_status"] == verdict
+            assert consumer.returncode == rc, consumer.stderr
+            effective = json.loads((mirror / "mirror_receipt.json").read_text("utf-8"))
+            assert effective["online"] is receipt_online
+        required_ok = subprocess.run(
+            [
+                BASH_BIN,
+                str(consumer_repo / "scripts" / "sync_and_doctor_launchd.sh"),
+                "--require-mirror",
+            ],
+            env=consumer_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert required_ok.returncode == 0, required_ok.stderr
+        assert json.loads(required_ok.stdout)["noesis_mirror_status"] == "mirrored_ok"
 
 
 def test_mirror_writer_defaults_match_the_federation_contract() -> None:

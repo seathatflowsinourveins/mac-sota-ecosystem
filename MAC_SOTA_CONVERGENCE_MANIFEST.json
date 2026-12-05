@@ -176,8 +176,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 11510,
-      "sha256": "3b840b60c6d2e1ec01a8df5cf63b52963d46990c25856b08d544d073363fdc14"
+      "bytes": 12063,
+      "sha256": "6bca2b55f3afae1ee95b89488f5bec1843b7e9edd1c2fbe45b655bc2dbee9646"
     },
     {
       "id": "ADR-0008",
@@ -315,7 +315,7 @@
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "sha256": "edd40029efbbd01e3e0cd65a53b3542944b1528c844f1269443149f613230891"
+      "sha256": "7bd8d1ae6ead9c6c91ca8025b91be35a8a05dee2fe1daaa0f632a5cdd64d56d1"
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
@@ -331,7 +331,7 @@
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
-      "sha256": "55b5ed7847ee908faf35fe6d97ea4763b5182918c2cdc6a79aa8c629affbd9c6"
+      "sha256": "5d4eeac12c00d9f36775300e7196564f1ccc64db954f884c05e050f7a00df7cc"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -461,8 +461,8 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 11510,
-      "sha256": "3b840b60c6d2e1ec01a8df5cf63b52963d46990c25856b08d544d073363fdc14"
+      "bytes": 12063,
+      "sha256": "6bca2b55f3afae1ee95b89488f5bec1843b7e9edd1c2fbe45b655bc2dbee9646"
     },
     {
       "path": "docs/adr/ADR-0008.md",
@@ -596,8 +596,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 18878,
-      "sha256": "851b2f94707254efec521597b1d5f6c793c68970016995ef090467b678b053ed"
+      "bytes": 19336,
+      "sha256": "f10f5de5486c7ec06b4c9f4539d7681e361348a7c6c201184f90e408d4c5c466"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -691,8 +691,8 @@
     },
     {
       "path": "scripts/noesis_dispatch.sh",
-      "bytes": 67807,
-      "sha256": "edd40029efbbd01e3e0cd65a53b3542944b1528c844f1269443149f613230891"
+      "bytes": 70146,
+      "sha256": "7bd8d1ae6ead9c6c91ca8025b91be35a8a05dee2fe1daaa0f632a5cdd64d56d1"
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
@@ -711,8 +711,8 @@
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
-      "bytes": 4693,
-      "sha256": "55b5ed7847ee908faf35fe6d97ea4763b5182918c2cdc6a79aa8c629affbd9c6"
+      "bytes": 5342,
+      "sha256": "5d4eeac12c00d9f36775300e7196564f1ccc64db954f884c05e050f7a00df7cc"
     },
     {
       "path": "scripts/sync_mac_manifest.py",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "71eb3e1191edc96c60d932190e4aa08728173df57f5b258a2e32ef0f670664cb"
+  "corpus_sha256": "f55cf44d1eca2fcb7f9fe62aecf2eba0c73b1a7032f04b7d56c14fc1273882e0"
 }

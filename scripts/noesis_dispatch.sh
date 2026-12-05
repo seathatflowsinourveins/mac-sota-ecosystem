@@ -532,15 +532,37 @@ for protected in (primary, pathlib.Path("/mnt/z/noesis").resolve()):
 if child.is_symlink():
     sys.exit("worktree destination is a symbolic link")
 # Paths are resolved through symlinks. The mount table also exposes bind mounts and fallbacks,
-# so the longest matching target is the filesystem each operational path will use.
+# so the longest matching target is the mount each operational path will use. Its device and
+# FSROOT give the backing location, which identifies same-filesystem bind aliases.
 def unescape(field):
     return re.sub(rb"\\x([0-9a-fA-F]{2})", lambda m: bytes([int(m.group(1), 16)]), field.encode()).decode()
 try:
-    table = subprocess.run(["findmnt", "-rn", "-o", "TARGET,FSTYPE"], check=True,
+    table = subprocess.run(["findmnt", "-rn", "-o", "TARGET,FSTYPE,MAJ:MIN,FSROOT"], check=True,
                            capture_output=True, text=True).stdout
 except (OSError, subprocess.CalledProcessError):
     table = ""
-mounts = [line.split() for line in table.splitlines() if len(line.split()) == 2]
+mounts = []
+for line in table.splitlines():
+    fields = line.split()
+    if not fields:
+        continue
+    target = pathlib.PurePosixPath(unescape(fields[0]))
+    if len(fields) == 4 and re.fullmatch(r"\d+:\d+", fields[2]) and unescape(fields[3]).startswith("/"):
+        mounts.append((target, fields[1], fields[2], pathlib.PurePosixPath(unescape(fields[3]))))
+    else:
+        mounts.append((target, None, None, None))  # present but not attributable
+def backing(path):
+    best = None
+    for entry in mounts:
+        target = entry[0]
+        if (target == path or target in path.parents) and (best is None or len(target.parts) >= len(best[0].parts)):
+            best = entry
+    if best is None:
+        return None, None
+    target, kind, dev, fsroot = best
+    if kind is None:
+        return "unattributable", None
+    return kind, (dev, fsroot / path.relative_to(target))
 data_alias = pathlib.Path(data).expanduser()
 jobs_alias = pathlib.Path(manifests).expanduser() / "jobs"
 data_root = data_alias.resolve()
@@ -554,15 +576,19 @@ for label, path, alias in roles:
             if form == cold_root or cold_root in form.parents:
                 sys.exit(f"{label} {form} is inside declared cold root {cold_root}; "
                          "cold backups are never an active launch role")
+cold_backing = [(c, backing(c)[1]) for c in sorted(cold_roots)]
 for label, path, _alias in roles:
-    best, fstype = None, None
-    for target_raw, kind in mounts:
-        target = pathlib.PurePosixPath(unescape(target_raw))
-        if (target == path or target in path.parents) and (best is None or len(target.parts) >= len(best.parts)):
-            best, fstype = target, kind
+    fstype, ident = backing(path)
+    if fstype == "unattributable":
+        sys.exit(f"{label} {path} cannot be attributed to a backing device and root; refused as ambiguous")
     if fstype != "ext4":
         found = fstype or "an unverified filesystem"
         sys.exit(f"{label} {path} is on {found}; use a native ext4 path (9p/DrvFs is refused)")
+    # Same device and a backing path inside the cold root backing path: a bind alias of the cold tree.
+    for cold_root, cold_ident in cold_backing:
+        if cold_ident and ident[0] == cold_ident[0] and (ident[1] == cold_ident[1] or cold_ident[1] in ident[1].parents):
+            sys.exit(f"{label} {path} is backed by declared cold root {cold_root} "
+                     f"(device {ident[0]}, root {ident[1]}); cold backups are never an active launch role")
 print(root, primary, jobs, data_root, sep=chr(9))'
   printf -v remote_cmd 'python3 -I -c %q %q %q %q %q %q %q %q' "${lookup}" "${NOESIS_REPO_ROOT}" "${NOESIS_WORKSPACES_ROOT}" "$1" "${NOESIS_ORCA_USER_DATA_PATH:-}" "${NOESIS_MANIFESTS_ROOT}" "${NOESIS_DATA_ROOT}" "${NOESIS_COLD_ROOTS}"
   resolved="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 -- "${NOESIS_SSH_HOST}" "${remote_cmd}")" || die "cannot resolve remote worktree base"
@@ -784,21 +810,11 @@ cmd_portal_tunnel() {
   esac
 }
 
-cmd_sync_mirror() {
-  ensure_python
-  validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
-  validate_size_spec "${MIRROR_MAX_MANIFEST_SIZE}" "NOESIS_MIRROR_MAX_MANIFEST_SIZE"
-  validate_size_spec "${MIRROR_MAX_TEARSHEET_SIZE}" "NOESIS_MIRROR_MAX_TEARSHEET_SIZE"
-  mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
-  chmod 700 "${MIRROR_DIR}"
-  local probe_rc=0
-  cmd_probe >/dev/null 2>&1 || probe_rc=$?
-  if [ "${probe_rc}" -eq 78 ]; then
-    cmd_probe >/dev/null
-    return 78
-  fi
-  if [ "${probe_rc}" -ne 0 ]; then
-    "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY'
+# Atomically record a failed attempt as the effective receipt: offline, or a writer error after
+# transfer. The prior receipt is kept inside it, and a last verified publication is carried only
+# for the same endpoint and publisher identity.
+write_failure_receipt() {
+  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" "$1" "$2" "${NOESIS_MIRROR_SOURCE_ID}" <<'PY'
 import hashlib, json, os, pathlib, re, sys, tempfile
 from datetime import datetime, timezone
 
@@ -834,10 +850,13 @@ def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> No
 def parse_utc(raw):
     if not isinstance(raw, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z", raw):
         return None
-    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
-def read_prior(receipt_p: pathlib.Path, src: str):
-    """Return the prior receipt and the last verified success for this same source only."""
+def read_prior(receipt_p: pathlib.Path, src: str, source_id: str):
+    """Return the prior receipt and its last verified success for this endpoint and publisher."""
     try:
         prior = json.loads(receipt_p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -847,10 +866,11 @@ def read_prior(receipt_p: pathlib.Path, src: str):
     prior.pop("previous_receipt", None)
     schema = prior.get("receipt_schema") or "legacy-unverified"
     last = None
-    if schema == RECEIPT_SCHEMA and prior.get("source") == src:
+    verified = prior.get("last_verified_publication") or {}
+    if schema == RECEIPT_SCHEMA and prior.get("source") == src and verified.get("source_id") == source_id:
         last = prior.get("last_successful_synced_at_utc")
     return prior, schema, last
-ts, src, mdir, max_m, max_t = sys.argv[1:6]
+ts, src, mdir, max_m, max_t, problem, reachable, source_id = sys.argv[1:9]
 mdir_root = pathlib.Path(mdir)
 mdir_p = mdir_root / "manifests"
 present = [name for name in EXPECTED if (mdir_p / name).is_file() and not (mdir_p / name).is_symlink()]
@@ -860,13 +880,8 @@ persym_glob = (
     else []
 )
 receipt_p = mdir_root / "mirror_receipt.json"
-prior, prior_schema, last_sync_ts = read_prior(receipt_p, src)
-prior_verified = bool(
-    prior
-    and prior_schema == RECEIPT_SCHEMA
-    and prior.get("source") == src
-    and (prior.get("publication") or {}).get("verified") is True
-)
+prior, prior_schema, last_sync_ts = read_prior(receipt_p, src, source_id)
+prior_verified = last_sync_ts is not None
 # The receipt always states the effective result. A verified receipt for this same source is
 # kept inside it as the last verified publication; any other prior receipt is kept as history.
 offline_doc = {
@@ -874,13 +889,13 @@ offline_doc = {
     "synced_at_utc": ts,
     "source": src,
     "mirror_dir": mdir,
-    "transport_reachable": False,
+    "transport_reachable": reachable == "true",
     "online": False,
     "preserved_last_sync_receipt": prior_verified,
     "prior_receipt_schema": prior_schema,
     "last_successful_synced_at_utc": last_sync_ts,
-    "publication": {"verified": False, "problem": "transport-unreachable"},
-    "last_verified_publication": (prior or {}).get("publication") if prior_verified else None,
+    "publication": {"verified": False, "problem": problem, "source_id": source_id},
+    "last_verified_publication": (prior or {}).get("last_verified_publication") if prior_verified else None,
     "max_manifest_size": max_m,
     "max_tearsheet_size": max_t,
     "manifests_ok": False,
@@ -895,10 +910,28 @@ offline_doc = {
     "previous_receipt": prior,
 }
 rendered = json.dumps(offline_doc) + "\n"
-atomic_write_text(mdir_root / "last_offline_probe.json", rendered, 0o600)
+if reachable != "true":
+    atomic_write_text(mdir_root / "last_offline_probe.json", rendered, 0o600)
 atomic_write_text(receipt_p, rendered, 0o600)
 sys.stdout.write(rendered)
 PY
+}
+
+cmd_sync_mirror() {
+  ensure_python
+  validate_ssh_alias "${NOESIS_SSH_HOST}" "NOESIS_SSH_HOST"
+  validate_size_spec "${MIRROR_MAX_MANIFEST_SIZE}" "NOESIS_MIRROR_MAX_MANIFEST_SIZE"
+  validate_size_spec "${MIRROR_MAX_TEARSHEET_SIZE}" "NOESIS_MIRROR_MAX_TEARSHEET_SIZE"
+  mkdir -p "${MIRROR_DIR}/manifests" "${MIRROR_DIR}/tearsheets"
+  chmod 700 "${MIRROR_DIR}"
+  local probe_rc=0
+  cmd_probe >/dev/null 2>&1 || probe_rc=$?
+  if [ "${probe_rc}" -eq 78 ]; then
+    cmd_probe >/dev/null
+    return 78
+  fi
+  if [ "${probe_rc}" -ne 0 ]; then
+    write_failure_receipt transport-unreachable false
     printf 'WARN: Noesis unreachable during sync-mirror probe; offline cache unchanged\n' >&2
     return 1
   fi
@@ -1127,10 +1160,13 @@ def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> No
 def parse_utc(raw):
     if not isinstance(raw, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z", raw):
         return None
-    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
-def read_prior(receipt_p: pathlib.Path, src: str):
-    """Return the prior receipt and the last verified success for this same source only."""
+def read_prior(receipt_p: pathlib.Path, src: str, source_id: str):
+    """Return the prior receipt and its last verified success for this endpoint and publisher."""
     try:
         prior = json.loads(receipt_p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -1140,7 +1176,8 @@ def read_prior(receipt_p: pathlib.Path, src: str):
     prior.pop("previous_receipt", None)
     schema = prior.get("receipt_schema") or "legacy-unverified"
     last = None
-    if schema == RECEIPT_SCHEMA and prior.get("source") == src:
+    verified = prior.get("last_verified_publication") or {}
+    if schema == RECEIPT_SCHEMA and prior.get("source") == src and verified.get("source_id") == source_id:
         last = prior.get("last_successful_synced_at_utc")
     return prior, schema, last
 ts, src, mdir, mrc_s, trc_s, max_m, max_t, pre_rej_raw, stage = sys.argv[1:10]
@@ -1175,7 +1212,7 @@ mdir_p = mdir_root / "manifests"
 tdir_p = mdir_root / "tearsheets"
 stage_p = pathlib.Path(stage)
 receipt_p = mdir_root / "mirror_receipt.json"
-prior, _prior_schema, prior_last_sync = read_prior(receipt_p, src)
+prior, _prior_schema, prior_last_sync = read_prior(receipt_p, src, source_id)
 
 max_m_b = parse_size_bytes(max_m)
 max_t_b = parse_size_bytes(max_t)
@@ -1277,6 +1314,9 @@ doc = {
     "online": sync_ok,
     "last_successful_synced_at_utc": last_success_ts,
     "publication": publication,
+    "last_verified_publication": publication if sync_ok else (
+        (prior or {}).get("last_verified_publication") if prior_last_sync else None
+    ),
     "max_manifest_size": max_m,
     "max_tearsheet_size": max_t,
     "manifests_ok": mrc == 0,
@@ -1305,7 +1345,11 @@ PY
   case "${writer_rc}" in
     0) ;;
     10) manifests_rc=1 ;;
-    *) die "mirror receipt writer failed (rc=${writer_rc})" ;;
+    *)
+      write_failure_receipt writer-error true >/dev/null
+      printf 'error: mirror receipt writer failed (rc=%s); recorded as the effective receipt\n' "${writer_rc}" >&2
+      return 1
+      ;;
   esac
   if [ "${manifests_rc}" -ne 0 ]; then
     printf 'WARN: manifests sync failed (rc=%s); offline manifests may be stale\n' "${manifests_rc}" >&2
