@@ -4,6 +4,10 @@
 # 2. Runs doctor-mac-foundation.sh --json.
 # 3. Mirrors read-only Noesis manifests if Noesis is reachable within <=1.5s.
 # 4. Writes structured JSON status receipt to ~/.local/state/mac-sota/last_sync_doctor.json.
+# Exit status: 1 when doctor fails, otherwise 3 when an attempted mirror failed, otherwise 0.
+# By default an unreachable Noesis is optional: it is not attempted and reports
+# noesis_offline_skipped. With --require-mirror every run invokes the writer, so the effective
+# receipt (including offline) is recorded, and anything short of a verified publication exits 3.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,11 +16,13 @@ STATE_DIR="${MAC_SOTA_STATE_DIR:-${HOME}/.local/state/mac-sota}"
 RECEIPT_FILE="${STATE_DIR}/last_sync_doctor.json"
 
 DRY_RUN=false
+REQUIRE_MIRROR=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=true ;;
+    --require-mirror) REQUIRE_MIRROR=true ;;
     -h|--help)
-      printf 'Usage: sync_and_doctor_launchd.sh [--dry-run]\n'
+      printf 'Usage: sync_and_doctor_launchd.sh [--dry-run] [--require-mirror]\n'
       exit 0
       ;;
     *)
@@ -86,9 +92,18 @@ if [[ -x "${SCRIPT_DIR}/noesis_dispatch.sh" ]]; then
     else
       noesis_mirror_status="mirror_failed"
     fi
+  elif [[ "${REQUIRE_MIRROR}" == true ]]; then
+    # The writer records the effective offline receipt; a required caller must see the failure.
+    if "${SCRIPT_DIR}/noesis_dispatch.sh" sync-mirror >/dev/null 2>&1; then
+      noesis_mirror_status="mirrored_ok"
+    else
+      noesis_mirror_status="mirror_failed"
+    fi
   else
     noesis_mirror_status="noesis_offline_skipped"
   fi
+elif [[ "${REQUIRE_MIRROR}" == true && "${DRY_RUN}" != true ]]; then
+  noesis_mirror_status="mirror_failed"
 fi
 
 router_route="dry_run"
@@ -130,4 +145,10 @@ fi
 mkdir -p "${STATE_DIR}"
 printf '%s\n' "${receipt_json}" > "${RECEIPT_FILE}"
 printf '%s\n' "${receipt_json}"
-exit "${doctor_rc}"
+if [[ "${doctor_rc}" -ne 0 ]]; then
+  exit "${doctor_rc}"
+fi
+if [[ "${noesis_mirror_status}" == "mirror_failed" ]]; then
+  exit 3
+fi
+exit 0

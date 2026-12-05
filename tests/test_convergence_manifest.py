@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import shlex
 import shutil
@@ -2229,3 +2230,371 @@ def test_check_upstream_drift_registry_failures_fractional_seconds_and_none_guar
     assert by_name["pypi-date-only"]["status"] == "drift-available"
     assert by_name["pypi-date-only"]["published_at"] is None
     assert by_name["pypi-date-only"]["cooldown_cleared"] is None
+
+
+def _lifecycle_fake(responses: dict[str, Any]) -> Any:
+    import email.message
+    import urllib.error
+
+    def _fake(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
+        _ = (headers, timeout)
+        if url in responses:
+            value = responses[url]
+        elif "/git/ref/tags/" in url:
+            value = 404
+        elif "/releases?per_page=" in url:
+            value = []
+        else:
+            raise AssertionError(f"Unexpected URL: {url}")
+        if value == 404:
+            raise urllib.error.HTTPError(url, 404, "Not Found", email.message.Message(), None)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    return _fake
+
+
+def test_upstream_lifecycle_classifies_controls_and_never_clears_on_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import check_upstream_drift
+
+    gh = "https://api.github.com/repos/"
+    ruff_files = [{"yanked": False, "upload_time_iso_8601": "2026-11-19T15:55:52Z"}]
+    responses: dict[str, Any] = {
+        # Maintained official positive: the PyPI release links back to the pinned repository.
+        gh + "astral-sh/ruff": {"full_name": "astral-sh/ruff", "archived": False},
+        "https://pypi.org/pypi/ruff/0.17.6/json": {
+            "info": {"project_urls": {"Source": "https://github.com/astral-sh/ruff"}},
+            "urls": ruff_files,
+        },
+        # Archived control: release metadata alone would call this current.
+        gh + "atom/atom": {"full_name": "atom/atom", "archived": True},
+        gh + "atom/atom/git/ref/tags/v1.60.0": {"ref": "refs/tags/v1.60.0"},
+        # Withdrawn controls: every PyPI file yanked, and a deprecated npm version.
+        gh + "example/yanked": {"full_name": "example/yanked", "archived": False},
+        "https://pypi.org/pypi/yanked-pkg/1.0.0/json": {
+            "info": {"project_urls": {"Source": "https://github.com/example/yanked"}},
+            "urls": [{"yanked": True}],
+        },
+        gh + "example/deprecated": {"full_name": "example/deprecated", "archived": False},
+        "https://registry.npmjs.org/deprecated-pkg/2.0.0": {
+            "deprecated": "use another package",
+            "repository": {"url": "git+https://github.com/example/deprecated.git"},
+        },
+        # Unpinned control: no upstream tag carries the pinned identifier.
+        gh + "example/dated": {"full_name": "example/dated", "archived": False},
+        gh + "example/dated/releases?per_page=30": [{"tag_name": "v3.0.0"}],
+        # Tag schemes are learned from recent releases when the common forms are absent.
+        gh + "openai/codex": {"full_name": "openai/codex", "archived": False},
+        gh + "openai/codex/releases?per_page=30": [{"tag_name": "rust-v0.174.0"}],
+        gh + "openai/codex/git/ref/tags/rust-v0.172.0": {"ref": "refs/tags/rust-v0.172.0"},
+        gh + "upstash/context7": {"full_name": "upstash/context7", "archived": False},
+        gh + "upstash/context7/releases?per_page=30": [{"tag_name": "@upstash/context7-mcp@4.9.2"}],
+        gh + "upstash/context7/git/ref/tags/@upstash/context7-mcp@4.9.1": {"ref": "refs/tags/x"},
+        # Unofficial control: the registry artifact comes from a different owner's repository.
+        gh + "astral-sh/ty": {"full_name": "astral-sh/ty", "archived": False},
+        "https://pypi.org/pypi/ty/0.0.113/json": {
+            "info": {"project_urls": {"Source": "https://github.com/someone-else/ty-fork"}},
+            "urls": ruff_files,
+        },
+        gh + "someone-else/ty-fork": {"full_name": "someone-else/ty-fork", "archived": False},
+        # A renamed repository still matches once GitHub resolves the redirect.
+        gh + "r-spring/td": {"full_name": "r-spring/td", "archived": False},
+        "https://registry.npmjs.org/@bottobot%2Ftd/2.8.0": {
+            "repository": {"url": "git+https://github.com/bottobot/td.git"}
+        },
+        gh + "bottobot/td": {"full_name": "r-spring/td", "archived": False},
+        # Inconclusive control: the authority is unavailable, which is not drift and not clear.
+        gh + "example/offline": OSError("network unreachable"),
+        gh + "example/offline/git/ref/tags/v1.0.0": OSError("network unreachable"),
+    }
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", _lifecycle_fake(responses))
+
+    def pin(repo: str, version: str, **extra: str) -> dict[str, str]:
+        return {"layer": "M0", "repo": repo, "version": version, **extra}
+
+    pins = {
+        "ruff": pin("astral-sh/ruff", "0.17.6", pypi_package="ruff"),
+        "atom": pin("atom/atom", "1.60.0"),
+        "yanked": pin("example/yanked", "1.0.0", pypi_package="yanked-pkg"),
+        "deprecated": pin("example/deprecated", "2.0.0", npm_package="deprecated-pkg"),
+        "dated": pin("example/dated", "2026-11-28"),
+        "ty": pin("astral-sh/ty", "0.0.113", pypi_package="ty"),
+        "td": pin("r-spring/td", "2.8.0", npm_package="@bottobot/td"),
+        "offline": pin("example/offline", "1.0.0"),
+        "codex": pin("openai/codex", "0.172.0"),
+        "context7": pin("upstash/context7", "4.9.1"),
+    }
+    rows = check_upstream_drift.run_lifecycle_checks(pins)
+    assert {name: row["lifecycle"] for name, row in rows.items()} == {
+        "ruff": "maintained",
+        "atom": "archived",
+        "yanked": "withdrawn",
+        "deprecated": "withdrawn",
+        "dated": "unpinned",
+        "ty": "identity-mismatch",
+        "td": "maintained",
+        "offline": "unknown",
+        "codex": "maintained",
+        "context7": "maintained",
+    }
+    assert rows["ty"]["registry_repos"] == ["someone-else/ty-fork"]
+    assert rows["td"]["registry_identity"] == "match"
+    assert rows["atom"]["pinned_artifact"] == "present"
+
+    def report_for(names: list[str], *, lookup_failed: int = 0) -> dict[str, Any]:
+        report = {
+            "schema": "mac.upstream-drift.v2",
+            "checked_count": len(names),
+            "current_count": len(names) - lookup_failed,
+            "drift_count": 0,
+            "lookup_failed_count": lookup_failed,
+            "items": [
+                {
+                    "name": n,
+                    "layer": "M0",
+                    "pinned": pins[n]["version"],
+                    "latest_github": pins[n]["version"],
+                    "latest_pypi": None,
+                    "latest_npm": None,
+                    "status": "current",
+                }
+                for n in names
+            ],
+        }
+        return check_upstream_drift.attach_lifecycle(report, {n: rows[n] for n in names})
+
+    clear = report_for(["ruff", "td"])
+    assert clear["verdict"] == "clear"
+    assert report_for(["ruff", "offline"])["verdict"] == "inconclusive"
+    assert report_for(["ruff"], lookup_failed=1)["verdict"] == "inconclusive"
+    attention = report_for(list(pins))
+    assert attention["verdict"] == "attention"
+    assert attention["lifecycle_negative_count"] == 5
+    assert attention["lifecycle_unknown_count"] == 1
+    md = check_upstream_drift.render_markdown(attention)
+    assert "Verdict: `attention`" in md
+    assert "| `atom` | `M0` | `1.60.0` |" in md and "| `current` | `archived` |" in md
+
+
+_WEEKLY_REPLAY_SHIM = """
+import copy, json, os, sys
+sys.path.insert(0, os.path.join(os.getcwd(), "scripts"))
+import check_upstream_drift as drift
+
+fixture = json.load(open(os.environ["DRIFT_REPLAY"], encoding="utf-8"))
+drift.run_online_checks = lambda pins, **_kw: copy.deepcopy(fixture["release"])
+drift.run_lifecycle_checks = lambda pins, previous=None: copy.deepcopy(fixture["lifecycle"])
+sys.exit(drift.main(sys.argv[2:]))
+"""
+
+
+def _weekly_replay_fixture(scenario: str) -> dict[str, Any]:
+    live = json.loads(
+        (REPO_ROOT / "tests/fixtures/upstream_lifecycle_live_20261205.json").read_text("utf-8")
+    )
+    if scenario == "full-snapshot":
+        return live
+    healthy = {
+        name: {
+            "lifecycle": "maintained",
+            "repo_state": "maintained",
+            "pinned_artifact": "present",
+            "registry_identity": "match" if row["registry_identity"] else None,
+        }
+        for name, row in live["lifecycle"].items()
+    }
+    if scenario == "negative":
+        healthy["ruff"].update(lifecycle="identity-mismatch", registry_identity="identity-mismatch")
+    if scenario == "unknown-only":
+        healthy["ruff"].update(lifecycle="unknown", repo_state="unknown")
+    return {"release": live["release"], "lifecycle": healthy}
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_rc", "verdict", "annotation"),
+    [
+        ("maintained", 0, "clear", None),
+        ("negative", 3, "attention", "::error title=Upstream lifecycle attention::ruff"),
+        (
+            "unknown-only",
+            0,
+            "inconclusive",
+            "::warning title=Upstream lifecycle inconclusive::ruff",
+        ),
+        ("full-snapshot", 3, "attention", "duckdb, gokayfem/shader-skills"),
+    ],
+)
+def test_weekly_workflow_step_enforces_lifecycle_and_keeps_reports(
+    tmp_path: Path, scenario: str, expected_rc: int, verdict: str, annotation: str | None
+) -> None:
+    """Run the weekly step's own shell text with only the network results replayed."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/weekly-upstream-drift.yml").read_text("utf-8")
+    )
+    steps = workflow["jobs"]["upstream-release-drift"]["steps"]
+    check = next(s for s in steps if "check_upstream_drift.py" in s.get("run", ""))
+    upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    assert "--lifecycle-gate negative" in check["run"]
+    assert upload["if"] == "${{ !cancelled() }}", "reports must upload after a failed gate"
+
+    fixture = tmp_path / "replay.json"
+    fixture.write_text(json.dumps(_weekly_replay_fixture(scenario)), encoding="utf-8")
+    shim = tmp_path / "shim.py"
+    shim.write_text(_WEEKLY_REPLAY_SHIM, encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{shim}" "$@"\n')
+    (bin_dir / "python3").chmod(0o755)
+    report = tmp_path / "upstream-drift-report.json"
+    summary = tmp_path / "step-summary.md"
+    step = subprocess.run(
+        [shutil.which("bash") or "/bin/bash", "-c", check["run"]],
+        cwd=REPO_ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "DRIFT_REPLAY": str(fixture),
+            "REPORT_PATH": str(report),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "GH_TOKEN": "unused",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # The step's exit is the job's outcome; both reports exist whatever it is.
+    assert step.returncode == expected_rc, step.stderr
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in step.stdout
+    rendered = json.loads(report.read_text(encoding="utf-8"))
+    assert rendered["verdict"] == verdict
+    assert rendered["cooldown_days"] == 7
+    assert f"Verdict: `{verdict}`" in summary.read_text(encoding="utf-8")
+    if verdict == "inconclusive":
+        assert "**INCONCLUSIVE:**" in summary.read_text(encoding="utf-8")
+    if annotation:
+        assert annotation in step.stderr
+    else:
+        assert "::" not in step.stderr
+
+
+def test_upstream_identity_and_tag_evidence_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import check_upstream_drift
+
+    gh = "https://api.github.com/repos/"
+    files = [{"yanked": False}]
+
+    def pypi(urls: dict[str, str]) -> dict[str, Any]:
+        return {"info": {"project_urls": urls}, "urls": files}
+
+    responses: dict[str, Any] = {
+        # Conflicting pair: the source field names a fork, documentation names the upstream.
+        gh + "astral-sh/ruff": {"full_name": "astral-sh/ruff", "archived": False},
+        "https://pypi.org/pypi/ruff/0.17.6/json": pypi(
+            {
+                "Source": "https://github.com/someone/ruff-fork",
+                "Documentation": "https://github.com/astral-sh/ruff",
+            }
+        ),
+        gh + "someone/ruff-fork": {"full_name": "someone/ruff-fork", "archived": False},
+        # Matching source field, with a sponsor link ignored as a non-repository URL.
+        gh + "pydantic/pydantic": {"full_name": "pydantic/pydantic", "archived": False},
+        "https://pypi.org/pypi/pydantic/2.14.4/json": pypi(
+            {
+                "Source": "https://github.com/pydantic/pydantic",
+                "Funding": "https://github.com/sponsors/samuelcolvin",
+            }
+        ),
+        # Canonical redirect from the registry's source field.
+        gh + "ahujasid/mcp-for-blender": {"full_name": "ahujasid/mcp-for-blender"},
+        "https://pypi.org/pypi/mcp-for-blender/2.3.4/json": pypi(
+            {"Repository": "https://github.com/ahujasid/blender-mcp"}
+        ),
+        gh + "ahujasid/blender-mcp": {"full_name": "ahujasid/mcp-for-blender"},
+        # Homepage-only evidence counts as supporting identity.
+        gh + "stanfordnlp/dspy": {"full_name": "stanfordnlp/dspy"},
+        "https://pypi.org/pypi/dspy/3.5.0/json": pypi(
+            {"homepage": "https://github.com/stanfordnlp/dspy"}
+        ),
+        # Ambiguous: two source fields disagree.
+        gh + "pola-rs/polars": {"full_name": "pola-rs/polars"},
+        "https://pypi.org/pypi/polars/2.2.0/json": pypi(
+            {
+                "Repository": "https://github.com/pola-rs/polars",
+                "Source": "https://github.com/other/polars-mirror",
+            }
+        ),
+        gh + "other/polars-mirror": {"full_name": "other/polars-mirror"},
+        # Authoritative stable pin with a recorded object.
+        gh + "casey/just": {"full_name": "casey/just", "archived": False},
+        gh + "casey/just/git/ref/tags/1.59.0": {"object": {"sha": "a" * 40, "type": "commit"}},
+        # The same tag now resolves to another object than the previous report recorded.
+        gh + "jdx/fnox": {"full_name": "jdx/fnox", "archived": False},
+        gh + "jdx/fnox/git/ref/tags/v1.50.0": {"object": {"sha": "c" * 40, "type": "commit"}},
+        # Readable but private, and a lookup refused with 403.
+        gh + "example/private": {"full_name": "example/private", "private": True},
+        gh + "example/private/git/ref/tags/v1.0.0": {"object": {"sha": "d" * 40, "type": "tag"}},
+        gh + "example/forbidden": 403,
+        gh + "example/forbidden/git/ref/tags/v1.0.0": 403,
+    }
+
+    import email.message
+    import urllib.error
+
+    def fake(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
+        _ = (headers, timeout)
+        value = responses.get(url, 404 if "/git/ref/tags/" in url else None)
+        if value is None:
+            if "/releases?per_page=" in url:
+                return []
+            raise AssertionError(f"Unexpected URL: {url}")
+        if value in (403, 404):
+            raise urllib.error.HTTPError(url, value, "x", email.message.Message(), None)
+        return value
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", fake)
+
+    def pin(repo: str, version: str, **extra: str) -> dict[str, str]:
+        return {"layer": "M0", "repo": repo, "version": version, **extra}
+
+    pins = {
+        "ruff": pin("astral-sh/ruff", "0.17.6", pypi_package="ruff"),
+        "pydantic": pin("pydantic/pydantic", "2.14.4", pypi_package="pydantic"),
+        "mcp-for-blender": pin("ahujasid/mcp-for-blender", "2.3.4", pypi_package="mcp-for-blender"),
+        "dspy": pin("stanfordnlp/dspy", "3.5.0", pypi_package="dspy"),
+        "polars": pin("pola-rs/polars", "2.2.0", pypi_package="polars"),
+        "just": pin("casey/just", "1.59.0"),
+        "fnox": pin("jdx/fnox", "1.50.0"),
+        "private": pin("example/private", "1.0.0"),
+        "forbidden": pin("example/forbidden", "1.0.0"),
+    }
+    previous = {"fnox": {"pinned": "1.50.0", "tag": "v1.50.0", "sha": "b" * 40}}
+    rows = check_upstream_drift.run_lifecycle_checks(pins, previous)
+    got = {
+        n: (r["lifecycle"], r["registry_identity"], r["registry_identity_basis"])
+        for n, r in rows.items()
+    }
+    assert got == {
+        "ruff": ("identity-mismatch", "identity-mismatch", "source"),
+        "pydantic": ("maintained", "match", "source"),
+        "mcp-for-blender": ("maintained", "match", "source"),
+        "dspy": ("maintained", "match", "supporting"),
+        "polars": ("identity-ambiguous", "identity-ambiguous", "source"),
+        "just": ("maintained", None, None),
+        "fnox": ("tag-moved", None, None),
+        "private": ("restricted", None, None),
+        "forbidden": ("restricted", None, None),
+    }
+    assert rows["just"]["pinned_object"] == {"tag": "1.59.0", "sha": "a" * 40, "type": "commit"}
+    assert rows["fnox"]["pinned_artifact"] == "tag-moved"
+    assert rows["private"]["repo_state"] == "restricted"
+    assert rows["private"]["pinned_artifact"] == "present"
+    assert rows["forbidden"]["pinned_artifact"] == "unknown"
+    report = check_upstream_drift.attach_lifecycle(
+        {"checked_count": 9, "lookup_failed_count": 0, "items": [{"name": n} for n in pins]}, rows
+    )
+    assert (report["lifecycle_negative_count"], report["lifecycle_unknown_count"]) == (2, 3)

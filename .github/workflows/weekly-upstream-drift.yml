@@ -35,6 +35,9 @@ jobs:
         with:
           persist-credentials: false
 
+      # Reports are written before the gate exits: 3 for a lifecycle negative, which fails the
+      # job; an inconclusive verdict stays green with a visible warning annotation. The upload
+      # below runs on failure too, so both reports are retained.
       - name: Check upstream parity and query GitHub, PyPI, and npm drift against UPSTREAM_MAP.toml pins
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,6 +48,7 @@ jobs:
           python3 scripts/check_upstream_drift.py \
             --check-parity \
             --online \
+            --lifecycle-gate negative \
             --json-out "${REPORT_PATH}" \
             --markdown-out "${GITHUB_STEP_SUMMARY}"
 
