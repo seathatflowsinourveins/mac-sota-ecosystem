@@ -6251,12 +6251,14 @@ for raw in sys.stdin:
 # The contract has three parts, all evaluated per supported client descriptor:
 #   1. identity: which registrations are the official servers (documented names, bins,
 #      packages, image repository and publisher endpoint; never substrings);
-#   2. isolation: browser isolation flags, effective listener addresses and the seven
-#      protected ports in command and URL forms;
+#   2. isolation: browser isolation, effective listener addresses and the seven protected
+#      ports, evaluated on the server's own arguments and declared environment after the
+#      launcher (npx, npm exec, docker run) has been parsed at its documented boundary;
 #   3. release binding: one release or deployment per governed registration, checked in the
 #      client's effective launch directory.
-# Source conformance only: installed discovery, service ownership and entitlement stay with the
-# installed-host acceptance owner (Home 79).
+# Inputs the rule cannot interpret deterministically are refused, not ignored. Source
+# conformance only: installed discovery, inherited host environment, service ownership and
+# entitlement stay with the installed-host acceptance owner (Home 79).
 # ---------------------------------------------------------------------------------------------
 PROJECT_MCP_CLIENTS = {".mcp.json": "claude-code", ".agents/mcp_config.json": "agy"}
 PROJECT_MCP_FILES = tuple(PROJECT_MCP_CLIENTS)
@@ -6281,6 +6283,9 @@ OFFICIAL_NPM_PACKAGES = {
 OFFICIAL_PACKAGE_OTHER_BINS = {"chrome-devtools": "chrome-devtools"}
 GITHUB_EXECUTABLE = "github-mcp-server"
 GITHUB_IMAGE_REPOSITORY = "ghcr.io/github/github-mcp-server"
+# Official image (Dockerfile at c6b62954): ENTRYPOINT github-mcp-server, CMD stdio, EXPOSE 8082.
+GITHUB_IMAGE_DEFAULT_ARGS = ("stdio",)
+GITHUB_HTTP_DEFAULT_PORT = "8082"
 # Publisher-managed endpoints: no client-selected release; the owner is named.
 PUBLISHER_MANAGED_MCP_URLS = {"https://api.githubcopilot.com/mcp/": ("github", "GitHub")}
 # Verified GitHub release metadata per target (2026-12-05): tag commit, the official archive and
@@ -6298,11 +6303,10 @@ GITHUB_VERIFIED_RELEASES: dict[tuple[str, str], dict[str, str]] = {
 GITHUB_VERIFIED_IMAGES = {
     "v2.3.0": "sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6"
 }
-PROJECT_BROWSER_FORBIDDEN_ARGS = (
+# Chrome DevTools MCP attach and persistent-profile settings.
+CHROME_FORBIDDEN_ARGS = (
     "--autoConnect",
     "--auto-connect",
-    "--extension",
-    "--cdp-endpoint",
     "--browserUrl",
     "--browser-url",
     "--wsEndpoint",
@@ -6310,10 +6314,159 @@ PROJECT_BROWSER_FORBIDDEN_ARGS = (
     "--user-data-dir",
     "--userDataDir",
 )
+# Playwright MCP 0.0.86 options (README at 2337aff0, "Configuration" table). Value-taking,
+# variadic and boolean options are parsed as the CLI does; anything else is refused.
+PW_VALUE_OPTIONS = frozenset(
+    {
+        "--allowed-origins",
+        "--blocked-origins",
+        "--browser",
+        "--caps",
+        "--cdp-endpoint",
+        "--cdp-timeout",
+        "--codegen",
+        "--config",
+        "--console-level",
+        "--device",
+        "--endpoint",
+        "--executable-path",
+        "--file-paths",
+        "--host",
+        "--idle-timeout",
+        "--image-responses",
+        "--output-dir",
+        "--output-max-size",
+        "--port",
+        "--profile-dir-name",
+        "--proxy-bypass",
+        "--proxy-server",
+        "--redact-url-params",
+        "--secrets",
+        "--session-color",
+        "--session-name",
+        "--snapshot-mode",
+        "--storage-state",
+        "--test-id-attribute",
+        "--timeout-action",
+        "--timeout-navigation",
+        "--timeout-settle",
+        "--user-agent",
+        "--user-data-dir",
+        "--viewport-size",
+    }
+)
+PW_VARIADIC_OPTIONS = frozenset(
+    {"--allowed-hosts", "--cdp-header", "--grant-permissions", "--init-page", "--init-script"}
+)
+PW_FLAG_OPTIONS = frozenset(
+    {
+        "--allow-unrestricted-file-access",
+        "--background",
+        "--block-service-workers",
+        "--extension",
+        "--headless",
+        "--ignore-https-errors",
+        "--ignore-roots",
+        "--isolated",
+        "--mobile",
+        "--no-sandbox",
+        "--no-tab-group",
+        "--no-webmcp",
+        "--sandbox",
+        "--save-session",
+        "--shared-browser-context",
+        "--snapshot-boxes",
+    }
+)
+# Attach, persistent-profile and file-based configuration inputs: refused in argv and env.
+PW_FORBIDDEN_OPTIONS = frozenset(
+    {
+        "--cdp-endpoint",
+        "--cdp-header",
+        "--config",
+        "--endpoint",
+        "--extension",
+        "--profile-dir-name",
+        "--user-data-dir",
+    }
+)
+PW_ENV_PREFIX = "PLAYWRIGHT_MCP_"
+# README "env" column: each documented variable and the option it sets.
+PW_ENV_OPTIONS = {
+    "PLAYWRIGHT_MCP_ALLOWED_HOSTS": "--allowed-hosts",
+    "PLAYWRIGHT_MCP_ALLOWED_ORIGINS": "--allowed-origins",
+    "PLAYWRIGHT_MCP_ALLOW_UNRESTRICTED_FILE_ACCESS": "--allow-unrestricted-file-access",
+    "PLAYWRIGHT_MCP_BLOCKED_ORIGINS": "--blocked-origins",
+    "PLAYWRIGHT_MCP_BLOCK_SERVICE_WORKERS": "--block-service-workers",
+    "PLAYWRIGHT_MCP_BROWSER": "--browser",
+    "PLAYWRIGHT_MCP_CAPS": "--caps",
+    "PLAYWRIGHT_MCP_CDP_ENDPOINT": "--cdp-endpoint",
+    "PLAYWRIGHT_MCP_CDP_HEADERS": "--cdp-header",
+    "PLAYWRIGHT_MCP_CDP_TIMEOUT": "--cdp-timeout",
+    "PLAYWRIGHT_MCP_CODEGEN": "--codegen",
+    "PLAYWRIGHT_MCP_CONFIG": "--config",
+    "PLAYWRIGHT_MCP_CONSOLE_LEVEL": "--console-level",
+    "PLAYWRIGHT_MCP_DEVICE": "--device",
+    "PLAYWRIGHT_MCP_MOBILE": "--mobile",
+    "PLAYWRIGHT_MCP_EXECUTABLE_PATH": "--executable-path",
+    "PLAYWRIGHT_MCP_EXTENSION": "--extension",
+    "PLAYWRIGHT_MCP_FILE_PATHS": "--file-paths",
+    "PLAYWRIGHT_MCP_GRANT_PERMISSIONS": "--grant-permissions",
+    "PLAYWRIGHT_MCP_HEADLESS": "--headless",
+    "PLAYWRIGHT_MCP_HOST": "--host",
+    "PLAYWRIGHT_MCP_IDLE_TIMEOUT": "--idle-timeout",
+    "PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS": "--ignore-https-errors",
+    "PLAYWRIGHT_MCP_IGNORE_ROOTS": "--ignore-roots",
+    "PLAYWRIGHT_MCP_INIT_PAGE": "--init-page",
+    "PLAYWRIGHT_MCP_INIT_SCRIPT": "--init-script",
+    "PLAYWRIGHT_MCP_ISOLATED": "--isolated",
+    "PLAYWRIGHT_MCP_IMAGE_RESPONSES": "--image-responses",
+    "PLAYWRIGHT_MCP_BACKGROUND": "--background",
+    "PLAYWRIGHT_MCP_NO_TAB_GROUP": "--no-tab-group",
+    "PLAYWRIGHT_MCP_SESSION_NAME": "--session-name",
+    "PLAYWRIGHT_MCP_SESSION_COLOR": "--session-color",
+    "PLAYWRIGHT_MCP_OUTPUT_DIR": "--output-dir",
+    "PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE": "--output-max-size",
+    "PLAYWRIGHT_MCP_PORT": "--port",
+    "PLAYWRIGHT_MCP_PROFILE_DIR_NAME": "--profile-dir-name",
+    "PLAYWRIGHT_MCP_PROXY_BYPASS": "--proxy-bypass",
+    "PLAYWRIGHT_MCP_PROXY_SERVER": "--proxy-server",
+    "PLAYWRIGHT_MCP_REDACT_URL_PARAMS": "--redact-url-params",
+    "PLAYWRIGHT_MCP_SANDBOX": "--sandbox",
+    "PLAYWRIGHT_MCP_SECRETS_FILE": "--secrets",
+    "PLAYWRIGHT_MCP_STORAGE_STATE": "--storage-state",
+    "PLAYWRIGHT_MCP_TEST_ID_ATTRIBUTE": "--test-id-attribute",
+    "PLAYWRIGHT_MCP_TIMEOUT_ACTION": "--timeout-action",
+    "PLAYWRIGHT_MCP_TIMEOUT_NAVIGATION": "--timeout-navigation",
+    "PLAYWRIGHT_MCP_TIMEOUT_SETTLE": "--timeout-settle",
+    "PLAYWRIGHT_MCP_USER_AGENT": "--user-agent",
+    "PLAYWRIGHT_MCP_USER_DATA_DIR": "--user-data-dir",
+    "PLAYWRIGHT_MCP_VIEWPORT_SIZE": "--viewport-size",
+}
+TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+FALSE_VALUES = frozenset({"0", "false", "no", "off", ""})
+# npx and npm exec launcher options the rule models (npm 11.19.1).
+NPX_OPTIONS = {
+    "--yes": "yes",
+    "-y": "yes",
+    "--no": "no",
+    "--no-install": "no",
+    "--offline": "offline",
+    "--prefer-offline": "prefer-offline",
+}
+NPM_EXEC_OPTIONS = {
+    "--yes": "yes",
+    "-y": "yes",
+    "--no": "no",
+    "--offline": "offline",
+    "--prefer-offline": "prefer-offline",
+}
+# docker/podman run options the rule models before the image operand.
+CONTAINER_FLAGS = frozenset({"-i", "--interactive", "--rm", "--init"})
+CONTAINER_VALUE_OPTIONS = frozenset({"-e", "--env", "-p", "--publish", "--name", "--pull"})
 EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SRI_SHA512_RE = re.compile(r"^sha512-[A-Za-z0-9+/]{86}==$")
-NPX_NO_INSTALL_FLAGS = ("--no", "--no-install")
 
 
 def _sha256_path(path: Path) -> str:
@@ -6329,21 +6482,6 @@ def _split_npm_spec(spec: str) -> tuple[str, str | None]:
     return spec, None
 
 
-def _option(args: list[str], *names: str) -> str | None:
-    """Value of the last occurrence of an option in either `--opt value` or `--opt=value` form."""
-    value: str | None = None
-    for i, arg in enumerate(args):
-        key, sep, joined = arg.partition("=")
-        if key in names:
-            if sep:
-                value = joined
-            elif i + 1 < len(args):
-                value = args[i + 1]
-            else:
-                value = ""
-    return value
-
-
 def _normalize_descriptor(client: str, desc: object) -> tuple[dict, str | None]:
     """Read one descriptor the way its client does; refuse fields the rule does not model."""
     if not isinstance(desc, dict):
@@ -6354,6 +6492,7 @@ def _normalize_descriptor(client: str, desc: object) -> tuple[dict, str | None]:
         "env": {str(k): str(v) for k, v in (desc.get("env") or {}).items()},
         "url": None,
         "cwd": None,
+        "transport": None,
     }
     if client == "claude-code":
         for field in ("serverUrl", "httpUrl"):
@@ -6362,6 +6501,14 @@ def _normalize_descriptor(client: str, desc: object) -> tuple[dict, str | None]:
         if "cwd" in desc:
             return norm, "cwd in .mcp.json is not modelled; refused"
         norm["url"] = desc.get("url")
+        # Claude Code 2.1.337: type selects the transport; "streamable-http" is parsed as
+        # "http"; an entry without type is a stdio entry, which needs a command.
+        kind = desc.get("type")
+        norm["transport"] = "http" if kind == "streamable-http" else kind
+        if norm["transport"] is None and norm["url"] is not None and not norm["command"]:
+            norm["transport"] = "missing"
+        if norm["transport"] in ("http", "sse") and norm["url"] is None:
+            return norm, f"type {kind} needs a url"
     else:  # AGY workspace .agents/mcp_config.json: serverUrl is canonical, url is an alias.
         if "httpUrl" in desc:
             return norm, "httpUrl is not an AGY project field"
@@ -6370,6 +6517,7 @@ def _normalize_descriptor(client: str, desc: object) -> tuple[dict, str | None]:
             return norm, "serverUrl and url disagree"
         norm["url"] = server_url if server_url is not None else url
         norm["cwd"] = desc.get("cwd")
+        norm["transport"] = "http" if norm["url"] is not None else "stdio"
     if norm["url"] is not None:
         norm["url"] = str(norm["url"])
     return norm, None
@@ -6385,8 +6533,98 @@ def _image_reference(arg: str) -> tuple[str, str | None, str | None]:
     return ref, tag, digest or None
 
 
+def _npm_launch(command: str, args: list[str]) -> tuple[dict | None, str | None]:
+    """Parse `npx [options] <spec> [server args]` and `npm exec [options] -- <spec> [args]`.
+
+    npx stops reading its own options at the first positional (npm 11 `npx-cli.js`), so later
+    tokens belong to the server. `npm exec` parses options anywhere before `--`, so the rule
+    requires `--` before the package.
+    """
+    base = Path(command).name
+    if base == "npx":
+        options: set[str] = set()
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--":
+                i += 1
+                break
+            if not arg.startswith("-"):
+                break
+            if arg not in NPX_OPTIONS:
+                return None, f"unsupported npx option {arg.split('=', 1)[0]}"
+            options.add(NPX_OPTIONS[arg])
+            i += 1
+        if i >= len(args):
+            return None, "npx names no package"
+        selected, server_args = args[i], args[i + 1 :]
+    elif base == "npm":
+        if args[:1] != ["exec"]:
+            return None, "only npm exec is modelled"
+        rest = args[1:]
+        if "--" not in rest:
+            return None, "npm exec needs -- before the package so npm keeps the server arguments"
+        boundary = rest.index("--")
+        options = set()
+        for arg in rest[:boundary]:
+            if arg not in NPM_EXEC_OPTIONS:
+                return None, f"unsupported npm exec option {arg.split('=', 1)[0]}"
+            options.add(NPM_EXEC_OPTIONS[arg])
+        if boundary + 1 >= len(rest):
+            return None, "npm exec names no package"
+        selected, server_args = rest[boundary + 1], rest[boundary + 2 :]
+    else:
+        return None, None
+    if {"yes", "no"} <= options:
+        return None, "launcher asks both to install and not to install"
+    if selected.startswith("-"):
+        return None, f"launcher selects an option, not a package: {selected}"
+    return {"options": options, "spec": selected, "server_args": server_args}, None
+
+
+def _container_launch(command: str, args: list[str]) -> tuple[dict | None, str | None]:
+    """Parse `docker|podman run [modelled options] IMAGE [COMMAND ARGS...]`."""
+    base = Path(command).name
+    if base not in ("docker", "podman"):
+        return None, None
+    if args[:1] != ["run"]:
+        return None, f"only {base} run is modelled"
+    env: dict[str, str | None] = {}
+    publish: list[str] = []
+    i = 1
+    while i < len(args) and args[i].startswith("-"):
+        key, sep, value = args[i].partition("=")
+        if key in CONTAINER_FLAGS and not sep:
+            i += 1
+            continue
+        if key not in CONTAINER_VALUE_OPTIONS:
+            return None, f"unsupported {base} run option {key}"
+        if not sep:
+            if i + 1 >= len(args):
+                return None, f"{key} has no value"
+            value = args[i + 1]
+            i += 2
+        else:
+            i += 1
+        if key in ("-e", "--env"):
+            name, has_value, env_value = value.partition("=")
+            env[name] = env_value if has_value else None
+        elif key in ("-p", "--publish"):
+            publish.append(value)
+        elif key == "--pull" and value not in ("never", "missing", "always"):
+            return None, f"--pull {value} is not modelled"
+    if i >= len(args):
+        return None, f"{base} run names no image"
+    tail = args[i + 1 :] or list(GITHUB_IMAGE_DEFAULT_ARGS)
+    return {"image": args[i], "server_args": tail, "env": env, "publish": publish}, None
+
+
 def _official_project_mcp_kind(desc: dict) -> str | None:
-    """Identity by documented executable, npm package or bin, image repository or endpoint."""
+    """Identity by documented executable, npm package or bin, image repository or endpoint.
+
+    A launcher that names an official package or image anywhere is governed; the launcher
+    parsers decide whether that token is the selected program or an ambiguous argument.
+    """
     url = desc.get("url") or desc.get("serverUrl")
     if url and str(url) in PUBLISHER_MANAGED_MCP_URLS:
         return PUBLISHER_MANAGED_MCP_URLS[str(url)][0]
@@ -6399,11 +6637,12 @@ def _official_project_mcp_kind(desc: dict) -> str | None:
         if base in (bin_name, OFFICIAL_PACKAGE_OTHER_BINS.get(kind)):
             return kind
         if base in ("npx", "npm", "pnpm", "bunx", "yarn") and any(
-            _split_npm_spec(a)[0] == package for a in args
+            _split_npm_spec(a.partition("=")[2] or a)[0] == package for a in args
         ):
             return kind
     if base in ("docker", "podman") and any(
-        _image_reference(a)[0].rsplit("/", 1)[-1] == GITHUB_EXECUTABLE for a in args
+        _image_reference(a.partition("=")[2] or a)[0].rsplit("/", 1)[-1] == GITHUB_EXECUTABLE
+        for a in args
     ):
         return "github"
     return None
@@ -6422,31 +6661,145 @@ def _url_endpoint(url: str) -> tuple[str, str, int] | None:
     return parts.scheme, parts.hostname, port or (443 if parts.scheme == "https" else 80)
 
 
-def _listener_violations(host: str | None, port: str | None, *, default_host: str) -> list[str]:
+def _listener_violations(host: str, port: str) -> list[str]:
     problems: list[str] = []
-    effective_host = default_host if host is None else host
-    if effective_host not in LOOPBACK_HOSTS:
-        shown = effective_host or "<all interfaces>"
-        problems.append(f"listener host {shown} is not loopback")
-    if port is not None:
-        if not port.isdigit() or not 0 < int(port) < 65536:
-            problems.append(f"listener port {port!r} is invalid")
-        elif int(port) in PROTECTED_PORTS:
-            problems.append(f"listener port {port} is protected")
+    if host not in LOOPBACK_HOSTS:
+        problems.append(f"listener host {host or '<all interfaces>'} is not loopback")
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        problems.append(f"listener port {port!r} is invalid")
+    elif int(port) in PROTECTED_PORTS:
+        problems.append(f"listener port {port} is protected")
     return problems
 
 
-def _declared_listener(kind: str, args: list[str], env: dict) -> tuple[str, str] | None:
-    """(host, port) the producer command itself declares, or None for stdio."""
-    if kind == "playwright":
-        port = _option(args, "--port") or env.get("PLAYWRIGHT_MCP_PORT")
-        if port is None:
-            return None
-        host = _option(args, "--host") or env.get("PLAYWRIGHT_MCP_HOST") or "localhost"
-        return host, port
-    if kind == "github" and "http" in [a for a in args if not a.startswith("-")][:1]:
-        return _option(args, "--listen-host") or "", _option(args, "--port") or "8082"
-    return None
+def _playwright_settings(args: list[str], env: dict[str, str]) -> tuple[dict, list[str]]:
+    """Effective Playwright MCP settings from server argv plus declared env, or refusals."""
+    problems: list[str] = []
+    seen: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        key, sep, value = arg.partition("=")
+        if not key.startswith("--"):
+            problems.append(f"unexpected Playwright operand {arg}")
+            i += 1
+            continue
+        if key in PW_FLAG_OPTIONS:
+            if sep:
+                problems.append(f"Playwright flag {key} takes no value")
+            value = "true"
+            i += 1
+        elif key in PW_VALUE_OPTIONS:
+            if not sep:
+                if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                    problems.append(f"Playwright option {key} has no value")
+                    i += 1
+                    continue
+                value = args[i + 1]
+                i += 2
+            else:
+                i += 1
+        elif key in PW_VARIADIC_OPTIONS:
+            values = [value] if sep else []
+            i += 1
+            while not sep and i < len(args) and not args[i].startswith("-"):
+                values.append(args[i])
+                i += 1
+            value = ",".join(values)
+        else:
+            problems.append(f"unrecognized Playwright option {key}")
+            i += 1
+            continue
+        if key in seen and seen[key] != value:
+            problems.append(f"ambiguous Playwright {key}")
+        seen[key] = value
+    for name, value in env.items():
+        if not name.startswith(PW_ENV_PREFIX):
+            continue
+        option = PW_ENV_OPTIONS.get(name)
+        if option is None:
+            problems.append(f"unrecognized Playwright setting {name}")
+            continue
+        if option in PW_FLAG_OPTIONS:
+            if value.lower() in TRUE_VALUES:
+                value = "true"
+            elif value.lower() in FALSE_VALUES:
+                value = "false"
+            else:
+                problems.append(f"ambiguous Playwright {name}={value}")
+                continue
+            if value == "false":
+                if option in seen:
+                    problems.append(f"ambiguous Playwright {option} and {name}")
+                continue
+        if option in seen and seen[option] != value:
+            problems.append(f"ambiguous Playwright {option} and {name}")
+        seen[option] = value
+    for option in sorted(PW_FORBIDDEN_OPTIONS & set(seen)):
+        problems.append(f"forbidden {option}")
+    if seen.get("--isolated") != "true":
+        problems.append("missing --isolated")
+    settings = {"host": seen.get("--host", "localhost"), "port": seen.get("--port")}
+    return settings, problems
+
+
+def _server_invocation(kind: str, desc: dict) -> tuple[list[str], dict[str, str], str | None]:
+    """The server's own argv and declared env after the launcher, or a refusal."""
+    npm, problem = _npm_launch(desc["command"], desc["args"])
+    if problem:
+        return [], desc["env"], problem
+    if npm is not None:
+        if (
+            kind in OFFICIAL_NPM_PACKAGES
+            and _split_npm_spec(npm["spec"])[0] != (OFFICIAL_NPM_PACKAGES[kind][0])
+        ):
+            return [], desc["env"], "official package is not the launcher's selected package"
+        return npm["server_args"], desc["env"], None
+    container, problem = _container_launch(desc["command"], desc["args"])
+    if problem:
+        return [], desc["env"], problem
+    if container is not None:
+        if _image_reference(container["image"])[0].rsplit("/", 1)[-1] != GITHUB_EXECUTABLE:
+            return [], desc["env"], "official image is not the container's selected image"
+        env = {k: v for k, v in container["env"].items() if v is not None}
+        return container["server_args"], env, None
+    return desc["args"], desc["env"], None
+
+
+def _github_listener(server_args: list[str]) -> tuple[str, str] | None:
+    """(listen-host, port) when the GitHub server's first operand is `http`."""
+    operands = [a for a in server_args if not a.startswith("-")]
+    if operands[:1] != ["http"]:
+        return None
+    host = port = None
+    for i, arg in enumerate(server_args):
+        key, sep, value = arg.partition("=")
+        if key in ("--listen-host", "--port"):
+            value = value if sep else (server_args[i + 1] if i + 1 < len(server_args) else "")
+            if key == "--listen-host":
+                host = value
+            else:
+                port = value
+    return host or "", port or GITHUB_HTTP_DEFAULT_PORT
+
+
+def _container_publish_violations(publish: list[str], server_args: list[str]) -> list[str]:
+    """Host exposure of the official container: stdio publishes nothing; http publishes its
+    server port once, on a loopback host address and an unprotected host port."""
+    listener = _github_listener(server_args)
+    if listener is None:
+        return ["stdio container publishes a port"] if publish else []
+    if len(publish) != 1:
+        return ["http container needs exactly one loopback -p HOST_IP:HOST_PORT:PORT"]
+    parts = publish[0].removesuffix("/tcp").rsplit(":", 2)
+    if len(parts) != 3 or not parts[0]:
+        return ["http container publish names no host address"]
+    host_ip, host_port, container_port = parts
+    problems: list[str] = []
+    if container_port != listener[1]:
+        problems.append("published container port is not the server's --port")
+    problems += [f"published {p}" for p in _listener_violations(host_ip.strip("[]"), host_port)]
+    return problems
 
 
 def _project_mcp_isolation_violations(servers: dict, client: str = "claude-code") -> list[str]:
@@ -6457,35 +6810,63 @@ def _project_mcp_isolation_violations(servers: dict, client: str = "claude-code"
         if problem:
             violations.append(f"{name}:{problem}")
             continue
-        args, env, url = desc["args"], desc["env"], desc["url"]
-        if url:
-            endpoint = _url_endpoint(url)
+        if desc["url"]:
+            endpoint = _url_endpoint(desc["url"])
             if endpoint is None:
                 violations.append(f"{name}:url is not a plain http(s) endpoint")
             elif endpoint[2] in PROTECTED_PORTS:
                 violations.append(f"{name}:url port {endpoint[2]} is protected")
         kind = _official_project_mcp_kind(desc)
-        if kind is None:
+        if kind is None or desc["url"]:
             continue
-        if kind in ("chrome-devtools", "playwright"):
-            if "--isolated" not in args:
-                violations.append(f"{name}:missing --isolated")
-            for arg in args:
-                if arg.split("=", 1)[0] in PROJECT_BROWSER_FORBIDDEN_ARGS:
-                    violations.append(f"{name}:forbidden {arg.split('=', 1)[0]}")
-        if kind == "chrome-devtools":
-            for flag in ("--no-usage-statistics", "--no-performance-crux"):
-                if flag not in args:
-                    violations.append(f"{name}:missing {flag}")
-            if env.get("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS") in (None, "", "0", "false"):
-                violations.append(f"{name}:missing CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS")
-        listener = _declared_listener(kind, args, env)
-        if listener is not None:
-            default = "" if kind == "github" else "localhost"
+        server_args, env, problem = _server_invocation(kind, desc)
+        if problem:
+            violations.append(f"{name}:{problem}")
+            continue
+        container, _ = _container_launch(desc["command"], desc["args"])
+        violations += [
+            f"{name}:{p}"
+            for p in _server_isolation_violations(
+                kind, server_args, env, in_container=container is not None
+            )
+        ]
+        if container is not None:
             violations += [
-                f"{name}:{p}" for p in _listener_violations(*listener, default_host=default)
+                f"{name}:{p}"
+                for p in _container_publish_violations(container["publish"], server_args)
             ]
     return violations
+
+
+def _server_isolation_violations(
+    kind: str, args: list[str], env: dict[str, str], *, in_container: bool = False
+) -> list[str]:
+    """The isolation rule for one server process, given its own argv and declared env.
+
+    A container's listener is exposed only through its port publication, which is checked
+    separately; a host process's listener is checked here."""
+    if kind == "playwright":
+        settings, problems = _playwright_settings(args, env)
+        if settings["port"] is not None:
+            problems += _listener_violations(settings["host"], settings["port"])
+        return problems
+    problems = []
+    if kind == "chrome-devtools":
+        if "--isolated" not in args:
+            problems.append("missing --isolated")
+        for arg in args:
+            if arg.split("=", 1)[0] in CHROME_FORBIDDEN_ARGS:
+                problems.append(f"forbidden {arg.split('=', 1)[0]}")
+        for flag in ("--no-usage-statistics", "--no-performance-crux"):
+            if flag not in args:
+                problems.append(f"missing {flag}")
+        if env.get("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS") in (None, "", "0", "false"):
+            problems.append("missing CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS")
+    if kind == "github" and not in_container:
+        listener = _github_listener(args)
+        if listener is not None:
+            problems += _listener_violations(*listener)
+    return problems
 
 
 def _launch_dir(root: Path, desc: dict) -> tuple[Path | None, str | None]:
@@ -6513,7 +6894,8 @@ def _npm_project(launch_dir: Path, root: Path) -> Path:
 
 
 def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | None:
-    """Lock, npm's hidden lockfile, installed package and its declared bin must agree."""
+    """Lock, npm's hidden lockfile, installed package and its declared bin must agree, and the
+    bin must resolve to an executable file inside the installed package directory."""
     lock_path = project / "package-lock.json"
     if not lock_path.is_file():
         return "no package-lock.json binds the launched package in the launch directory"
@@ -6522,6 +6904,8 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
     entry = (lock.get("packages") or {}).get(key)
     if lock.get("lockfileVersion", 0) < 2 or not isinstance(entry, dict):
         return "package-lock.json has no lockfileVersion>=2 entry for the package"
+    if entry.get("link"):
+        return "locked package is a link, not an installed package"
     version = str(entry.get("version", ""))
     if not EXACT_SEMVER_RE.match(version):
         return "locked version is not exact"
@@ -6538,6 +6922,8 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
     ):
         return "installed tree was not extracted from the locked integrity"
     pkg_dir = project / "node_modules" / package
+    if pkg_dir.is_symlink():
+        return "installed package directory is a link"
     pkg_json = pkg_dir / "package.json"
     if not pkg_json.is_file():
         return "locked package is not installed in the project"
@@ -6555,7 +6941,10 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
     # npm records bin targets normalized (no leading "./") in its locks.
     if locked_target is not None and os.path.normpath(locked_target) != os.path.normpath(declared):
         return "locked bin declaration differs from the installed package"
+    package_root = pkg_dir.resolve()
     target = (pkg_dir / declared).resolve()
+    if package_root not in target.parents:
+        return f"declared {bin_name} bin resolves outside the installed package"
     link = project / "node_modules" / ".bin" / bin_name
     if not link.exists() or link.resolve() != target:
         return f"{bin_name} does not resolve to the package's declared bin"
@@ -6566,24 +6955,21 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
 
 def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) -> str | None:
     package, bin_name = OFFICIAL_NPM_PACKAGES[kind]
-    command, args = desc["command"], desc["args"]
-    if Path(command).name == OFFICIAL_PACKAGE_OTHER_BINS.get(kind):
-        return f"{Path(command).name} is not the package's {bin_name} server bin"
-    if Path(command).name == bin_name:
+    command = desc["command"]
+    base = Path(command).name
+    if base == OFFICIAL_PACKAGE_OTHER_BINS.get(kind):
+        return f"{base} is not the package's {bin_name} server bin"
+    if base == bin_name:
         if command not in (f"node_modules/.bin/{bin_name}", f"./node_modules/.bin/{bin_name}"):
             return f"{bin_name} must be launched as node_modules/.bin/{bin_name}"
         return _npm_lock_violation(launch_dir, package, bin_name)
-    if Path(command).name == "npx":
-        launcher_args = args
-    elif Path(command).name == "npm" and args[:1] == ["exec"]:
-        launcher_args = [a for a in args[1:] if a != "--"]
-    else:
-        return f"unsupported npm launcher {Path(command).name or '<none>'}"
-    spec = next((a for a in launcher_args if _split_npm_spec(a)[0] == package), None)
-    if spec is None or any(a.startswith(("--package", "-p")) for a in launcher_args):
-        return "launcher does not name the package directly"
+    launch, problem = _npm_launch(command, desc["args"])
+    if problem or launch is None:
+        return problem or f"unsupported npm launcher {base or '<none>'}"
+    name, version = _split_npm_spec(launch["spec"])
+    if name != package:
+        return "official package is not the launcher's selected package"
     project = _npm_project(launch_dir, root)
-    version = _split_npm_spec(spec)[1]
     if version is not None:
         if not EXACT_SEMVER_RE.match(version):
             return f"npm selector {version!r} is not an exact version"
@@ -6601,7 +6987,7 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
             if isinstance(entry, dict) and entry.get("version") != version:
                 return "launcher version differs from the package-lock.json"
         return None
-    if not any(a in NPX_NO_INSTALL_FLAGS for a in launcher_args):
+    if "no" not in launch["options"]:
         return "version omitted and the launcher may fetch an unlocked release"
     return _npm_lock_violation(project, package, bin_name)
 
@@ -6629,15 +7015,9 @@ def _github_artifact_violation(
     return None
 
 
-def _github_image_violation(args: list[str], ev: dict | None, images: dict) -> str | None:
-    refs = [
-        _image_reference(a)
-        for a in args
-        if _image_reference(a)[0].rsplit("/", 1)[-1] == GITHUB_EXECUTABLE
-    ]
-    if len(refs) != 1:
-        return "exactly one github-mcp-server image reference is required"
-    repository, _tag, digest = refs[0]
+def _github_image_violation(image: str, ev: dict | None, images: dict) -> str | None:
+    """The container's selected image: official repository, verified release digest."""
+    repository, _tag, digest = _image_reference(image)
     if repository != GITHUB_IMAGE_REPOSITORY:
         return f"image origin {repository} is not {GITHUB_IMAGE_REPOSITORY}"
     if not digest or not SHA256_RE.match(digest.removeprefix("sha256:")):
@@ -6687,8 +7067,17 @@ def _url_deployment_violation(
     ):
         return "producer artifact is not the declared server's release"
     args = [str(a) for a in producer.get("args") or []]
-    listener = _declared_listener(str(server), args, {})
-    if listener is None or (listener[0], listener[1]) != (endpoint[1], str(endpoint[2])):
+    env = {str(k): str(v) for k, v in (producer.get("env") or {}).items()}
+    # The producer is a server process too: the same isolation rule applies to its inputs.
+    problems = _server_isolation_violations(str(server), args, env)
+    if problems:
+        return f"producer {problems[0]}"
+    if server == "playwright":
+        settings, _ = _playwright_settings(args, env)
+        listener = (settings["host"], settings["port"]) if settings["port"] else None
+    else:
+        listener = _github_listener(args)
+    if listener is None or listener != (endpoint[1], str(endpoint[2])):
         return "producer launch does not listen on the URL endpoint"
     if server == "github":
         return _github_artifact_violation(
@@ -6724,18 +7113,32 @@ def _project_mcp_pin_violations(
             # Governed: official endpoint, documented official name, or explicit evidence.
             if kind is None and name.lower() not in OFFICIAL_SERVER_NAMES and ev is None:
                 continue
-            problem = _url_deployment_violation(root, name, url, ev, releases)
+            if desc["transport"] == "missing":
+                problem = "Claude Code skips a url entry without type; use type http"
+            elif desc["transport"] == "sse":
+                problem = "SSE transport is outside the measured server evidence; use type http"
+            elif desc["transport"] != "http":
+                problem = f"type {desc['transport']} is not an HTTP transport"
+            else:
+                problem = _url_deployment_violation(root, name, url, ev, releases)
         elif kind is not None:
             launch_dir, problem = _launch_dir(root, desc)
-            if launch_dir is not None and kind in OFFICIAL_NPM_PACKAGES:
+            container, container_problem = _container_launch(desc["command"], desc["args"])
+            if launch_dir is None:
+                pass
+            elif kind in OFFICIAL_NPM_PACKAGES:
                 problem = _npm_release_violation(root, launch_dir, kind, desc)
-            elif launch_dir is not None and Path(desc["command"]).name in ("docker", "podman"):
-                problem = _github_image_violation(desc["args"], ev, images)
-            elif launch_dir is not None:
-                problem = (
-                    "no release evidence for the executable"
-                    if ev is None
-                    else _github_artifact_violation(root, launch_dir, desc["command"], ev, releases)
+            elif container_problem:
+                problem = container_problem
+            elif container is not None:
+                problem = _server_invocation(kind, desc)[2] or _github_image_violation(
+                    container["image"], ev, images
+                )
+            elif ev is None:
+                problem = "no release evidence for the executable"
+            else:
+                problem = _github_artifact_violation(
+                    root, launch_dir, desc["command"], ev, releases
                 )
         if problem:
             violations.append(f"{name}:{problem}")
@@ -6754,13 +7157,13 @@ def _project_mcp_registration_violations(
         path = root / rel
         if path.exists():
             servers = json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
-            violations += [f"{rel}:{v}" for v in _project_mcp_isolation_violations(servers, client)]
-            violations += [
-                f"{rel}:{v}"
-                for v in _project_mcp_pin_violations(
-                    servers, root, client, releases=releases, images=images
-                )
-            ]
+            isolation = _project_mcp_isolation_violations(servers, client)
+            violations += [f"{rel}:{v}" for v in isolation]
+            pins = _project_mcp_pin_violations(
+                servers, root, client, releases=releases, images=images
+            )
+            # One launcher refusal is reported once, by the isolation pass.
+            violations += [f"{rel}:{v}" for v in pins if v not in isolation]
     return violations
 
 
@@ -7054,7 +7457,7 @@ class PinCase:
     name: str
     descriptor: Callable[[str, Path], dict]
     setup: Callable[[Path], object]
-    expected: str | None
+    expected: str | tuple[str, ...] | None
     clients: tuple[str, ...] = ("claude-code", "agy")
 
 
@@ -7699,7 +8102,7 @@ PIN_CASES: list[PinCase] = [
                 r, {"playwright": _local_pw_ev("http://127.0.0.1:9223/mcp", port="9223")}
             ),
         ),
-        "url port 9223 is protected",
+        ("url port 9223 is protected", "producer listener port 9223 is protected"),
     ),
     PinCase(
         "unrelated-url-protected-port",
@@ -7763,6 +8166,509 @@ PIN_CASES: list[PinCase] = [
 ]
 
 
+# ---- Second Sentinel 516 review (a7fc6204): S2-P1-1..4 and S2-P2 -------------------------------
+PW_EXACT = "@playwright/mcp@0.0.86"
+GH_IMG = PIN_GH_IMAGE
+GH_IMG_EV = {"github": {"release": "v2.3.0", "image_digest": PIN_GH_IMAGE_DIGEST}}
+LOOP_PUBLISH = "127.0.0.1:18492:8082"
+
+
+def _img_ev(root: Path) -> None:
+    _pin_evidence(root, GH_IMG_EV)
+
+
+def _docker(*opts: str, tail: tuple[str, ...] = ("stdio", "--read-only"), image: str = GH_IMG):
+    return _d({"command": "docker", "args": ["run", *opts, image, *tail]})
+
+
+def _producer_ev(url: str, args: list[str], env: dict | None = None) -> dict:
+    ev = _local_pw_ev(url)
+    ev["producer"] = {**ev["producer"], "args": args, **({"env": env} if env else {})}
+    return ev
+
+
+def _setup_pw_outside_bin(root: Path) -> None:
+    _setup_pw_lock(root, bins={"playwright-mcp": "../outside-mcp/cli.js"})
+
+
+def _setup_pw_linked_package(root: Path) -> None:
+    store = root / "store"
+    _setup_pw_lock(store)
+    _setup_pw_lock(root)
+    pkg = root / "node_modules" / "@playwright" / "mcp"
+    shutil.rmtree(pkg)
+    pkg.symlink_to(store / "node_modules" / "@playwright" / "mcp")
+    (root / "node_modules" / ".bin" / "playwright-mcp").unlink()
+    (root / "node_modules" / ".bin" / "playwright-mcp").symlink_to(
+        os.path.relpath(pkg / "cli.js", root / "node_modules" / ".bin")
+    )
+
+
+def _setup_pw_lock_link_entry(root: Path) -> None:
+    _setup_pw_lock(root)
+    lock = json.loads((root / "package-lock.json").read_text(encoding="utf-8"))
+    lock["packages"]["node_modules/@playwright/mcp"]["link"] = True
+    (root / "package-lock.json").write_text(json.dumps(lock), encoding="utf-8")
+
+
+def _claude_or_agy(desc_claude: dict, desc_agy: dict) -> Callable[[str, Path], dict]:
+    return lambda client, _root: desc_claude if client == "claude-code" else desc_agy
+
+
+PUB_EV = {"github": {"url": PUBLISHER_GH, "deployment": "publisher-managed", "owner": "GitHub"}}
+PIN_CASES += [
+    # S2-P1-1: effective Playwright isolation from argv and declared env, direct and producer.
+    PinCase(
+        "s2-pw-env-isolated",
+        "S2-P1-1",
+        "playwright",
+        _d(
+            {
+                "command": "npx",
+                "args": [PW_EXACT, "--headless"],
+                "env": {"PLAYWRIGHT_MCP_ISOLATED": "true"},
+            }
+        ),
+        _no_setup,
+        None,
+    ),
+    PinCase(
+        "s2-pw-env-cdp-endpoint",
+        "S2-P1-1",
+        "playwright",
+        _d({**_pw([PW_EXACT]), "env": {"PLAYWRIGHT_MCP_CDP_ENDPOINT": "http://127.0.0.1:9333"}}),
+        _no_setup,
+        "forbidden --cdp-endpoint",
+    ),
+    PinCase(
+        "s2-pw-config-file",
+        "S2-P1-1",
+        "playwright",
+        _d(_pw([PW_EXACT], tail=["--config", "playwright-mcp.json"])),
+        _no_setup,
+        "forbidden --config",
+    ),
+    PinCase(
+        "s2-pw-env-config",
+        "S2-P1-1",
+        "playwright",
+        _d({**_pw([PW_EXACT]), "env": {"PLAYWRIGHT_MCP_CONFIG": "playwright-mcp.json"}}),
+        _no_setup,
+        "forbidden --config",
+    ),
+    PinCase(
+        "s2-pw-endpoint-attach",
+        "S2-P1-1",
+        "playwright",
+        _d(_pw([PW_EXACT], tail=["--endpoint", "ws://127.0.0.1:3000/"])),
+        _no_setup,
+        "forbidden --endpoint",
+    ),
+    PinCase(
+        "s2-pw-isolated-flag-env-false",
+        "S2-P1-1",
+        "playwright",
+        _d({**_pw([PW_EXACT]), "env": {"PLAYWRIGHT_MCP_ISOLATED": "false"}}),
+        _no_setup,
+        "ambiguous Playwright --isolated and PLAYWRIGHT_MCP_ISOLATED",
+    ),
+    PinCase(
+        "s2-pw-port-repeated",
+        "S2-P1-1",
+        "playwright",
+        _d(_pw([PW_EXACT], tail=["--port", "18491", "--port=18492"])),
+        _no_setup,
+        "ambiguous Playwright --port",
+    ),
+    PinCase(
+        "s2-pw-host-arg-env-differ",
+        "S2-P1-1",
+        "playwright",
+        _d(
+            {
+                **_pw([PW_EXACT], tail=["--host", "127.0.0.1", "--port", "18491"]),
+                "env": {"PLAYWRIGHT_MCP_HOST": "localhost"},
+            }
+        ),
+        _no_setup,
+        "ambiguous Playwright --host and PLAYWRIGHT_MCP_HOST",
+    ),
+    PinCase(
+        "s2-pw-unknown-option",
+        "S2-P1-1",
+        "playwright",
+        _d(_pw([PW_EXACT], tail=["--remote-debugging-port=9333"])),
+        _no_setup,
+        "unrecognized Playwright option --remote-debugging-port",
+    ),
+    PinCase(
+        "s2-pw-unknown-env",
+        "S2-P1-1",
+        "playwright",
+        _d({**_pw([PW_EXACT]), "env": {"PLAYWRIGHT_MCP_ATTACH": "1"}}),
+        _no_setup,
+        "unrecognized Playwright setting PLAYWRIGHT_MCP_ATTACH",
+    ),
+    PinCase(
+        "s2-producer-isolated",
+        "S2-P1-1",
+        "playwright",
+        _u(LOCAL_PW),
+        lambda r: (
+            _setup_pw_lock(r),
+            _pin_evidence(
+                r,
+                {
+                    "playwright": _producer_ev(
+                        LOCAL_PW, ["--isolated", "--host", "127.0.0.1", "--port", "18491"]
+                    )
+                },
+            ),
+        ),
+        None,
+    ),
+    PinCase(
+        "s2-producer-not-isolated",
+        "S2-P1-1",
+        "playwright",
+        _u(LOCAL_PW),
+        lambda r: (
+            _setup_pw_lock(r),
+            _pin_evidence(
+                r,
+                {"playwright": _producer_ev(LOCAL_PW, ["--host", "127.0.0.1", "--port", "18491"])},
+            ),
+        ),
+        "producer missing --isolated",
+    ),
+    PinCase(
+        "s2-producer-env-cdp",
+        "S2-P1-1",
+        "playwright",
+        _u(LOCAL_PW),
+        lambda r: (
+            _setup_pw_lock(r),
+            _pin_evidence(
+                r,
+                {
+                    "playwright": _producer_ev(
+                        LOCAL_PW,
+                        ["--isolated", "--host", "127.0.0.1", "--port", "18491"],
+                        {"PLAYWRIGHT_MCP_CDP_ENDPOINT": "http://127.0.0.1:9333"},
+                    )
+                },
+            ),
+        ),
+        "producer forbidden --cdp-endpoint",
+    ),
+    PinCase(
+        "s2-producer-env-listener",
+        "S2-P1-1",
+        "playwright",
+        _u(LOCAL_PW),
+        lambda r: (
+            _setup_pw_lock(r),
+            _pin_evidence(
+                r,
+                {
+                    "playwright": _producer_ev(
+                        LOCAL_PW,
+                        ["--isolated"],
+                        {"PLAYWRIGHT_MCP_HOST": "127.0.0.1", "PLAYWRIGHT_MCP_PORT": "18491"},
+                    )
+                },
+            ),
+        ),
+        None,
+    ),
+    # S2-P1-2: container image operand, server argument tail and published listener.
+    PinCase(
+        "s2-docker-genuine-stdio-default-cmd",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", tail=()),
+        _img_ev,
+        None,
+    ),
+    PinCase(
+        "s2-docker-http-loopback-publish",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "-p", LOOP_PUBLISH, tail=("http", "--read-only")),
+        _img_ev,
+        None,
+    ),
+    PinCase(
+        "s2-docker-http-all-interfaces-publish",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "-p", "0.0.0.0:18492:8082", tail=("http", "--read-only")),
+        _img_ev,
+        "published listener host 0.0.0.0 is not loopback",
+    ),
+    PinCase(
+        "s2-docker-http-publish-no-host-ip",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "--publish=18492:8082", tail=("http", "--read-only")),
+        _img_ev,
+        "publish names no host address",
+    ),
+    PinCase(
+        "s2-docker-http-protected-host-port",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "-p", "127.0.0.1:9223:8082", tail=("http", "--read-only")),
+        _img_ev,
+        "published listener port 9223 is protected",
+    ),
+    PinCase(
+        "s2-docker-http-unpublished",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", tail=("http", "--read-only")),
+        _img_ev,
+        "exactly one loopback -p",
+    ),
+    PinCase(
+        "s2-docker-http-port-mismatch",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "-p", LOOP_PUBLISH, tail=("http", "--port", "9000")),
+        _img_ev,
+        "published container port is not the server's --port",
+    ),
+    PinCase(
+        "s2-docker-stdio-publishes",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "-p", LOOP_PUBLISH),
+        _img_ev,
+        "stdio container publishes a port",
+    ),
+    PinCase(
+        "s2-docker-host-network",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", "--network", "host", tail=("http", "--read-only")),
+        _img_ev,
+        "unsupported docker run option --network",
+    ),
+    PinCase(
+        "s2-docker-official-image-as-argument",
+        "S2-P1-2",
+        "github",
+        _docker("-i", "--rm", image="docker.io/library/alpine:3", tail=(GH_IMG, "stdio")),
+        _img_ev,
+        "official image is not the container's selected image",
+    ),
+    PinCase(
+        "s2-docker-combined-short-flags",
+        "S2-P1-2",
+        "github",
+        _docker("-it", "--rm"),
+        _img_ev,
+        "unsupported docker run option -it",
+    ),
+    # S2-P1-3: npm launcher boundary; launcher options precede the package, server args follow.
+    PinCase(
+        "s2-npx-yes-exact", "S2-P1-3", "playwright", _d(_pw(["-y", PW_EXACT])), _no_setup, None
+    ),
+    PinCase(
+        "s2-npx-no-after-package",
+        "S2-P1-3",
+        "playwright",
+        _d(_pw(["@playwright/mcp", "--no"])),
+        _setup_pw_lock,
+        ("unrecognized Playwright option --no", "version omitted"),
+    ),
+    PinCase(
+        "s2-npx-other-package-selected",
+        "S2-P1-3",
+        "playwright",
+        _d(_pw(["mcp-wrapper@1.0.0", PW_EXACT])),
+        _no_setup,
+        "official package is not the launcher's selected package",
+    ),
+    PinCase(
+        "s2-npx-package-option",
+        "S2-P1-3",
+        "playwright",
+        _d(_pw(["-p", "@playwright/mcp@0.0.86", "playwright-mcp"])),
+        _no_setup,
+        "unsupported npx option -p",
+    ),
+    PinCase(
+        "s2-npx-yes-and-no",
+        "S2-P1-3",
+        "playwright",
+        _d(_pw(["--yes", "--no", PW_EXACT])),
+        _no_setup,
+        "both to install and not to install",
+    ),
+    PinCase(
+        "s2-npm-exec-without-boundary",
+        "S2-P1-3",
+        "playwright",
+        _d(_pw(["exec", "--no", "@playwright/mcp"], "npm")),
+        _setup_pw_lock,
+        "npm exec needs -- before the package",
+    ),
+    PinCase(
+        "s2-npm-exec-exact-boundary",
+        "S2-P1-3",
+        "playwright",
+        _d(_pw(["exec", "--", PW_EXACT], "npm")),
+        _no_setup,
+        None,
+    ),
+    PinCase(
+        "s2-npx-server-flag-before-package",
+        "S2-P1-3",
+        "chrome-devtools",
+        _d(
+            {
+                "command": "npx",
+                "args": ["--isolated", "chrome-devtools-mcp@1.15.0", *PIN_CDM_FLAGS[1:]],
+                "env": dict(PIN_CDM_ENV),
+            }
+        ),
+        _no_setup,
+        "unsupported npx option --isolated",
+    ),
+    # S2-P1-4: the declared bin resolves inside the installed (non-linked) package directory.
+    PinCase(
+        "s2-bin-outside-package-direct",
+        "S2-P1-4",
+        "project-example",
+        _d(_pw([], "node_modules/.bin/playwright-mcp")),
+        _setup_pw_outside_bin,
+        "resolves outside the installed package",
+    ),
+    PinCase(
+        "s2-bin-outside-package-dot-direct",
+        "S2-P1-4",
+        "project-example",
+        _d(_pw([], "./node_modules/.bin/playwright-mcp")),
+        _setup_pw_outside_bin,
+        "resolves outside the installed package",
+    ),
+    PinCase(
+        "s2-bin-outside-package-npx",
+        "S2-P1-4",
+        "playwright",
+        _d(_pw(["--no", "@playwright/mcp"])),
+        _setup_pw_outside_bin,
+        "resolves outside the installed package",
+    ),
+    PinCase(
+        "s2-bin-outside-package-npm-exec",
+        "S2-P1-4",
+        "playwright",
+        _d(_pw(["exec", "--no", "--", "@playwright/mcp"], "npm")),
+        _setup_pw_outside_bin,
+        "resolves outside the installed package",
+    ),
+    PinCase(
+        "s2-linked-package-directory",
+        "S2-P1-4",
+        "project-example",
+        _d(_pw([], "node_modules/.bin/playwright-mcp")),
+        _setup_pw_linked_package,
+        "installed package directory is a link",
+    ),
+    PinCase(
+        "s2-locked-link-entry",
+        "S2-P1-4",
+        "playwright",
+        _d(_pw(["--no", "@playwright/mcp"])),
+        _setup_pw_lock_link_entry,
+        "locked package is a link",
+    ),
+    PinCase(
+        "s2-bin-inside-package-npm-exec",
+        "S2-P1-4",
+        "playwright",
+        _d(_pw(["exec", "--no", "--", "@playwright/mcp"], "npm")),
+        _setup_pw_lock,
+        None,
+    ),
+    # S2-P2: Claude Code's transport discriminator (2.1.337 parser) on governed URL entries.
+    PinCase(
+        "s2-claude-streamable-http-alias",
+        "S2-P2",
+        "github",
+        _d({"type": "streamable-http", "url": PUBLISHER_GH}),
+        lambda r: _pin_evidence(r, PUB_EV),
+        None,
+        ("claude-code",),
+    ),
+    PinCase(
+        "s2-claude-sse",
+        "S2-P2",
+        "github",
+        _d({"type": "sse", "url": PUBLISHER_GH}),
+        lambda r: _pin_evidence(r, PUB_EV),
+        "SSE transport is outside the measured server evidence",
+        ("claude-code",),
+    ),
+    PinCase(
+        "s2-claude-url-without-type",
+        "S2-P2",
+        "github",
+        _d({"url": PUBLISHER_GH}),
+        lambda r: _pin_evidence(r, PUB_EV),
+        "Claude Code skips a url entry without type",
+        ("claude-code",),
+    ),
+    PinCase(
+        "s2-claude-ws",
+        "S2-P2",
+        "github",
+        _d({"type": "ws", "url": "wss://api.githubcopilot.com/mcp/"}),
+        _no_setup,
+        ("url is not a plain http(s) endpoint", "type ws is not an HTTP transport"),
+        ("claude-code",),
+    ),
+    PinCase(
+        "s2-claude-http-without-url",
+        "S2-P2",
+        "github",
+        _d({"type": "http", "command": "tools/github-mcp-server"}),
+        _no_setup,
+        "type http needs a url",
+        ("claude-code",),
+    ),
+    PinCase(
+        "s2-claude-generated-stdio",
+        "S2-P2",
+        "playwright",
+        _d({"type": "stdio", "command": "npx", "args": [PW_EXACT, "--isolated"], "env": {}}),
+        _no_setup,
+        None,
+        ("claude-code",),
+    ),
+    PinCase(
+        "s2-claude-unrelated-url-without-type",
+        "S2-P2",
+        "project-example",
+        _d({"url": "https://example.invalid/mcp"}),
+        _no_setup,
+        None,
+        ("claude-code",),
+    ),
+    PinCase(
+        "s2-agy-url-alias-with-evidence",
+        "S2-P2",
+        "github",
+        _d({"url": PUBLISHER_GH}),
+        lambda r: _pin_evidence(r, PUB_EV),
+        None,
+        ("agy",),
+    ),
+]
+
+
 PIN_PARAMS = [
     pytest.param(project_file, case, id=f"{case.case_id}-{project_file}")
     for case in PIN_CASES
@@ -7787,9 +8693,11 @@ def test_adr0001_project_mcp_registration_pairs(
     if case.expected is None:
         assert violations == [], (case.case_id, violations)
     else:
-        assert len(violations) == 1, (case.case_id, violations)
-        assert case.expected in violations[0], (case.case_id, violations)
-        assert violations[0].startswith(f"{project_file}:{case.name}:"), violations
+        expected = (case.expected,) if isinstance(case.expected, str) else case.expected
+        assert len(violations) == len(expected), (case.case_id, violations)
+        for want, got in zip(expected, violations, strict=True):
+            assert want in got, (case.case_id, violations)
+            assert got.startswith(f"{project_file}:{case.name}:"), violations
 
 
 def test_adr0001_agy_cwd_selects_the_launch_directory(tmp_path: Path) -> None:
@@ -7938,11 +8846,25 @@ def test_adr0001_project_mcp_npm_launcher_resolves_the_locked_package(tmp_path: 
             (npx, f"{package}@{version}"),
             (npm, "exec", "--no", "--", f"{package}@{version}"),
             (str(locked / "node_modules" / ".bin" / bin_name),),
+            (f"node_modules/.bin/{bin_name}",),
+            (f"./node_modules/.bin/{bin_name}",),
         ):
             res = run(locked, *argv)
             assert res.returncode == 0, (argv, res.stdout, res.stderr)
             assert res.stdout.strip() == f"{package}@{version}", (argv, res.stdout)
         assert run(locked, npm, "ls", "--json").returncode == 0
+
+        # A declared bin outside the package directory still runs under `npx --no` and the
+        # direct path; containment is enforced by the lock comparison, not by the launcher.
+        outside = tmp_path / f"outside-{bin_name}"
+        _pin_npm_install(
+            outside, package, bin_name, version, integrity, bins={bin_name: "../escaped/cli.js"}
+        )
+        assert "resolves outside the installed package" in str(
+            _npm_lock_violation(outside, package, bin_name)
+        )
+        escaped = run(outside, npx, "--no", package)
+        assert escaped.returncode == 0 and escaped.stdout.strip() == f"{package}@{version}", escaped
 
         # Installed drift with no hidden lockfile: `npx --no` still runs it, so the launcher binds
         # nothing; the exact selector and `npm ls` refuse it offline; the lock comparison rejects.
