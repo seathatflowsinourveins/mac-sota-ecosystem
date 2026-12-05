@@ -13,8 +13,10 @@ import sys
 import time
 import tomllib
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -6302,6 +6304,221 @@ def _project_mcp_isolation_violations(servers: dict) -> list[str]:
     return violations
 
 
+# ADR-0001 Layer C release binding. A registration in a project MCP file must select one
+# release: an exact npm version in the launcher, a project-local npm install that resolves to
+# the root package-lock.json entry, a digest-bound executable or container image, or, for a
+# URL descriptor, deployment evidence naming the publisher or the local producer artifact.
+PROJECT_MCP_EVIDENCE_REL = ".agents/mcp_release_evidence.json"
+PROJECT_MCP_EVIDENCE_SCHEMA = "mac.project-mcp-evidence.v1"
+OFFICIAL_NPM_PACKAGES = {
+    "chrome-devtools": ("chrome-devtools-mcp", "chrome-devtools-mcp"),
+    "playwright": ("@playwright/mcp", "playwright-mcp"),
+}
+PUBLISHER_MANAGED_MCP_URLS = {"https://api.githubcopilot.com/mcp/": "GitHub"}
+EXACT_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+EXACT_RELEASE_TAG_RE = re.compile(r"^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SRI_SHA512_RE = re.compile(r"^sha512-[A-Za-z0-9+/]{86}==$")
+NPX_NO_INSTALL_FLAGS = ("--no", "--no-install")
+
+
+def _sha256_path(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _split_npm_spec(spec: str) -> tuple[str, str | None]:
+    at = spec.rfind("@")
+    if at > 0:
+        return spec[:at], spec[at + 1 :]
+    return spec, None
+
+
+def _npm_lock_violation(root: Path, package: str, bin_name: str) -> str | None:
+    """Root package-lock.json, npm's hidden lockfile and the installed package must agree."""
+    lock_path = root / "package-lock.json"
+    if not lock_path.is_file():
+        return "no root package-lock.json binds the launched package"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    key = f"node_modules/{package}"
+    entry = (lock.get("packages") or {}).get(key)
+    if lock.get("lockfileVersion", 0) < 2 or not isinstance(entry, dict):
+        return "root package-lock.json has no lockfileVersion>=2 entry for the package"
+    version = str(entry.get("version", ""))
+    if not EXACT_SEMVER_RE.match(version):
+        return "locked version is not exact"
+    if not SRI_SHA512_RE.match(str(entry.get("integrity", ""))):
+        return "locked entry has no sha512 integrity"
+    if not str(entry.get("resolved", "")).startswith("https://registry.npmjs.org/"):
+        return "locked entry is not resolved from the npm registry"
+    hidden_path = root / "node_modules" / ".package-lock.json"
+    hidden = json.loads(hidden_path.read_text(encoding="utf-8")) if hidden_path.is_file() else {}
+    hidden_entry = (hidden.get("packages") or {}).get(key) or {}
+    if (hidden_entry.get("version"), hidden_entry.get("integrity")) != (
+        version,
+        entry["integrity"],
+    ):
+        return "installed tree was not extracted from the locked integrity"
+    pkg_json = root / "node_modules" / package / "package.json"
+    if not pkg_json.is_file():
+        return "locked package is not installed in the project"
+    installed = json.loads(pkg_json.read_text(encoding="utf-8"))
+    if (installed.get("name"), installed.get("version")) != (package, version):
+        return "installed package differs from the lock"
+    bin_link = root / "node_modules" / ".bin" / bin_name
+    pkg_dir = (root / "node_modules" / package).resolve()
+    if not bin_link.exists() or pkg_dir not in bin_link.resolve().parents:
+        return "project bin does not resolve into the locked package"
+    return None
+
+
+def _npm_release_violation(root: Path, kind: str, desc: dict) -> str | None:
+    package, bin_name = OFFICIAL_NPM_PACKAGES[kind]
+    command = str(desc.get("command", ""))
+    args = [str(a) for a in desc.get("args", []) or []]
+    local_bin = f"node_modules/.bin/{bin_name}"
+    if command in (local_bin, f"./{local_bin}"):
+        return _npm_lock_violation(root, package, bin_name)
+    if Path(command).name == "npx":
+        launcher_args = args
+    elif Path(command).name == "npm" and args[:1] == ["exec"]:
+        launcher_args = [a for a in args[1:] if a != "--"]
+    else:
+        return f"unsupported npm launcher {Path(command).name or '<none>'}"
+    spec = next((a for a in launcher_args if _split_npm_spec(a)[0] == package), None)
+    if spec is None or any(a.startswith(("--package", "-p")) for a in launcher_args):
+        return "launcher does not name the package directly"
+    version = _split_npm_spec(spec)[1]
+    if version is not None:
+        if not EXACT_SEMVER_RE.match(version):
+            return f"npm selector {version!r} is not an exact version"
+        if (root / "node_modules" / package).exists():
+            # npx prefers a satisfying local install and trusts npm's hidden lockfile, so a
+            # local install must agree with the root lock before the exact selector binds.
+            local = _npm_lock_violation(root, package, bin_name)
+            if local is not None:
+                return local
+        lock_path = root / "package-lock.json"
+        if lock_path.is_file():
+            entry = (json.loads(lock_path.read_text(encoding="utf-8")).get("packages") or {}).get(
+                f"node_modules/{package}"
+            )
+            if isinstance(entry, dict) and entry.get("version") != version:
+                return "launcher version differs from the root package-lock.json"
+        return None
+    if not any(a in NPX_NO_INSTALL_FLAGS for a in launcher_args):
+        return "version omitted and the launcher may fetch an unlocked release"
+    return _npm_lock_violation(root, package, bin_name)
+
+
+def _artifact_violation(root: Path, command: str, ev: dict) -> str | None:
+    """A file artifact is bound when the command selects that exact file and its digest."""
+    if "/" not in command:
+        return "bare command is selected through PATH, not a bound artifact"
+    selected = (root / command).resolve() if not Path(command).is_absolute() else Path(command)
+    if not selected.is_file():
+        return "selected executable does not exist"
+    if not EXACT_RELEASE_TAG_RE.match(str(ev.get("release", ""))):
+        return "evidence has no exact release"
+    ev_path = Path(str(ev.get("path", "")))
+    ev_selected = ev_path if ev_path.is_absolute() else (root / ev_path).resolve()
+    if ev_selected != selected:
+        return "evidence names a different file than the command selects"
+    if not SHA256_RE.match(str(ev.get("sha256", ""))):
+        return "evidence has no sha256"
+    if _sha256_path(selected) != ev["sha256"]:
+        return "selected executable digest differs from the evidence"
+    return None
+
+
+def _project_mcp_pin_violations(servers: dict, root: Path) -> list[str]:
+    """ADR-0001 Layer C: each project registration must bind one release or deployment."""
+    ev_path = root / PROJECT_MCP_EVIDENCE_REL
+    evidence: dict = {}
+    if ev_path.is_file():
+        doc = json.loads(ev_path.read_text(encoding="utf-8"))
+        if doc.get("schema") == PROJECT_MCP_EVIDENCE_SCHEMA:
+            evidence = doc.get("servers") or {}
+    violations: list[str] = []
+    for name, desc in servers.items():
+        kind = _official_project_mcp_kind(desc)
+        ev = evidence.get(name) if isinstance(evidence.get(name), dict) else None
+        url = str(desc.get("url", ""))
+        problem: str | None = None
+        if url:
+            problem = _url_deployment_violation(root, url, ev)
+        elif kind in OFFICIAL_NPM_PACKAGES:
+            problem = _npm_release_violation(root, kind, desc)
+        elif kind == "github":
+            command = str(desc.get("command", ""))
+            args = [str(a) for a in desc.get("args", []) or []]
+            if Path(command).name in ("docker", "podman"):
+                image = next((a for a in args if "github-mcp-server" in a), "")
+                digest = image.split("@sha256:", 1)[1] if "@sha256:" in image else ""
+                if not SHA256_RE.match(digest):
+                    problem = "container image is not pinned by digest"
+                elif ev is None or ev.get("image_digest") != f"sha256:{digest}":
+                    problem = "container image digest has no matching evidence"
+            elif ev is None:
+                problem = "no release evidence for the executable"
+            else:
+                problem = _artifact_violation(root, command, ev)
+        if problem:
+            violations.append(f"{name}:{problem}")
+    return violations
+
+
+def _url_deployment_violation(root: Path, url: str, ev: dict | None) -> str | None:
+    """A URL binds no client-selected release; evidence names who deploys what behind it."""
+    if ev is None:
+        return "URL descriptor without deployment evidence"
+    if ev.get("url") != url:
+        return "deployment evidence is for a different URL"
+    deployment = ev.get("deployment")
+    if deployment == "publisher-managed":
+        owner = PUBLISHER_MANAGED_MCP_URLS.get(url)
+        if owner is None:
+            return "URL is not a recognized publisher-managed deployment"
+        if ev.get("owner") != owner:
+            return "publisher-managed evidence names a different owner"
+        return None
+    if deployment != "local-release":
+        return "deployment evidence has no recognized deployment kind"
+    match = re.match(r"^http://(127\.0\.0\.1|localhost):(\d+)(/.*)?$", url)
+    if match is None:
+        return "local-release URL is not a loopback http endpoint"
+    if ev.get("owner") != "project":
+        return "local-release evidence names no project owner"
+    if ev.get("listen") != f"127.0.0.1:{match.group(2)}":
+        return "producer listen address differs from the URL"
+    producer = ev.get("producer") or {}
+    if producer.get("kind") == "executable":
+        return _artifact_violation(root, str(producer.get("path", "")), producer)
+    if producer.get("kind") == "npm-lock":
+        kinds = {pkg: k for k, (pkg, _bin) in OFFICIAL_NPM_PACKAGES.items()}
+        kind = kinds.get(str(producer.get("package", "")))
+        if kind is None:
+            return "producer package is not an official npm server"
+        return _npm_lock_violation(root, *OFFICIAL_NPM_PACKAGES[kind])
+    return "deployment evidence binds no producer artifact"
+
+
+PROJECT_MCP_FILES = (".mcp.json", ".agents/mcp_config.json")
+
+
+def _project_mcp_registration_violations(root: Path) -> list[str]:
+    """Isolation and release binding for both supported project MCP files under root."""
+    violations: list[str] = []
+    for rel in PROJECT_MCP_FILES:
+        path = root / rel
+        if path.exists():
+            servers = json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
+            violations += [f"{rel}:{v}" for v in _project_mcp_isolation_violations(servers)]
+            violations += [f"{rel}:{v}" for v in _project_mcp_pin_violations(servers, root)]
+    return violations
+
+
 def test_adr0001_project_scoped_official_mcp_servers_stay_out_of_layers_a_and_b() -> None:
     # Layer A keeps exactly the two ADR-0003 stdio servers in every governed runtime template.
     layer_a_templates = {
@@ -6328,12 +6545,9 @@ def test_adr0001_project_scoped_official_mcp_servers_stay_out_of_layers_a_and_b(
         servers = doc.get("mcpServers", {})
         assert all(_official_project_mcp_kind(v) is None for v in servers.values()), bundle
 
-    # Any project registration in this repository must carry the ADR-0001 isolation flags.
-    for rel in (".mcp.json", ".agents/mcp_config.json"):
-        path = REPO_ROOT / rel
-        if path.exists():
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            assert _project_mcp_isolation_violations(doc.get("mcpServers", {})) == [], rel
+    # Any project registration in this repository must carry the ADR-0001 isolation flags
+    # and bind one release or deployment.
+    assert _project_mcp_registration_violations(REPO_ROOT) == []
 
     # Paired controls for the validator: measured-safe shapes pass, unsafe shapes fail.
     safe = {
@@ -6388,5 +6602,629 @@ def test_adr0001_project_scoped_official_mcp_servers_stay_out_of_layers_a_and_b(
         "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1",
         "--listen-host 127.0.0.1",
         "eager-tool cap of 3",
+        "Release binding for project registrations",
+        PROJECT_MCP_EVIDENCE_REL,
+        PROJECT_MCP_EVIDENCE_SCHEMA,
     ):
         assert needle in adr, needle
+
+
+# Synthetic ADR-0001 release-binding pairs. Each pair keeps transport, isolation flags and
+# environment identical and varies only the release binding. The integrity values are the
+# measured npm dist.integrity strings; the executables are synthetic local files.
+PIN_CDM_INTEGRITY = (
+    "sha512-aTzn91oqq4e/uHE8NJvXF21yGS4svisILdBisKJ1jx1BZEuxRbuZTokCAYe2"
+    "cD7KimB3MY/PTJH4gkIPMu67Pw=="
+)
+PIN_PW_INTEGRITY = (
+    "sha512-4SL9OSINmik3+EObCYJIxH8BkhcqqGU6CM8XIgztW015iBVR9WR6Q0xF180"
+    "Ery+xuEVyyK5r6nC2bOg3zjgCoA=="
+)
+PIN_CDM_FLAGS = ["--isolated", "--headless", "--no-usage-statistics", "--no-performance-crux"]
+PIN_CDM_ENV = {"CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"}
+PIN_PW_FLAGS = ["--isolated", "--headless"]
+PIN_GH_STDIO = ["stdio", "--read-only"]
+PIN_GH_HTTP = ["http", "--read-only", "--listen-host", "127.0.0.1", "--port", "18492"]
+PIN_GH_IMAGE = "ghcr.io/github/github-mcp-server@sha256:" + "ab" * 32
+
+
+def _pin_npm_install(
+    root: Path,
+    package: str,
+    bin_name: str,
+    version: str,
+    integrity: str,
+    *,
+    installed_version: str | None = None,
+    hidden_integrity: str | None = None,
+    lock: bool = True,
+) -> None:
+    pkg_dir = root / "node_modules" / package
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "package.json").write_text(
+        json.dumps(
+            {"name": package, "version": installed_version or version, "bin": {bin_name: "cli.js"}}
+        ),
+        encoding="utf-8",
+    )
+    cli = pkg_dir / "cli.js"
+    cli.write_text(
+        '#!/usr/bin/env node\nconst p = require("./package.json");\n'
+        'console.log(p.name + "@" + p.version);\n',
+        encoding="utf-8",
+    )
+    cli.chmod(0o755)
+    bin_dir = root / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    rel_target = os.path.relpath(cli, bin_dir)
+    (bin_dir / bin_name).unlink(missing_ok=True)
+    (bin_dir / bin_name).symlink_to(rel_target)
+    tail = package.split("/")[-1]
+    entry = {
+        "version": version,
+        "resolved": f"https://registry.npmjs.org/{package}/-/{tail}-{version}.tgz",
+        "integrity": integrity,
+        "bin": {bin_name: "cli.js"},
+    }
+    hidden_entry = {**entry, "integrity": hidden_integrity or integrity}
+    (root / "node_modules" / ".package-lock.json").write_text(
+        json.dumps({"lockfileVersion": 3, "packages": {f"node_modules/{package}": hidden_entry}}),
+        encoding="utf-8",
+    )
+    manifest = {"name": "pin-fixture", "version": "0.0.0", "dependencies": {package: version}}
+    (root / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
+    if lock:
+        (root / "package-lock.json").write_text(
+            json.dumps(
+                {
+                    "name": "pin-fixture",
+                    "lockfileVersion": 3,
+                    "requires": True,
+                    "packages": {"": manifest, f"node_modules/{package}": entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+
+def _pin_executable(root: Path, rel: str = "tools/github-mcp-server") -> str:
+    exe = root / rel
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(b"#!/bin/sh\necho 'GitHub MCP Server synthetic fixture v2.3.0'\n")
+    exe.chmod(0o755)
+    return _sha256_path(exe)
+
+
+def _pin_evidence(root: Path, servers: dict) -> None:
+    path = root / PROJECT_MCP_EVIDENCE_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"schema": PROJECT_MCP_EVIDENCE_SCHEMA, "servers": servers}), encoding="utf-8"
+    )
+
+
+def _gh_exe_evidence(root: Path, *, digest: str | None = None, path: str | None = None) -> dict:
+    real = _pin_executable(root)
+    return {
+        "release": "v2.3.0",
+        "path": path or "tools/github-mcp-server",
+        "sha256": digest or real,
+    }
+
+
+def _setup_cdm_lock(
+    root: Path,
+    *,
+    installed_version: str | None = None,
+    hidden_integrity: str | None = None,
+    lock: bool = True,
+) -> None:
+    _pin_npm_install(
+        root,
+        "chrome-devtools-mcp",
+        "chrome-devtools-mcp",
+        "1.15.0",
+        PIN_CDM_INTEGRITY,
+        installed_version=installed_version,
+        hidden_integrity=hidden_integrity,
+        lock=lock,
+    )
+
+
+def _setup_pw_lock(root: Path, *, lock: bool = True) -> None:
+    _pin_npm_install(
+        root, "@playwright/mcp", "playwright-mcp", "0.0.86", PIN_PW_INTEGRITY, lock=lock
+    )
+
+
+def _cdm(args_head: list[str], command: str = "npx") -> dict:
+    return {"command": command, "args": [*args_head, *PIN_CDM_FLAGS], "env": dict(PIN_CDM_ENV)}
+
+
+def _pw(args_head: list[str], command: str = "npx") -> dict:
+    return {"command": command, "args": [*args_head, *PIN_PW_FLAGS]}
+
+
+def _no_setup(root: Path) -> None:
+    return None
+
+
+# (case id, method, registration name, descriptor, setup, expected violation or None)
+PIN_CASES: list[tuple[str, str, str, dict, Callable[[Path], object], str | None]] = [
+    # Chrome DevTools: exact npm selection in the actual launcher.
+    (
+        "cdm-npx-exact",
+        "npm-exact",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp@1.15.0"]),
+        _no_setup,
+        None,
+    ),
+    (
+        "cdm-npx-omitted",
+        "npm-exact",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp"]),
+        _no_setup,
+        "version omitted",
+    ),
+    (
+        "cdm-npx-latest",
+        "npm-exact",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp@latest"]),
+        _no_setup,
+        "not an exact version",
+    ),
+    (
+        "cdm-npx-range",
+        "npm-exact",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp@^1.15.0"]),
+        _no_setup,
+        "not an exact version",
+    ),
+    # Chrome DevTools: project-local install resolved through the root lock.
+    (
+        "cdm-npx-no-locked",
+        "npm-lock",
+        "chrome-devtools",
+        _cdm(["--no", "chrome-devtools-mcp"]),
+        _setup_cdm_lock,
+        None,
+    ),
+    (
+        "cdm-npx-no-unlocked",
+        "npm-lock",
+        "chrome-devtools",
+        _cdm(["--no", "chrome-devtools-mcp"]),
+        lambda r: _setup_cdm_lock(r, lock=False),
+        "no root package-lock.json",
+    ),
+    (
+        "cdm-npx-no-lock-elsewhere",
+        "npm-lock",
+        "chrome-devtools",
+        _cdm(["--no", "chrome-devtools-mcp"]),
+        lambda r: (_setup_cdm_lock(r / "sub"), (r / "node_modules").mkdir()),
+        "no root package-lock.json",
+    ),
+    (
+        "cdm-npx-no-installed-drift",
+        "npm-lock",
+        "chrome-devtools",
+        _cdm(["--no", "chrome-devtools-mcp"]),
+        lambda r: _setup_cdm_lock(r, installed_version="1.14.0"),
+        "installed package differs",
+    ),
+    (
+        "cdm-npx-no-integrity-drift",
+        "npm-lock",
+        "chrome-devtools",
+        _cdm(["--no", "chrome-devtools-mcp"]),
+        lambda r: _setup_cdm_lock(r, hidden_integrity=PIN_PW_INTEGRITY),
+        "locked integrity",
+    ),
+    (
+        "cdm-bin-locked",
+        "npm-lock",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp"], "node_modules/.bin/chrome-devtools-mcp"),
+        _setup_cdm_lock,
+        None,
+    ),
+    (
+        "cdm-bin-unlocked",
+        "npm-lock",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp"], "node_modules/.bin/chrome-devtools-mcp"),
+        lambda r: _setup_cdm_lock(r, lock=False),
+        "no root package-lock.json",
+    ),
+    # Playwright: exact npm selection and project-local lock.
+    (
+        "cdm-npx-exact-local-drift",
+        "npm-exact",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp@1.15.0"]),
+        lambda r: _setup_cdm_lock(r, installed_version="0.0.1"),
+        "installed package differs",
+    ),
+    ("pw-npx-exact", "npm-exact", "playwright", _pw(["@playwright/mcp@0.0.86"]), _no_setup, None),
+    (
+        "pw-npx-omitted",
+        "npm-exact",
+        "playwright",
+        _pw(["@playwright/mcp"]),
+        _no_setup,
+        "version omitted",
+    ),
+    (
+        "pw-npx-exact-lock-differs",
+        "npm-exact",
+        "playwright",
+        _pw(["@playwright/mcp@0.0.85"]),
+        _setup_pw_lock,
+        "differs from the root package-lock.json",
+    ),
+    (
+        "pw-npm-exec-locked",
+        "npm-lock",
+        "playwright",
+        _pw(["exec", "--no", "--", "@playwright/mcp"], "npm"),
+        _setup_pw_lock,
+        None,
+    ),
+    (
+        "pw-npm-exec-unlocked",
+        "npm-lock",
+        "playwright",
+        _pw(["exec", "--no", "--", "@playwright/mcp"], "npm"),
+        lambda r: _setup_pw_lock(r, lock=False),
+        "no root package-lock.json",
+    ),
+    # GitHub executable (stdio and local http launch forms): the selected file and its digest.
+    (
+        "gh-stdio-bound",
+        "executable",
+        "github",
+        {"command": "tools/github-mcp-server", "args": PIN_GH_STDIO},
+        lambda r: _pin_evidence(r, {"github": _gh_exe_evidence(r)}),
+        None,
+    ),
+    (
+        "gh-stdio-bare-path",
+        "executable",
+        "github",
+        {"command": "github-mcp-server", "args": PIN_GH_STDIO},
+        lambda r: _pin_evidence(r, {"github": _gh_exe_evidence(r)}),
+        "bare command",
+    ),
+    (
+        "gh-stdio-digest-mismatch",
+        "executable",
+        "github",
+        {"command": "tools/github-mcp-server", "args": PIN_GH_STDIO},
+        lambda r: _pin_evidence(r, {"github": _gh_exe_evidence(r, digest="0" * 64)}),
+        "digest differs",
+    ),
+    (
+        "gh-stdio-no-evidence",
+        "executable",
+        "github",
+        {"command": "tools/github-mcp-server", "args": PIN_GH_STDIO},
+        lambda r: _pin_executable(r),
+        "no release evidence",
+    ),
+    (
+        "gh-http-launch-bound",
+        "executable",
+        "github",
+        {"command": "tools/github-mcp-server", "args": PIN_GH_HTTP},
+        lambda r: _pin_evidence(r, {"github": _gh_exe_evidence(r)}),
+        None,
+    ),
+    (
+        "gh-http-launch-bare",
+        "executable",
+        "github",
+        {"command": "github-mcp-server", "args": PIN_GH_HTTP},
+        lambda r: _pin_evidence(r, {"github": _gh_exe_evidence(r)}),
+        "bare command",
+    ),
+    # GitHub container image: digest reference plus matching evidence.
+    (
+        "gh-docker-digest",
+        "container",
+        "github",
+        {"command": "docker", "args": ["run", "-i", "--rm", PIN_GH_IMAGE, *PIN_GH_STDIO]},
+        lambda r: _pin_evidence(r, {"github": {"image_digest": "sha256:" + "ab" * 32}}),
+        None,
+    ),
+    (
+        "gh-docker-tag",
+        "container",
+        "github",
+        {
+            "command": "docker",
+            "args": ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server:v2.3.0", *PIN_GH_STDIO],
+        },
+        lambda r: _pin_evidence(r, {"github": {"image_digest": "sha256:" + "ab" * 32}}),
+        "not pinned by digest",
+    ),
+    # Publisher-managed HTTP: no client-selected version; the owner must be named.
+    (
+        "gh-url-publisher",
+        "http-publisher",
+        "github",
+        {"type": "http", "url": "https://api.githubcopilot.com/mcp/"},
+        lambda r: _pin_evidence(
+            r,
+            {
+                "github": {
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "deployment": "publisher-managed",
+                    "owner": "GitHub",
+                }
+            },
+        ),
+        None,
+    ),
+    (
+        "gh-url-publisher-no-evidence",
+        "http-publisher",
+        "github",
+        {"type": "http", "url": "https://api.githubcopilot.com/mcp/"},
+        _no_setup,
+        "without deployment evidence",
+    ),
+    (
+        "gh-url-publisher-wrong-owner",
+        "http-publisher",
+        "github",
+        {"type": "http", "url": "https://api.githubcopilot.com/mcp/"},
+        lambda r: _pin_evidence(
+            r,
+            {
+                "github": {
+                    "url": "https://api.githubcopilot.com/mcp/",
+                    "deployment": "publisher-managed",
+                    "owner": "Microsoft",
+                }
+            },
+        ),
+        "different owner",
+    ),
+    (
+        "local-url-claimed-publisher",
+        "http-publisher",
+        "local-mcp",
+        {"type": "http", "url": "http://127.0.0.1:18492/"},
+        lambda r: _pin_evidence(
+            r,
+            {
+                "local-mcp": {
+                    "url": "http://127.0.0.1:18492/",
+                    "deployment": "publisher-managed",
+                    "owner": "GitHub",
+                }
+            },
+        ),
+        "not a recognized publisher",
+    ),
+    # Client-selected local release behind a loopback URL: producer artifact and listener.
+    (
+        "gh-url-local-bound",
+        "http-local",
+        "local-mcp",
+        {"type": "http", "url": "http://127.0.0.1:18492/"},
+        lambda r: _pin_evidence(
+            r,
+            {
+                "local-mcp": {
+                    "url": "http://127.0.0.1:18492/",
+                    "deployment": "local-release",
+                    "owner": "project",
+                    "listen": "127.0.0.1:18492",
+                    "producer": {"kind": "executable", **_gh_exe_evidence(r)},
+                }
+            },
+        ),
+        None,
+    ),
+    (
+        "gh-url-local-no-evidence",
+        "http-local",
+        "local-mcp",
+        {"type": "http", "url": "http://127.0.0.1:18492/"},
+        lambda r: _pin_executable(r),
+        "without deployment evidence",
+    ),
+    (
+        "gh-url-local-listen-mismatch",
+        "http-local",
+        "local-mcp",
+        {"type": "http", "url": "http://127.0.0.1:18492/"},
+        lambda r: _pin_evidence(
+            r,
+            {
+                "local-mcp": {
+                    "url": "http://127.0.0.1:18492/",
+                    "deployment": "local-release",
+                    "owner": "project",
+                    "listen": "127.0.0.1:18493",
+                    "producer": {"kind": "executable", **_gh_exe_evidence(r)},
+                }
+            },
+        ),
+        "listen address differs",
+    ),
+    (
+        "gh-url-local-digest-mismatch",
+        "http-local",
+        "local-mcp",
+        {"type": "http", "url": "http://127.0.0.1:18492/"},
+        lambda r: _pin_evidence(
+            r,
+            {
+                "local-mcp": {
+                    "url": "http://127.0.0.1:18492/",
+                    "deployment": "local-release",
+                    "owner": "project",
+                    "listen": "127.0.0.1:18492",
+                    "producer": {"kind": "executable", **_gh_exe_evidence(r, digest="0" * 64)},
+                }
+            },
+        ),
+        "digest differs",
+    ),
+    (
+        "pw-url-local-locked",
+        "http-local",
+        "local-mcp",
+        {"type": "http", "url": "http://127.0.0.1:18491/mcp"},
+        lambda r: (
+            _setup_pw_lock(r),
+            _pin_evidence(
+                r,
+                {
+                    "local-mcp": {
+                        "url": "http://127.0.0.1:18491/mcp",
+                        "deployment": "local-release",
+                        "owner": "project",
+                        "listen": "127.0.0.1:18491",
+                        "producer": {"kind": "npm-lock", "package": "@playwright/mcp"},
+                    }
+                },
+            ),
+        ),
+        None,
+    ),
+    (
+        "pw-url-local-unlocked",
+        "http-local",
+        "local-mcp",
+        {"type": "http", "url": "http://127.0.0.1:18491/mcp"},
+        lambda r: (
+            _setup_pw_lock(r, lock=False),
+            _pin_evidence(
+                r,
+                {
+                    "local-mcp": {
+                        "url": "http://127.0.0.1:18491/mcp",
+                        "deployment": "local-release",
+                        "owner": "project",
+                        "listen": "127.0.0.1:18491",
+                        "producer": {"kind": "npm-lock", "package": "@playwright/mcp"},
+                    }
+                },
+            ),
+        ),
+        "no root package-lock.json",
+    ),
+]
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+@pytest.mark.parametrize(
+    ("case_id", "method", "name", "descriptor", "setup", "expected"),
+    PIN_CASES,
+    ids=[c[0] for c in PIN_CASES],
+)
+def test_adr0001_project_mcp_release_binding_pairs(
+    tmp_path: Path,
+    project_file: str,
+    case_id: str,
+    method: str,
+    name: str,
+    descriptor: dict,
+    setup: Callable[[Path], object],
+    expected: str | None,
+) -> None:
+    setup(tmp_path)
+    target = tmp_path / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"mcpServers": {name: descriptor}}), encoding="utf-8")
+    violations = _project_mcp_registration_violations(tmp_path)
+    if expected is None:
+        assert violations == [], (case_id, method, violations)
+    else:
+        assert len(violations) == 1, (case_id, method, violations)
+        assert expected in violations[0], (case_id, method, violations)
+        assert violations[0].startswith(f"{project_file}:{name}:")
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+def test_adr0001_project_mcp_isolation_failure_and_empty_project_stay_separate(
+    tmp_path: Path, project_file: str
+) -> None:
+    # Empty project: no files, then an empty server map, both pass.
+    assert _project_mcp_registration_violations(tmp_path) == []
+    target = tmp_path / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+    assert _project_mcp_registration_violations(tmp_path) == []
+    # A pinned Playwright registration without isolation fails only on isolation.
+    target.write_text(
+        json.dumps(
+            {"mcpServers": {"playwright": {"command": "npx", "args": ["@playwright/mcp@0.0.86"]}}}
+        ),
+        encoding="utf-8",
+    )
+    assert _project_mcp_registration_violations(tmp_path) == [
+        f"{project_file}:playwright:missing --isolated"
+    ]
+
+
+NPM_BIN = shutil.which("npm")
+NPX_BIN = shutil.which("npx")
+
+
+@pytest.mark.skipif(NPM_BIN is None or NPX_BIN is None, reason="npm and npx are required")
+def test_adr0001_project_mcp_npm_launcher_resolves_the_locked_package(tmp_path: Path) -> None:
+    """The real npm launcher, offline, selects the locked install and refuses drift."""
+    npm, npx = NPM_BIN, NPX_BIN
+    assert npm is not None and npx is not None
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path / "home"),
+        "npm_config_cache": str(tmp_path / "npm-cache"),
+        "npm_config_update_notifier": "false",
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+    }
+
+    def run(root: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            list(argv), cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False
+        )
+
+    for package, bin_name, version, integrity in (
+        ("chrome-devtools-mcp", "chrome-devtools-mcp", "1.15.0", PIN_CDM_INTEGRITY),
+        ("@playwright/mcp", "playwright-mcp", "0.0.86", PIN_PW_INTEGRITY),
+    ):
+        locked = tmp_path / f"locked-{bin_name}"
+        _pin_npm_install(locked, package, bin_name, version, integrity)
+        assert _npm_lock_violation(locked, package, bin_name) is None
+        for argv in (
+            (npx, "--no", package),
+            (npx, "--offline", f"{package}@{version}"),
+            (npm, "exec", "--offline", "--no", "--", f"{package}@{version}"),
+        ):
+            res = run(locked, *argv)
+            assert res.returncode == 0, (argv, res.stdout, res.stderr)
+            assert res.stdout.strip() == f"{package}@{version}", (argv, res.stdout)
+        assert run(locked, npm, "ls", "--offline", "--json").returncode == 0
+
+        # Installed drift: `npx --no` runs whatever is installed, so the launcher alone binds
+        # no release; the lock comparison is what rejects it.
+        drift = tmp_path / f"drift-{bin_name}"
+        _pin_npm_install(drift, package, bin_name, version, integrity, installed_version="0.0.1")
+        (drift / "node_modules" / ".package-lock.json").unlink()
+        assert _npm_lock_violation(drift, package, bin_name) is not None
+        loose = run(drift, npx, "--no", package)
+        assert loose.returncode == 0, loose.stderr
+        assert loose.stdout.strip() == f"{package}@0.0.1"
+        exact = run(drift, npx, "--offline", f"{package}@{version}")
+        assert exact.returncode != 0, exact.stdout
+        assert run(drift, npm, "ls", "--offline", "--json").returncode != 0
