@@ -43,7 +43,8 @@ def save():
 
 
 def command(args, env=None):
-    return subprocess.run(
+    # Callers supply argument vectors using the signed checkout and guest-owned files.
+    return subprocess.run(  # noqa: S603
         args,
         check=False,
         env=env,
@@ -121,7 +122,7 @@ def platform():
             "tree": TREE,
             "arch": os.uname().machine,
             "uid": os.getuid(),
-            "image": os.environ.get("ImageVersion"),
+            "image": os.environ.get("ImageVersion"),  # noqa: SIM112 - GitHub runner variable
             "macos": required(["sw_vers", "-productVersion"]),
             "available_bytes": shutil.disk_usage(TEMP).free,
         }
@@ -145,9 +146,7 @@ def platform():
     label = "org.foundation-qualification.gui-probe"
     check(not job(label)["loaded"], "probe label occupied")
     path = TEMP / "gui-probe.plist"
-    path.write_bytes(
-        plistlib.dumps({"Label": label, "ProgramArguments": ["/usr/bin/true"]})
-    )
+    path.write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": ["/usr/bin/true"]}))
     try:
         required(["launchctl", "bootstrap", DOMAIN, str(path)])
         check(job(label)["loaded"], "GUI probe did not register")
@@ -192,8 +191,7 @@ def case_environment():
         "CFFIXED_USER_HOME": str(PROFILE),
         "USER": os.environ["USER"],
         "LOGNAME": os.environ["USER"],
-        "PATH": f"{PROFILE}/.local/share/mise/shims:{PROFILE}/.local/bin:"
-        + os.environ["PATH"],
+        "PATH": f"{PROFILE}/.local/share/mise/shims:{PROFILE}/.local/bin:" + os.environ["PATH"],
         "TMPDIR": str(TEMP) + "/",
         "LANG": "en_US.UTF-8",
         "SHELL": "/bin/bash",
@@ -280,6 +278,13 @@ def run_case(name, args, env):
                 if match[1].strip() in result.stdout:
                     source_errors.append(f"{path}:{line_no}")
     report["matching_source_diagnostics"] = sorted(set(source_errors))
+    report["launchctl_errors"] = sorted(
+        set(re.findall(r"(?i)(?:bootstrap|boot-out|bootout) failed: (\d{1,3})", result.stdout))
+    )
+    report["restored_working_fallback"] = "Restored working fallback LaunchAgent" in result.stdout
+    report["rollback_readiness_failed"] = (
+        "Rollback verification failed for fallback LaunchAgent" in result.stdout
+    )
     record[name] = report
     save()
     return result
@@ -304,9 +309,7 @@ def provider_state(env):
         env,
     )
     socket = command(["lsof", "-nP", "-iTCP:9200", "-sTCP:LISTEN", "-Fpcn"], env)
-    pids = sorted(
-        int(x[1:]) for x in socket.stdout.splitlines() if re.fullmatch(r"p\d+", x)
-    )
+    pids = sorted(int(x[1:]) for x in socket.stdout.splitlines() if re.fullmatch(r"p\d+", x))
     pid = job(available[0])["pid"] if len(available) == 1 else None
     hosts = listeners()["9200"]
     return {
@@ -327,9 +330,7 @@ def check_installed(env):
     result = {}
     roots = PROFILE / ".gemini/config/plugins"
     for name in PLUGINS:
-        p = command(
-            ["agy", "plugin", "validate", "--strict", "--json", str(roots / name)], env
-        )
+        p = command(["agy", "plugin", "validate", "--strict", "--json", str(roots / name)], env)
         try:
             findings = len(json.loads(p.stdout)["findings"])
         except (KeyError, ValueError, TypeError):
@@ -341,31 +342,23 @@ def check_installed(env):
     for path in sorted(files):
         practice_hash.update(str(path.relative_to(practice)).encode() + b"\0")
         practice_hash.update(str(stat.S_IMODE(path.stat().st_mode)).encode() + b"\0")
-        check(
-            not restricted(path), "unexpected protected name in public practice package"
-        )
+        check(not restricted(path), "unexpected protected name in public practice package")
         practice_hash.update(path.read_bytes())
     stamp = PROFILE / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     practice_pin_ok = (
-        stamp.is_file()
-        and stamp.read_text().strip() == "c1a18e7c876a37e34ef5f5e8e4b68a7d6af2edec"
+        stamp.is_file() and stamp.read_text().strip() == "c1a18e7c876a37e34ef5f5e8e4b68a7d6af2edec"
     )
     declaration = practice / "plugin.json"
     practice_version_ok = (
-        declaration.is_file()
-        and json.loads(declaration.read_text()).get("version") == "3.4.0"
+        declaration.is_file() and json.loads(declaration.read_text()).get("version") == "3.4.0"
     )
     bifrost = PROFILE / "Library/LaunchAgents/org.bifrost.local.plist"
     values = {}
     if bifrost.exists():
         plist = plistlib.loads(bifrost.read_bytes())
         values = {k: plist.get(k) for k in ("Disabled", "RunAtLoad", "KeepAlive")}
-    admission = command(
-        ["python3", "-I", "scripts/launch_bifrost.py", "--check-admission"], env
-    )
-    parity = command(
-        ["python3", "scripts/check_upstream_drift.py", "--check-parity"], env
-    )
+    admission = command(["python3", "-I", "scripts/launch_bifrost.py", "--check-admission"], env)
+    parity = command(["python3", "scripts/check_upstream_drift.py", "--check-parity"], env)
     manifest = command(["python3", "scripts/sync_mac_manifest.py", "--check"], env)
     return {
         "plugins": result,
@@ -445,9 +438,7 @@ def exercise_recovery(env):
 
 def qualify():
     check(record.get("gui_register_and_remove") is True, "platform check missing")
-    check(
-        not PROFILE.exists() and not BACKUP.exists(), "qualification directory occupied"
-    )
+    check(not PROFILE.exists() and not BACKUP.exists(), "qualification directory occupied")
     PROFILE.mkdir(mode=0o700)
     charter = PROFILE / ".agents/CHARTER.md"
     charter.parent.mkdir()
@@ -485,8 +476,25 @@ def qualify():
         record["installed"] = check_installed(env)
         save()
         if first.returncode == 0:
+            exercise_recovery(env)
+            record["repeat_entry"] = provider_state(env)
+            save()
             repeat = run_case("repeat_bootstrap", ["just", "bootstrap-full"], env)
             second = check_installed(env)
+            record["repeat_xerj"] = second["xerj"]
+            if repeat.returncode != 0 and not second["xerj"]["labels"]:
+                prior_plist = PROFILE / "Library/LaunchAgents/org.xerj.local.plist"
+                native_retry = command(["launchctl", "bootstrap", DOMAIN, str(prior_plist)], env)
+                deadline = time.monotonic() + 15
+                while native_retry.returncode == 0 and time.monotonic() < deadline:
+                    if provider_state(env)["ready"]:
+                        break
+                    time.sleep(0.5)
+                record["manual_re_registration"] = {
+                    "native_exit": native_retry.returncode,
+                    "observed": provider_state(env),
+                }
+                save()
             record["repeat_stable"] = (
                 repeat.returncode == 0
                 and second["practice_files"] == 25
@@ -495,7 +503,6 @@ def qualify():
                 and second["xerj"]["ready"]
             )
             save()
-        exercise_recovery(env)
     finally:
         for name in LABELS:
             if job(name)["loaded"]:
@@ -510,11 +517,9 @@ def qualify():
             "restored_doctor", ["/bin/bash", "scripts/doctor-mac-foundation.sh"], env
         )
         state = service_state()
-        doctor_match = (
-            before_doctor.returncode == after_doctor.returncode
-            and doctor_counts(before_doctor.stdout)
-            == doctor_counts(after_doctor.stdout)
-        )
+        doctor_match = before_doctor.returncode == after_doctor.returncode and doctor_counts(
+            before_doctor.stdout
+        ) == doctor_counts(after_doctor.stdout)
         git_status = command(["git", "status", "--porcelain=v1"], env)
         source_clean = git_status.returncode == 0 and git_status.stdout.strip() == ""
         record["rollback"] = {
@@ -542,8 +547,7 @@ def qualify():
     )
     check(
         ins["xerj"]["ready"]
-        and ins["bifrost_plist"]
-        == {"Disabled": True, "RunAtLoad": False, "KeepAlive": False}
+        and ins["bifrost_plist"] == {"Disabled": True, "RunAtLoad": False, "KeepAlive": False}
         and ins["bifrost_admission_exit"] != 0
         and all(not v for p, v in ins["services"]["listeners"].items() if p != "9200")
         and not ins["services"]["loaded"]["org.bifrost.local"],
@@ -551,10 +555,7 @@ def qualify():
     )
     check(record["transition"]["result"] == "pass", "fallback recovery unverified")
     check(
-        paths_match
-        and state == record["initial_services"]
-        and doctor_match
-        and source_clean,
+        paths_match and state == record["initial_services"] and doctor_match and source_clean,
         "in-place rollback differs",
     )
 
@@ -575,10 +576,8 @@ if __name__ == "__main__":
         IndexError,
         TypeError,
     ) as error:
-        record["problem"] = (
-            str(error) if isinstance(error, RuntimeError) else type(error).__name__
-        )
+        record["problem"] = str(error) if isinstance(error, RuntimeError) else type(error).__name__
         save()
         print("Qualification held.", record["problem"])
-        raise SystemExit(1)
+        raise SystemExit(1) from error
     save()
