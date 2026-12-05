@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import os
@@ -35,6 +36,13 @@ BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/
 PLUGIN_DIR = REPO_ROOT / "plugins" / "noesis-remote-bridge"
 TEMPLATES_DIR = REPO_ROOT / "templates"
 SCRIPTS_DIR = REPO_ROOT / "scripts"
+
+# Stand-in for the remote resolver's tab-separated output: worktree base, primary, jobs
+# directory and data root (all on the WSL host's native filesystem).
+_RESOLVER_STANDIN = (
+    "printf '/srv/wsl/workspaces\\t/srv/wsl/noesis\\t"
+    "/srv/wsl/sota-data/manifests/jobs\\t/srv/wsl/sota-data\\n'"
+)
 
 OFFICIAL_AGY_PLUGIN_KEYS = {
     "name",
@@ -471,7 +479,7 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             "cat >/dev/null\n"
             'if [[ "${!#}" == python3* ]]; then\n'
             '  [[ -z "${FAIL_LOOKUP:-}" ]] || exit 1\n'
-            "  echo /mnt/z/workspaces; exit 0\nfi\n"
+            f"  {_RESOLVER_STANDIN}; exit 0\nfi\n"
             f'printf "%s\\n" "$*" >> "{ssh_log}"\n'
             'if [[ "$*" == *"job-01"* ]]; then\n'
             f'  NOESIS_QUEUE_DIR="{queue_dir}" "{BASH_BIN}" "{script}" '
@@ -624,7 +632,7 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
                 "#!/usr/bin/env bash\n"
                 "set -euo pipefail\n"
                 "cat >/dev/null\n"
-                'if [[ "${!#}" == python3* ]]; then echo /mnt/z/workspaces; exit 0; fi\n'
+                f'if [[ "${{!#}}" == python3* ]]; then {_RESOLVER_STANDIN}; exit 0; fi\n'
                 'if [[ "$*" == *"atom-01"* ]]; then\n'
                 f'  : > "{trip_file}"\n'
                 "fi\n"
@@ -688,10 +696,13 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             assert "atom-01" in flushed_ids
             assert "atom-02" not in flushed_ids
 
-            # sync-mirror must NOT silently report ok when tearsheets rsync fails.
+            # sync-mirror must NOT silently report ok when tearsheets rsync fails. The manifest
+            # transfer delivers every contract member so only the tearsheet failure remains.
             mock_rsync = mock_bin / "rsync"
             mock_rsync.write_text(
-                '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 23; fi\nexit 0\n',
+                '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 23; fi\n'
+                f"for f in {' '.join(_contract_key_manifests())}; do "
+                'printf "{}\\n" > "${!#}/${f}"; done\nexit 0\n',
                 encoding="utf-8",
             )
             mock_rsync.chmod(0o755)
@@ -1152,7 +1163,7 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
                 "#!/usr/bin/env bash\n"
                 "set -euo pipefail\n"
                 "cat >/dev/null\n"
-                'if [[ "${!#}" == python3* ]]; then echo /mnt/z/workspaces; exit 0; fi\n'
+                f'if [[ "${{!#}}" == python3* ]]; then {_RESOLVER_STANDIN}; exit 0; fi\n'
                 'if [[ "$*" == *"inc-02"* ]]; then\n'
                 f'  cp "{queue_dir}/pending_jobs.jsonl" "{job2_seen_pending}"\n'
                 "fi\n"
@@ -1245,7 +1256,8 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
             mock_ssh_scp.chmod(0o755)
             mock_scp = no_rsync_bin / "scp"
             mock_scp.write_text(
-                '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 19; fi\nexit 0\n',
+                '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 19; fi\n'
+                'printf "{}\\n" > "${!#}"\nexit 0\n',
                 encoding="utf-8",
             )
             mock_scp.chmod(0o755)
@@ -1304,10 +1316,12 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
                 text=True,
                 check=False,
             )
-            assert r_rs.returncode == 0, r_rs.stderr
+            # The transport omits h114, a required contract member, so the run cannot succeed.
+            assert r_rs.returncode == 1, r_rs.stderr
             rs_rcpt = json.loads((rs_mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
-            assert rs_rcpt["online"] is True
-            assert rs_rcpt["manifests_ok"] is True
+            assert rs_rcpt["online"] is False
+            assert rs_rcpt["manifests_ok"] is False
+            assert rs_rcpt["key_manifests_missing"] == ["h114_prewall_dossier.json"]
             assert rs_rcpt["tearsheets_ok"] is True
             assert len(rs_rcpt["key_manifests_present"]) == 5
             assert (
@@ -1516,6 +1530,8 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
     probe_doc = json.loads((preserved_dir / "last_offline_probe.json").read_text(encoding="utf-8"))
     assert probe_doc["online"] is False
     assert probe_doc["preserved_last_sync_receipt"] is True
+    # The pre-v2 fixture stays preserved, but it is labelled as unverified per member.
+    assert probe_doc["prior_receipt_schema"] == "legacy-unverified"
     assert ((preserved_dir / "last_offline_probe.json").stat().st_mode & 0o777) == 0o600
 
     r_bad_sz = subprocess.run(
@@ -1561,7 +1577,13 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
             text=True,
             check=False,
         )
-        assert r_rs2.returncode == 0, r_rs2.stderr
+        # This transport only logs its arguments, so it publishes no members and must fail.
+        assert r_rs2.returncode == 1, r_rs2.stderr
+        rs2_rcpt = json.loads(
+            (tmp_path / "rs_strict_mirror" / "mirror_receipt.json").read_text(encoding="utf-8")
+        )
+        assert rs2_rcpt["manifests_ok"] is False
+        assert rs2_rcpt["key_manifests_missing"] == _contract_key_manifests()
         rs_logged = rs_log.read_text(encoding="utf-8")
         assert "--no-links" in rs_logged
         assert "--include=h114_prewall_dossier.json" in rs_logged
@@ -1964,6 +1986,9 @@ def test_round18_tmux_job_quoting_and_readonly_worktree_enforcement(tmp_path: Pa
         encoding="utf-8",
     )
     (mock_bin / "ssh").chmod(0o755)
+    # The local stand-in host reports every operational path on native ext4.
+    (mock_bin / "findmnt").write_text("#!/bin/sh\necho '/ ext4'\n", encoding="utf-8")
+    (mock_bin / "findmnt").chmod(0o755)
 
     # Mock systemd-run & systemctl to run the inner bash -lc command synchronously for verification.
     (mock_bin / "systemd-run").write_text(
@@ -2824,65 +2849,51 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert "for paired Orca WS (:6770)" not in dispatch_text
 
 
-@pytest.mark.parametrize(
-    ("mode", "project", "configured", "inherited", "nested", "override", "expected"),
-    [
-        (
-            "run-job",
-            "noesis",
-            "/mnt/z/workspaces",
-            "~/unused",
-            True,
-            "",
-            "/mnt/z/workspaces/noesis",
-        ),
-        (
-            "tmux-job",
-            "mac-sota-ecosystem",
-            None,
-            "~/orca/workspaces",
-            True,
-            "",
-            "REMOTE/orca/workspaces/mac-sota-ecosystem",
-        ),
-        (
-            "tmux-job",
-            "agy-sota-convergence",
-            "~/orca/workspaces",
-            "/mnt/z/workspaces",
-            True,
-            "",
-            "REMOTE/orca/workspaces/agy-sota-convergence",
-        ),
-        (
-            "run-job",
-            "noesis",
-            "/mnt/z/workspaces",
-            "~/unused",
-            True,
-            "~/custom base",
-            "REMOTE/custom base",
-        ),
-        (
-            "tmux-job",
-            "noesis",
-            "../other-project-trees",
-            "~/unused",
-            False,
-            "",
-            "/mnt/z/other-project-trees",
-        ),
-        ("run-job", "noesis", None, "~/flat", False, "", "REMOTE/flat"),
-        ("tmux-job", "noesis", None, None, True, "", None),
-        ("run-job", "noesis", "relative/path", "~/unused", False, "", None),
-    ],
-)
-def test_dispatch_uses_executing_projects_worktree_root(
-    tmp_path, mode, project, configured, inherited, nested, override, expected
-):
+def _dispatch_resolution(
+    tmp_path: Path,
+    mode: str,
+    project: str,
+    configured: str | None,
+    inherited: str | None,
+    nested: bool,
+    override: str,
+    env_extra: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    """Run a job launcher against an isolated stand-in for the WSL account.
+
+    The SSH stand-in runs the genuine remote resolver locally with HOME set to a fake WSL
+    home, and records the launch command instead of running it. findmnt returns a fixed mount
+    table: / is ext4 and Disk-Z (/mnt/z) is 9p, plus a symlink and two bind mounts into 9p.
+    """
     remote_home = tmp_path / "wsl-account"
     remote_home.mkdir()
-    primary = f"/mnt/z/{project}"
+    drvfs = tmp_path / "drvfs"
+    for sub in ("linked", "sota-data/manifests/jobs"):
+        (drvfs / sub).mkdir(parents=True)
+    (remote_home / "linked").symlink_to(drvfs / "linked")
+    for sub in ("bound", "spaced drvfs", "noesis", "sota-data/manifests"):
+        (remote_home / sub).mkdir(parents=True)
+    (remote_home / "redirected-data" / "manifests").mkdir(parents=True)
+    (remote_home / "redirected-data" / "manifests" / "jobs").symlink_to(
+        drvfs / "sota-data/manifests/jobs"
+    )
+    mounts = tmp_path / "mounts"
+    mounts.write_text(
+        "/ ext4\n/mnt/z 9p\n"
+        f"{drvfs.resolve()} 9p\n"
+        f"{(remote_home / 'bound').resolve()} 9p\n"
+        f"{remote_home.resolve()}/spaced\\x20drvfs 9p\n"
+    )
+    findmnt = tmp_path / "findmnt"
+    findmnt.write_text(
+        '#!/bin/sh\ntest "$*" = "-rn -o TARGET,FSTYPE" || exit 2\n'
+        'if [ -n "$NO_MOUNT_TABLE" ]; then exit 1; fi\n'
+        f'cat "{mounts}"\n'
+    )
+    findmnt.chmod(0o755)
+    env_extra = dict(env_extra or {})
+    primary_setting = env_extra.pop("NOESIS_REPO_ROOT", f"~/{project}")
+    primary = os.path.expanduser(primary_setting.replace("~", str(remote_home), 1))
     repo = {"path": primary, "kind": "git", "id": "selected-id"}
     setup = {
         "path": primary,
@@ -2926,31 +2937,282 @@ def test_dispatch_uses_executing_projects_worktree_root(
     env = {
         "HOME": str(tmp_path / "mac-account"),
         "PATH": f"{tmp_path}:{os.defpath}",
-        "NOESIS_REPO_ROOT": primary,
+        "NOESIS_REPO_ROOT": primary_setting,
         "NOESIS_WORKSPACES_ROOT": override,
         "NOESIS_ORCA_USER_DATA_PATH": f"~/.config/{profile.name}",
         "CAPTURE": str(capture),
         "PYTHON_BIN": sys.executable,
+        **env_extra,
     }
     result = subprocess.run(
-        [
-            BASH_BIN,
-            str(SCRIPTS_DIR / "noesis_dispatch.sh"),
-            mode,
-            "--id",
-            "investigation",
-            "--cmd",
-            "true",
-        ],
+        [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), mode, "--id", "investigation"]
+        + ["--cmd", "true"],
         env=env,
         capture_output=True,
         text=True,
     )
+    return result, capture, remote_home
+
+
+# Pre-cutover DrvFs/9p bases (direct, symlinked, bind-mounted or via the explicit fallback)
+# are controlled failures; the ext4 bases under the WSL home are the passing examples.
+@pytest.mark.parametrize(
+    ("mode", "project", "configured", "inherited", "nested", "override", "expected"),
+    [
+        ("run-job", "noesis", "/mnt/z/workspaces", "~/unused", True, "", None),
+        (
+            "tmux-job",
+            "mac-sota-ecosystem",
+            None,
+            "~/orca/workspaces",
+            True,
+            "",
+            "REMOTE/orca/workspaces/mac-sota-ecosystem",
+        ),
+        (
+            "tmux-job",
+            "agy-sota-convergence",
+            "~/orca/workspaces",
+            "/mnt/z/workspaces",
+            True,
+            "",
+            "REMOTE/orca/workspaces/agy-sota-convergence",
+        ),
+        (
+            "run-job",
+            "noesis",
+            "/mnt/z/workspaces",
+            "~/unused",
+            True,
+            "~/custom base",
+            "REMOTE/custom base",
+        ),
+        ("tmux-job", "noesis", "/mnt/z/other-project-trees", "~/unused", False, "", None),
+        ("run-job", "noesis", None, "~/flat", False, "", "REMOTE/flat"),
+        ("tmux-job", "noesis", None, None, True, "", None),
+        ("run-job", "noesis", "relative/path", "~/unused", False, "", None),
+        ("run-job", "noesis", "~/workspaces", "~/unused", True, "", "REMOTE/workspaces/noesis"),
+        ("tmux-job", "noesis", "~/linked", "~/unused", True, "", None),
+        ("run-job", "noesis", "~/bound", "~/unused", True, "", None),
+        ("run-job", "noesis", "~/spaced drvfs", "~/unused", False, "", None),
+        ("tmux-job", "noesis", "~/workspaces", "~/unused", True, "/mnt/z/workspaces", None),
+    ],
+)
+def test_dispatch_uses_executing_projects_worktree_root(
+    tmp_path, mode, project, configured, inherited, nested, override, expected
+):
+    result, capture, remote_home = _dispatch_resolution(
+        tmp_path, mode, project, configured, inherited, nested, override
+    )
     if expected is None:
         assert result.returncode != 0
         assert not capture.exists()
+        if configured in ("~/linked", "~/bound", "~/spaced drvfs") or "/mnt/z/" in (
+            override + str(configured)
+        ):
+            assert "is on 9p; use a native ext4 path" in result.stderr
     else:
         assert result.returncode == 0, result.stderr
         worktree = expected.replace("REMOTE", str(remote_home)) + "/investigation"
         # The generated systemd and tmux commands use Bash and POSIX shell quoting respectively.
         assert worktree in capture.read_text().replace("\\ ", " ")
+
+
+# The primary, the data root and the actual jobs directory get the same check as the worktree
+# base, whether set directly, overridden or redirected through a symlinked subdirectory.
+@pytest.mark.parametrize("mode", ["run-job", "tmux-job"])
+@pytest.mark.parametrize(
+    ("env_extra", "refused"),
+    [
+        ({}, None),
+        ({"NOESIS_REPO_ROOT": "/mnt/z/noesis"}, "primary /mnt/z/noesis is on 9p"),
+        ({"NOESIS_DATA_ROOT": "/mnt/z/sota-data"}, "data root /mnt/z/sota-data is on 9p"),
+        ({"NOESIS_MANIFESTS_ROOT": "/mnt/z/sota-data/manifests"}, "jobs directory /mnt/z"),
+        ({"NOESIS_MANIFESTS_ROOT": "~/redirected-data/manifests"}, "jobs directory"),
+        ({"NO_MOUNT_TABLE": "1"}, "is on an unverified filesystem"),
+    ],
+)
+def test_dispatch_requires_native_ext4_operational_paths(tmp_path, mode, env_extra, refused):
+    result, capture, remote_home = _dispatch_resolution(
+        tmp_path, mode, "noesis", "~/workspaces", "~/unused", True, "", env_extra
+    )
+    if refused:
+        assert result.returncode != 0
+        assert refused in result.stderr and "use a native ext4 path" in result.stderr
+        assert not capture.exists(), "the launcher must not write before the check passes"
+        return
+    assert result.returncode == 0, result.stderr
+    launch = capture.read_text().replace("\\ ", " ")
+    home = str(remote_home.resolve())
+    # Defaults land on the WSL home: ~/noesis, ~/sota-data and ~/sota-data/manifests/jobs.
+    assert f"git -C {home}/noesis" in launch
+    assert f"{home}/sota-data/manifests/jobs" in launch
+    assert f"TIER0_DATA_ROOT={home}/sota-data" in launch.replace("'", "")
+    assert "/mnt/z" not in launch
+
+
+def _contract_key_manifests() -> list[str]:
+    contract = json.loads((TEMPLATES_DIR / "noesis_federation_contract.json").read_text("utf-8"))
+    return contract["workflows"]["read_only_manifest_mirror"]["key_manifests"]
+
+
+def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -> None:
+    """Run the genuine writer over the real rsync binary against a local source tree.
+
+    The only stand-in is the transport host: the wrapper drops the ``noesis:`` prefix so
+    rsync copies from a local directory with the writer's own filters and size limits.
+    """
+    real_rsync = shutil.which("rsync")
+    if real_rsync is None:
+        pytest.skip("rsync is not installed")
+    key_manifests = _contract_key_manifests()
+    source = tmp_path / "remote-manifests"
+    (source / "tearsheets").mkdir(parents=True)
+    wrapper_dir = tmp_path / "transport"
+    wrapper_dir.mkdir()
+    rsync = wrapper_dir / "rsync"
+    rsync.write_text(
+        '#!/bin/bash\nargs=()\nfor a in "$@"; do args+=("${a#noesis:}"); done\n'
+        f'exec "{real_rsync}" "${{args[@]}}"\n',
+        encoding="utf-8",
+    )
+    rsync.chmod(0o755)
+    mirror = tmp_path / "mirror"
+
+    def publish(names: list[str], *, body: bytes | None = None) -> dict[str, bytes]:
+        for stale in source.glob("*.json"):
+            stale.unlink()
+        written = {}
+        for name in names:
+            content = body if body is not None else json.dumps({"member": name}).encode()
+            (source / name).write_bytes(content)
+            written[name] = content
+        return written
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(16)
+        env = {
+            **os.environ,
+            "NOESIS_TAILSCALE_HOST": "127.0.0.1",
+            "NOESIS_SSH_PORT": str(srv.getsockname()[1]),
+            "NOESIS_ORCA_PORT": "1",
+            "NOESIS_PROBE_TIMEOUT_SECS": "0.5",
+            "NOESIS_MANIFESTS_ROOT": str(source),
+            "NOESIS_OFFLINE_MIRROR_DIR": str(mirror),
+            "PATH": f"{wrapper_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "PYTHON_BIN": sys.executable,
+        }
+
+        def sync() -> tuple[subprocess.CompletedProcess[str], dict]:
+            run = subprocess.run(
+                [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            receipt = json.loads((mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
+            assert not list(mirror.glob(".sync-stage*")), "staging directory must be removed"
+            return run, receipt
+
+        # 1. Controlled failing example: no members published and a clean destination.
+        empty_run, empty = sync()
+        assert empty_run.returncode != 0
+        assert empty["transport_reachable"] is True
+        assert empty["manifests_ok"] is False
+        assert empty["online"] is False
+        assert empty["key_manifests_current"] == []
+        assert empty["key_manifests_missing"] == key_manifests
+        assert empty["last_successful_synced_at_utc"] is None
+
+        # 2. Genuine passing example: every contract member plus one tearsheet.
+        published = publish([*key_manifests, "persymbol_e2e_wave2_manifest.json"])
+        (source / "tearsheets" / "report.html").write_text("<html></html>\n", encoding="utf-8")
+        full_run, full = sync()
+        assert full_run.returncode == 0, full_run.stderr
+        assert full["receipt_schema"] == "mac-sota.noesis-mirror-receipt.v2"
+        assert full["online"] is True and full["manifests_ok"] is True
+        assert full["key_manifests_current"] == key_manifests
+        assert full["key_manifests_missing"] == []
+        assert full["key_manifests_stale"] == []
+        assert full["last_successful_synced_at_utc"] == full["synced_at_utc"]
+        assert full["tearsheets_mirrored"] == ["report.html"]
+        for name, content in published.items():
+            mirrored = (mirror / "manifests" / name).read_bytes()
+            assert mirrored == content
+            assert full["manifest_sha256"][name] == hashlib.sha256(content).hexdigest()
+
+        # An unreachable transport keeps the verified receipt and marks every cached copy stale.
+        offline_run = subprocess.run(
+            [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
+            env={**env, "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert offline_run.returncode == 1
+        offline = json.loads((mirror / "last_offline_probe.json").read_text(encoding="utf-8"))
+        assert offline["transport_reachable"] is False
+        assert offline["preserved_last_sync_receipt"] is True
+        assert offline["prior_receipt_schema"] == "mac-sota.noesis-mirror-receipt.v2"
+        assert offline["key_manifests_current"] == []
+        assert offline["key_manifests_stale"] == key_manifests
+        assert json.loads((mirror / "mirror_receipt.json").read_text(encoding="utf-8")) == full
+
+        # 3. The same absence after a filled destination: cached copies are kept but stale.
+        publish([])
+        stale_run, stale = sync()
+        assert stale_run.returncode != 0
+        assert stale["manifests_ok"] is False
+        assert stale["key_manifests_current"] == []
+        assert stale["key_manifests_stale"] == key_manifests
+        assert stale["key_manifests_present"] == key_manifests
+        assert stale["last_successful_synced_at_utc"] == full["synced_at_utc"]
+        assert (mirror / "manifests" / key_manifests[0]).read_bytes() == published[key_manifests[0]]
+
+        # 4. Partial publication names the missing member.
+        publish(key_manifests[:-1])
+        partial_run, partial = sync()
+        assert partial_run.returncode != 0
+        assert partial["key_manifests_missing"] == key_manifests[-1:]
+
+        # 5. Unparseable content is never promoted over the cached copy.
+        publish(key_manifests)
+        (source / key_manifests[1]).write_bytes(b'{"truncated": ')
+        invalid_run, invalid = sync()
+        assert invalid_run.returncode != 0
+        assert invalid["invalid_manifests"] == [key_manifests[1]]
+        assert key_manifests[1] in invalid["key_manifests_stale"]
+        assert (mirror / "manifests" / key_manifests[1]).read_bytes() == published[key_manifests[1]]
+
+        # 6. Tearsheets have no member contract, so an empty set stays valid and is explicit.
+        publish(key_manifests)
+        shutil.rmtree(source / "tearsheets")
+        (source / "tearsheets").mkdir()
+        no_sheets_run, no_sheets = sync()
+        assert no_sheets_run.returncode == 0, no_sheets_run.stderr
+        assert no_sheets["tearsheets_ok"] is True
+        assert no_sheets["tearsheets_mirrored"] == []
+
+        # The scheduled consumer reports the writer's verdict through its exit status. Run copies
+        # outside any git checkout so the consumer cannot pull, and without the doctor or router.
+        consumer_repo = tmp_path / "consumer-repo"
+        (consumer_repo / "scripts").mkdir(parents=True)
+        for script_name in ("sync_and_doctor_launchd.sh", "noesis_dispatch.sh"):
+            shutil.copy2(SCRIPTS_DIR / script_name, consumer_repo / "scripts" / script_name)
+        consumer_env = {
+            **env,
+            "MAC_SOTA_REPO_DIR": str(consumer_repo),
+            "MAC_SOTA_STATE_DIR": str(tmp_path / "consumer-state"),
+        }
+        for members, verdict in (([], "mirror_failed"), (key_manifests, "mirrored_ok")):
+            publish(members)
+            consumer = subprocess.run(
+                [BASH_BIN, str(consumer_repo / "scripts" / "sync_and_doctor_launchd.sh")],
+                env=consumer_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert json.loads(consumer.stdout)["noesis_mirror_status"] == verdict, consumer.stderr

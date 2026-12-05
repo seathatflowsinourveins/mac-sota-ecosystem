@@ -57,7 +57,10 @@
         "tailscale_funnel_enabled": false,
         "live_broker_ports_open": 0,
         "production_tree_immutable": true,
-        "production_repo_path": "/mnt/z/noesis",
+        "production_repo_path": "~/noesis",
+        "operational_data_root": "~/sota-data",
+        "operational_paths_filesystem": "ext4",
+        "disk_z_role": "Cold backups and dated observations only. The pre-cutover 9p state (/mnt/z/noesis, /mnt/z/sota-data) is held until Release Ops switches live services.",
         "worktree_base_selection": "Executing profile: use the project setup worktreeBasePath or inherit workspaceDir. Apply nestWorkspaces. NOESIS_WORKSPACES_ROOT overrides the final parent.",
         "land_changes_via_pr_only": true
       },
@@ -153,7 +156,7 @@
   },
   "workflows": {
     "read_only_manifest_mirror": {
-      "remote_root": "/mnt/z/sota-data/manifests",
+      "remote_root": "~/sota-data/manifests",
       "mac_cache_dir": "~/.cache/noesis-offline-mirror",
       "max_manifest_size": "10m",
       "max_tearsheet_size": "25m",
