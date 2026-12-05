@@ -106,9 +106,14 @@
       ],
       "checkouts": [
         {
+          "path": "~/noesis",
+          "role": "designated-operational",
+          "notes": "Owner-designated operational checkout on the WSL account's ext4 home, with data root ~/sota-data. Mac dispatch defaults to these paths and refuses 9p/DrvFs operational paths. The WSL host owns the physical migration and service switch."
+        },
+        {
           "path": "/mnt/z/noesis",
           "role": "maintained",
-          "notes": "Production working tree imported by live 24/5 services; never mutate directly — land all changes via PR from isolated worktrees under the selected remote project base. On 2026-12-03 headless noesis and mac-sota-ecosystem used /mnt/z/workspaces. Their ext4 target was workspaces under the executing WSL user’s home. Headless AGY and recent GUI children of both projects used orca/workspaces under that home. On 2026-12-04 at 03:10 UTC WSL MASTER confirmed the same project bases, nested paths on both profiles and zero headless versus 12 unpaused GUI bots (11 on December 3)."
+          "notes": "Production working tree imported by live 24/5 services; never mutate directly — land all changes via PR from isolated worktrees under the selected remote project base. Pre-cutover 9p state held until Release Ops switches live services; then kept as a cold backup. On 2026-12-03 headless noesis and mac-sota-ecosystem used /mnt/z/workspaces. Their ext4 target was workspaces under the executing WSL user’s home. Headless AGY and recent GUI children of both projects used orca/workspaces under that home. On 2026-12-04 at 03:10 UTC WSL MASTER confirmed the same project bases, nested paths on both profiles and zero headless versus 12 unpaused GUI bots (11 on December 3)."
         }
       ],
       "crosswalk": {

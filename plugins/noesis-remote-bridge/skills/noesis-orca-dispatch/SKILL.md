@@ -20,7 +20,7 @@ Use this skill on the Mac coordinator to assign, monitor, and supervise heavy wo
 scripts/noesis_dispatch.sh probe
 ```
 
-- If `online: false`: do **not** retry in a loop. Inspect read-only cached manifests in `~/.cache/noesis-offline-mirror/`, continue local Mac work, or record the intent with `scripts/noesis_dispatch.sh queue-add ...` for later operator-confirmed replay.
+- If `online: false`: do **not** retry in a loop. Continue local Mac work, or record the intent with `scripts/noesis_dispatch.sh queue-add ...` for later operator-confirmed replay. Cached manifests in `~/.cache/noesis-offline-mirror/` are history, not a current publication: `mirror_receipt.json` then reports `online: false` with every cached member under `key_manifests_stale`. `last_verified_publication` names the producer generation and time of the last verified sync from this same source, if any. A sync from another source never inherits it.
 
 ## 2. Orca `v1.4.288` Bidirectional Remote Pairing, Bots & Phone Portable Control
 
@@ -172,7 +172,9 @@ Keep mobile access resilient anywhere (cellular, away-from-home Wi-Fi, and acros
 
 ## 3. Sleep-Proof Headless Job Runners (`systemd-run --user` & `tmux`)
 
-Keep the live primary `/mnt/z/noesis` immutable. Run each job in its own worktree and land through a PR. Use detached `/tmp/tier0_*` only for read-only audits. Native Orca resolves the worktree base for the executing profile and selected project. The SSH helper uses `NOESIS_REPO_ROOT` to select the remote project. Select the remote profile with `NOESIS_ORCA_USER_DATA_PATH` when needed. On that profile, match the native `project setups` row by repository ID. Inherit `workspaceDir` when the project omits `worktreeBasePath`, and append the repo basename when `nestWorkspaces` is enabled. The helper reads only those two settings from the profile database in read-only mode. Supply `NOESIS_WORKSPACES_ROOT` to choose the final parent directory explicitly. Quote home-relative overrides on the Mac (for example, `NOESIS_WORKSPACES_ROOT='~/orca/workspaces'`) so the WSL account resolves them.
+Keep the selected primary immutable. The owner's WSL storage cutover designates `~/noesis` (the WSL account's ext4 home) as the operational checkout and `~/sota-data` as the operational data root; the helper defaults to them. Until Release Ops switches live services at the attended stop boundary, the pre-cutover 9p state on Disk-Z is held: `/mnt/z/noesis` and `/mnt/z/sota-data` stay live there and are then kept as cold backups. Run each job in its own worktree and land through a PR. Use detached `/tmp/tier0_*` only for read-only audits. Native Orca resolves the worktree base for the executing profile and selected project. The SSH helper uses `NOESIS_REPO_ROOT` to select the remote project. Select the remote profile with `NOESIS_ORCA_USER_DATA_PATH` when needed. On that profile, match the native `project setups` row by repository ID. Inherit `workspaceDir` when the project omits `worktreeBasePath`, and append the repo basename when `nestWorkspaces` is enabled. The helper reads only those two settings from the profile database in read-only mode. Supply `NOESIS_WORKSPACES_ROOT` to choose the final parent directory explicitly. Quote home-relative overrides on the Mac (for example, `NOESIS_WORKSPACES_ROOT='~/orca/workspaces'`) so the WSL account resolves them.
+
+`run-job` and `tmux-job` resolve four operational paths on the WSL host before either launcher writes: the worktree base, the primary (`NOESIS_REPO_ROOT`, default `~/noesis`), the data root exported as `TIER0_DATA_ROOT` (`NOESIS_DATA_ROOT`, default `~/sota-data`) and the actual `jobs` log directory under `NOESIS_MANIFESTS_ROOT` (default `~/sota-data/manifests`). Each must be on native ext4. The helper resolves symlinks, reads the `findmnt` mount table and uses the longest matching mount, so it refuses a 9p/DrvFs path whether direct, symlinked, redirected through a subdirectory, bind-mounted or supplied as an override. It also refuses when the filesystem cannot be verified. Disk-Z holds only cold backups and dated observations, such as `/mnt/z/noesis` and legacy `/mnt/z/workspaces` trees. Paths under the declared cold roots (`NOESIS_COLD_ROOTS`, default `/mnt/z`) are refused in every launch role, including aliases, even when ext4 backs them or the volume is detached. The helper also reads each mount's device and `FSROOT` from `findmnt`, so a same-filesystem bind alias of a cold tree is refused, and a mount entry without that identity is refused as ambiguous. The helper never writes a worktree there and never moves or deletes those trees. Until a profile's base moves to ext4, pass an ext4 override such as `NOESIS_WORKSPACES_ROOT='~/workspaces'`.
 
 On 2026-12-03 at 11:47–11:50 UTC, WSL MASTER observed headless 1.4.285 ready on `127.0.0.1:6768`. Two native reads saw zero reachable bots. GUI `:6771` returned 11 unpaused bots. The executing user was `sota` under `/home`.
 
@@ -221,6 +223,17 @@ Never open or forward broker ports (`4001`, `4002`, `7496`, `7497`, `8796`, `879
 # Syncs native_dashboard_manifest.json (9/9 surfaces, 52/52 OpenBB widgets, zero_custom_html_js=true),
 # h111/h112/h113_prewall_dossier.json, persymbol_e2e*.json, and HTML tearsheets:
 scripts/noesis_dispatch.sh sync-mirror
+# The default source is ~/sota-data/manifests on the WSL account.
+# Success requires the producer's mirror_publication.json from this run: the contract source ID,
+# a generation, a production time within 168 hours, and a SHA-256 and row count (0 allowed)
+# for each of the six key manifests. Only valid JSON matching its attested digest is promoted.
+# The v3 receipt lists current, missing, stale, invalid and unattested members and keeps the
+# transfer time (synced_at_utc) apart from the producer time. Without producer evidence the run
+# fails with attestation-missing. Every attempt, including offline and writer errors, replaces
+# mirror_receipt.json with its effective result. last_verified_receipt keeps the six accepted
+# member digests and row counts of the last verified run for the same endpoint and publisher
+# across failures; only a new verified success replaces it. sync_and_doctor_launchd.sh exits 3 when an attempted mirror fails after a passing
+# doctor; --require-mirror also runs the writer when offline and exits 3 without a verified sync.
 
 # Queue a job while Noesis is offline (never auto-dispatches on reconnect)
 scripts/noesis_dispatch.sh queue-add --id optuna-sweep --kind systemd --cmd "just reflect"

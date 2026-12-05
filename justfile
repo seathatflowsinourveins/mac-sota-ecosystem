@@ -83,4 +83,4 @@ orca-remote-plan:
 
 # Check offline upstream parity and query live GitHub/PyPI/npm drift
 upstream-drift:
-    uv run --no-sync python scripts/check_upstream_drift.py --check-parity --online
+    uv run --no-sync python scripts/check_upstream_drift.py --check-parity --online --lifecycle-gate negative
