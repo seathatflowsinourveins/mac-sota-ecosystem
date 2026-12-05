@@ -6551,7 +6551,9 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
     if not declared:
         return f"installed package declares no {bin_name} bin"
     locked_bins = entry.get("bin")
-    if isinstance(locked_bins, dict) and locked_bins.get(bin_name) not in (None, declared):
+    locked_target = locked_bins.get(bin_name) if isinstance(locked_bins, dict) else None
+    # npm records bin targets normalized (no leading "./") in its locks.
+    if locked_target is not None and os.path.normpath(locked_target) != os.path.normpath(declared):
         return "locked bin declaration differs from the installed package"
     target = (pkg_dir / declared).resolve()
     link = project / "node_modules" / ".bin" / bin_name
@@ -6925,7 +6927,7 @@ def _pin_npm_install(
         "version": version,
         "resolved": f"https://registry.npmjs.org/{package}/-/{tail}-{version}.tgz",
         "integrity": integrity,
-        "bin": declared,
+        "bin": {name: os.path.normpath(rel) for name, rel in declared.items()},
     }
     hidden_entry = {**entry, "integrity": hidden_integrity or integrity}
     (root / "node_modules" / ".package-lock.json").write_text(
