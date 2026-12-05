@@ -6239,3 +6239,154 @@ for raw in sys.stdin:
             timeout=15,
             check=False,
         )
+
+
+OFFICIAL_PROJECT_MCP_IDENTITIES = {
+    "github": ("github-mcp-server", "api.githubcopilot.com/mcp"),
+    "chrome-devtools": ("chrome-devtools-mcp",),
+    "playwright": ("@playwright/mcp",),
+}
+PROJECT_BROWSER_FORBIDDEN_ARGS = (
+    "--autoConnect",
+    "--auto-connect",
+    "--extension",
+    "--cdp-endpoint",
+    "--browserUrl",
+    "--browser-url",
+    "--user-data-dir",
+    "--userDataDir",
+)
+
+
+def _official_project_mcp_kind(descriptor: dict) -> str | None:
+    tokens = [str(descriptor.get("command", "")), str(descriptor.get("url", ""))]
+    tokens += [str(a) for a in descriptor.get("args", []) or []]
+    joined = " ".join(tokens)
+    for kind, needles in OFFICIAL_PROJECT_MCP_IDENTITIES.items():
+        if any(n in joined for n in needles):
+            return kind
+    return None
+
+
+def _project_mcp_isolation_violations(servers: dict) -> list[str]:
+    """ADR-0001 Layer C: isolation flags for project-registered official MCP servers."""
+    protected = ("4001", "4002", "7496", "7497", "8796", "8798", "9223")
+    violations: list[str] = []
+    for name, desc in servers.items():
+        kind = _official_project_mcp_kind(desc)
+        if kind is None:
+            continue
+        args = [str(a) for a in desc.get("args", []) or []]
+        env = desc.get("env", {}) or {}
+        url = str(desc.get("url", ""))
+        if kind in ("chrome-devtools", "playwright"):
+            if "--isolated" not in args:
+                violations.append(f"{name}:missing --isolated")
+            for arg in args:
+                if arg.split("=", 1)[0] in PROJECT_BROWSER_FORBIDDEN_ARGS:
+                    violations.append(f"{name}:forbidden {arg.split('=', 1)[0]}")
+        if kind == "chrome-devtools":
+            for flag in ("--no-usage-statistics", "--no-performance-crux"):
+                if flag not in args:
+                    violations.append(f"{name}:missing {flag}")
+            if env.get("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS") in (None, "", "0", "false"):
+                violations.append(f"{name}:missing CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS")
+        if kind == "github" and "http" in args and "127.0.0.1" not in args:
+            violations.append(f"{name}:http listener without --listen-host 127.0.0.1")
+        if url and not re.match(
+            r"^https://api\.githubcopilot\.com/|^http://(127\.0\.0\.1|localhost)[:/]", url
+        ):
+            violations.append(f"{name}:non-loopback url")
+        if any(re.search(rf"(^|[^0-9]){p}([^0-9]|$)", " ".join([url, *args])) for p in protected):
+            violations.append(f"{name}:protected port")
+    return violations
+
+
+def test_adr0001_project_scoped_official_mcp_servers_stay_out_of_layers_a_and_b() -> None:
+    # Layer A keeps exactly the two ADR-0003 stdio servers in every governed runtime template.
+    layer_a_templates = {
+        "core/mcp_config.global.json.template": lambda d: d["mcpServers"],
+        "core/runtime-configs/opencode.json.template": lambda d: (
+            d["mcp"]["servers"] if isinstance(d["mcp"].get("servers"), dict) else d["mcp"]
+        ),
+    }
+    for rel, pick in layer_a_templates.items():
+        servers = pick(json.loads((REPO_ROOT / rel).read_text(encoding="utf-8")))
+        assert len(servers) == 2, rel
+        assert all(_official_project_mcp_kind(v) is None for v in servers.values()), rel
+    codex = tomllib.loads(
+        (REPO_ROOT / "core/runtime-configs/codex-config.toml.template").read_text(encoding="utf-8")
+    )
+    assert sorted(codex["mcp_servers"]) == ["codebase-memory", "xerj"]
+    assert all(_official_project_mcp_kind(v) is None for v in codex["mcp_servers"].values())
+
+    # Layer-B bundles never carry the project-scoped official servers.
+    bundles = sorted((REPO_ROOT / "plugins").glob("*/mcp_config*.json*"))
+    assert bundles
+    for bundle in bundles:
+        doc = json.loads(bundle.read_text(encoding="utf-8"))
+        servers = doc.get("mcpServers", {})
+        assert all(_official_project_mcp_kind(v) is None for v in servers.values()), bundle
+
+    # Any project registration in this repository must carry the ADR-0001 isolation flags.
+    for rel in (".mcp.json", ".agents/mcp_config.json"):
+        path = REPO_ROOT / rel
+        if path.exists():
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            assert _project_mcp_isolation_violations(doc.get("mcpServers", {})) == [], rel
+
+    # Paired controls for the validator: measured-safe shapes pass, unsafe shapes fail.
+    safe = {
+        "github": {"command": "github-mcp-server", "args": ["stdio", "--read-only"]},
+        "github-http": {
+            "command": "github-mcp-server",
+            "args": ["http", "--read-only", "--listen-host", "127.0.0.1", "--port", "18492"],
+        },
+        "chrome-devtools": {
+            "command": "npx",
+            "args": [
+                "chrome-devtools-mcp@1.15.0",
+                "--isolated",
+                "--headless",
+                "--no-usage-statistics",
+                "--no-performance-crux",
+            ],
+            "env": {"CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS": "1"},
+        },
+        "playwright": {"command": "npx", "args": ["@playwright/mcp@0.0.86", "--isolated"]},
+        "playwright-http": {"type": "http", "url": "http://127.0.0.1:18491/mcp"},
+        "docs-helper": {"command": "node", "args": ["--autoConnect"]},
+    }
+    assert _project_mcp_isolation_violations(safe) == []
+    unsafe = {
+        "github-http": {"command": "github-mcp-server", "args": ["http", "--port", "8082"]},
+        "chrome-devtools": {
+            "command": "npx",
+            "args": ["chrome-devtools-mcp@1.15.0", "--browserUrl=http://127.0.0.1:9223"],
+        },
+        "playwright": {
+            "command": "npx",
+            "args": ["@playwright/mcp@0.0.86", "--isolated", "--extension"],
+        },
+    }
+    found = _project_mcp_isolation_violations(unsafe)
+    assert "github-http:http listener without --listen-host 127.0.0.1" in found
+    assert "chrome-devtools:missing --isolated" in found
+    assert "chrome-devtools:forbidden --browserUrl" in found
+    assert "chrome-devtools:missing CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS" in found
+    assert "chrome-devtools:protected port" in found
+    assert "playwright:forbidden --extension" in found
+
+    # ADR-0001 records the measured Layer-C contract.
+    adr = (REPO_ROOT / "docs" / "adr" / "ADR-0001.md").read_text(encoding="utf-8")
+    for needle in (
+        "Project-scoped official MCP servers",
+        "registers 0 of the 3",
+        "--isolated",
+        "--no-usage-statistics",
+        "--no-performance-crux",
+        "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1",
+        "--listen-host 127.0.0.1",
+        "eager-tool cap of 3",
+    ):
+        assert needle in adr, needle
