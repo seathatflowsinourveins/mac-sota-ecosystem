@@ -169,6 +169,14 @@
         "persymbol_e2e_2020_2026_manifest.json"
       ],
       "persymbol_glob": "persymbol_e2e*.json",
+      "publication_attestation": {
+        "file": "mirror_publication.json",
+        "schema": "noesis.mirror-publication.v1",
+        "source_id": "noesis-sota:sota-data/manifests",
+        "max_age_hours": 168,
+        "fields": ["schema", "source_id", "generation", "produced_at_utc", "members.<name>.sha256", "members.<name>.rows"],
+        "producer_status": "Required by the Mac writer; the Noesis producer must publish it. Until then every sync reports attestation-missing and fails."
+      },
       "cross_perspective_audit_enabled": true
     },
     "sleep_proof_dispatch": {

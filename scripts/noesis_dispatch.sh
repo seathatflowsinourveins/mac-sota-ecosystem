@@ -20,6 +20,12 @@ NOESIS_REPO_ROOT="${NOESIS_REPO_ROOT:-~/noesis}"
 NOESIS_WORKSPACES_ROOT="${NOESIS_WORKSPACES_ROOT:-}"
 NOESIS_DATA_ROOT="${NOESIS_DATA_ROOT:-~/sota-data}"
 NOESIS_MANIFESTS_ROOT="${NOESIS_MANIFESTS_ROOT:-~/sota-data/manifests}"
+# Declared cold roots (colon-separated) hold backups only. No launch role may resolve into them,
+# whatever filesystem backs them and whether or not they are mounted.
+NOESIS_COLD_ROOTS="${NOESIS_COLD_ROOTS:-/mnt/z}"
+# The producer attests each publication in mirror_publication.json (see the federation contract).
+NOESIS_MIRROR_SOURCE_ID="${NOESIS_MIRROR_SOURCE_ID:-noesis-sota:sota-data/manifests}"
+NOESIS_MIRROR_MAX_AGE_HOURS="${NOESIS_MIRROR_MAX_AGE_HOURS:-168}"
 PROBE_TIMEOUT_SECS="${NOESIS_PROBE_TIMEOUT_SECS:-1.5}"
 
 MIRROR_DIR="${NOESIS_OFFLINE_MIRROR_DIR:-${HOME}/.cache/noesis-offline-mirror}"
@@ -40,6 +46,8 @@ Environment:
   NOESIS_REPO_ROOT        Selected remote primary (absolute path or ~/path, default ~/noesis)
   NOESIS_DATA_ROOT        Job TIER0_DATA_ROOT (absolute path or ~/path, default ~/sota-data)
   NOESIS_MANIFESTS_ROOT   Mirrored manifests and the jobs/ log parent (default ~/sota-data/manifests)
+  NOESIS_COLD_ROOTS       Colon-separated cold backup roots refused in every launch role (default /mnt/z)
+  NOESIS_MIRROR_SOURCE_ID Producer source ID required in mirror_publication.json
   NOESIS_ORCA_USER_DATA_PATH  Optional remote Orca profile directory (absolute path or ~/path)
   NOESIS_WORKSPACES_ROOT  Explicit final parent of the job worktree (absolute path or ~/path)
 
@@ -467,8 +475,13 @@ resolve_remote_workspaces_root() {
   local lookup remote_cmd resolved
   # Resolve the Orca project and home on the SSH host. Never expand its settings on the Mac.
   lookup='import json, os, pathlib, re, sqlite3, subprocess, sys
-repo, override, job, profile_override, manifests, data = sys.argv[1:]
+repo, override, job, profile_override, manifests, data, cold = sys.argv[1:]
 repo = os.path.expanduser(repo)
+cold_roots = set()
+for entry in filter(None, cold.split(":")):
+    if not entry.startswith("/"):
+        sys.exit("NOESIS_COLD_ROOTS entries must be absolute")
+    cold_roots |= {pathlib.Path(entry), pathlib.Path(entry).resolve()}
 primary = pathlib.Path(repo).resolve()
 base = override
 nest = False
@@ -509,6 +522,7 @@ if not override:
         root /= primary.name.removesuffix(".git")
 if not root.is_absolute() or not str(root).isprintable():
     sys.exit("expected an absolute remote worktree base or ~/path")
+root_alias = root
 root = root.resolve()
 child = root / job
 # The Disk-Z primary stays protected as a cold backup alongside the selected primary.
@@ -527,10 +541,20 @@ try:
 except (OSError, subprocess.CalledProcessError):
     table = ""
 mounts = [line.split() for line in table.splitlines() if len(line.split()) == 2]
-data_root = pathlib.Path(data).expanduser().resolve()
-jobs = (pathlib.Path(manifests).expanduser() / "jobs").resolve()
-for label, path in (("worktree base", root), ("primary", primary),
-                    ("data root", data_root), ("jobs directory", jobs)):
+data_alias = pathlib.Path(data).expanduser()
+jobs_alias = pathlib.Path(manifests).expanduser() / "jobs"
+data_root = data_alias.resolve()
+jobs = jobs_alias.resolve()
+roles = (("worktree base", root, root_alias), ("primary", primary, pathlib.Path(repo)),
+         ("data root", data_root, data_alias), ("jobs directory", jobs, jobs_alias))
+# A declared cold root keeps its backup role even when ext4 backs it or it is not mounted.
+for label, path, alias in roles:
+    for form in (alias, path):
+        for cold_root in cold_roots:
+            if form == cold_root or cold_root in form.parents:
+                sys.exit(f"{label} {form} is inside declared cold root {cold_root}; "
+                         "cold backups are never an active launch role")
+for label, path, _alias in roles:
     best, fstype = None, None
     for target_raw, kind in mounts:
         target = pathlib.PurePosixPath(unescape(target_raw))
@@ -540,7 +564,7 @@ for label, path in (("worktree base", root), ("primary", primary),
         found = fstype or "an unverified filesystem"
         sys.exit(f"{label} {path} is on {found}; use a native ext4 path (9p/DrvFs is refused)")
 print(root, primary, jobs, data_root, sep=chr(9))'
-  printf -v remote_cmd 'python3 -I -c %q %q %q %q %q %q %q' "${lookup}" "${NOESIS_REPO_ROOT}" "${NOESIS_WORKSPACES_ROOT}" "$1" "${NOESIS_ORCA_USER_DATA_PATH:-}" "${NOESIS_MANIFESTS_ROOT}" "${NOESIS_DATA_ROOT}"
+  printf -v remote_cmd 'python3 -I -c %q %q %q %q %q %q %q %q' "${lookup}" "${NOESIS_REPO_ROOT}" "${NOESIS_WORKSPACES_ROOT}" "$1" "${NOESIS_ORCA_USER_DATA_PATH:-}" "${NOESIS_MANIFESTS_ROOT}" "${NOESIS_DATA_ROOT}" "${NOESIS_COLD_ROOTS}"
   resolved="$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 -- "${NOESIS_SSH_HOST}" "${remote_cmd}")" || die "cannot resolve remote worktree base"
   local part count=0
   while IFS= read -r part; do
@@ -775,19 +799,27 @@ cmd_sync_mirror() {
   fi
   if [ "${probe_rc}" -ne 0 ]; then
     "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" <<'PY'
-import json, os, pathlib, sys, tempfile
-ts, src, mdir, max_m, max_t = sys.argv[1:6]
+import hashlib, json, os, pathlib, re, sys, tempfile
+from datetime import datetime, timezone
+
+RECEIPT_SCHEMA = "mac-sota.noesis-mirror-receipt.v3"
+PUBLICATION_SCHEMA = "noesis.mirror-publication.v1"
+ATTESTATION = "mirror_publication.json"
+EXPECTED = [
+    "native_dashboard_manifest.json",
+    "h111_prewall_dossier.json",
+    "h112_prewall_dossier.json",
+    "h113_prewall_dossier.json",
+    "h114_prewall_dossier.json",
+    "persymbol_e2e_2020_2026_manifest.json",
+]
 
 def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
+            mode="w", encoding="utf-8", dir=str(path.parent), prefix=f".{path.name}.",
+            suffix=".tmp", delete=False,
         ) as fh:
             tmp_path = pathlib.Path(fh.name)
             fh.write(content)
@@ -799,73 +831,89 @@ def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> No
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
 
-expected = [
-    "native_dashboard_manifest.json",
-    "h111_prewall_dossier.json",
-    "h112_prewall_dossier.json",
-    "h113_prewall_dossier.json",
-    "h114_prewall_dossier.json",
-    "persymbol_e2e_2020_2026_manifest.json",
-]
+def parse_utc(raw):
+    if not isinstance(raw, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z", raw):
+        return None
+    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+def read_prior(receipt_p: pathlib.Path, src: str):
+    """Return the prior receipt and the last verified success for this same source only."""
+    try:
+        prior = json.loads(receipt_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None, None
+    if not isinstance(prior, dict):
+        return None, None, None
+    prior.pop("previous_receipt", None)
+    schema = prior.get("receipt_schema") or "legacy-unverified"
+    last = None
+    if schema == RECEIPT_SCHEMA and prior.get("source") == src:
+        last = prior.get("last_successful_synced_at_utc")
+    return prior, schema, last
+ts, src, mdir, max_m, max_t = sys.argv[1:6]
 mdir_root = pathlib.Path(mdir)
 mdir_p = mdir_root / "manifests"
-present = [name for name in expected if (mdir_p / name).is_file() and not (mdir_p / name).is_symlink()]
+present = [name for name in EXPECTED if (mdir_p / name).is_file() and not (mdir_p / name).is_symlink()]
 persym_glob = (
     sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json") if p.is_file() and not p.is_symlink())
     if mdir_p.is_dir()
     else []
 )
 receipt_p = mdir_root / "mirror_receipt.json"
-preserved_last_sync = False
-last_sync_ts = None
-prior_schema = None
-if receipt_p.is_file():
-    try:
-        prior = json.loads(receipt_p.read_text(encoding="utf-8"))
-        if isinstance(prior, dict):
-            # Receipts without a schema predate per-member verification; keep them, but say so.
-            prior_schema = prior.get("receipt_schema") or "legacy-unverified"
-            if prior.get("online") is True and prior.get("manifests_ok") is True and prior.get("tearsheets_ok") is True:
-                preserved_last_sync = True
-                last_sync_ts = prior.get("last_successful_synced_at_utc") or prior.get("synced_at_utc")
-            elif prior.get("last_successful_synced_at_utc"):
-                last_sync_ts = prior.get("last_successful_synced_at_utc")
-    except (OSError, json.JSONDecodeError):
-        pass
-
+prior, prior_schema, last_sync_ts = read_prior(receipt_p, src)
+prior_verified = bool(
+    prior
+    and prior_schema == RECEIPT_SCHEMA
+    and prior.get("source") == src
+    and (prior.get("publication") or {}).get("verified") is True
+)
+# The receipt always states the effective result. A verified receipt for this same source is
+# kept inside it as the last verified publication; any other prior receipt is kept as history.
 offline_doc = {
-    "receipt_schema": "mac-sota.noesis-mirror-receipt.v2",
+    "receipt_schema": RECEIPT_SCHEMA,
     "synced_at_utc": ts,
     "source": src,
     "mirror_dir": mdir,
     "transport_reachable": False,
     "online": False,
-    "preserved_last_sync_receipt": preserved_last_sync,
+    "preserved_last_sync_receipt": prior_verified,
     "prior_receipt_schema": prior_schema,
     "last_successful_synced_at_utc": last_sync_ts,
+    "publication": {"verified": False, "problem": "transport-unreachable"},
+    "last_verified_publication": (prior or {}).get("publication") if prior_verified else None,
     "max_manifest_size": max_m,
     "max_tearsheet_size": max_t,
     "manifests_ok": False,
     "manifests_rc": 1,
     "tearsheets_ok": False,
     "tearsheets_rc": 1,
-    "expected_key_manifests": expected,
+    "expected_key_manifests": EXPECTED,
     "key_manifests_present": present,
     "key_manifests_current": [],
     "key_manifests_stale": present,
     "persymbol_e2e_manifests_present": persym_glob,
+    "previous_receipt": prior,
 }
 rendered = json.dumps(offline_doc) + "\n"
-probe_p = mdir_root / "last_offline_probe.json"
-atomic_write_text(probe_p, rendered, 0o600)
-if not preserved_last_sync:
-    atomic_write_text(receipt_p, rendered, 0o600)
+atomic_write_text(mdir_root / "last_offline_probe.json", rendered, 0o600)
+atomic_write_text(receipt_p, rendered, 0o600)
 sys.stdout.write(rendered)
 PY
     printf 'WARN: Noesis unreachable during sync-mirror probe; offline cache unchanged\n' >&2
     return 1
   fi
   local manifests_rc=0 tearsheets_rc=0 pretransfer_rejected="" stage_dir writer_rc=0
+  case "${NOESIS_MIRROR_MAX_AGE_HOURS}" in
+    ""|0*|*[!0-9]*) die "NOESIS_MIRROR_MAX_AGE_HOURS must be a positive integer" ;;
+  esac
+  # A source inside a declared cold root is a historical backup read; its age still governs.
+  local source_role="active" cold_root
+  local IFS_SAVE="${IFS}"
+  IFS=":"
+  for cold_root in ${NOESIS_COLD_ROOTS}; do
+    case "${NOESIS_MANIFESTS_ROOT%/}/" in "${cold_root%/}/"*) source_role="cold-backup" ;; esac
+  done
+  IFS="${IFS_SAVE}"
   # rsync and scp read remote paths relative to the WSL account's home, so ~/x becomes x.
   local remote_manifests="${NOESIS_MANIFESTS_ROOT}"
   case "${remote_manifests}" in \~/*) remote_manifests="${remote_manifests#\~/}" ;; esac
@@ -882,6 +930,7 @@ PY
       --include='h113_prewall_dossier.json' \
       --include='h114_prewall_dossier.json' \
       --include='persymbol_e2e*.json' \
+      --include='mirror_publication.json' \
       --exclude='*' \
       -- "${NOESIS_SSH_HOST}:${remote_manifests}/" "${stage_dir}/manifests/"
     manifests_rc=$?
@@ -919,6 +968,7 @@ remote_py = (
     "    'h112_prewall_dossier.json',\n"
     "    'h113_prewall_dossier.json',\n"
     "    'h114_prewall_dossier.json',\n"
+    "    'mirror_publication.json',\n"
     "]\n"
     "persym = []\n"
     "if os.path.isdir(root) and not os.path.islink(root):\n"
@@ -1041,22 +1091,28 @@ EOF
       fi
     fi
   fi
-  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" "${pretransfer_rejected}" "${stage_dir}" <<'PY' || writer_rc=$?
+  "${PYTHON_BIN}" - "$(utc_now)" "${NOESIS_SSH_HOST}:${NOESIS_MANIFESTS_ROOT}" "${MIRROR_DIR}" "${manifests_rc}" "${tearsheets_rc}" "${MIRROR_MAX_MANIFEST_SIZE}" "${MIRROR_MAX_TEARSHEET_SIZE}" "${pretransfer_rejected}" "${stage_dir}" "${NOESIS_MIRROR_SOURCE_ID}" "${NOESIS_MIRROR_MAX_AGE_HOURS}" "${source_role}" <<'PY' || writer_rc=$?
 import hashlib, json, os, pathlib, re, sys, tempfile
-ts, src, mdir, mrc_s, trc_s, max_m, max_t, pre_rej_raw, stage = sys.argv[1:10]
-mrc = int(mrc_s)
-trc = int(trc_s)
+from datetime import datetime, timezone
+
+RECEIPT_SCHEMA = "mac-sota.noesis-mirror-receipt.v3"
+PUBLICATION_SCHEMA = "noesis.mirror-publication.v1"
+ATTESTATION = "mirror_publication.json"
+EXPECTED = [
+    "native_dashboard_manifest.json",
+    "h111_prewall_dossier.json",
+    "h112_prewall_dossier.json",
+    "h113_prewall_dossier.json",
+    "h114_prewall_dossier.json",
+    "persymbol_e2e_2020_2026_manifest.json",
+]
 
 def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> None:
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=str(path.parent),
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
+            mode="w", encoding="utf-8", dir=str(path.parent), prefix=f".{path.name}.",
+            suffix=".tmp", delete=False,
         ) as fh:
             tmp_path = pathlib.Path(fh.name)
             fh.write(content)
@@ -1067,6 +1123,30 @@ def atomic_write_text(path: pathlib.Path, content: str, mode: int = 0o600) -> No
     finally:
         if tmp_path is not None and tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
+
+def parse_utc(raw):
+    if not isinstance(raw, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z", raw):
+        return None
+    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+def read_prior(receipt_p: pathlib.Path, src: str):
+    """Return the prior receipt and the last verified success for this same source only."""
+    try:
+        prior = json.loads(receipt_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None, None
+    if not isinstance(prior, dict):
+        return None, None, None
+    prior.pop("previous_receipt", None)
+    schema = prior.get("receipt_schema") or "legacy-unverified"
+    last = None
+    if schema == RECEIPT_SCHEMA and prior.get("source") == src:
+        last = prior.get("last_successful_synced_at_utc")
+    return prior, schema, last
+ts, src, mdir, mrc_s, trc_s, max_m, max_t, pre_rej_raw, stage = sys.argv[1:10]
+source_id, max_age_hours_s, source_role = sys.argv[10:13]
+mrc = int(mrc_s)
+trc = int(trc_s)
 
 def parse_size_bytes(spec: str) -> int:
     m = re.match(r"^(\d+)([kKmMgGbB]?)$", spec.strip())
@@ -1095,18 +1175,7 @@ mdir_p = mdir_root / "manifests"
 tdir_p = mdir_root / "tearsheets"
 stage_p = pathlib.Path(stage)
 receipt_p = mdir_root / "mirror_receipt.json"
-
-prior_last_sync = None
-if receipt_p.is_file():
-    try:
-        prior = json.loads(receipt_p.read_text(encoding="utf-8"))
-        if isinstance(prior, dict):
-            if prior.get("online") is True and prior.get("manifests_ok") is True and prior.get("tearsheets_ok") is True:
-                prior_last_sync = prior.get("last_successful_synced_at_utc") or prior.get("synced_at_utc")
-            elif prior.get("last_successful_synced_at_utc"):
-                prior_last_sync = prior.get("last_successful_synced_at_utc")
-    except (OSError, json.JSONDecodeError):
-        pass
+prior, _prior_schema, prior_last_sync = read_prior(receipt_p, src)
 
 max_m_b = parse_size_bytes(max_m)
 max_t_b = parse_size_bytes(max_t)
@@ -1116,24 +1185,48 @@ pruned_t = enforce_bounds(tdir_p, max_t_b)
 pre_rejected = [tok for tok in pre_rej_raw.split(",") if tok]
 all_pruned = sorted(set(pre_rejected + pruned_stage + pruned_m + pruned_t))
 
-# The federation contract's key manifests are required members; zero members is never valid.
-expected = [
-    "native_dashboard_manifest.json",
-    "h111_prewall_dossier.json",
-    "h112_prewall_dossier.json",
-    "h113_prewall_dossier.json",
-    "h114_prewall_dossier.json",
-    "persymbol_e2e_2020_2026_manifest.json",
-]
+# The producer's attestation binds this run to a source, a generation and per-member digests.
+now = parse_utc(ts)
+publication = {"verified": False, "problem": None, "source_id": None, "generation": None,
+               "produced_at_utc": None, "age_seconds": None, "source_role": source_role}
+members = {}
+attestation_p = stage_p / "manifests" / ATTESTATION
+try:
+    attested = json.loads(attestation_p.read_bytes()) if attestation_p.is_file() else None
+except ValueError:
+    attested = "invalid"
+attestation_p.unlink(missing_ok=True)
+if attested is None:
+    publication["problem"] = "attestation-missing"
+elif not isinstance(attested, dict) or attested.get("schema") != PUBLICATION_SCHEMA or not isinstance(attested.get("members"), dict):
+    publication["problem"] = "attestation-invalid"
+else:
+    produced = parse_utc(attested.get("produced_at_utc"))
+    publication.update(source_id=attested.get("source_id"), generation=attested.get("generation"),
+                       produced_at_utc=attested.get("produced_at_utc"))
+    if produced is not None and now is not None:
+        publication["age_seconds"] = int((now - produced).total_seconds())
+    if attested.get("source_id") != source_id:
+        publication["problem"] = "source-mismatch"
+    elif not isinstance(attested.get("generation"), str) or not attested["generation"]:
+        publication["problem"] = "generation-missing"
+    elif produced is None or now is None or publication["age_seconds"] < -300:
+        publication["problem"] = "produced-at-invalid"
+    elif publication["age_seconds"] > int(max_age_hours_s) * 3600:
+        publication["problem"] = "publication-stale"
+    else:
+        members = attested["members"]
 
 def staged_files(directory: pathlib.Path) -> list[pathlib.Path]:
     if not directory.is_dir():
         return []
     return [p for p in sorted(directory.iterdir()) if p.is_file() and not p.is_symlink()]
 
-# Promote only JSON delivered by this run; unparseable content never replaces a cached copy.
+# Promote only valid JSON whose digest the producer attested for this generation.
 current_digests = {}
+current_rows = {}
 invalid = []
+unattested = []
 for staged in staged_files(stage_p / "manifests"):
     payload = staged.read_bytes()
     try:
@@ -1141,38 +1234,49 @@ for staged in staged_files(stage_p / "manifests"):
     except ValueError:
         invalid.append(staged.name)
         continue
+    digest = hashlib.sha256(payload).hexdigest()
+    claim = members.get(staged.name)
+    rows = claim.get("rows") if isinstance(claim, dict) else None
+    if not isinstance(claim, dict) or claim.get("sha256") != digest or not isinstance(rows, int) or isinstance(rows, bool) or rows < 0:
+        unattested.append(staged.name)
+        continue
     os.chmod(staged, 0o600)
     os.replace(staged, mdir_p / staged.name)
-    current_digests[staged.name] = hashlib.sha256(payload).hexdigest()
+    current_digests[staged.name] = digest
+    current_rows[staged.name] = rows
 tearsheets_mirrored = []
 for staged in staged_files(stage_p / "tearsheets"):
     os.chmod(staged, 0o600)
     os.replace(staged, tdir_p / staged.name)
     tearsheets_mirrored.append(staged.name)
 
-present = [name for name in expected if (mdir_p / name).is_file() and not (mdir_p / name).is_symlink()]
-current = [name for name in expected if name in current_digests]
-missing = [name for name in expected if name not in current_digests]
+present = [name for name in EXPECTED if (mdir_p / name).is_file() and not (mdir_p / name).is_symlink()]
+current = [name for name in EXPECTED if name in current_digests]
+missing = [name for name in EXPECTED if name not in current_digests]
 stale = [name for name in present if name not in current_digests]
+if publication["problem"] is None and missing:
+    publication["problem"] = "members-unattested-or-missing"
+publication["verified"] = publication["problem"] is None
 persym_glob = (
     sorted(p.name for p in mdir_p.glob("persymbol_e2e*manifest*.json") if p.is_file() and not p.is_symlink())
     if mdir_p.is_dir()
     else []
 )
-downgraded = mrc == 0 and bool(missing or invalid)
+downgraded = mrc == 0 and bool(missing or invalid or not publication["verified"])
 if downgraded:
     mrc = 1
 sync_ok = (mrc == 0 and trc == 0)
 last_success_ts = ts if sync_ok else prior_last_sync
 
 doc = {
-    "receipt_schema": "mac-sota.noesis-mirror-receipt.v2",
+    "receipt_schema": RECEIPT_SCHEMA,
     "synced_at_utc": ts,
     "source": src,
     "mirror_dir": mdir,
     "transport_reachable": True,
     "online": sync_ok,
     "last_successful_synced_at_utc": last_success_ts,
+    "publication": publication,
     "max_manifest_size": max_m,
     "max_tearsheet_size": max_t,
     "manifests_ok": mrc == 0,
@@ -1180,13 +1284,15 @@ doc = {
     "tearsheets_ok": trc == 0,
     "tearsheets_rc": trc,
     "oversized_or_symlink_pruned": all_pruned,
-    "expected_key_manifests": expected,
+    "expected_key_manifests": EXPECTED,
     "key_manifests_present": present,
     "key_manifests_current": current,
     "key_manifests_missing": missing,
     "key_manifests_stale": stale,
     "invalid_manifests": sorted(invalid),
+    "unattested_manifests": sorted(unattested),
     "manifest_sha256": dict(sorted(current_digests.items())),
+    "manifest_rows": dict(sorted(current_rows.items())),
     "persymbol_e2e_manifests_present": persym_glob,
     "tearsheets_mirrored": tearsheets_mirrored,
 }

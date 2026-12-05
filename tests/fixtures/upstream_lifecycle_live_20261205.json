@@ -1,0 +1,1602 @@
+{
+ "captured_utc": "2026-12-05T07:40:41Z",
+ "lifecycle": {
+  "8beeeaaat/touchdesigner-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "8beeeaaat/touchdesigner-mcp"
+   ],
+   "repo_canonical": "8beeeaaat/touchdesigner-mcp",
+   "repo_pushed_at": "2026-11-28T03:23:30Z",
+   "repo_state": "maintained"
+  },
+  "@bottobot/td-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "bottobot/touchdesigner-mcp-server"
+   ],
+   "repo_canonical": "r-spring/touchdesigner-mcp-server",
+   "repo_pushed_at": "2026-09-30T00:23:08Z",
+   "repo_state": "maintained"
+  },
+  "ableton-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "supporting",
+   "registry_repos": [
+    "ahujasid/ableton-mcp"
+   ],
+   "repo_canonical": "ahujasid/ableton-mcp",
+   "repo_pushed_at": "2026-11-28T11:22:47Z",
+   "repo_state": "maintained"
+  },
+  "actionlint": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "914e7df21a07ef503a81201c76d2b11c789d3fca",
+    "tag": "v1.7.12",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "rhysd/actionlint",
+   "repo_pushed_at": "2026-07-16T06:05:57Z",
+   "repo_state": "maintained"
+  },
+  "age": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "b74dce4cdbe35b5e5f66c06d9612b72f89028758",
+    "tag": "v1.3.2",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "FiloSottile/age",
+   "repo_pushed_at": "2026-12-01T14:22:08Z",
+   "repo_state": "maintained"
+  },
+  "ast-grep": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "22d84c44939dd93a128d2b29fd860563d86d4d92",
+    "tag": "0.51.3",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "ast-grep/ast-grep",
+   "repo_pushed_at": "2026-12-04T05:47:24Z",
+   "repo_state": "maintained"
+  },
+  "bifrost": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "6e97090ee3cee131fa43a660583eae1948631e51",
+    "tag": "transports/v2.7.0",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "maximhq/bifrost",
+   "repo_pushed_at": "2026-12-05T07:23:25Z",
+   "repo_state": "maintained"
+  },
+  "codebase-memory-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "a7158ac2f48ca646b4527341b76f930f2aeff87e",
+    "tag": "v0.12.1",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "DeusData/codebase-memory-mcp",
+   "repo_pushed_at": "2026-12-05T05:43:07Z",
+   "repo_state": "maintained"
+  },
+  "codex": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "fc3036dba44468096953f0e832f3fecd3adc0228",
+    "tag": "rust-v0.172.0",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "openai/codex",
+   "repo_pushed_at": "2026-12-05T07:36:23Z",
+   "repo_state": "maintained"
+  },
+  "context7": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "f65b49389be58035d302d854a744f0fd329a1579",
+    "tag": "@upstash/context7-mcp@4.9.1",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "upstash/context7",
+   "repo_pushed_at": "2026-12-04T17:28:20Z",
+   "repo_state": "maintained"
+  },
+  "docling-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "docling-project/docling-mcp"
+   ],
+   "repo_canonical": "docling-project/docling-mcp",
+   "repo_pushed_at": "2026-11-23T09:38:39Z",
+   "repo_state": "maintained"
+  },
+  "dspy": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "supporting",
+   "registry_repos": [
+    "stanfordnlp/dspy"
+   ],
+   "repo_canonical": "stanfordnlp/dspy",
+   "repo_pushed_at": "2026-12-03T14:10:41Z",
+   "repo_state": "maintained"
+  },
+  "duckdb": {
+   "lifecycle": "identity-mismatch",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "identity-mismatch",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "duckdb/duckdb-python"
+   ],
+   "repo_canonical": "duckdb/duckdb",
+   "repo_pushed_at": "2026-12-04T18:16:34Z",
+   "repo_state": "maintained"
+  },
+  "ffmpeg-mcp-lite": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "kevinwatt/ffmpeg-mcp-lite"
+   ],
+   "repo_canonical": "kevinwatt/ffmpeg-mcp-lite",
+   "repo_pushed_at": "2026-05-08T15:55:54Z",
+   "repo_state": "maintained"
+  },
+  "fnox": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "24916d5d23271f94506149eb296d4d32ef423408",
+    "tag": "v1.50.0",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "jdx/fnox",
+   "repo_pushed_at": "2026-12-04T19:05:22Z",
+   "repo_state": "maintained"
+  },
+  "gemini-cli": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "7059de513d5987eba0f3a89932ff5cb8d66aa8f0",
+    "tag": "v0.71.1",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "google-gemini/gemini-cli",
+   "repo_pushed_at": "2026-12-05T01:19:21Z",
+   "repo_state": "maintained"
+  },
+  "gepa": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "supporting",
+   "registry_repos": [
+    "gepa-ai/gepa"
+   ],
+   "repo_canonical": "gepa-ai/gepa",
+   "repo_pushed_at": "2026-11-30T12:46:17Z",
+   "repo_state": "maintained"
+  },
+  "gitleaks": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "83d9cd684c87d95d656c1458ef04895a7f1cbd8e",
+    "tag": "v8.30.1",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "gitleaks/gitleaks",
+   "repo_pushed_at": "2026-11-25T04:13:57Z",
+   "repo_state": "maintained"
+  },
+  "gokayfem/shader-skills": {
+   "lifecycle": "unpinned",
+   "pinned_artifact": "unpinned",
+   "pinned_object": null,
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "gokayfem/shader-skills",
+   "repo_pushed_at": "2026-11-28T16:49:52Z",
+   "repo_state": "maintained"
+  },
+  "hypothesis": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "HypothesisWorks/hypothesis"
+   ],
+   "repo_canonical": "HypothesisWorks/hypothesis",
+   "repo_pushed_at": "2026-12-04T00:04:49Z",
+   "repo_state": "maintained"
+  },
+  "inspect-ai": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "UKGovernmentBEIS/inspect_ai"
+   ],
+   "repo_canonical": "UKGovernmentBEIS/inspect_ai",
+   "repo_pushed_at": "2026-12-05T03:11:04Z",
+   "repo_state": "maintained"
+  },
+  "just": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "86955cf7350674082802c8e886f36769537e0d22",
+    "tag": "1.59.0",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "casey/just",
+   "repo_pushed_at": "2026-11-15T03:07:28Z",
+   "repo_state": "maintained"
+  },
+  "marimo": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "supporting",
+   "registry_repos": [
+    "marimo-team/marimo"
+   ],
+   "repo_canonical": "marimo-team/marimo",
+   "repo_pushed_at": "2026-12-05T00:06:07Z",
+   "repo_state": "maintained"
+  },
+  "markitdown-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "microsoft/markitdown"
+   ],
+   "repo_canonical": "microsoft/markitdown",
+   "repo_pushed_at": "2026-12-03T04:59:30Z",
+   "repo_state": "maintained"
+  },
+  "mcp-for-blender": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "supporting",
+   "registry_repos": [
+    "ahujasid/blender-mcp"
+   ],
+   "repo_canonical": "ahujasid/mcp-for-blender",
+   "repo_pushed_at": "2026-12-04T11:48:29Z",
+   "repo_state": "maintained"
+  },
+  "mcp-server-fetch": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "modelcontextprotocol/servers"
+   ],
+   "repo_canonical": "modelcontextprotocol/servers",
+   "repo_pushed_at": "2026-12-05T07:37:34Z",
+   "repo_state": "maintained"
+  },
+  "mise": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "061dc5c28de9e45e977447a594bad4cb402c8922",
+    "tag": "v2026.11.14",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "jdx/mise",
+   "repo_pushed_at": "2026-12-05T00:35:31Z",
+   "repo_state": "maintained"
+  },
+  "mlflow": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "mlflow/mlflow"
+   ],
+   "repo_canonical": "mlflow/mlflow",
+   "repo_pushed_at": "2026-12-05T07:06:32Z",
+   "repo_state": "maintained"
+  },
+  "mlx-lm": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "ml-explore/mlx-lm"
+   ],
+   "repo_canonical": "ml-explore/mlx-lm",
+   "repo_pushed_at": "2026-12-04T00:18:12Z",
+   "repo_state": "maintained"
+  },
+  "ollama": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "8ae8acb81afba9c3c67adf08190964eb7d1207ef",
+    "tag": "v0.40.19",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "ollama/ollama",
+   "repo_pushed_at": "2026-12-05T03:00:09Z",
+   "repo_state": "maintained"
+  },
+  "opencode": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "4e517ca4987fd57daffef1b47dd16c31c165b114",
+    "tag": "v2.4.3",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "anomalyco/opencode",
+   "repo_pushed_at": "2026-12-05T07:33:19Z",
+   "repo_state": "maintained"
+  },
+  "optuna": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "optuna/optuna"
+   ],
+   "repo_canonical": "optuna/optuna",
+   "repo_pushed_at": "2026-11-29T23:59:49Z",
+   "repo_state": "maintained"
+  },
+  "optuna-dashboard": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "optuna/optuna-dashboard"
+   ],
+   "repo_canonical": "optuna/optuna-dashboard",
+   "repo_pushed_at": "2026-11-24T12:45:41Z",
+   "repo_state": "maintained"
+  },
+  "orca": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "69de765da6a9bc6816aedc5fcbeeb13964a45660",
+    "tag": "v1.4.288",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "stablyai/orca",
+   "repo_pushed_at": "2026-12-05T07:40:24Z",
+   "repo_state": "maintained"
+  },
+  "osv-scanner": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "7f97ec2cfa6a4aab0e042fa67e40958774d1ab8b",
+    "tag": "v2.7.1",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "google/osv-scanner",
+   "repo_pushed_at": "2026-12-04T20:55:40Z",
+   "repo_state": "maintained"
+  },
+  "pi": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "fb0fe823539f6d04850f6e34748c01f01f212e1f",
+    "tag": "v1.7.0",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "earendil-works/pi",
+   "repo_pushed_at": "2026-12-05T00:08:32Z",
+   "repo_state": "maintained"
+  },
+  "polars": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "pola-rs/polars"
+   ],
+   "repo_canonical": "pola-rs/polars",
+   "repo_pushed_at": "2026-12-04T19:12:28Z",
+   "repo_state": "maintained"
+  },
+  "prek": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "5070d935fbb405eeeb28f95a7e745d2e65120492",
+    "tag": "v0.5.12",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "j178/prek",
+   "repo_pushed_at": "2026-12-05T07:29:07Z",
+   "repo_state": "maintained"
+  },
+  "promptfoo": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "promptfoo/promptfoo"
+   ],
+   "repo_canonical": "promptfoo/promptfoo",
+   "repo_pushed_at": "2026-12-05T06:03:51Z",
+   "repo_state": "maintained"
+  },
+  "pydantic": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "pydantic/pydantic"
+   ],
+   "repo_canonical": "pydantic/pydantic",
+   "repo_pushed_at": "2026-12-03T15:33:39Z",
+   "repo_state": "maintained"
+  },
+  "pytest": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "pytest-dev/pytest"
+   ],
+   "repo_canonical": "pytest-dev/pytest",
+   "repo_pushed_at": "2026-12-02T06:56:08Z",
+   "repo_state": "maintained"
+  },
+  "ruff": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "astral-sh/ruff"
+   ],
+   "repo_canonical": "astral-sh/ruff",
+   "repo_pushed_at": "2026-12-05T06:49:55Z",
+   "repo_state": "maintained"
+  },
+  "shellcheck": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "b12c2a6a0834a5b8c12b1c0eb36704f698de5bac",
+    "tag": "v0.11.0",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "koalaman/shellcheck",
+   "repo_pushed_at": "2026-12-03T05:21:26Z",
+   "repo_state": "maintained"
+  },
+  "skillevaluator": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "NVIDIA/SkillEvaluator"
+   ],
+   "repo_canonical": "NVIDIA/SkillEvaluator",
+   "repo_pushed_at": "2026-12-05T01:32:02Z",
+   "repo_state": "maintained"
+  },
+  "supercollider-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "supporting",
+   "registry_repos": [
+    "Tok/SuperColliderMCP"
+   ],
+   "repo_canonical": "Tok/SuperColliderMCP",
+   "repo_pushed_at": "2026-11-06T23:30:11Z",
+   "repo_state": "maintained"
+  },
+  "syft": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "a5c42f5af1040a4479567afdcd46c9d50aaeed61",
+    "tag": "v1.57.2",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "anchore/syft",
+   "repo_pushed_at": "2026-12-04T13:44:16Z",
+   "repo_state": "maintained"
+  },
+  "threejs-devtools-mcp": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "DmitriyGolub/threejs-devtools-mcp"
+   ],
+   "repo_canonical": "DmitriyGolub/threejs-devtools-mcp",
+   "repo_pushed_at": "2026-10-14T20:05:39Z",
+   "repo_state": "maintained"
+  },
+  "trivy": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "3f6334d223b52188324af3b9923b4249cd206652",
+    "tag": "v0.76.2",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "aquasecurity/trivy",
+   "repo_pushed_at": "2026-12-03T14:52:54Z",
+   "repo_state": "maintained"
+  },
+  "ty": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "astral-sh/ty"
+   ],
+   "repo_canonical": "astral-sh/ty",
+   "repo_pushed_at": "2026-12-05T03:05:38Z",
+   "repo_state": "maintained"
+  },
+  "uv": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "e3e7c1eacb980339352a5ad69affcd3b6c206c92",
+    "tag": "0.13.10",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "astral-sh/uv",
+   "repo_pushed_at": "2026-12-05T06:00:05Z",
+   "repo_state": "maintained"
+  },
+  "xerj": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "4290a13f6ec0d0689ffab9bd894d8807b09d14e1",
+    "tag": "v1.0.0-rc.105",
+    "type": "tag"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "xerj-org/xerj",
+   "repo_pushed_at": "2026-12-05T06:28:23Z",
+   "repo_state": "maintained"
+  },
+  "zensical": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": null,
+   "registry_identity": "match",
+   "registry_identity_basis": "source",
+   "registry_repos": [
+    "zensical/zensical"
+   ],
+   "repo_canonical": "zensical/zensical",
+   "repo_pushed_at": "2026-12-04T13:09:04Z",
+   "repo_state": "maintained"
+  },
+  "zizmor": {
+   "lifecycle": "maintained",
+   "pinned_artifact": "present",
+   "pinned_object": {
+    "sha": "0af0be985a4cae71ecfaa64ef574a94b35dc722a",
+    "tag": "v1.33.1",
+    "type": "commit"
+   },
+   "registry_identity": null,
+   "registry_identity_basis": null,
+   "registry_repos": [],
+   "repo_canonical": "zizmorcore/zizmor",
+   "repo_pushed_at": "2026-12-05T07:10:05Z",
+   "repo_state": "maintained"
+  }
+ },
+ "note": "Live 53-pin weekly result replayed by the workflow-step control; network fields only.",
+ "release": {
+  "ahead_count": 1,
+  "checked_count": 53,
+  "cooldown_days": 7,
+  "current_count": 28,
+  "drift_cooldown_count": 24,
+  "drift_count": 24,
+  "drift_ready_count": 0,
+  "drift_unknown_count": 0,
+  "items": [
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-12-05T03:25:49.646Z",
+    "latest_github": "v2.3.0",
+    "latest_npm": "2.3.0",
+    "latest_pypi": null,
+    "layer": "M4",
+    "name": "8beeeaaat/touchdesigner-mcp",
+    "npm_package": "touchdesigner-mcp-server",
+    "pinned": "2.3.0",
+    "published_at": "2026-11-28T03:25:49.646Z",
+    "pypi_package": null,
+    "release_age_days": 7.17,
+    "repo": "8beeeaaat/touchdesigner-mcp",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-02-28T23:50:24.476Z",
+    "latest_github": "v2.6.1",
+    "latest_npm": "2.8.0",
+    "latest_pypi": null,
+    "layer": "M4",
+    "name": "@bottobot/td-mcp",
+    "npm_package": "@bottobot/td-mcp",
+    "pinned": "2.8.0",
+    "published_at": "2026-02-21T23:50:24.476Z",
+    "pypi_package": null,
+    "release_age_days": 286.32,
+    "repo": "r-spring/touchdesigner-mcp-server",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-05T11:23:53.117258Z",
+    "latest_github": "unknown",
+    "latest_npm": null,
+    "latest_pypi": "1.5.0",
+    "layer": "M4",
+    "name": "ableton-mcp",
+    "npm_package": null,
+    "pinned": "1.5.0",
+    "published_at": "2026-11-28T11:23:53.117258Z",
+    "pypi_package": "ableton-mcp",
+    "release_age_days": 6.84,
+    "repo": "ahujasid/ableton-mcp",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-04-06T17:49:21Z",
+    "latest_github": "v1.7.12",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "actionlint",
+    "npm_package": null,
+    "pinned": "1.7.12",
+    "published_at": "2026-03-30T17:49:21Z",
+    "pypi_package": null,
+    "release_age_days": 249.57,
+    "repo": "rhysd/actionlint",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-08T14:22:08Z",
+    "latest_github": "v1.4.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M0",
+    "name": "age",
+    "npm_package": null,
+    "pinned": "1.3.2",
+    "published_at": "2026-12-01T14:22:08Z",
+    "pypi_package": null,
+    "release_age_days": 3.72,
+    "repo": "FiloSottile/age",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-23T04:06:59Z",
+    "latest_github": "0.51.3",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "ast-grep",
+    "npm_package": null,
+    "pinned": "0.51.3",
+    "published_at": "2026-11-16T04:06:59Z",
+    "pypi_package": null,
+    "release_age_days": 19.14,
+    "repo": "ast-grep/ast-grep",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-09T22:18:55Z",
+    "latest_github": "transports/v2.8.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M2",
+    "name": "bifrost",
+    "npm_package": null,
+    "pinned": "transports/v2.7.0",
+    "published_at": "2026-12-02T22:18:55Z",
+    "pypi_package": null,
+    "release_age_days": 2.39,
+    "repo": "maximhq/bifrost",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-10-23T23:35:48Z",
+    "latest_github": "v0.12.1",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M1",
+    "name": "codebase-memory-mcp",
+    "npm_package": null,
+    "pinned": "0.12.1",
+    "published_at": "2026-10-16T23:35:48Z",
+    "pypi_package": null,
+    "release_age_days": 49.33,
+    "repo": "DeusData/codebase-memory-mcp",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T02:05:06Z",
+    "latest_github": "rust-v0.174.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M2",
+    "name": "codex",
+    "npm_package": null,
+    "pinned": "0.172.0",
+    "published_at": "2026-12-04T02:05:06Z",
+    "pypi_package": null,
+    "release_age_days": 1.23,
+    "repo": "openai/codex",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T11:36:19Z",
+    "latest_github": "@upstash/context7-mcp@4.9.4",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M1",
+    "name": "context7",
+    "npm_package": null,
+    "pinned": "4.9.1",
+    "published_at": "2026-12-04T11:36:19Z",
+    "pypi_package": null,
+    "release_age_days": 0.83,
+    "repo": "upstash/context7",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-30T09:39:10.326304Z",
+    "latest_github": "v3.5.1",
+    "latest_npm": null,
+    "latest_pypi": "3.5.1",
+    "layer": "M1",
+    "name": "docling-mcp",
+    "npm_package": null,
+    "pinned": "3.5.1",
+    "published_at": "2026-11-23T09:39:10.326304Z",
+    "pypi_package": "docling-mcp",
+    "release_age_days": 11.91,
+    "repo": "docling-project/docling-mcp",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-17T16:24:08.845107Z",
+    "latest_github": "3.5.0",
+    "latest_npm": null,
+    "latest_pypi": "3.5.0",
+    "layer": "M3",
+    "name": "dspy",
+    "npm_package": null,
+    "pinned": "3.5.0",
+    "published_at": "2026-11-10T16:24:08.845107Z",
+    "pypi_package": "dspy",
+    "release_age_days": 24.63,
+    "repo": "stanfordnlp/dspy",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-27T13:35:14.673887Z",
+    "latest_github": "v2.0.1",
+    "latest_npm": null,
+    "latest_pypi": "2.0.1",
+    "layer": "M3",
+    "name": "duckdb",
+    "npm_package": null,
+    "pinned": "2.0.1",
+    "published_at": "2026-11-20T13:35:14.673887Z",
+    "pypi_package": "duckdb",
+    "release_age_days": 14.75,
+    "repo": "duckdb/duckdb",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-05-15T15:54:14.246658Z",
+    "latest_github": "v0.2.0",
+    "latest_npm": null,
+    "latest_pypi": "0.2.2",
+    "layer": "M4",
+    "name": "ffmpeg-mcp-lite",
+    "npm_package": null,
+    "pinned": "0.2.2",
+    "published_at": "2026-05-08T15:54:14.246658Z",
+    "pypi_package": "ffmpeg-mcp-lite",
+    "release_age_days": 210.65,
+    "repo": "kevinwatt/ffmpeg-mcp-lite",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-09T16:14:28Z",
+    "latest_github": "v1.51.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M0",
+    "name": "fnox",
+    "npm_package": null,
+    "pinned": "1.50.0",
+    "published_at": "2026-12-02T16:14:28Z",
+    "pypi_package": null,
+    "release_age_days": 2.64,
+    "repo": "jdx/fnox",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-09T05:40:47Z",
+    "latest_github": "v0.72.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M2",
+    "name": "gemini-cli",
+    "npm_package": null,
+    "pinned": "0.71.1",
+    "published_at": "2026-12-02T05:40:47Z",
+    "pypi_package": null,
+    "release_age_days": 3.08,
+    "repo": "google-gemini/gemini-cli",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-07-22T14:53:58.422522Z",
+    "latest_github": "v0.1.4",
+    "latest_npm": null,
+    "latest_pypi": "0.1.4",
+    "layer": "M3",
+    "name": "gepa",
+    "npm_package": null,
+    "pinned": "0.1.4",
+    "published_at": "2026-07-15T14:53:58.422522Z",
+    "pypi_package": "gepa",
+    "release_age_days": 142.69,
+    "repo": "gepa-ai/gepa",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-03-28T02:17:58Z",
+    "latest_github": "v8.30.1",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "gitleaks",
+    "npm_package": null,
+    "pinned": "8.30.1",
+    "published_at": "2026-03-21T02:17:58Z",
+    "pypi_package": null,
+    "release_age_days": 259.22,
+    "repo": "gitleaks/gitleaks",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-26T08:09:29Z",
+    "latest_github": "v3.0.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M4",
+    "name": "gokayfem/shader-skills",
+    "npm_package": null,
+    "pinned": "2026-11-28",
+    "published_at": "2026-11-19T08:09:29Z",
+    "pypi_package": null,
+    "release_age_days": 15.98,
+    "repo": "gokayfem/shader-skills",
+    "status": "ahead"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T00:04:53.155368Z",
+    "latest_github": "v6.170.28",
+    "latest_npm": null,
+    "latest_pypi": "6.170.28",
+    "layer": "M6",
+    "name": "hypothesis",
+    "npm_package": null,
+    "pinned": "6.170.23",
+    "published_at": "2026-12-04T00:04:53.155368Z",
+    "pypi_package": "hypothesis",
+    "release_age_days": 1.31,
+    "repo": "HypothesisWorks/hypothesis",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T17:39:13.745045Z",
+    "latest_github": "0.3.295",
+    "latest_npm": null,
+    "latest_pypi": "0.3.295",
+    "layer": "M3",
+    "name": "inspect-ai",
+    "npm_package": null,
+    "pinned": "0.3.292",
+    "published_at": "2026-12-04T17:39:13.745045Z",
+    "pypi_package": "inspect-ai",
+    "release_age_days": 0.58,
+    "repo": "UKGovernmentBEIS/inspect_ai",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-10-22T06:41:04Z",
+    "latest_github": "1.59.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M0",
+    "name": "just",
+    "npm_package": null,
+    "pinned": "1.59.0",
+    "published_at": "2026-10-15T06:41:04Z",
+    "pypi_package": null,
+    "release_age_days": 51.04,
+    "repo": "casey/just",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-10T22:23:39.902096Z",
+    "latest_github": "0.26.1",
+    "latest_npm": null,
+    "latest_pypi": "0.26.1",
+    "layer": "M3",
+    "name": "marimo",
+    "npm_package": null,
+    "pinned": "0.26.0",
+    "published_at": "2026-12-03T22:23:39.902096Z",
+    "pypi_package": "marimo",
+    "release_age_days": 1.38,
+    "repo": "marimo-team/marimo",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-10T00:10:52.991309Z",
+    "latest_github": "v0.1.10",
+    "latest_npm": null,
+    "latest_pypi": "0.0.1a9",
+    "layer": "M1",
+    "name": "markitdown-mcp",
+    "npm_package": null,
+    "pinned": "0.0.1a8",
+    "published_at": "2026-12-03T00:10:52.991309Z",
+    "pypi_package": "markitdown-mcp",
+    "release_age_days": 2.31,
+    "repo": "microsoft/markitdown",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T11:48:18.967623Z",
+    "latest_github": "unknown",
+    "latest_npm": null,
+    "latest_pypi": "2.5.0",
+    "layer": "M4",
+    "name": "mcp-for-blender",
+    "npm_package": null,
+    "pinned": "2.3.4",
+    "published_at": "2026-12-04T11:48:18.967623Z",
+    "pypi_package": "mcp-for-blender",
+    "release_age_days": 0.82,
+    "repo": "ahujasid/mcp-for-blender",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-12-04T09:53:29.644728Z",
+    "latest_github": "v2.6.0",
+    "latest_npm": null,
+    "latest_pypi": "2026.11.27",
+    "layer": "M1",
+    "name": "mcp-server-fetch",
+    "npm_package": null,
+    "pinned": "2026.11.27",
+    "published_at": "2026-11-27T09:53:29.644728Z",
+    "pypi_package": "mcp-server-fetch",
+    "release_age_days": 7.9,
+    "repo": "modelcontextprotocol/servers",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T11:40:45Z",
+    "latest_github": "v2026.12.3",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M0",
+    "name": "mise",
+    "npm_package": null,
+    "pinned": "2026.11.14",
+    "published_at": "2026-12-04T11:40:45Z",
+    "pypi_package": null,
+    "release_age_days": 0.83,
+    "repo": "jdx/mise",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-10T23:46:06.183732Z",
+    "latest_github": "v3.18.0",
+    "latest_npm": null,
+    "latest_pypi": "3.18.0",
+    "layer": "M3",
+    "name": "mlflow",
+    "npm_package": null,
+    "pinned": "3.18.0",
+    "published_at": "2026-11-03T23:46:06.183732Z",
+    "pypi_package": "mlflow",
+    "release_age_days": 31.32,
+    "repo": "mlflow/mlflow",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-10-23T02:49:33.320649Z",
+    "latest_github": "v0.32.2",
+    "latest_npm": null,
+    "latest_pypi": "0.32.2",
+    "layer": "M2",
+    "name": "mlx-lm",
+    "npm_package": null,
+    "pinned": "0.32.2",
+    "published_at": "2026-10-16T02:49:33.320649Z",
+    "pypi_package": "mlx-lm",
+    "release_age_days": 50.2,
+    "repo": "ml-explore/mlx-lm",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T03:20:31Z",
+    "latest_github": "v0.40.21",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M2",
+    "name": "ollama",
+    "npm_package": null,
+    "pinned": "0.40.19",
+    "published_at": "2026-12-04T03:20:31Z",
+    "pypi_package": null,
+    "release_age_days": 1.18,
+    "repo": "ollama/ollama",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T23:55:08Z",
+    "latest_github": "v2.4.5",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M2",
+    "name": "opencode",
+    "npm_package": null,
+    "pinned": "2.4.3",
+    "published_at": "2026-12-04T23:55:08Z",
+    "pypi_package": null,
+    "release_age_days": 0.32,
+    "repo": "anomalyco/opencode",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-23T05:08:54.264257Z",
+    "latest_github": "v5.1.0",
+    "latest_npm": null,
+    "latest_pypi": "5.1.0",
+    "layer": "M3",
+    "name": "optuna",
+    "npm_package": null,
+    "pinned": "5.1.0",
+    "published_at": "2026-11-16T05:08:54.264257Z",
+    "pypi_package": "optuna",
+    "release_age_days": 19.1,
+    "repo": "optuna/optuna",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-09-17T04:45:37.591538Z",
+    "latest_github": "v0.21.0",
+    "latest_npm": null,
+    "latest_pypi": "0.21.0",
+    "layer": "M3",
+    "name": "optuna-dashboard",
+    "npm_package": null,
+    "pinned": "0.21.0",
+    "published_at": "2026-09-10T04:45:37.591538Z",
+    "pypi_package": "optuna-dashboard",
+    "release_age_days": 86.12,
+    "repo": "optuna/optuna-dashboard",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-12T07:04:37Z",
+    "latest_github": "v1.4.291",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M5",
+    "name": "orca",
+    "npm_package": null,
+    "pinned": "1.4.288",
+    "published_at": "2026-12-05T07:04:37Z",
+    "pypi_package": null,
+    "release_age_days": 0.02,
+    "repo": "stablyai/orca",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-16T04:15:04Z",
+    "latest_github": "v2.7.1",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "osv-scanner",
+    "npm_package": null,
+    "pinned": "2.7.1",
+    "published_at": "2026-11-09T04:15:04Z",
+    "pypi_package": null,
+    "release_age_days": 26.14,
+    "repo": "google/osv-scanner",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-10T12:41:14Z",
+    "latest_github": "v1.8.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M2",
+    "name": "pi",
+    "npm_package": null,
+    "pinned": "1.7.0",
+    "published_at": "2026-12-03T12:41:14Z",
+    "pypi_package": null,
+    "release_age_days": 1.79,
+    "repo": "earendil-works/pi",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-12-01T18:15:56.740158Z",
+    "latest_github": "py-2.2.0",
+    "latest_npm": null,
+    "latest_pypi": "2.2.0",
+    "layer": "M3",
+    "name": "polars",
+    "npm_package": null,
+    "pinned": "2.2.0",
+    "published_at": "2026-11-24T18:15:56.740158Z",
+    "pypi_package": "polars",
+    "release_age_days": 10.55,
+    "repo": "pola-rs/polars",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-08T12:11:39Z",
+    "latest_github": "v0.6.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "prek",
+    "npm_package": null,
+    "pinned": "0.5.12",
+    "published_at": "2026-12-01T12:11:39Z",
+    "pypi_package": null,
+    "release_age_days": 3.81,
+    "repo": "j178/prek",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-09T23:17:04.764Z",
+    "latest_github": "0.127.0",
+    "latest_npm": "0.127.0",
+    "latest_pypi": null,
+    "layer": "M3",
+    "name": "promptfoo",
+    "npm_package": "promptfoo",
+    "pinned": "0.126.0",
+    "published_at": "2026-12-02T23:17:04.764Z",
+    "pypi_package": null,
+    "release_age_days": 2.34,
+    "repo": "promptfoo/promptfoo",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-26T12:57:37.688752Z",
+    "latest_github": "v2.14.4",
+    "latest_npm": null,
+    "latest_pypi": "2.14.4",
+    "layer": "M3",
+    "name": "pydantic",
+    "npm_package": null,
+    "pinned": "2.14.4",
+    "published_at": "2026-11-19T12:57:37.688752Z",
+    "pypi_package": "pydantic",
+    "release_age_days": 15.77,
+    "repo": "pydantic/pydantic",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-03T21:30:19.131148Z",
+    "latest_github": "9.2.0",
+    "latest_npm": null,
+    "latest_pypi": "9.2.0",
+    "layer": "M6",
+    "name": "pytest",
+    "npm_package": null,
+    "pinned": "9.2.0",
+    "published_at": "2026-10-27T21:30:19.131148Z",
+    "pypi_package": "pytest",
+    "release_age_days": 38.42,
+    "repo": "pytest-dev/pytest",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-26T15:55:52.41498Z",
+    "latest_github": "0.17.6",
+    "latest_npm": null,
+    "latest_pypi": "0.17.6",
+    "layer": "M6",
+    "name": "ruff",
+    "npm_package": null,
+    "pinned": "0.17.6",
+    "published_at": "2026-11-19T15:55:52.41498Z",
+    "pypi_package": "ruff",
+    "release_age_days": 15.65,
+    "repo": "astral-sh/ruff",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-10T04:47:02Z",
+    "latest_github": "v0.12.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "shellcheck",
+    "npm_package": null,
+    "pinned": "0.11.0",
+    "published_at": "2026-12-03T04:47:02Z",
+    "pypi_package": null,
+    "release_age_days": 2.12,
+    "repo": "koalaman/shellcheck",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-08T07:30:26.041092Z",
+    "latest_github": "v1.4.0",
+    "latest_npm": null,
+    "latest_pypi": "1.3.1",
+    "layer": "M3",
+    "name": "skillevaluator",
+    "npm_package": null,
+    "pinned": "1.2.1",
+    "published_at": "2026-12-01T07:30:26.041092Z",
+    "pypi_package": "skillevaluator",
+    "release_age_days": 4.0,
+    "repo": "NVIDIA/SkillEvaluator",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-13T23:30:39.405636Z",
+    "latest_github": "v0.2.1",
+    "latest_npm": null,
+    "latest_pypi": "0.2.1",
+    "layer": "M4",
+    "name": "supercollider-mcp",
+    "npm_package": null,
+    "pinned": "0.2.1",
+    "published_at": "2026-11-06T23:30:39.405636Z",
+    "pypi_package": "supercollider-mcp",
+    "release_age_days": 28.34,
+    "repo": "Tok/SuperColliderMCP",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-23T20:05:41Z",
+    "latest_github": "v1.57.2",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "syft",
+    "npm_package": null,
+    "pinned": "1.57.2",
+    "published_at": "2026-11-16T20:05:41Z",
+    "pypi_package": null,
+    "release_age_days": 18.48,
+    "repo": "anchore/syft",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-10-21T20:17:06.477Z",
+    "latest_github": "v0.5.0",
+    "latest_npm": "0.5.0",
+    "latest_pypi": null,
+    "layer": "M4",
+    "name": "threejs-devtools-mcp",
+    "npm_package": "threejs-devtools-mcp",
+    "pinned": "0.5.0",
+    "published_at": "2026-10-14T20:17:06.477Z",
+    "pypi_package": null,
+    "release_age_days": 51.47,
+    "repo": "DmitriyGolub/threejs-devtools-mcp",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-08T10:54:41Z",
+    "latest_github": "v0.77.0",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "trivy",
+    "npm_package": null,
+    "pinned": "0.76.2",
+    "published_at": "2026-12-01T10:54:41Z",
+    "pypi_package": null,
+    "release_age_days": 3.86,
+    "repo": "aquasecurity/trivy",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-12T03:03:40.952424Z",
+    "latest_github": "1.2.0",
+    "latest_npm": null,
+    "latest_pypi": "1.2.0",
+    "layer": "M6",
+    "name": "ty",
+    "npm_package": null,
+    "pinned": "0.0.113",
+    "published_at": "2026-12-05T03:03:40.952424Z",
+    "pypi_package": "ty",
+    "release_age_days": 0.19,
+    "repo": "astral-sh/ty",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-11T15:28:05Z",
+    "latest_github": "0.13.13",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M0",
+    "name": "uv",
+    "npm_package": null,
+    "pinned": "0.13.10",
+    "published_at": "2026-12-04T15:28:05Z",
+    "pypi_package": null,
+    "release_age_days": 0.67,
+    "repo": "astral-sh/uv",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-30T23:54:39Z",
+    "latest_github": "v1.0.0-rc.105",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M1",
+    "name": "xerj",
+    "npm_package": null,
+    "pinned": "v1.0.0-rc.105",
+    "published_at": "2026-11-23T23:54:39Z",
+    "pypi_package": null,
+    "release_age_days": 11.32,
+    "repo": "xerj-org/xerj",
+    "status": "current"
+   },
+   {
+    "cooldown_cleared": false,
+    "cooldown_clears_at": "2026-12-09T19:43:47.167999Z",
+    "latest_github": "v0.1.5",
+    "latest_npm": null,
+    "latest_pypi": "0.1.5",
+    "layer": "M7",
+    "name": "zensical",
+    "npm_package": null,
+    "pinned": "0.1.4",
+    "published_at": "2026-12-02T19:43:47.167999Z",
+    "pypi_package": "zensical",
+    "release_age_days": 2.49,
+    "repo": "zensical/zensical",
+    "status": "drift-available"
+   },
+   {
+    "cooldown_cleared": true,
+    "cooldown_clears_at": "2026-11-29T22:36:57Z",
+    "latest_github": "v1.33.1",
+    "latest_npm": null,
+    "latest_pypi": null,
+    "layer": "M6",
+    "name": "zizmor",
+    "npm_package": null,
+    "pinned": "1.33.1",
+    "published_at": "2026-11-22T22:36:57Z",
+    "pypi_package": null,
+    "release_age_days": 12.37,
+    "repo": "zizmorcore/zizmor",
+    "status": "current"
+   }
+  ],
+  "lookup_failed_count": 0
+ }
+}

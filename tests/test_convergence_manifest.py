@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import shlex
 import shutil
@@ -2377,3 +2378,223 @@ def test_upstream_lifecycle_classifies_controls_and_never_clears_on_unknown(
     md = check_upstream_drift.render_markdown(attention)
     assert "Verdict: `attention`" in md
     assert "| `atom` | `M0` | `1.60.0` |" in md and "| `current` | `archived` |" in md
+
+
+_WEEKLY_REPLAY_SHIM = """
+import copy, json, os, sys
+sys.path.insert(0, os.path.join(os.getcwd(), "scripts"))
+import check_upstream_drift as drift
+
+fixture = json.load(open(os.environ["DRIFT_REPLAY"], encoding="utf-8"))
+drift.run_online_checks = lambda pins, **_kw: copy.deepcopy(fixture["release"])
+drift.run_lifecycle_checks = lambda pins, previous=None: copy.deepcopy(fixture["lifecycle"])
+sys.exit(drift.main(sys.argv[2:]))
+"""
+
+
+def _weekly_replay_fixture(scenario: str) -> dict[str, Any]:
+    live = json.loads(
+        (REPO_ROOT / "tests/fixtures/upstream_lifecycle_live_20261205.json").read_text("utf-8")
+    )
+    if scenario == "full-snapshot":
+        return live
+    healthy = {
+        name: {
+            "lifecycle": "maintained",
+            "repo_state": "maintained",
+            "pinned_artifact": "present",
+            "registry_identity": "match" if row["registry_identity"] else None,
+        }
+        for name, row in live["lifecycle"].items()
+    }
+    if scenario == "negative":
+        healthy["ruff"].update(lifecycle="identity-mismatch", registry_identity="identity-mismatch")
+    if scenario == "unknown-only":
+        healthy["ruff"].update(lifecycle="unknown", repo_state="unknown")
+    return {"release": live["release"], "lifecycle": healthy}
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_rc", "verdict", "annotation"),
+    [
+        ("maintained", 0, "clear", None),
+        ("negative", 3, "attention", "::error title=Upstream lifecycle attention::ruff"),
+        (
+            "unknown-only",
+            0,
+            "inconclusive",
+            "::warning title=Upstream lifecycle inconclusive::ruff",
+        ),
+        ("full-snapshot", 3, "attention", "duckdb, gokayfem/shader-skills"),
+    ],
+)
+def test_weekly_workflow_step_enforces_lifecycle_and_keeps_reports(
+    tmp_path: Path, scenario: str, expected_rc: int, verdict: str, annotation: str | None
+) -> None:
+    """Run the weekly step's own shell text with only the network results replayed."""
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/weekly-upstream-drift.yml").read_text("utf-8")
+    )
+    steps = workflow["jobs"]["upstream-release-drift"]["steps"]
+    check = next(s for s in steps if "check_upstream_drift.py" in s.get("run", ""))
+    upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact"))
+    assert "--lifecycle-gate negative" in check["run"]
+    assert upload["if"] == "${{ !cancelled() }}", "reports must upload after a failed gate"
+
+    fixture = tmp_path / "replay.json"
+    fixture.write_text(json.dumps(_weekly_replay_fixture(scenario)), encoding="utf-8")
+    shim = tmp_path / "shim.py"
+    shim.write_text(_WEEKLY_REPLAY_SHIM, encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{shim}" "$@"\n')
+    (bin_dir / "python3").chmod(0o755)
+    report = tmp_path / "upstream-drift-report.json"
+    summary = tmp_path / "step-summary.md"
+    step = subprocess.run(
+        [shutil.which("bash") or "/bin/bash", "-c", check["run"]],
+        cwd=REPO_ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "DRIFT_REPLAY": str(fixture),
+            "REPORT_PATH": str(report),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            "GH_TOKEN": "unused",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # The step's exit is the job's outcome; both reports exist whatever it is.
+    assert step.returncode == expected_rc, step.stderr
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in step.stdout
+    rendered = json.loads(report.read_text(encoding="utf-8"))
+    assert rendered["verdict"] == verdict
+    assert rendered["cooldown_days"] == 7
+    assert f"Verdict: `{verdict}`" in summary.read_text(encoding="utf-8")
+    if verdict == "inconclusive":
+        assert "**INCONCLUSIVE:**" in summary.read_text(encoding="utf-8")
+    if annotation:
+        assert annotation in step.stderr
+    else:
+        assert "::" not in step.stderr
+
+
+def test_upstream_identity_and_tag_evidence_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import check_upstream_drift
+
+    gh = "https://api.github.com/repos/"
+    files = [{"yanked": False}]
+
+    def pypi(urls: dict[str, str]) -> dict[str, Any]:
+        return {"info": {"project_urls": urls}, "urls": files}
+
+    responses: dict[str, Any] = {
+        # Conflicting pair: the source field names a fork, documentation names the upstream.
+        gh + "astral-sh/ruff": {"full_name": "astral-sh/ruff", "archived": False},
+        "https://pypi.org/pypi/ruff/0.17.6/json": pypi(
+            {
+                "Source": "https://github.com/someone/ruff-fork",
+                "Documentation": "https://github.com/astral-sh/ruff",
+            }
+        ),
+        gh + "someone/ruff-fork": {"full_name": "someone/ruff-fork", "archived": False},
+        # Matching source field, with a sponsor link ignored as a non-repository URL.
+        gh + "pydantic/pydantic": {"full_name": "pydantic/pydantic", "archived": False},
+        "https://pypi.org/pypi/pydantic/2.14.4/json": pypi(
+            {
+                "Source": "https://github.com/pydantic/pydantic",
+                "Funding": "https://github.com/sponsors/samuelcolvin",
+            }
+        ),
+        # Canonical redirect from the registry's source field.
+        gh + "ahujasid/mcp-for-blender": {"full_name": "ahujasid/mcp-for-blender"},
+        "https://pypi.org/pypi/mcp-for-blender/2.3.4/json": pypi(
+            {"Repository": "https://github.com/ahujasid/blender-mcp"}
+        ),
+        gh + "ahujasid/blender-mcp": {"full_name": "ahujasid/mcp-for-blender"},
+        # Homepage-only evidence counts as supporting identity.
+        gh + "stanfordnlp/dspy": {"full_name": "stanfordnlp/dspy"},
+        "https://pypi.org/pypi/dspy/3.5.0/json": pypi(
+            {"homepage": "https://github.com/stanfordnlp/dspy"}
+        ),
+        # Ambiguous: two source fields disagree.
+        gh + "pola-rs/polars": {"full_name": "pola-rs/polars"},
+        "https://pypi.org/pypi/polars/2.2.0/json": pypi(
+            {
+                "Repository": "https://github.com/pola-rs/polars",
+                "Source": "https://github.com/other/polars-mirror",
+            }
+        ),
+        gh + "other/polars-mirror": {"full_name": "other/polars-mirror"},
+        # Authoritative stable pin with a recorded object.
+        gh + "casey/just": {"full_name": "casey/just", "archived": False},
+        gh + "casey/just/git/ref/tags/1.59.0": {"object": {"sha": "a" * 40, "type": "commit"}},
+        # The same tag now resolves to another object than the previous report recorded.
+        gh + "jdx/fnox": {"full_name": "jdx/fnox", "archived": False},
+        gh + "jdx/fnox/git/ref/tags/v1.50.0": {"object": {"sha": "c" * 40, "type": "commit"}},
+        # Readable but private, and a lookup refused with 403.
+        gh + "example/private": {"full_name": "example/private", "private": True},
+        gh + "example/private/git/ref/tags/v1.0.0": {"object": {"sha": "d" * 40, "type": "tag"}},
+        gh + "example/forbidden": 403,
+        gh + "example/forbidden/git/ref/tags/v1.0.0": 403,
+    }
+
+    import email.message
+    import urllib.error
+
+    def fake(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
+        _ = (headers, timeout)
+        value = responses.get(url, 404 if "/git/ref/tags/" in url else None)
+        if value is None:
+            if "/releases?per_page=" in url:
+                return []
+            raise AssertionError(f"Unexpected URL: {url}")
+        if value in (403, 404):
+            raise urllib.error.HTTPError(url, value, "x", email.message.Message(), None)
+        return value
+
+    monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(check_upstream_drift, "_https_get_json", fake)
+
+    def pin(repo: str, version: str, **extra: str) -> dict[str, str]:
+        return {"layer": "M0", "repo": repo, "version": version, **extra}
+
+    pins = {
+        "ruff": pin("astral-sh/ruff", "0.17.6", pypi_package="ruff"),
+        "pydantic": pin("pydantic/pydantic", "2.14.4", pypi_package="pydantic"),
+        "mcp-for-blender": pin("ahujasid/mcp-for-blender", "2.3.4", pypi_package="mcp-for-blender"),
+        "dspy": pin("stanfordnlp/dspy", "3.5.0", pypi_package="dspy"),
+        "polars": pin("pola-rs/polars", "2.2.0", pypi_package="polars"),
+        "just": pin("casey/just", "1.59.0"),
+        "fnox": pin("jdx/fnox", "1.50.0"),
+        "private": pin("example/private", "1.0.0"),
+        "forbidden": pin("example/forbidden", "1.0.0"),
+    }
+    previous = {"fnox": {"pinned": "1.50.0", "tag": "v1.50.0", "sha": "b" * 40}}
+    rows = check_upstream_drift.run_lifecycle_checks(pins, previous)
+    got = {
+        n: (r["lifecycle"], r["registry_identity"], r["registry_identity_basis"])
+        for n, r in rows.items()
+    }
+    assert got == {
+        "ruff": ("identity-mismatch", "identity-mismatch", "source"),
+        "pydantic": ("maintained", "match", "source"),
+        "mcp-for-blender": ("maintained", "match", "source"),
+        "dspy": ("maintained", "match", "supporting"),
+        "polars": ("identity-ambiguous", "identity-ambiguous", "source"),
+        "just": ("maintained", None, None),
+        "fnox": ("tag-moved", None, None),
+        "private": ("restricted", None, None),
+        "forbidden": ("restricted", None, None),
+    }
+    assert rows["just"]["pinned_object"] == {"tag": "1.59.0", "sha": "a" * 40, "type": "commit"}
+    assert rows["fnox"]["pinned_artifact"] == "tag-moved"
+    assert rows["private"]["repo_state"] == "restricted"
+    assert rows["private"]["pinned_artifact"] == "present"
+    assert rows["forbidden"]["pinned_artifact"] == "unknown"
+    report = check_upstream_drift.attach_lifecycle(
+        {"checked_count": 9, "lookup_failed_count": 0, "items": [{"name": n} for n in pins]}, rows
+    )
+    assert (report["lifecycle_negative_count"], report["lifecycle_unknown_count"]) == (2, 3)

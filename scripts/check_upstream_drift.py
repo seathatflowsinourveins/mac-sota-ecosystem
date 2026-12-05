@@ -1354,7 +1354,23 @@ LIFECYCLE_NEGATIVE = (
     "withdrawn",
     "unpinned",
     "identity-mismatch",
+    "tag-moved",
 )
+# GitHub workflow-command annotation, rendered visibly on the run and as plain stderr locally.
+GITHUB_ANNOTATION = "::{level} title=Upstream lifecycle {verdict}::{subject}"
+# Evidence that exists but cannot settle the question. It keeps the verdict inconclusive.
+LIFECYCLE_INCONCLUSIVE = ("unknown", "restricted", "identity-ambiguous")
+# Registry fields that name the source repository. Homepage, documentation and tracker links
+# only support identity when no source field exists.
+_AUTHORITATIVE_URL_KEYS = {
+    "source",
+    "sources",
+    "sourcecode",
+    "repository",
+    "repo",
+    "code",
+    "github",
+}
 GITHUB_REPO_URL_RE = re.compile(
     r"github\.com[/:]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?]|$)", re.IGNORECASE
 )
@@ -1370,7 +1386,9 @@ def _lookup_json(url: str, headers: dict[str, str] | None = None) -> tuple[str, 
     try:
         return "ok", _https_get_json(url, headers=headers)
     except urllib.error.HTTPError as exc:
-        return ("not-found" if exc.code in (404, 410) else "unavailable"), None
+        if exc.code in (404, 410):
+            return "not-found", None
+        return ("forbidden" if exc.code in (401, 403) else "unavailable"), None
     except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError, ValueError):
         return "unavailable", None
 
@@ -1394,6 +1412,8 @@ def _github_lookup(path: str, gh_bin: str | None) -> tuple[str, Any]:
                 return "unavailable", None
         if "(HTTP 404)" in proc.stderr or "(HTTP 410)" in proc.stderr:
             return "not-found", None
+        if "(HTTP 403)" in proc.stderr or "(HTTP 401)" in proc.stderr:
+            return "forbidden", None
         return "unavailable", None
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -1413,50 +1433,65 @@ def _registry_repos(urls: list[Any]) -> list[str]:
     return found
 
 
-def _pypi_artifact(pkg: str, version: str) -> tuple[str, list[str]]:
+RegistryEvidence = tuple[list[str], list[str]]
+
+
+def _pypi_artifact(pkg: str, version: str) -> tuple[str, RegistryEvidence]:
     state, data = _lookup_json(f"https://pypi.org/pypi/{pkg}/{version}/json")
     if state == "not-found":
-        return "missing", []
+        return "missing", ([], [])
     if state != "ok" or not isinstance(data, dict) or not isinstance(data.get("info"), dict):
-        return "unknown", []
+        return "unknown", ([], [])
     info = data["info"]
     project_urls = info.get("project_urls")
-    urls = list(project_urls.values()) if isinstance(project_urls, dict) else []
-    urls += [info.get("home_page"), info.get("download_url")]
+    source_urls: list[Any] = []
+    support_urls: list[Any] = [info.get("home_page"), info.get("download_url")]
+    for label, url in project_urls.items() if isinstance(project_urls, dict) else []:
+        key = re.sub(r"[^a-z]", "", str(label).lower())
+        (source_urls if key in _AUTHORITATIVE_URL_KEYS else support_urls).append(url)
+    evidence = (_registry_repos(source_urls), _registry_repos(support_urls))
     files = data.get("urls")
     if not isinstance(files, list) or not files:
-        return "missing", _registry_repos(urls)
+        return "missing", evidence
     if info.get("yanked") is True or all(
         isinstance(f, dict) and f.get("yanked") is True for f in files
     ):
-        return "withdrawn", _registry_repos(urls)
-    return "present", _registry_repos(urls)
+        return "withdrawn", evidence
+    return "present", evidence
 
 
-def _npm_artifact(pkg: str, version: str) -> tuple[str, list[str]]:
+def _npm_artifact(pkg: str, version: str) -> tuple[str, RegistryEvidence]:
     state, data = _lookup_json(f"https://registry.npmjs.org/{pkg.replace('/', '%2F')}/{version}")
     if state == "not-found":
-        return "missing", []
+        return "missing", ([], [])
     if state != "ok" or not isinstance(data, dict):
-        return "unknown", []
-    urls: list[Any] = [data.get("homepage")]
-    for key in ("repository", "bugs"):
-        value = data.get(key)
-        urls.append(value.get("url") if isinstance(value, dict) else value)
+        return "unknown", ([], [])
+
+    def url_of(value: Any) -> Any:
+        return value.get("url") if isinstance(value, dict) else value
+
+    evidence = (
+        _registry_repos([url_of(data.get("repository"))]),
+        _registry_repos([data.get("homepage"), url_of(data.get("bugs"))]),
+    )
     if data.get("deprecated"):
-        return "withdrawn", _registry_repos(urls)
-    return "present", _registry_repos(urls)
+        return "withdrawn", evidence
+    return "present", evidence
 
 
-def _github_tag_artifact(repo: str, pinned: str, tag_prefix: str, gh_bin: str | None) -> str:
+def _github_tag_artifact(
+    repo: str, pinned: str, tag_prefix: str, gh_bin: str | None
+) -> tuple[str, dict[str, str] | None]:
     """Find the immutable upstream tag for a GitHub-only pin.
 
     Tries the pin as written, then the tag schemes the release check already normalizes,
     then schemes seen on recent releases (for example ``@scope/pkg@`` or ``mcpb-v``).
+    Returns the tag name and the Git object it points to, so a moved tag can be detected.
     """
     norm = _normalize_gh_tag(pinned, tag_prefix=tag_prefix)
     schemes = [tag_prefix] if tag_prefix else ["v", "", "rust-v", "py-v", "py-"]
     tried: set[str] = set()
+    found: dict[str, Any] = {}
 
     def probe(tags: list[str]) -> str | None:
         for tag in tags:
@@ -1465,28 +1500,79 @@ def _github_tag_artifact(repo: str, pinned: str, tag_prefix: str, gh_bin: str | 
             tried.add(tag)
             state, data = _github_lookup(f"repos/{repo}/git/ref/tags/{tag}", gh_bin)
             if state == "ok" and isinstance(data, dict):
+                obj = data.get("object") if isinstance(data.get("object"), dict) else {}
+                found["identity"] = {
+                    "tag": tag,
+                    "sha": str(obj.get("sha") or ""),
+                    "type": str(obj.get("type") or ""),
+                }
                 return "present"
             if state != "not-found":
                 return "unknown"
         return None
 
-    found = probe([pinned] + [f"{scheme}{norm}" for scheme in schemes])
-    if found:
-        return found
+    result = probe([pinned] + [f"{scheme}{norm}" for scheme in schemes])
+    if result:
+        return result, found.get("identity")
     state, releases = _github_lookup(f"repos/{repo}/releases?per_page=30", gh_bin)
     if state != "ok" or not isinstance(releases, list):
-        return "unknown" if state != "not-found" else "unpinned"
+        return ("unknown" if state != "not-found" else "unpinned"), None
     derived = []
     for item in releases:
         tag = str(item.get("tag_name") or "") if isinstance(item, dict) else ""
         tail = _normalize_gh_tag(tag, tag_prefix=tag_prefix)
         if tag and tail and tag.endswith(tail):
             derived.append(f"{tag[: len(tag) - len(tail)]}{norm}")
-    return probe(derived) or "unpinned"
+    return (probe(derived) or "unpinned"), found.get("identity")
 
 
-def run_lifecycle_checks(pins: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Check maintenance, the pinned artifact and official identity for every pin."""
+def _registry_identity(
+    repo: str, canonical: str, evidence: RegistryEvidence, gh_bin: str | None
+) -> tuple[str, str | None, list[str]]:
+    """Compare registry source evidence with the pinned repository.
+
+    Source fields decide when present; supporting links count only without them. All
+    candidates must resolve (after GitHub redirects) to the pinned repository for a match.
+    Mixed or unresolvable evidence stays reviewable instead of becoming a match.
+    """
+    authoritative, supporting = evidence
+    basis = "source" if authoritative else ("supporting" if supporting else None)
+    candidates = authoritative or supporting
+    if not candidates:
+        return "unknown", None, []
+    wanted = {repo.lower(), canonical.lower()}
+    outcomes = []
+    for candidate in candidates:
+        if candidate.lower() in wanted:
+            outcomes.append("match")
+            continue
+        state, meta = _github_lookup(f"repos/{candidate}", gh_bin)
+        if state == "ok" and isinstance(meta, dict):
+            outcomes.append(
+                "match" if str(meta.get("full_name", "")).lower() in wanted else "other"
+            )
+        elif state == "not-found":
+            outcomes.append("other")
+        else:
+            outcomes.append("unavailable")
+    if all(o == "match" for o in outcomes):
+        return "match", basis, candidates
+    if "match" in outcomes and "other" in outcomes:
+        return "identity-ambiguous", basis, candidates
+    if "unavailable" in outcomes:
+        return "unknown", basis, candidates
+    return "identity-mismatch", basis, candidates
+
+
+def run_lifecycle_checks(
+    pins: dict[str, dict[str, Any]],
+    previous: dict[str, dict[str, str]] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Check maintenance, the pinned artifact and official identity for every pin.
+
+    ``previous`` maps pin names to an earlier report's pinned tag object, so a tag that now
+    points elsewhere for the same pin is reported as ``tag-moved``.
+    """
     gh_bin = shutil.which("gh")
     rows: dict[str, dict[str, Any]] = {}
     for key in sorted(pins):
@@ -1502,6 +1588,8 @@ def run_lifecycle_checks(pins: dict[str, dict[str, Any]]) -> dict[str, dict[str,
         pushed_at = None
         if state == "not-found":
             repo_state = "missing"
+        elif state == "forbidden":
+            repo_state = "restricted"
         elif state != "ok" or not isinstance(meta, dict) or not meta.get("full_name"):
             repo_state = "unknown"
         else:
@@ -1511,51 +1599,57 @@ def run_lifecycle_checks(pins: dict[str, dict[str, Any]]) -> dict[str, dict[str,
                 repo_state = "archived"
             elif meta.get("disabled") is True:
                 repo_state = "disabled"
+            elif meta.get("private") is True or meta.get("visibility") not in (None, "public"):
+                # Readable but not public: availability, not permitted deployment scope.
+                repo_state = "restricted"
             else:
+                # Public, unarchived and enabled. Recency is evidence, not a verdict.
                 repo_state = "maintained"
 
+        evidence: RegistryEvidence = ([], [])
+        identity = basis = None
         registry_repos: list[str] = []
-        identity = None
+        pinned_object = None
         if pypi_pkg:
-            artifact, registry_repos = _pypi_artifact(pypi_pkg, pinned)
+            artifact, evidence = _pypi_artifact(pypi_pkg, pinned)
         elif npm_pkg:
-            artifact, registry_repos = _npm_artifact(npm_pkg, pinned)
+            artifact, evidence = _npm_artifact(npm_pkg, pinned)
         elif repo:
-            artifact = _github_tag_artifact(repo, pinned, tag_prefix, gh_bin)
+            artifact, pinned_object = _github_tag_artifact(repo, pinned, tag_prefix, gh_bin)
+            expected = (previous or {}).get(key)
+            if (
+                artifact == "present"
+                and pinned_object
+                and expected
+                and expected.get("pinned") == pinned
+                and expected.get("tag") == pinned_object["tag"]
+                and expected.get("sha")
+                and expected["sha"] != pinned_object["sha"]
+            ):
+                artifact = "tag-moved"
         else:
             artifact = "unknown"
         if pypi_pkg or npm_pkg:
-            wanted = {repo.lower(), canonical.lower()}
-            if not registry_repos:
-                identity = "unknown"
-            elif any(r.lower() in wanted for r in registry_repos):
-                identity = "match"
-            else:
-                identity = "identity-mismatch"
-                for candidate in registry_repos:
-                    c_state, c_meta = _github_lookup(f"repos/{candidate}", gh_bin)
-                    if c_state == "ok" and isinstance(c_meta, dict):
-                        if str(c_meta.get("full_name", "")).lower() in wanted:
-                            identity = "match"
-                            break
-                    elif c_state != "not-found":
-                        identity = "unknown"
+            identity, basis, registry_repos = _registry_identity(repo, canonical, evidence, gh_bin)
 
         facets = [repo_state, artifact] + ([identity] if identity else [])
         negatives = [f for f in facets if f in LIFECYCLE_NEGATIVE]
+        inconclusive = [f for f in facets if f in LIFECYCLE_INCONCLUSIVE]
         if negatives:
             lifecycle = negatives[0]
-        elif "unknown" in facets:
-            lifecycle = "unknown"
+        elif inconclusive:
+            lifecycle = inconclusive[0]
         else:
             lifecycle = "maintained"
         rows[key] = {
             "lifecycle": lifecycle,
             "repo_state": repo_state,
-            "repo_canonical": canonical if repo_state != "unknown" else None,
+            "repo_canonical": canonical if repo_state not in ("unknown", "restricted") else None,
             "repo_pushed_at": pushed_at,
             "pinned_artifact": artifact,
+            "pinned_object": pinned_object,
             "registry_identity": identity,
+            "registry_identity_basis": basis,
             "registry_repos": registry_repos,
         }
     return rows
@@ -1571,7 +1665,7 @@ def attach_lifecycle(
             or {"lifecycle": "unknown", "pinned_artifact": "unknown", "repo_state": "unknown"}
         )
     negative = sum(1 for i in report["items"] if i["lifecycle"] in LIFECYCLE_NEGATIVE)
-    unknown = sum(1 for i in report["items"] if i["lifecycle"] == "unknown")
+    unknown = sum(1 for i in report["items"] if i["lifecycle"] in LIFECYCLE_INCONCLUSIVE)
     report["schema"] = "mac.upstream-drift.v3"
     report["lifecycle_negative_count"] = negative
     report["lifecycle_unknown_count"] = unknown
@@ -1604,7 +1698,13 @@ def render_markdown(report: dict[str, Any]) -> str:
     ]
     has_lifecycle = "verdict" in report
     if has_lifecycle:
+        banner = {
+            "attention": "**ATTENTION:** a lifecycle negative needs its pin owner's decision.",
+            "inconclusive": "**INCONCLUSIVE:** evidence is incomplete; this is not a clear result.",
+            "clear": "Clear: every lookup succeeded and no pin is negative.",
+        }.get(report["verdict"], "")
         lines[2:2] = [
+            f"- {banner}",
             f"- Verdict: `{report['verdict']}` | Lifecycle negatives: "
             f"`{report['lifecycle_negative_count']}` | Lifecycle unknown: "
             f"`{report['lifecycle_unknown_count']}` (`clear` requires complete evidence)",
@@ -1654,6 +1754,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit 2 if any pin reports drift-available (regardless of cooldown status)",
     )
+    parser.add_argument(
+        "--lifecycle-gate",
+        choices=("report", "negative", "strict"),
+        default="report",
+        help=(
+            "After writing reports: 'negative' exits 3 on any lifecycle negative and flags an "
+            "inconclusive verdict as a warning; 'strict' also exits 4 when inconclusive"
+        ),
+    )
+    parser.add_argument(
+        "--previous-report",
+        type=Path,
+        default=None,
+        help="Earlier --json-out report; a pinned tag now at another object is tag-moved",
+    )
     args = parser.parse_args(argv)
 
     if args.cooldown_days < 0:
@@ -1677,9 +1792,22 @@ def main(argv: list[str] | None = None) -> int:
             for err in errors:
                 print(f"[FAIL] {err}", file=sys.stderr)
             return 1
+        previous: dict[str, dict[str, str]] = {}
+        if args.previous_report is not None:
+            try:
+                prior = json.loads(args.previous_report.read_text(encoding="utf-8"))
+                for item in prior.get("items", []):
+                    obj = item.get("pinned_object") or {}
+                    if obj.get("sha"):
+                        previous[item["name"]] = {"pinned": item.get("pinned"), **obj}
+            except (OSError, ValueError, AttributeError, KeyError, TypeError) as exc:
+                print(f"[FAIL] unreadable --previous-report: {exc}", file=sys.stderr)
+                return 1
         report = attach_lifecycle(
-            run_online_checks(pins, cooldown_days=args.cooldown_days), run_lifecycle_checks(pins)
+            run_online_checks(pins, cooldown_days=args.cooldown_days),
+            run_lifecycle_checks(pins, previous),
         )
+        report["lifecycle_gate"] = args.lifecycle_gate
         if args.json_out is not None:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
             args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -1688,6 +1816,20 @@ def main(argv: list[str] | None = None) -> int:
             args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
             args.markdown_out.write_text(md, encoding="utf-8")
         print(md)
+        verdict = report["verdict"]
+        if args.lifecycle_gate != "report" and verdict != "clear":
+            # GitHub renders this as a visible annotation; locally it is a plain stderr line.
+            names = [i["name"] for i in report["items"] if i["lifecycle"] != "maintained"]
+            level = "error" if verdict == "attention" else "warning"
+            subject = ", ".join(names) or "release lookups"
+            print(
+                GITHUB_ANNOTATION.format(level=level, verdict=verdict, subject=subject),
+                file=sys.stderr,
+            )
+        if args.lifecycle_gate != "report" and verdict == "attention":
+            return 3
+        if args.lifecycle_gate == "strict" and verdict == "inconclusive":
+            return 4
         if args.fail_on_drift and report["drift_count"] > 0:
             return 2
 

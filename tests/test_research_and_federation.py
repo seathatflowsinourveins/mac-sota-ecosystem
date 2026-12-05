@@ -699,10 +699,13 @@ def test_noesis_dispatch_queue_flush_processes_all_jobs_when_ssh_drains_stdin() 
             # sync-mirror must NOT silently report ok when tearsheets rsync fails. The manifest
             # transfer delivers every contract member so only the tearsheet failure remains.
             mock_rsync = mock_bin / "rsync"
+            att_six = tmp_path / "att_six.json"
+            att_six.write_text(_attestation(dict.fromkeys(_contract_key_manifests(), b"{}\n")))
             mock_rsync.write_text(
                 '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 23; fi\n'
                 f"for f in {' '.join(_contract_key_manifests())}; do "
-                'printf "{}\\n" > "${!#}/${f}"; done\nexit 0\n',
+                'printf "{}\\n" > "${!#}/${f}"; done\n'
+                f'cat "{att_six}" > "${{!#}}/mirror_publication.json"\nexit 0\n',
                 encoding="utf-8",
             )
             mock_rsync.chmod(0o755)
@@ -1249,14 +1252,19 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
                 "printf 'M\\tOK\\th113_prewall_dossier.json\\t10\\n'\n"
                 "printf 'M\\tOK\\th114_prewall_dossier.json\\t10\\n'\n"
                 "printf 'M\\tOK\\tpersymbol_e2e_2020_2026_manifest.json\\t10\\n'\n"
+                "printf 'M\\tOK\\tmirror_publication.json\\t10\\n'\n"
                 "printf 'T\\tOK\\treport.html\\t10\\n'\n"
                 "exit 0\n",
                 encoding="utf-8",
             )
             mock_ssh_scp.chmod(0o755)
             mock_scp = no_rsync_bin / "scp"
+            att_scp = tmp_path / "att_scp.json"
+            att_scp.write_text(_attestation(dict.fromkeys(_contract_key_manifests(), b"{}\n")))
             mock_scp.write_text(
                 '#!/usr/bin/env bash\nif [[ "$*" == *"tearsheets"* ]]; then exit 19; fi\n'
+                f'if [[ "${{!#}}" == *mirror_publication.json ]]; then\n'
+                f'  cat "{att_scp}" > "${{!#}}"; exit 0\nfi\n'
                 'printf "{}\\n" > "${!#}"\nexit 0\n',
                 encoding="utf-8",
             )
@@ -1289,6 +1297,15 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
             rsync_bin.mkdir()
             rsync_args_log = tmp_path / "rsync_args.log"
             mock_rsync_ok = rsync_bin / "rsync"
+            # The producer attests the five members it published; h114 is absent.
+            att_five = tmp_path / "att_five.json"
+            att_five.write_text(
+                _attestation(
+                    dict.fromkeys(
+                        _contract_key_manifests()[:4] + _contract_key_manifests()[5:], b"{}\n"
+                    )
+                )
+            )
             mock_rsync_ok.write_text(
                 "#!/usr/bin/env bash\n"
                 f'printf "%s\\n" "$*" >> "{rsync_args_log}"\n'
@@ -1299,6 +1316,7 @@ def test_noesis_dispatch_plane2_lock_trim_mirror_and_readonly() -> None:
                 "persymbol_e2e_2020_2026_manifest.json; do\n"
                 '    printf "{}\\n" > "${dst}/${f}"\n'
                 "  done\n"
+                f'  cat "{att_five}" > "${{dst}}/mirror_publication.json"\n'
                 "fi\n"
                 "exit 0\n",
                 encoding="utf-8",
@@ -1525,13 +1543,15 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
     )
     assert r_off_keep.returncode == 1
     kept = json.loads((preserved_dir / "mirror_receipt.json").read_text(encoding="utf-8"))
-    assert kept["online"] is True
-    assert kept["synced_at_utc"] == "2026-11-29T00:00:00Z"
+    # The receipt now states the effective offline result and keeps the prior one as history.
+    assert kept["online"] is False
+    assert kept["previous_receipt"] == prior_receipt
     probe_doc = json.loads((preserved_dir / "last_offline_probe.json").read_text(encoding="utf-8"))
     assert probe_doc["online"] is False
-    assert probe_doc["preserved_last_sync_receipt"] is True
-    # The pre-v2 fixture stays preserved, but it is labelled as unverified per member.
+    # The pre-v3 fixture carries no producer evidence, so it is history, not a verified sync.
+    assert probe_doc["preserved_last_sync_receipt"] is False
     assert probe_doc["prior_receipt_schema"] == "legacy-unverified"
+    assert probe_doc["last_successful_synced_at_utc"] is None
     assert ((preserved_dir / "last_offline_probe.json").stat().st_mode & 0o777) == 0o600
 
     r_bad_sz = subprocess.run(
@@ -1865,6 +1885,7 @@ def test_round18_noesis_dispatch_probe_timeout_port_validation_and_mirror_harden
             "printf 'M\\tOK\\th114_prewall_dossier.json\\t12\\n'\n"
             "printf 'M\\tOK\\tpersymbol_e2e_2020_2026_manifest.json\\t12\\n'\n"
             "printf 'M\\tOK\\tpersymbol_e2e_wave2_manifest.json\\t12\\n'\n"
+            "printf 'M\\tOK\\tmirror_publication.json\\t12\\n'\n"
             "printf 'T\\tOK\\treport_a.html\\t24\\n'\n"
             "exit 0\n",
             encoding="utf-8",
@@ -1872,6 +1893,14 @@ def test_round18_noesis_dispatch_probe_timeout_port_validation_and_mirror_harden
         (scp_bin / "ssh").chmod(0o755)
         fail_h113 = tmp_path / "fail_h113.flag"
         scp_log = tmp_path / "scp_r18.log"
+        att_r18 = tmp_path / "att_r18.json"
+        att_r18.write_text(
+            _attestation(
+                dict.fromkeys(
+                    [*_contract_key_manifests(), "persymbol_e2e_wave2_manifest.json"], b"{}\n"
+                )
+            )
+        )
         (scp_bin / "scp").write_text(
             "#!/usr/bin/env bash\n"
             f'printf "%s\\n" "$*" >> "{scp_log}"\n'
@@ -1879,6 +1908,8 @@ def test_round18_noesis_dispatch_probe_timeout_port_validation_and_mirror_harden
             "  exit 21\n"
             "fi\n"
             'dst="${!#}"\n'
+            f'if [[ "${{dst}}" == *mirror_publication.json ]]; then\n'
+            f'  cat "{att_r18}" > "${{dst}}"; exit 0\nfi\n'
             'printf "{}\\n" > "${dst}"\n'
             "exit 0\n",
             encoding="utf-8",
@@ -2874,13 +2905,19 @@ def _dispatch_resolution(
     for sub in ("bound", "spaced drvfs", "noesis", "sota-data/manifests"):
         (remote_home / sub).mkdir(parents=True)
     (remote_home / "redirected-data" / "manifests").mkdir(parents=True)
+    (tmp_path / "coldvol" / "sota-data").mkdir(parents=True)
+    (remote_home / "data-alias").symlink_to(tmp_path / "coldvol" / "sota-data")
     (remote_home / "redirected-data" / "manifests" / "jobs").symlink_to(
         drvfs / "sota-data/manifests/jobs"
     )
+    env_extra = dict(env_extra or {})
+    # Disk-Z's optional cold mount: 9p as observed, ext4-backed, or detached entirely.
+    cold_mount = env_extra.pop("_COLD_MOUNT", "9p")
     mounts = tmp_path / "mounts"
     mounts.write_text(
-        "/ ext4\n/mnt/z 9p\n"
-        f"{drvfs.resolve()} 9p\n"
+        "/ ext4\n"
+        + ("" if cold_mount == "absent" else f"/mnt/z {cold_mount}\n")
+        + f"{drvfs.resolve()} 9p\n"
         f"{(remote_home / 'bound').resolve()} 9p\n"
         f"{remote_home.resolve()}/spaced\\x20drvfs 9p\n"
     )
@@ -2891,7 +2928,6 @@ def _dispatch_resolution(
         f'cat "{mounts}"\n'
     )
     findmnt.chmod(0o755)
-    env_extra = dict(env_extra or {})
     primary_setting = env_extra.pop("NOESIS_REPO_ROOT", f"~/{project}")
     primary = os.path.expanduser(primary_setting.replace("~", str(remote_home), 1))
     repo = {"path": primary, "kind": "git", "id": "selected-id"}
@@ -3007,10 +3043,10 @@ def test_dispatch_uses_executing_projects_worktree_root(
     if expected is None:
         assert result.returncode != 0
         assert not capture.exists()
-        if configured in ("~/linked", "~/bound", "~/spaced drvfs") or "/mnt/z/" in (
-            override + str(configured)
-        ):
+        if configured in ("~/linked", "~/bound", "~/spaced drvfs"):
             assert "is on 9p; use a native ext4 path" in result.stderr
+        if "/mnt/z/" in override + str(configured):
+            assert "inside declared cold root /mnt/z" in result.stderr
     else:
         assert result.returncode == 0, result.stderr
         worktree = expected.replace("REMOTE", str(remote_home)) + "/investigation"
@@ -3025,20 +3061,40 @@ def test_dispatch_uses_executing_projects_worktree_root(
     ("env_extra", "refused"),
     [
         ({}, None),
-        ({"NOESIS_REPO_ROOT": "/mnt/z/noesis"}, "primary /mnt/z/noesis is on 9p"),
-        ({"NOESIS_DATA_ROOT": "/mnt/z/sota-data"}, "data root /mnt/z/sota-data is on 9p"),
-        ({"NOESIS_MANIFESTS_ROOT": "/mnt/z/sota-data/manifests"}, "jobs directory /mnt/z"),
         ({"NOESIS_MANIFESTS_ROOT": "~/redirected-data/manifests"}, "jobs directory"),
         ({"NO_MOUNT_TABLE": "1"}, "is on an unverified filesystem"),
+        # Active ext4 roots are admitted with the optional cold volume detached.
+        ({"_COLD_MOUNT": "absent"}, None),
+        ({"_COLD_MOUNT": "ext4"}, None),
+        # Declared cold roots are refused in every role, whether 9p, ext4-backed or unmounted.
+        *[
+            ({"_COLD_MOUNT": mount, var: value}, f"{role} {value}")
+            for mount in ("9p", "ext4", "absent")
+            for var, value, role in (
+                ("NOESIS_REPO_ROOT", "/mnt/z/noesis", "primary"),
+                ("NOESIS_DATA_ROOT", "/mnt/z/sota-data", "data root"),
+                ("NOESIS_MANIFESTS_ROOT", "/mnt/z/sota-data/manifests", "jobs directory"),
+                ("NOESIS_WORKSPACES_ROOT", "/mnt/z/workspaces", "worktree base"),
+            )
+        ],
+        # An alias that resolves into a declared cold root is refused under that role too.
+        (
+            {"NOESIS_COLD_ROOTS": "/mnt/z:TMP/coldvol", "NOESIS_DATA_ROOT": "~/data-alias"},
+            "data root TMP/coldvol/sota-data is inside declared cold root",
+        ),
     ],
 )
 def test_dispatch_requires_native_ext4_operational_paths(tmp_path, mode, env_extra, refused):
+    real_tmp = str(tmp_path.resolve())
+    env_extra = {k: v.replace("TMP", real_tmp) for k, v in env_extra.items()}
+    refused = refused.replace("TMP", real_tmp) if refused else None
     result, capture, remote_home = _dispatch_resolution(
         tmp_path, mode, "noesis", "~/workspaces", "~/unused", True, "", env_extra
     )
     if refused:
         assert result.returncode != 0
-        assert refused in result.stderr and "use a native ext4 path" in result.stderr
+        assert refused in result.stderr
+        assert "use a native ext4 path" in result.stderr or "declared cold root" in result.stderr
         assert not capture.exists(), "the launcher must not write before the check passes"
         return
     assert result.returncode == 0, result.stderr
@@ -3051,6 +3107,35 @@ def test_dispatch_requires_native_ext4_operational_paths(tmp_path, mode, env_ext
     assert "/mnt/z" not in launch
 
 
+def _mirror_contract() -> dict:
+    contract = json.loads((TEMPLATES_DIR / "noesis_federation_contract.json").read_text("utf-8"))
+    return contract["workflows"]["read_only_manifest_mirror"]
+
+
+def _attestation(
+    members: dict[str, bytes],
+    *,
+    generation: str = "gen-1",
+    produced_at: str | None = None,
+    source_id: str | None = None,
+    rows: int = 1,
+) -> str:
+    """Producer attestation (``mirror_publication.json``) for the given member bytes."""
+    spec = _mirror_contract()["publication_attestation"]
+    return json.dumps(
+        {
+            "schema": spec["schema"],
+            "source_id": source_id or spec["source_id"],
+            "generation": generation,
+            "produced_at_utc": produced_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "members": {
+                name: {"sha256": hashlib.sha256(body).hexdigest(), "rows": rows}
+                for name, body in members.items()
+            },
+        }
+    )
+
+
 def _contract_key_manifests() -> list[str]:
     contract = json.loads((TEMPLATES_DIR / "noesis_federation_contract.json").read_text("utf-8"))
     return contract["workflows"]["read_only_manifest_mirror"]["key_manifests"]
@@ -3060,7 +3145,8 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
     """Run the genuine writer over the real rsync binary against a local source tree.
 
     The only stand-in is the transport host: the wrapper drops the ``noesis:`` prefix so
-    rsync copies from a local directory with the writer's own filters and size limits.
+    rsync copies from a local directory with the writer's own filters and size limits. The
+    producer side is simulated by writing members plus their ``mirror_publication.json``.
     """
     real_rsync = shutil.which("rsync")
     if real_rsync is None:
@@ -3079,19 +3165,40 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
     rsync.chmod(0o755)
     mirror = tmp_path / "mirror"
 
-    def publish(names: list[str], *, body: bytes | None = None) -> dict[str, bytes]:
+    def publish(
+        names: list[str], *, attest: list[str] | None = None, rows: int = 3, **att: str
+    ) -> dict[str, bytes]:
+        """Publish members; ``attest`` names the members the producer vouches for."""
         for stale in source.glob("*.json"):
             stale.unlink()
         written = {}
         for name in names:
-            content = body if body is not None else json.dumps({"member": name}).encode()
+            content = json.dumps({"member": name, "rows": [0] * rows}).encode()
             (source / name).write_bytes(content)
             written[name] = content
+        vouched = {n: written[n] for n in (names if attest is None else attest)}
+        if attest != []:
+            (source / "mirror_publication.json").write_text(
+                _attestation(vouched, rows=rows, **att), encoding="utf-8"
+            )
         return written
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
         srv.bind(("127.0.0.1", 0))
-        srv.listen(16)
+        srv.listen(64)
+        srv.settimeout(0.2)
+
+        def drain() -> None:
+            # Accept and close probe connections so the backlog never fills during the run.
+            while True:
+                try:
+                    srv.accept()[0].close()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    return
+
+        threading.Thread(target=drain, daemon=True).start()
         env = {
             **os.environ,
             "NOESIS_TAILSCALE_HOST": "127.0.0.1",
@@ -3104,10 +3211,10 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
             "PYTHON_BIN": sys.executable,
         }
 
-        def sync() -> tuple[subprocess.CompletedProcess[str], dict]:
+        def sync(**extra: str) -> tuple[subprocess.CompletedProcess[str], dict]:
             run = subprocess.run(
                 [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
-                env=env,
+                env={**env, **extra},
                 capture_output=True,
                 text=True,
                 check=False,
@@ -3116,34 +3223,97 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
             assert not list(mirror.glob(".sync-stage*")), "staging directory must be removed"
             return run, receipt
 
-        # 1. Controlled failing example: no members published and a clean destination.
+        # 1. Controlled failure: nothing published and a clean destination.
         empty_run, empty = sync()
-        assert empty_run.returncode != 0
+        assert empty_run.returncode == 1
         assert empty["transport_reachable"] is True
-        assert empty["manifests_ok"] is False
-        assert empty["online"] is False
-        assert empty["key_manifests_current"] == []
+        assert (empty["manifests_ok"], empty["online"]) == (False, False)
+        assert empty["publication"]["problem"] == "attestation-missing"
         assert empty["key_manifests_missing"] == key_manifests
         assert empty["last_successful_synced_at_utc"] is None
 
-        # 2. Genuine passing example: every contract member plus one tearsheet.
-        published = publish([*key_manifests, "persymbol_e2e_wave2_manifest.json"])
+        # 2. Genuine pass: every member attested by the producer, plus a tearsheet.
+        published = publish([*key_manifests, "persymbol_e2e_wave2_manifest.json"], generation="g7")
         (source / "tearsheets" / "report.html").write_text("<html></html>\n", encoding="utf-8")
         full_run, full = sync()
         assert full_run.returncode == 0, full_run.stderr
-        assert full["receipt_schema"] == "mac-sota.noesis-mirror-receipt.v2"
+        assert full["receipt_schema"] == "mac-sota.noesis-mirror-receipt.v3"
         assert full["online"] is True and full["manifests_ok"] is True
+        assert full["publication"]["verified"] is True
+        assert full["publication"]["generation"] == "g7"
+        assert full["publication"]["source_role"] == "active"
+        assert full["publication"]["produced_at_utc"] and full["synced_at_utc"]
         assert full["key_manifests_current"] == key_manifests
-        assert full["key_manifests_missing"] == []
-        assert full["key_manifests_stale"] == []
+        assert (full["key_manifests_missing"], full["key_manifests_stale"]) == ([], [])
         assert full["last_successful_synced_at_utc"] == full["synced_at_utc"]
         assert full["tearsheets_mirrored"] == ["report.html"]
+        assert set(full["manifest_rows"].values()) == {3}
         for name, content in published.items():
-            mirrored = (mirror / "manifests" / name).read_bytes()
-            assert mirrored == content
+            assert (mirror / "manifests" / name).read_bytes() == content
             assert full["manifest_sha256"][name] == hashlib.sha256(content).hexdigest()
 
-        # An unreachable transport keeps the verified receipt and marks every cached copy stale.
+        # 3. Unrelated files: valid JSON under every member name, no producer evidence.
+        for name in key_manifests:
+            (source / name).write_text('{"job": "unrelated", "dated": "2001-01-01"}')
+        (source / "mirror_publication.json").unlink()
+        unrelated_run, unrelated = sync()
+        assert unrelated_run.returncode == 1
+        assert unrelated["publication"]["problem"] == "attestation-missing"
+        assert set(key_manifests) <= set(unrelated["unattested_manifests"])
+        assert unrelated["key_manifests_stale"] == key_manifests
+        assert (mirror / "manifests" / key_manifests[0]).read_bytes() == published[key_manifests[0]]
+        assert unrelated["last_successful_synced_at_utc"] == full["synced_at_utc"]
+
+        # 4. Old producer evidence: a genuine attestation from 2001 is stale, whatever it lists.
+        publish(key_manifests, produced_at="2001-01-01T00:00:00Z")
+        old_run, old = sync()
+        assert old_run.returncode == 1
+        assert old["publication"]["problem"] == "publication-stale"
+
+        # 5. Attestation whose digests do not match the bytes delivered (unrelated content).
+        publish(key_manifests)
+        (source / key_manifests[2]).write_text('{"member": "substituted"}')
+        mismatch_run, mismatch = sync()
+        assert mismatch_run.returncode == 1
+        assert mismatch["unattested_manifests"] == [key_manifests[2]]
+        assert mismatch["publication"]["problem"] == "members-unattested-or-missing"
+
+        # 6. Partial publication names the missing member.
+        publish(key_manifests[:-1])
+        partial_run, partial = sync()
+        assert partial_run.returncode == 1
+        assert partial["key_manifests_missing"] == key_manifests[-1:]
+
+        # 7. Unparseable content is never promoted over the cached copy.
+        publish(key_manifests)
+        (source / key_manifests[1]).write_bytes(b'{"truncated": ')
+        invalid_run, invalid = sync()
+        assert invalid_run.returncode == 1
+        assert invalid["invalid_manifests"] == [key_manifests[1]]
+        assert (mirror / "manifests" / key_manifests[1]).read_bytes() == published[key_manifests[1]]
+
+        # 8. A producer-attested zero-row publication is a genuine success.
+        zero = publish(key_manifests, rows=0, generation="g8")
+        shutil.rmtree(source / "tearsheets")
+        (source / "tearsheets").mkdir()
+        zero_run, zero_rcpt = sync()
+        assert zero_run.returncode == 0, zero_run.stderr
+        assert set(zero_rcpt["manifest_rows"].values()) == {0}
+        assert zero_rcpt["tearsheets_mirrored"] == []
+        assert zero_rcpt["manifest_sha256"] == {
+            n: hashlib.sha256(b).hexdigest() for n, b in zero.items()
+        }
+
+        # 9. Another producer's source identity is refused.
+        publish(key_manifests, source_id="other-host:other/manifests")
+        foreign_run, foreign = sync()
+        assert foreign_run.returncode == 1
+        assert foreign["publication"]["problem"] == "source-mismatch"
+
+        # 10. Offline keeps the effective result in the receipt and the verified one inside it.
+        publish(key_manifests, generation="g9")
+        good_run, good = sync()
+        assert good_run.returncode == 0, good_run.stderr
         offline_run = subprocess.run(
             [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
             env={**env, "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net"},
@@ -3152,62 +3322,64 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
             check=False,
         )
         assert offline_run.returncode == 1
-        offline = json.loads((mirror / "last_offline_probe.json").read_text(encoding="utf-8"))
-        assert offline["transport_reachable"] is False
-        assert offline["preserved_last_sync_receipt"] is True
-        assert offline["prior_receipt_schema"] == "mac-sota.noesis-mirror-receipt.v2"
-        assert offline["key_manifests_current"] == []
-        assert offline["key_manifests_stale"] == key_manifests
-        assert json.loads((mirror / "mirror_receipt.json").read_text(encoding="utf-8")) == full
+        receipt = json.loads((mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
+        probe = json.loads((mirror / "last_offline_probe.json").read_text(encoding="utf-8"))
+        assert receipt == probe
+        assert (receipt["online"], receipt["transport_reachable"]) == (False, False)
+        assert receipt["key_manifests_stale"] == key_manifests
+        assert receipt["preserved_last_sync_receipt"] is True
+        assert receipt["last_verified_publication"]["generation"] == "g9"
+        assert receipt["last_successful_synced_at_utc"] == good["synced_at_utc"]
+        assert receipt["previous_receipt"]["publication"]["verified"] is True
 
-        # 3. The same absence after a filled destination: cached copies are kept but stale.
-        publish([])
-        stale_run, stale = sync()
-        assert stale_run.returncode != 0
-        assert stale["manifests_ok"] is False
-        assert stale["key_manifests_current"] == []
-        assert stale["key_manifests_stale"] == key_manifests
-        assert stale["key_manifests_present"] == key_manifests
-        assert stale["last_successful_synced_at_utc"] == full["synced_at_utc"]
-        assert (mirror / "manifests" / key_manifests[0]).read_bytes() == published[key_manifests[0]]
+        # 11. Changing the source never inherits the old source's success, online or offline.
+        other = tmp_path / "other-manifests"
+        other.mkdir()
+        changed_run, changed = sync(NOESIS_MANIFESTS_ROOT=str(other))
+        assert changed_run.returncode == 1
+        assert changed["last_successful_synced_at_utc"] is None
+        offline_changed = subprocess.run(
+            [BASH_BIN, str(SCRIPTS_DIR / "noesis_dispatch.sh"), "sync-mirror"],
+            env={
+                **env,
+                "NOESIS_TAILSCALE_HOST": "noesis.example.ts.net",
+                "NOESIS_MANIFESTS_ROOT": "/x",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert offline_changed.returncode == 1
+        moved = json.loads((mirror / "mirror_receipt.json").read_text(encoding="utf-8"))
+        assert moved["last_successful_synced_at_utc"] is None
+        assert moved["preserved_last_sync_receipt"] is False
 
-        # 4. Partial publication names the missing member.
-        publish(key_manifests[:-1])
-        partial_run, partial = sync()
-        assert partial_run.returncode != 0
-        assert partial["key_manifests_missing"] == key_manifests[-1:]
+        # 12. A source inside a declared cold root is a historical read; its age governs.
+        publish(key_manifests, produced_at="2026-01-01T00:00:00Z")
+        cold_run, cold = sync(NOESIS_COLD_ROOTS=str(tmp_path))
+        assert cold_run.returncode == 1
+        assert cold["publication"]["source_role"] == "cold-backup"
+        assert cold["publication"]["problem"] == "publication-stale"
 
-        # 5. Unparseable content is never promoted over the cached copy.
-        publish(key_manifests)
-        (source / key_manifests[1]).write_bytes(b'{"truncated": ')
-        invalid_run, invalid = sync()
-        assert invalid_run.returncode != 0
-        assert invalid["invalid_manifests"] == [key_manifests[1]]
-        assert key_manifests[1] in invalid["key_manifests_stale"]
-        assert (mirror / "manifests" / key_manifests[1]).read_bytes() == published[key_manifests[1]]
-
-        # 6. Tearsheets have no member contract, so an empty set stays valid and is explicit.
-        publish(key_manifests)
-        shutil.rmtree(source / "tearsheets")
-        (source / "tearsheets").mkdir()
-        no_sheets_run, no_sheets = sync()
-        assert no_sheets_run.returncode == 0, no_sheets_run.stderr
-        assert no_sheets["tearsheets_ok"] is True
-        assert no_sheets["tearsheets_mirrored"] == []
-
-        # The scheduled consumer reports the writer's verdict through its exit status. Run copies
-        # outside any git checkout so the consumer cannot pull, and without the doctor or router.
+        # The scheduled consumer with a passing doctor: a failed mirror fails the wrapper.
         consumer_repo = tmp_path / "consumer-repo"
         (consumer_repo / "scripts").mkdir(parents=True)
         for script_name in ("sync_and_doctor_launchd.sh", "noesis_dispatch.sh"):
             shutil.copy2(SCRIPTS_DIR / script_name, consumer_repo / "scripts" / script_name)
+        doctor = consumer_repo / "scripts" / "doctor-mac-foundation.sh"
+        doctor.write_text("#!/bin/bash\necho '{\"passed\": true}'\n", encoding="utf-8")
+        doctor.chmod(0o755)
         consumer_env = {
             **env,
             "MAC_SOTA_REPO_DIR": str(consumer_repo),
             "MAC_SOTA_STATE_DIR": str(tmp_path / "consumer-state"),
         }
-        for members, verdict in (([], "mirror_failed"), (key_manifests, "mirrored_ok")):
-            publish(members)
+        for members, attest, verdict, rc in (
+            (key_manifests, None, "mirrored_ok", 0),
+            (key_manifests, [], "mirror_failed", 3),
+            ([], None, "mirror_failed", 3),
+        ):
+            publish(members, attest=attest)
             consumer = subprocess.run(
                 [BASH_BIN, str(consumer_repo / "scripts" / "sync_and_doctor_launchd.sh")],
                 env=consumer_env,
@@ -3215,4 +3387,15 @@ def test_sync_mirror_receipt_requires_current_contract_members(tmp_path: Path) -
                 text=True,
                 check=False,
             )
-            assert json.loads(consumer.stdout)["noesis_mirror_status"] == verdict, consumer.stderr
+            out = json.loads(consumer.stdout)
+            assert (out["doctor_verdict"], out["noesis_mirror_status"]) == ("PASS", verdict)
+            assert consumer.returncode == rc, consumer.stderr
+
+
+def test_mirror_writer_defaults_match_the_federation_contract() -> None:
+    spec = _mirror_contract()["publication_attestation"]
+    text = (SCRIPTS_DIR / "noesis_dispatch.sh").read_text(encoding="utf-8")
+    assert f"NOESIS_MIRROR_SOURCE_ID:-{spec['source_id']}" in text
+    assert f"NOESIS_MIRROR_MAX_AGE_HOURS:-{spec['max_age_hours']}" in text
+    assert f'PUBLICATION_SCHEMA = "{spec["schema"]}"' in text
+    assert f'ATTESTATION = "{spec["file"]}"' in text

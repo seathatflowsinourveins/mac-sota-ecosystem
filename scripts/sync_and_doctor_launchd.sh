@@ -4,6 +4,9 @@
 # 2. Runs doctor-mac-foundation.sh --json.
 # 3. Mirrors read-only Noesis manifests if Noesis is reachable within <=1.5s.
 # 4. Writes structured JSON status receipt to ~/.local/state/mac-sota/last_sync_doctor.json.
+# Exit status: 1 when doctor fails, otherwise 3 when an attempted mirror failed (a caller that
+# requires a verified publication sees it), otherwise 0. An unreachable Noesis is not attempted
+# and reports noesis_offline_skipped.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -130,4 +133,10 @@ fi
 mkdir -p "${STATE_DIR}"
 printf '%s\n' "${receipt_json}" > "${RECEIPT_FILE}"
 printf '%s\n' "${receipt_json}"
-exit "${doctor_rc}"
+if [[ "${doctor_rc}" -ne 0 ]]; then
+  exit "${doctor_rc}"
+fi
+if [[ "${noesis_mirror_status}" == "mirror_failed" ]]; then
+  exit 3
+fi
+exit 0
