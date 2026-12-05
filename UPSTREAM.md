@@ -78,7 +78,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | `step-security/harden-runner` | `v2.23.0` | `aebdcf6156ab6691adf63218240e476564a1ed4c` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `astral-sh/setup-uv` | `v10.4.0` | `1db35dd8eee11c5894872e0b383ae6c406cf738d` | `ci.yml` |
-| `jdx/mise-action` | `v5.3.0` | `924e7c586e33d7d4bae9c14e26c5d22e2beb6e78` | `ci.yml` |
+| `jdx/mise-action` | `v5.4.0` | `3277a0f272901982804abc53abd93520db809be4` | `ci.yml` |
 | `gitleaks/gitleaks-action` | `v3.0.0` | `e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e` | `ci.yml` |
 | `zizmorcore/zizmor-action` | `v0.9.2` | `1b4550e929643b8b26a62303c6bd64814271a4f1` | `ci.yml` |
 | `aquasecurity/trivy-action` | `v0.36.0` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` | `ci.yml` |
