@@ -1,6 +1,6 @@
 # Architecture Decision Record Catalog (`mac.adr.v1`)
 
-The Mac SOTA Ecosystem (`M0`–`M7`) records its decisions in MADR 4.0 format with `mac.adr.v1` YAML frontmatter. Each ADR lists its verification steps under `fitness-checks`.
+The Mac SOTA Ecosystem (`M0`–`M7`) follows [MADR 4.0.0](https://github.com/adr/madr/releases/tag/4.0.0) with a local `mac.adr.v1` profile that defines the YAML frontmatter and fitness checks. Each ADR lists its verification steps under `fitness-checks`.
 
 **Summary:** `8/8` Accepted · `0` Superseded · Schema: `mac.adr.v1`
 
