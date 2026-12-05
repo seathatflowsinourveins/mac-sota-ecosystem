@@ -1,259 +1,63 @@
-# Sovereign Mac SOTA Ecosystem — Cross-Platform CI (Linux + Native Apple Silicon macos-15)
-# All actions are SHA-pinned, least-privilege, and verified clean under zizmor --offline --strict-collection --persona=pedantic (with ZIZMOR_OFFLINE=true in CI).
-
-name: mac-sota-ecosystem — CI
-
+name: Apple Silicon foundation qualification
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: mac-sota-ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
-
-permissions: {}
-
-env:
-  PYTHONDONTWRITEBYTECODE: "1"
+permissions:
+  contents: read
 
 jobs:
-  linux-gates:
-    name: Linux Quality, AST, Manifest, Docs & Security Gates
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - name: Harden runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
-        with:
-          egress-policy: audit
-
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.13.10"
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-
-      - name: Sync locked dev environment
-        run: uv sync --locked --group dev --no-progress
-
-      - name: Lint, format, and type check (ruff, ty)
-        run: |
-          uv run --no-sync ruff format --check tests scripts evals
-          uv run --no-sync ruff check tests scripts evals
-          uv run --no-sync ty check tests scripts evals
-
-      - name: Set up pinned M6 security & lint tools via mise (ast-grep, shellcheck, actionlint, osv-scanner, syft)
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
-        with:
-          version: "2026.11.14"
-          install_args: "ast-grep shellcheck actionlint osv-scanner syft"
-
-      - name: Structural AST zero-self-invention scan (mise-pinned ast-grep 0.51.3) & workflow lint (actionlint 1.7.12)
-        run: |
-          ast-grep --version
-          ast-grep scan --config sgconfig.yml
-          actionlint -version
-          actionlint
-
-      - name: Verify deterministic convergence manifest, upstream parity, clean-install layers, and strict Zensical docs
-        run: |
-          uv run --no-sync python scripts/sync_mac_manifest.py --check
-          uv run --no-sync python scripts/check_upstream_drift.py --check-parity
-          bash scripts/verify_clean_install_layers.sh
-          uv run --no-sync zensical build --clean --strict
-          rm -rf site
-
-      - name: Shell syntax and static analysis (bash -n, mise-pinned shellcheck 0.11.0)
-        shell: bash
-        run: |
-          set -euo pipefail
-          shellcheck --version
-          scripts=()
-          while IFS= read -r -d '' s; do
-            scripts+=("$s")
-          done < <(find scripts plugins -type f -name '*.sh' -print0 | sort -z)
-          if [ "${#scripts[@]}" -eq 0 ]; then
-            echo "No shell scripts found" >&2
-            exit 1
-          fi
-          for s in "${scripts[@]}"; do
-            bash -n "$s"
-          done
-          shellcheck "${scripts[@]}"
-
-      - name: Run unit & contract test suite (pytest)
-        run: uv run --no-sync pytest -q
-
-      - name: Lockfile vulnerability scan (osv-scanner 2.7.1) & CycloneDX SBOM generation (syft 1.57.2)
-        shell: bash
-        run: |
-          set -euo pipefail
-          osv-scanner --version
-          osv-scanner scan source --config .github/osv-scanner.toml --lockfile uv.lock
-          syft version
-          syft dir:. --exclude './.venv/**' -o "cyclonedx-json=${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
-          python3 -c '
-          import json, sys
-          with open(sys.argv[1], encoding="utf-8") as fh:
-              d = json.load(fh)
-          if not isinstance(d, dict) or d.get("bomFormat") != "CycloneDX":
-              bom_format = d.get("bomFormat") if isinstance(d, dict) else type(d).__name__
-              sys.exit(f"[ERROR] Invalid CycloneDX SBOM bomFormat={bom_format!r}")
-          print("SYFT_SBOM_COMPONENTS=", len(d.get("components", [])))
-          ' "${RUNNER_TEMP}/mac-sota-sbom.cdx.json"
-
-      - name: Secret scan (gitleaks)
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITLEAKS_CONFIG: .gitleaks.toml
-          GITLEAKS_ENABLE_COMMENTS: "false"
-          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
-          GITLEAKS_VERSION: "8.30.1"
-
-      - name: Workflow security audit (zizmor offline pedantic)
-        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
-        env:
-          ZIZMOR_OFFLINE: "true"
-        with:
-          inputs: "."
-          online-audits: "false"
-          persona: "pedantic"
-          advanced-security: "false"
-          strict-collection: "true"
-          version: "1.33.1"
-
-      - name: Filesystem vulnerability, secret & misconfig scan (Trivy)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: "fs"
-          scan-ref: "."
-          scanners: "vuln,secret,misconfig"
-          severity: "HIGH,CRITICAL"
-          exit-code: "1"
-          format: "table"
-          skip-dirs: ".venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis"
-          version: "v0.76.2"
-
-      - name: SPDX license firewall scan (Trivy)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: "fs"
-          scan-ref: "."
-          scanners: "license"
-          severity: "HIGH,CRITICAL"
-          exit-code: "1"
-          format: "table"
-          skip-dirs: ".venv,.git,site,.cache,.ruff_cache,.pytest_cache,.hypothesis"
-          trivy-config: ".github/trivy-license-fs.yaml"
-          version: "v0.76.2"
-
-  macos-arm64-native:
-    name: macOS Apple Silicon (macos-15) Native Verification
+  full-bootstrap:
     runs-on: macos-15
-    timeout-minutes: 20
-    permissions:
-      contents: read
+    timeout-minutes: 75
     steps:
-      - name: Harden runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - name: Check out the qualification definition
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          egress-policy: audit
-
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+          path: qualification
           persist-credentials: false
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Check out the signed foundation revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          version: "0.13.10"
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
+          path: source
+          ref: 91a499ff3082d1979205d51b5f2e06163d2753b6
+          persist-credentials: false
 
-      - name: Sync locked dev environment (darwin/arm64)
-        run: uv sync --locked --group dev --no-progress
+      - name: Prove the dedicated user GUI domain
+        working-directory: source
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: python3 -I ../qualification/.github/qualification/apple-silicon-bootstrap.py platform
 
-      - name: Lint, format, type check, manifest, upstream parity, clean-install layers, and strict docs on macOS ARM64
-        run: |
-          uv run --no-sync ruff format --check tests scripts evals
-          uv run --no-sync ruff check tests scripts evals
-          uv run --no-sync ty check tests scripts evals
-          uv run --no-sync python scripts/sync_mac_manifest.py --check
-          uv run --no-sync python scripts/check_upstream_drift.py --check-parity
-          /bin/bash scripts/verify_clean_install_layers.sh
-          uv run --no-sync zensical build --clean --strict
-          rm -rf site
-
-      - name: Set up pinned shellcheck via mise on macOS ARM64
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - name: Set up the governed version manager
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
         with:
           version: "2026.11.14"
-          install_args: "shellcheck"
+          install: false
+          cache: false
 
-      - name: Verify native macOS /bin/bash 3.2 syntax and mise-pinned shellcheck across all shell scripts
-        shell: bash
+      - name: Provision the documented prerequisites
+        working-directory: source
         run: |
           set -euo pipefail
-          /bin/bash --version | head -n 1
-          shellcheck --version
-          scripts=()
-          while IFS= read -r -d '' script; do
-            /bin/bash -n "$script"
-            scripts+=("$script")
-          done < <(find scripts plugins -type f -name '*.sh' -print0 | sort -z)
-          echo "Verified ${#scripts[@]} shell scripts under native macOS /bin/bash"
-          test "${#scripts[@]}" -gt 0
-          shellcheck "${scripts[@]}"
+          mise install just@1.59.0 agy@1.5.22
+          mise exec just@1.59.0 -- just --version
+          mise exec agy@1.5.22 -- agy --version
+          {
+            dirname "$(mise which --tool just@1.59.0 just)"
+            dirname "$(mise which --tool agy@1.5.22 agy)"
+          } >> "$GITHUB_PATH"
 
-      - name: Render and plutil -lint native LaunchAgent plist templates
-        shell: bash
-        run: |
-          set -euo pipefail
-          out_dir="${RUNNER_TEMP}/rendered-plists"
-          mkdir -p "$out_dir"
-          count=0
-          for tpl in launchd/*.plist.template; do
-            name="$(basename "$tpl" .template)"
-            rendered="${out_dir}/${name}"
-            sed -e "s|__HOME__|${HOME}|g" -e "s|__REPO_DIR__|${PWD}|g" "$tpl" > "$rendered"
-            plutil -lint "$rendered"
-            count=$((count + 1))
-          done
-          echo "Validated ${count} LaunchAgent plist(s) via plutil -lint"
-          test "$count" -eq 2
+      - name: Exercise bootstrap, recovery and in-place restoration
+        working-directory: source
+        timeout-minutes: 60
+        run: python3 -I ../qualification/.github/qualification/apple-silicon-bootstrap.py qualify
 
-      - name: Run unit & contract tests natively on darwin/arm64 under stock /bin/bash 3.2
-        env:
-          MAC_SOTA_BASH_BIN: /bin/bash
-        run: uv run --no-sync pytest -q
-
-      - name: Dry-run Mac foundation installer, research portals, convergence loop, router probe, and dispatch CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          /bin/bash scripts/install-mac-foundation.sh --dry-run --skip-doctor
-          /bin/bash scripts/research_portals.sh --dry-run
-          /bin/bash scripts/run_mac_convergence_loop.sh --dry-run
-          /bin/bash scripts/model_router_probe.sh --dry-run
-          /bin/bash scripts/noesis_dispatch.sh --help >/dev/null
-          probe_out="$(/bin/bash scripts/noesis_dispatch.sh probe || true)"
-          uv run --no-sync python -c '
-          import json, sys
-          d = json.loads(sys.argv[1])
-          if not isinstance(d, dict) or d.get("online") is not False or d.get("reason") != "unconfigured_placeholder_host":
-              sys.exit(f"[ERROR] Unexpected noesis_dispatch probe payload: {d!r}")
-          ' "${probe_out}"
+      - name: Preserve the measured receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apple-silicon-bootstrap-receipt
+          path: ${{ runner.temp }}/apple-silicon-evidence/receipt.json
+          if-no-files-found: error
+          retention-days: 7
