@@ -407,7 +407,7 @@
     {
       "path": ".github/workflows/ci.yml",
       "bytes": 10056,
-      "sha256": "2fde91f9ba4e2430a644fd04395ef27fe21f3ae07fcf289ee61a361d289d177e"
+      "sha256": "010f64f8fc821af6a66c4c7e3ebc04a80a2f810fe19f174c31c528fd02839c26"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -422,7 +422,7 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 11548,
-      "sha256": "9e5cc789a9ce2da365193303952e7e95decdff4b0be06f494cda35656bedf9be"
+      "sha256": "9412a890d21c812e805ddd480f0ca848def4f2530acd50600ed543e80dfee182"
     },
     {
       "path": "UPSTREAM_MAP.toml",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "e7ffa75bacdb53c98024c4b062e536b4ebe8916a0dec98ac75aff945e20e63c6"
+  "corpus_sha256": "e05e8ce32cd9bededac0460f7b88084f3001d5c9aa40bead1565930ac1b7ca50"
 }
