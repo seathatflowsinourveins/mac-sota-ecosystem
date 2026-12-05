@@ -6266,6 +6266,11 @@ PROJECT_MCP_EVIDENCE_REL = ".agents/mcp_release_evidence.json"
 PROJECT_MCP_EVIDENCE_SCHEMA = "mac.project-mcp-evidence.v1"
 PROTECTED_PORTS = frozenset({4001, 4002, 7496, 7497, 8796, 8798, 9223})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+HTTP_SCHEMES = ("http", "https")
+WS_SCHEMES = ("ws", "wss")
+# Claude Code 2.1.337 project transports that take a url (descriptor schemas sse, http with its
+# "streamable-http" alias, and ws) and the URL schemes each connects with.
+CLAUDE_URL_SCHEMES = {"sse": HTTP_SCHEMES, "http": HTTP_SCHEMES, "ws": WS_SCHEMES}
 OFFICIAL_SERVER_NAMES = {
     "github": "github",
     "github-mcp-server": "github",
@@ -6281,11 +6286,54 @@ OFFICIAL_NPM_PACKAGES = {
 }
 # Other bins the same official packages declare; they are not the MCP server entry point.
 OFFICIAL_PACKAGE_OTHER_BINS = {"chrome-devtools": "chrome-devtools"}
+# Official npm releases (canonical registry metadata, 2026-12-05): the registry tarball, its
+# dist.integrity and the gitHead the release was published from.
+NPM_OFFICIAL_REGISTRY = "https://registry.npmjs.org/"
+OFFICIAL_NPM_RELEASES = {
+    ("chrome-devtools-mcp", "1.15.0"): {
+        "tarball": "https://registry.npmjs.org/chrome-devtools-mcp/-/chrome-devtools-mcp-1.15.0.tgz",
+        "integrity": "sha512-aTzn91oqq4e/uHE8NJvXF21yGS4svisILdBisKJ1jx1BZEuxRbuZTokCAYe2"
+        "cD7KimB3MY/PTJH4gkIPMu67Pw==",
+        "git_head": "73a2583e5c78860e73e3ec23f30a75463643a307",
+    },
+    ("@playwright/mcp", "0.0.86"): {
+        "tarball": "https://registry.npmjs.org/@playwright/mcp/-/mcp-0.0.86.tgz",
+        "integrity": "sha512-4SL9OSINmik3+EObCYJIxH8BkhcqqGU6CM8XIgztW015iBVR9WR6Q0xF180"
+        "Ery+xuEVyyK5r6nC2bOg3zjgCoA==",
+        "git_head": "2337aff0213d28db41d3e3daf48cee19b3d0bd82",
+    },
+}
+# npm 11.19.1 (@npmcli/config): besides the (scoped) registry, these keys change where a
+# fetched release comes from or which installed tree npm exec consults.
+NPM_FETCH_ORIGIN_KEYS = frozenset(
+    {
+        "ca",
+        "cache",
+        "cafile",
+        "cert",
+        "global",
+        "globalconfig",
+        "https-proxy",
+        "key",
+        "local-address",
+        "location",
+        "noproxy",
+        "prefix",
+        "proxy",
+        "replace-registry-host",
+        "strict-ssl",
+        "userconfig",
+    }
+)
 GITHUB_EXECUTABLE = "github-mcp-server"
 GITHUB_IMAGE_REPOSITORY = "ghcr.io/github/github-mcp-server"
 # Official image (Dockerfile at c6b62954): ENTRYPOINT github-mcp-server, CMD stdio, EXPOSE 8082.
 GITHUB_IMAGE_DEFAULT_ARGS = ("stdio",)
 GITHUB_HTTP_DEFAULT_PORT = "8082"
+# github-mcp-server v2.3.0 (cmd/github-mcp-server/main.go at c6b62954): viper reads each bound
+# key from GITHUB_<KEY> ("-" -> "_", AutomaticEnv, empty values unset) unless the flag is given,
+# and pflag normalizes "_" to "-" in flag names.
+GITHUB_LISTENER_ENV = {"--listen-host": "GITHUB_LISTEN_HOST", "--port": "GITHUB_PORT"}
 # Publisher-managed endpoints: no client-selected release; the owner is named.
 PUBLISHER_MANAGED_MCP_URLS = {"https://api.githubcopilot.com/mcp/": ("github", "GitHub")}
 # Verified GitHub release metadata per target (2026-12-05): tag commit, the official archive and
@@ -6443,8 +6491,10 @@ PW_ENV_OPTIONS = {
     "PLAYWRIGHT_MCP_USER_DATA_DIR": "--user-data-dir",
     "PLAYWRIGHT_MCP_VIEWPORT_SIZE": "--viewport-size",
 }
-TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
-FALSE_VALUES = frozenset({"0", "false", "no", "off", ""})
+# Playwright MCP 0.0.86 envToBoolean (playwright-core lib/coreBundle.js, tools/mcp/config.ts):
+# exactly "true" and "1" are true, "false" and "0" are false; any other value leaves the
+# setting unset, so it is not isolation. The CLI value overrides env (mergeConfig).
+PW_ENV_BOOLEANS = {"true": "true", "1": "true", "false": "false", "0": "false"}
 # npx and npm exec launcher options the rule models (npm 11.19.1).
 NPX_OPTIONS = {
     "--yes": "yes",
@@ -6501,15 +6551,18 @@ def _normalize_descriptor(client: str, desc: object) -> tuple[dict, str | None]:
         if "cwd" in desc:
             return norm, "cwd in .mcp.json is not modelled; refused"
         norm["url"] = desc.get("url")
-        # Claude Code 2.1.337: type selects the transport; "streamable-http" is parsed as
-        # "http"; an entry without type is a stdio entry, which needs a command.
+        # Claude Code 2.1.337: type selects the transport (stdio, sse, http or its
+        # "streamable-http" alias, ws); an entry without type is a stdio entry, which needs a
+        # command. sse/http take http(s) URLs and ws takes ws(s) URLs (CLAUDE_URL_SCHEMES).
         kind = desc.get("type")
         norm["transport"] = "http" if kind == "streamable-http" else kind
         if norm["transport"] is None and norm["url"] is not None and not norm["command"]:
             norm["transport"] = "missing"
-        if norm["transport"] in ("http", "sse") and norm["url"] is None:
+        if norm["transport"] in CLAUDE_URL_SCHEMES and norm["url"] is None:
             return norm, f"type {kind} needs a url"
-    else:  # AGY workspace .agents/mcp_config.json: serverUrl is canonical, url is an alias.
+    else:
+        # AGY 1.5.25 .agents/mcp_config.json: stdio, or Streamable HTTP at an http(s) `url`
+        # (legacy key `serverUrl` accepted); no SSE and no WebSocket transport.
         if "httpUrl" in desc:
             return norm, "httpUrl is not an AGY project field"
         server_url, url = desc.get("serverUrl"), desc.get("url")
@@ -6648,7 +6701,7 @@ def _official_project_mcp_kind(desc: dict) -> str | None:
     return None
 
 
-def _url_endpoint(url: str) -> tuple[str, str, int] | None:
+def _url_endpoint(url: str, schemes: tuple[str, ...] = HTTP_SCHEMES) -> tuple[str, str, int] | None:
     from urllib.parse import urlsplit
 
     try:
@@ -6656,9 +6709,19 @@ def _url_endpoint(url: str) -> tuple[str, str, int] | None:
         port = parts.port
     except ValueError:
         return None
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username:
+    if parts.scheme not in schemes or not parts.hostname or parts.username:
         return None
-    return parts.scheme, parts.hostname, port or (443 if parts.scheme == "https" else 80)
+    return parts.scheme, parts.hostname, port or (443 if parts.scheme in ("https", "wss") else 80)
+
+
+def _url_scheme_violation(client: str, transport: str | None) -> tuple[tuple[str, ...], str]:
+    """The URL schemes the client reads for this transport, and the refusal otherwise."""
+    if client == "claude-code":
+        schemes = CLAUDE_URL_SCHEMES.get(transport or "", HTTP_SCHEMES)
+        if schemes == WS_SCHEMES:
+            return schemes, "type ws needs a ws:// or wss:// url"
+        return schemes, "url is not a plain http(s) endpoint"
+    return HTTP_SCHEMES, "AGY reads url as an http(s) Streamable HTTP endpoint"
 
 
 def _listener_violations(host: str, port: str) -> list[str]:
@@ -6721,13 +6784,15 @@ def _playwright_settings(args: list[str], env: dict[str, str]) -> tuple[dict, li
             problems.append(f"unrecognized Playwright setting {name}")
             continue
         if option in PW_FLAG_OPTIONS:
-            if value.lower() in TRUE_VALUES:
-                value = "true"
-            elif value.lower() in FALSE_VALUES:
-                value = "false"
-            else:
-                problems.append(f"ambiguous Playwright {name}={value}")
+            if value == "":
+                continue  # unset, as the pinned release reads it
+            if value not in PW_ENV_BOOLEANS:
+                problems.append(
+                    f"{name}={value!r} is unset in Playwright MCP 0.0.86, which reads only "
+                    "true, 1, false or 0"
+                )
                 continue
+            value = PW_ENV_BOOLEANS[value]
             if value == "false":
                 if option in seen:
                     problems.append(f"ambiguous Playwright {option} and {name}")
@@ -6744,7 +6809,11 @@ def _playwright_settings(args: list[str], env: dict[str, str]) -> tuple[dict, li
 
 
 def _server_invocation(kind: str, desc: dict) -> tuple[list[str], dict[str, str], str | None]:
-    """The server's own argv and declared env after the launcher, or a refusal."""
+    """The server's own argv and effective declared env after the launcher, or a refusal.
+
+    `docker|podman run -e NAME` passes NAME from the launcher's own environment: the
+    descriptor's env when it declares NAME, otherwise the inherited host environment, which a
+    project file cannot show; a listener setting inherited that way is refused."""
     npm, problem = _npm_launch(desc["command"], desc["args"])
     if problem:
         return [], desc["env"], problem
@@ -6761,32 +6830,66 @@ def _server_invocation(kind: str, desc: dict) -> tuple[list[str], dict[str, str]
     if container is not None:
         if _image_reference(container["image"])[0].rsplit("/", 1)[-1] != GITHUB_EXECUTABLE:
             return [], desc["env"], "official image is not the container's selected image"
-        env = {k: v for k, v in container["env"].items() if v is not None}
+        env: dict[str, str] = {}
+        for name, value in container["env"].items():
+            if value is None and name in desc["env"]:
+                value = desc["env"][name]
+            if value is not None:
+                env[name] = value
+            elif name in GITHUB_LISTENER_ENV.values():
+                return [], env, f"container inherits {name} from the host environment"
         return container["server_args"], env, None
     return desc["args"], desc["env"], None
 
 
-def _github_listener(server_args: list[str]) -> tuple[str, str] | None:
-    """(listen-host, port) when the GitHub server's first operand is `http`."""
-    operands = [a for a in server_args if not a.startswith("-")]
-    if operands[:1] != ["http"]:
-        return None
-    host = port = None
-    for i, arg in enumerate(server_args):
+def _github_listener(
+    server_args: list[str], env: dict[str, str]
+) -> tuple[tuple[str, str] | None, list[str]]:
+    """The effective (listen-host, port) of `github-mcp-server http`, or None for stdio.
+
+    v2.3.0 resolves each setting as viper does: the flag when given (pflag reads "_" as "-"),
+    else a non-empty GITHUB_LISTEN_HOST / GITHUB_PORT, else the default (all interfaces, 8082).
+    The subcommand must come first; flags before it are not modelled."""
+    if not server_args or server_args[0] == "stdio":
+        return None, []
+    if server_args[0].startswith("-"):
+        return None, ["GitHub server option before the subcommand is not modelled"]
+    if server_args[0] != "http":
+        return None, [
+            f"GitHub server subcommand {server_args[0]} is not modelled; use stdio or http"
+        ]
+    flags: dict[str, str] = {}
+    problems: list[str] = []
+    for i, arg in enumerate(server_args[1:], start=1):
+        if not arg.startswith("--"):
+            continue
         key, sep, value = arg.partition("=")
-        if key in ("--listen-host", "--port"):
-            value = value if sep else (server_args[i + 1] if i + 1 < len(server_args) else "")
-            if key == "--listen-host":
-                host = value
-            else:
-                port = value
-    return host or "", port or GITHUB_HTTP_DEFAULT_PORT
+        key = "--" + key[2:].replace("_", "-")
+        if key not in GITHUB_LISTENER_ENV:
+            continue
+        if not sep:
+            value = server_args[i + 1] if i + 1 < len(server_args) else ""
+        if key in flags and flags[key] != value:
+            problems.append(f"ambiguous GitHub {key}")
+        flags[key] = value
+    effective: dict[str, str] = {}
+    for key, name in GITHUB_LISTENER_ENV.items():
+        from_env = env.get(name, "")
+        if key in flags and from_env and from_env != flags[key]:
+            problems.append(f"ambiguous GitHub {key} and {name}")
+        effective[key] = flags.get(key) or from_env
+    host = effective["--listen-host"]
+    return (host, effective["--port"] or GITHUB_HTTP_DEFAULT_PORT), problems
 
 
-def _container_publish_violations(publish: list[str], server_args: list[str]) -> list[str]:
+def _container_publish_violations(
+    publish: list[str], server_args: list[str], env: dict[str, str]
+) -> list[str]:
     """Host exposure of the official container: stdio publishes nothing; http publishes its
-    server port once, on a loopback host address and an unprotected host port."""
-    listener = _github_listener(server_args)
+    effective server port once, on a loopback host address and an unprotected host port."""
+    listener, problems = _github_listener(server_args, env)
+    if problems:
+        return problems
     if listener is None:
         return ["stdio container publishes a port"] if publish else []
     if len(publish) != 1:
@@ -6795,9 +6898,8 @@ def _container_publish_violations(publish: list[str], server_args: list[str]) ->
     if len(parts) != 3 or not parts[0]:
         return ["http container publish names no host address"]
     host_ip, host_port, container_port = parts
-    problems: list[str] = []
     if container_port != listener[1]:
-        problems.append("published container port is not the server's --port")
+        problems.append("published container port is not the server's effective port")
     problems += [f"published {p}" for p in _listener_violations(host_ip.strip("[]"), host_port)]
     return problems
 
@@ -6811,9 +6913,10 @@ def _project_mcp_isolation_violations(servers: dict, client: str = "claude-code"
             violations.append(f"{name}:{problem}")
             continue
         if desc["url"]:
-            endpoint = _url_endpoint(desc["url"])
+            schemes, refusal = _url_scheme_violation(client, desc["transport"])
+            endpoint = _url_endpoint(desc["url"], schemes)
             if endpoint is None:
-                violations.append(f"{name}:url is not a plain http(s) endpoint")
+                violations.append(f"{name}:{refusal}")
             elif endpoint[2] in PROTECTED_PORTS:
                 violations.append(f"{name}:url port {endpoint[2]} is protected")
         kind = _official_project_mcp_kind(desc)
@@ -6833,7 +6936,7 @@ def _project_mcp_isolation_violations(servers: dict, client: str = "claude-code"
         if container is not None:
             violations += [
                 f"{name}:{p}"
-                for p in _container_publish_violations(container["publish"], server_args)
+                for p in _container_publish_violations(container["publish"], server_args, env)
             ]
     return violations
 
@@ -6863,8 +6966,8 @@ def _server_isolation_violations(
         if env.get("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS") in (None, "", "0", "false"):
             problems.append("missing CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS")
     if kind == "github" and not in_container:
-        listener = _github_listener(args)
-        if listener is not None:
+        listener, problems = _github_listener(args, env)
+        if listener is not None and not problems:
             problems += _listener_violations(*listener)
     return problems
 
@@ -6911,8 +7014,13 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
         return "locked version is not exact"
     if not SRI_SHA512_RE.match(str(entry.get("integrity", ""))):
         return "locked entry has no sha512 integrity"
-    if not str(entry.get("resolved", "")).startswith("https://registry.npmjs.org/"):
-        return "locked entry is not resolved from the npm registry"
+    official = OFFICIAL_NPM_RELEASES.get((package, version))
+    if official is None:
+        return f"no official release evidence for locked {package}@{version}"
+    if entry.get("resolved") != official["tarball"]:
+        return "locked entry is not resolved from the official registry tarball"
+    if entry["integrity"] != official["integrity"]:
+        return "locked integrity is not the official release integrity"
     hidden_path = project / "node_modules" / ".package-lock.json"
     hidden = json.loads(hidden_path.read_text(encoding="utf-8")) if hidden_path.is_file() else {}
     hidden_entry = (hidden.get("packages") or {}).get(key) or {}
@@ -6953,6 +7061,57 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
     return None
 
 
+def _npm_project_config(project: Path, env: dict[str, str]) -> tuple[dict[str, str], str | None]:
+    """The npm configuration a project declares: `.npmrc` at npm's local prefix, overridden by
+    `npm_config_*` in the descriptor env (npm 11.19.1 @npmcli/config loadProjectConfig and
+    loadEnv: case-insensitive prefix, "_" read as "-", empty values ignored)."""
+    conf: dict[str, str] = {}
+    rc = project / ".npmrc"
+    if rc.is_file():
+        for raw in rc.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line[0] in "#;":
+                continue
+            if line.startswith("["):
+                return {}, "project .npmrc sections are not modelled"
+            key, sep, value = line.partition("=")
+            value = value.strip() if sep else "true"
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            conf[key.strip()] = value
+    for name, value in env.items():
+        if name.lower().startswith("npm_config_") and value != "":
+            key = name[len("npm_config_") :]
+            if not key.startswith("//"):
+                key = re.sub(r"(?!^)_", "-", key).lower()
+            conf[key] = value
+    return conf, None
+
+
+def _npm_fetch_origin_violation(project: Path, package: str, env: dict[str, str]) -> str | None:
+    """A fetched release is the official one only when the project selects the official
+    registry for it (scoped `@scope:registry` before `registry`) and changes nothing else about
+    where or how npm fetches it. Inherited user, global and host settings belong to Home 79."""
+    conf, problem = _npm_project_config(project, env)
+    if problem:
+        return problem
+    scope = package.split("/", 1)[0] if package.startswith("@") else None
+    key = f"{scope}:registry" if scope and f"{scope}:registry" in conf else "registry"
+    value = conf.get(key)
+    if value is not None:
+        if "${" in value:
+            return f"project npm {key} depends on the inherited environment; origin unproven"
+        if value.rstrip("/") + "/" != NPM_OFFICIAL_REGISTRY:
+            return (
+                f"project npm {key}={value} selects another origin for {package}; "
+                "official release origin unproven"
+            )
+    for key in sorted(conf):
+        if key in NPM_FETCH_ORIGIN_KEYS or "${" in key:
+            return f"project npm config sets {key}, which changes how {package} is fetched"
+    return None
+
+
 def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) -> str | None:
     package, bin_name = OFFICIAL_NPM_PACKAGES[kind]
     command = desc["command"]
@@ -6986,7 +7145,13 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
             )
             if isinstance(entry, dict) and entry.get("version") != version:
                 return "launcher version differs from the package-lock.json"
-        return None
+        if (project / "node_modules" / package).exists():
+            return None  # npm exec runs the local node whose pkgid is the exact spec
+        # Nothing local: npm exec fetches the release (or reuses its cache) from the registry
+        # the effective npm configuration selects for the package.
+        if (package, version) not in OFFICIAL_NPM_RELEASES:
+            return f"no official release evidence for {package}@{version}"
+        return _npm_fetch_origin_violation(project, package, desc["env"])
     if "no" not in launch["options"]:
         return "version omitted and the launcher may fetch an unlocked release"
     return _npm_lock_violation(project, package, bin_name)
@@ -7076,7 +7241,7 @@ def _url_deployment_violation(
         settings, _ = _playwright_settings(args, env)
         listener = (settings["host"], settings["port"]) if settings["port"] else None
     else:
-        listener = _github_listener(args)
+        listener = _github_listener(args, env)[0]
     if listener is None or listener != (endpoint[1], str(endpoint[2])):
         return "producer launch does not listen on the URL endpoint"
     if server == "github":
@@ -8436,7 +8601,7 @@ PIN_CASES += [
         "github",
         _docker("-i", "--rm", "-p", LOOP_PUBLISH, tail=("http", "--port", "9000")),
         _img_ev,
-        "published container port is not the server's --port",
+        "published container port is not the server's effective port",
     ),
     PinCase(
         "s2-docker-stdio-publishes",
@@ -8627,7 +8792,7 @@ PIN_CASES += [
         "github",
         _d({"type": "ws", "url": "wss://api.githubcopilot.com/mcp/"}),
         _no_setup,
-        ("url is not a plain http(s) endpoint", "type ws is not an HTTP transport"),
+        "type ws is not an HTTP transport",
         ("claude-code",),
     ),
     PinCase(
@@ -8663,6 +8828,487 @@ PIN_CASES += [
         "github",
         _d({"url": PUBLISHER_GH}),
         lambda r: _pin_evidence(r, PUB_EV),
+        None,
+        ("agy",),
+    ),
+]
+
+
+# ---- Third Sentinel 516 review (0e69457a): S3-P1-1..3 and S3-P2 -----------------------------
+# Native Claude Code 2.1.337 `claude mcp add-json --scope project` output for an unrelated
+# secure WebSocket server (Home 181/e6555 native-claude-unrelated-wss.json, network denied,
+# zero server invocations).
+NATIVE_WSS_NAME = "neutral-preview"
+NATIVE_WSS_DESCRIPTOR = {"type": "ws", "url": "wss://neutral-project.invalid/mcp"}
+GH_HTTP_TAIL = ("http", "--read-only")
+LOCAL_MIRROR = "http://127.0.0.1:4873/"
+CDM_EXACT = "chrome-devtools-mcp@1.15.0"
+
+
+def _gh_exe(args: list[str], env: dict | None = None) -> Callable[[str, Path], dict]:
+    return _d({"command": "tools/github-mcp-server", "args": args, **({"env": env} if env else {})})
+
+
+def _gh_exe_setup(root: Path) -> None:
+    _pin_evidence(root, {"github": _gh_exe_evidence(root)})
+
+
+def _npmrc(text: str, then: Callable[[Path], object] = _no_setup) -> Callable[[Path], None]:
+    def setup(root: Path) -> None:
+        then(root)
+        (root / ".npmrc").write_text(text, encoding="utf-8")
+
+    return setup
+
+
+def _setup_pw_lock_entry(root: Path, **entry: str) -> None:
+    """Locked install whose lock and hidden lockfile record other resolved/integrity values."""
+    _setup_pw_lock(root)
+    for rel in ("package-lock.json", "node_modules/.package-lock.json"):
+        doc = json.loads((root / rel).read_text(encoding="utf-8"))
+        doc["packages"]["node_modules/@playwright/mcp"].update(entry)
+        (root / rel).write_text(json.dumps(doc), encoding="utf-8")
+
+
+OTHER_SHA512 = "sha512-" + "A" * 86 + "=="
+PIN_CASES += [
+    # S3-P1-1: Playwright MCP 0.0.86 envToBoolean reads only true/1/false/0.
+    PinCase(
+        "s3-pw-env-isolated-one",
+        "S3-P1-1",
+        "playwright",
+        _d(
+            {
+                **_pw([PW_EXACT]),
+                "args": [PW_EXACT, "--headless"],
+                "env": {"PLAYWRIGHT_MCP_ISOLATED": "1"},
+            }
+        ),
+        _no_setup,
+        None,
+    ),
+    *(
+        PinCase(
+            f"s3-pw-env-isolated-{label}",
+            "S3-P1-1",
+            "playwright",
+            _d(
+                {
+                    "command": "npx",
+                    "args": [PW_EXACT, "--headless"],
+                    "env": {"PLAYWRIGHT_MCP_ISOLATED": value},
+                }
+            ),
+            _no_setup,
+            (
+                f"PLAYWRIGHT_MCP_ISOLATED={value!r} is unset in Playwright MCP 0.0.86",
+                "missing --isolated",
+            ),
+        )
+        for label, value in (("yes", "yes"), ("on", "on"), ("uppercase-true", "TRUE"))
+    ),
+    PinCase(
+        "s3-pw-env-isolated-empty-with-flag",
+        "S3-P1-1",
+        "playwright",
+        _d({**_pw([PW_EXACT]), "env": {"PLAYWRIGHT_MCP_ISOLATED": ""}}),
+        _no_setup,
+        None,
+    ),
+    PinCase(
+        "s3-pw-env-isolated-empty-alone",
+        "S3-P1-1",
+        "playwright",
+        _d(
+            {
+                "command": "npx",
+                "args": [PW_EXACT, "--headless"],
+                "env": {"PLAYWRIGHT_MCP_ISOLATED": ""},
+            }
+        ),
+        _no_setup,
+        "missing --isolated",
+    ),
+    PinCase(
+        "s3-pw-env-unread-boolean",
+        "S3-P1-1",
+        "playwright",
+        _d({**_pw([PW_EXACT]), "env": {"PLAYWRIGHT_MCP_HEADLESS": "yes"}}),
+        _no_setup,
+        "PLAYWRIGHT_MCP_HEADLESS='yes' is unset in Playwright MCP 0.0.86",
+    ),
+    PinCase(
+        "s3-producer-env-isolated-one",
+        "S3-P1-1",
+        "playwright",
+        _u(LOCAL_PW),
+        lambda r: (
+            _setup_pw_lock(r),
+            _pin_evidence(
+                r,
+                {
+                    "playwright": _producer_ev(
+                        LOCAL_PW,
+                        ["--headless", "--host", "127.0.0.1", "--port", "18491"],
+                        {"PLAYWRIGHT_MCP_ISOLATED": "1"},
+                    )
+                },
+            ),
+        ),
+        None,
+    ),
+    PinCase(
+        "s3-producer-env-isolated-yes",
+        "S3-P1-1",
+        "playwright",
+        _u(LOCAL_PW),
+        lambda r: (
+            _setup_pw_lock(r),
+            _pin_evidence(
+                r,
+                {
+                    "playwright": _producer_ev(
+                        LOCAL_PW,
+                        ["--headless", "--host", "127.0.0.1", "--port", "18491"],
+                        {"PLAYWRIGHT_MCP_ISOLATED": "yes"},
+                    )
+                },
+            ),
+        ),
+        "producer PLAYWRIGHT_MCP_ISOLATED='yes' is unset in Playwright MCP 0.0.86",
+    ),
+    # S3-P1-2: the GitHub listener resolves flag, then GITHUB_LISTEN_HOST / GITHUB_PORT.
+    PinCase(
+        "s3-gh-env-loopback-listener",
+        "S3-P1-2",
+        "github",
+        _gh_exe(list(GH_HTTP_TAIL), {"GITHUB_LISTEN_HOST": "127.0.0.1", "GITHUB_PORT": "18492"}),
+        _gh_exe_setup,
+        None,
+    ),
+    PinCase(
+        "s3-gh-env-protected-port",
+        "S3-P1-2",
+        "github",
+        _gh_exe([*GH_HTTP_TAIL, "--listen-host", "127.0.0.1"], {"GITHUB_PORT": "4002"}),
+        _gh_exe_setup,
+        "listener port 4002 is protected",
+    ),
+    PinCase(
+        "s3-gh-env-all-interfaces",
+        "S3-P1-2",
+        "github",
+        _gh_exe([*GH_HTTP_TAIL, "--port", "18492"], {"GITHUB_LISTEN_HOST": WILDCARD_BIND}),
+        _gh_exe_setup,
+        "listener host 0.0.0.0 is not loopback",
+    ),
+    PinCase(
+        "s3-gh-flag-and-env-differ",
+        "S3-P1-2",
+        "github",
+        _gh_exe(list(PIN_GH_HTTP), {"GITHUB_PORT": "18493"}),
+        _gh_exe_setup,
+        "ambiguous GitHub --port and GITHUB_PORT",
+    ),
+    PinCase(
+        "s3-gh-env-empty-is-unset",
+        "S3-P1-2",
+        "github",
+        _gh_exe(list(PIN_GH_HTTP), {"GITHUB_PORT": "", "GITHUB_LISTEN_HOST": ""}),
+        _gh_exe_setup,
+        None,
+    ),
+    PinCase(
+        "s3-gh-underscore-flag-loopback",
+        "S3-P1-2",
+        "github",
+        _gh_exe([*GH_HTTP_TAIL, "--listen_host=127.0.0.1", "--port=18492"]),
+        _gh_exe_setup,
+        None,
+    ),
+    PinCase(
+        "s3-gh-underscore-flag-all-interfaces",
+        "S3-P1-2",
+        "github",
+        _gh_exe([*GH_HTTP_TAIL, "--listen_host", WILDCARD_BIND, "--port", "18492"]),
+        _gh_exe_setup,
+        "listener host 0.0.0.0 is not loopback",
+    ),
+    PinCase(
+        "s3-gh-option-before-subcommand",
+        "S3-P1-2",
+        "github",
+        _gh_exe(["--toolsets", "repos", "http", "--port", "4002"]),
+        _gh_exe_setup,
+        "GitHub server option before the subcommand is not modelled",
+    ),
+    PinCase(
+        "s3-docker-env-port-published",
+        "S3-P1-2",
+        "github",
+        _docker("-e", "GITHUB_PORT=18493", "-p", "127.0.0.1:18492:18493", tail=GH_HTTP_TAIL),
+        _img_ev,
+        None,
+    ),
+    PinCase(
+        "s3-docker-env-port-not-published",
+        "S3-P1-2",
+        "github",
+        _docker("-e", "GITHUB_PORT=18493", "-p", LOOP_PUBLISH, tail=GH_HTTP_TAIL),
+        _img_ev,
+        "published container port is not the server's effective port",
+    ),
+    PinCase(
+        "s3-docker-env-port-from-descriptor",
+        "S3-P1-2",
+        "github",
+        _d(
+            {
+                "command": "docker",
+                "args": [
+                    "run",
+                    "-i",
+                    "--rm",
+                    "-e",
+                    "GITHUB_PORT",
+                    "-p",
+                    "127.0.0.1:18492:18493",
+                    GH_IMG,
+                    *GH_HTTP_TAIL,
+                ],
+                "env": {"GITHUB_PORT": "18493"},
+            }
+        ),
+        _img_ev,
+        None,
+    ),
+    PinCase(
+        "s3-docker-env-port-inherited",
+        "S3-P1-2",
+        "github",
+        _docker("-e", "GITHUB_PORT", "-p", LOOP_PUBLISH, tail=GH_HTTP_TAIL),
+        _img_ev,
+        "container inherits GITHUB_PORT from the host environment",
+    ),
+    PinCase(
+        "s3-gh-producer-env-listener",
+        "S3-P1-2",
+        "github",
+        _u(LOCAL_GH),
+        lambda r: _pin_evidence(
+            r,
+            {
+                "github": _local_gh_ev(
+                    r,
+                    LOCAL_GH,
+                    args=list(GH_HTTP_TAIL),
+                    env={"GITHUB_LISTEN_HOST": "127.0.0.1", "GITHUB_PORT": "18492"},
+                )
+            },
+        ),
+        None,
+    ),
+    PinCase(
+        "s3-gh-producer-env-port-differs",
+        "S3-P1-2",
+        "github",
+        _u(LOCAL_GH),
+        lambda r: _pin_evidence(
+            r, {"github": _local_gh_ev(r, LOCAL_GH, env={"GITHUB_PORT": "4002"})}
+        ),
+        "producer ambiguous GitHub --port and GITHUB_PORT",
+    ),
+    # S3-P1-3: the selected npm artifact is the official release, by lock or by fetch origin.
+    PinCase(
+        "s3-npm-fetch-official-registry",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["-y", PW_EXACT])),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY}\nsave-exact=true\n"),
+        None,
+    ),
+    PinCase(
+        "s3-npm-fetch-scoped-mirror",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["-y", PW_EXACT])),
+        _npmrc(f"@playwright:registry={LOCAL_MIRROR}\n"),
+        f"project npm @playwright:registry={LOCAL_MIRROR} selects another origin",
+    ),
+    PinCase(
+        "s3-npm-fetch-scoped-official-over-mirror",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["-y", PW_EXACT])),
+        _npmrc(f"registry={LOCAL_MIRROR}\n@playwright:registry={NPM_OFFICIAL_REGISTRY}\n"),
+        None,
+    ),
+    PinCase(
+        "s3-npm-fetch-env-registry",
+        "S3-P1-3",
+        "chrome-devtools",
+        _d(
+            {**_cdm(["-y", CDM_EXACT]), "env": {**PIN_CDM_ENV, "NPM_CONFIG_REGISTRY": LOCAL_MIRROR}}
+        ),
+        _no_setup,
+        f"project npm registry={LOCAL_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    PinCase(
+        "s3-npm-fetch-env-official-registry",
+        "S3-P1-3",
+        "chrome-devtools",
+        _d(
+            {
+                **_cdm(["-y", CDM_EXACT]),
+                "env": {**PIN_CDM_ENV, "npm_config_registry": NPM_OFFICIAL_REGISTRY},
+            }
+        ),
+        _no_setup,
+        None,
+    ),
+    PinCase(
+        "s3-npm-fetch-env-over-project",
+        "S3-P1-3",
+        "playwright",
+        _d({**_pw(["-y", PW_EXACT]), "env": {"npm_config_registry": LOCAL_MIRROR}}),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY}\n"),
+        f"project npm registry={LOCAL_MIRROR} selects another origin for @playwright/mcp",
+    ),
+    PinCase(
+        "s3-npm-fetch-project-cache",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["--offline", PW_EXACT])),
+        _npmrc("cache=.npm-cache\n"),
+        "project npm config sets cache, which changes how @playwright/mcp is fetched",
+    ),
+    PinCase(
+        "s3-npm-fetch-offline-official",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["--offline", PW_EXACT])),
+        _no_setup,
+        None,
+    ),
+    PinCase(
+        "s3-npm-fetch-interpolated-registry",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["-y", PW_EXACT])),
+        _npmrc("registry=${NPM_MIRROR}\n"),
+        "project npm registry depends on the inherited environment",
+    ),
+    PinCase(
+        "s3-npm-fetch-unevidenced-version",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["-y", "@playwright/mcp@0.0.85"])),
+        _no_setup,
+        "no official release evidence for @playwright/mcp@0.0.85",
+    ),
+    PinCase(
+        "s3-npm-locked-with-mirror-config",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["--no", "@playwright/mcp"])),
+        _npmrc(f"registry={LOCAL_MIRROR}\n", _setup_pw_lock),
+        None,
+    ),
+    PinCase(
+        "s3-npm-lock-mirror-tarball",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw(["--no", "@playwright/mcp"])),
+        lambda r: _setup_pw_lock_entry(
+            r, resolved=f"{LOCAL_MIRROR}@playwright/mcp/-/mcp-0.0.86.tgz"
+        ),
+        "locked entry is not resolved from the official registry tarball",
+    ),
+    PinCase(
+        "s3-npm-lock-other-integrity",
+        "S3-P1-3",
+        "playwright",
+        _d(_pw([], "node_modules/.bin/playwright-mcp")),
+        lambda r: _setup_pw_lock_entry(r, integrity=OTHER_SHA512),
+        "locked integrity is not the official release integrity",
+    ),
+    PinCase(
+        "s3-npm-lock-unevidenced-version",
+        "S3-P1-3",
+        "chrome-devtools",
+        _d(_cdm(["--no", "chrome-devtools-mcp"])),
+        lambda r: _pin_npm_install(
+            r,
+            "chrome-devtools-mcp",
+            "chrome-devtools-mcp",
+            "1.14.0",
+            PIN_CDM_INTEGRITY,
+            bins=CDM_BINS,
+            plain_files=CDM_PLAIN,
+        ),
+        "no official release evidence for locked chrome-devtools-mcp@1.14.0",
+    ),
+    # S3-P2: Claude Code reads type ws with a ws(s) URL; AGY has no WebSocket transport.
+    PinCase(
+        "s3-claude-native-unrelated-wss",
+        "S3-P2",
+        NATIVE_WSS_NAME,
+        _d(dict(NATIVE_WSS_DESCRIPTOR)),
+        _no_setup,
+        None,
+        ("claude-code",),
+    ),
+    PinCase(
+        "s3-claude-unrelated-ws-loopback",
+        "S3-P2",
+        "project-example",
+        _d({"type": "ws", "url": "ws://127.0.0.1:18493/mcp"}),
+        _no_setup,
+        None,
+        ("claude-code",),
+    ),
+    PinCase(
+        "s3-claude-ws-with-https-url",
+        "S3-P2",
+        NATIVE_WSS_NAME,
+        _d({"type": "ws", "url": "https://neutral-project.invalid/mcp"}),
+        _no_setup,
+        "type ws needs a ws:// or wss:// url",
+        ("claude-code",),
+    ),
+    PinCase(
+        "s3-claude-wss-protected-port",
+        "S3-P2",
+        NATIVE_WSS_NAME,
+        _d({"type": "ws", "url": "wss://127.0.0.1:9223/mcp"}),
+        _no_setup,
+        "url port 9223 is protected",
+        ("claude-code",),
+    ),
+    PinCase(
+        "s3-claude-ws-without-url",
+        "S3-P2",
+        NATIVE_WSS_NAME,
+        _d({"type": "ws"}),
+        _no_setup,
+        "type ws needs a url",
+        ("claude-code",),
+    ),
+    PinCase(
+        "s3-agy-unrelated-wss",
+        "S3-P2",
+        NATIVE_WSS_NAME,
+        _d({"url": "wss://neutral-project.invalid/mcp"}),
+        _no_setup,
+        "AGY reads url as an http(s) Streamable HTTP endpoint",
+        ("agy",),
+    ),
+    PinCase(
+        "s3-agy-unrelated-https",
+        "S3-P2",
+        NATIVE_WSS_NAME,
+        _d({"url": "https://neutral-project.invalid/mcp"}),
+        _no_setup,
         None,
         ("agy",),
     ),
@@ -8887,5 +9533,98 @@ def test_adr0001_project_mcp_npm_launcher_resolves_the_locked_package(tmp_path: 
         assert missing.returncode != 0, missing.stdout
         assert "ENOTCACHED" in missing.stderr and "only-if-cached" in missing.stderr
     # No request left the machine: npm logs every network fetch as "http fetch".
+    logs = list((tmp_path / "npm-cache" / "_logs").glob("*.log"))
+    assert logs and not any("http fetch" in p.read_text(encoding="utf-8") for p in logs)
+
+
+@pytest.mark.skipif(NPX_BIN is None, reason="npx is required")
+def test_adr0001_project_mcp_npm_fetch_origin_is_the_registry_npm_selects(tmp_path: Path) -> None:
+    """S3-P1-3: for a fetched exact release, the rule accepts exactly the projects whose npm
+    configuration selects the official registry. npm runs offline with an empty cache, empty
+    user/global config and an empty global prefix, so it requests nothing and runs nothing; its
+    ENOTCACHED error names the URL the project would fetch."""
+    npx = NPX_BIN
+    assert npx is not None
+    base = {k: v for k, v in os.environ.items() if not k.lower().startswith("npm_config_")}
+    for rc in ("user-npmrc", "global-npmrc"):
+        (tmp_path / rc).write_text("", encoding="utf-8")
+    base |= {
+        "HOME": str(tmp_path),
+        "npm_config_offline": "true",
+        "npm_config_cache": str(tmp_path / "npm-cache"),
+        "npm_config_userconfig": str(tmp_path / "user-npmrc"),
+        "npm_config_globalconfig": str(tmp_path / "global-npmrc"),
+        "npm_config_prefix": str(tmp_path / "global-prefix"),
+        "npm_config_update_notifier": "false",
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+        "npm_config_loglevel": "http",
+    }
+    official = NPM_OFFICIAL_REGISTRY
+    cases = (
+        ("official-default", _pw(["-y", PW_EXACT]), None, official),
+        ("scoped-mirror", _pw(["-y", PW_EXACT]), f"@playwright:registry={LOCAL_MIRROR}\n", None),
+        (
+            "scoped-official-over-mirror",
+            _pw(["-y", PW_EXACT]),
+            f"registry={LOCAL_MIRROR}\n@playwright:registry={official}\n",
+            official,
+        ),
+        (
+            "env-mirror",
+            {
+                **_cdm(["-y", CDM_EXACT]),
+                "env": {**PIN_CDM_ENV, "NPM_CONFIG_REGISTRY": LOCAL_MIRROR},
+            },
+            None,
+            None,
+        ),
+        (
+            "env-official",
+            {**_cdm(["-y", CDM_EXACT]), "env": {**PIN_CDM_ENV, "npm_config_registry": official}},
+            None,
+            official,
+        ),
+        (
+            "env-over-project",
+            {**_pw(["-y", PW_EXACT]), "env": {"npm_config_registry": LOCAL_MIRROR}},
+            f"registry={official}\n",
+            None,
+        ),
+    )
+    for label, desc, npmrc, accepted_origin in cases:
+        root = tmp_path / label
+        root.mkdir()
+        if npmrc is not None:
+            (root / ".npmrc").write_text(npmrc, encoding="utf-8")
+        name = "playwright" if PW_EXACT in desc["args"] else "chrome-devtools"
+        for project_file in PROJECT_MCP_FILES:
+            target = root / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+        found = _project_mcp_registration_violations(root)
+        for project_file in PROJECT_MCP_FILES:
+            mine = [v for v in found if v.startswith(f"{project_file}:")]
+            if accepted_origin:
+                assert mine == [], (label, mine)
+            else:
+                assert len(mine) == 1 and "selects another origin" in mine[0], (label, mine)
+        res = subprocess.run(
+            [npx, *desc["args"]],
+            cwd=root,
+            env={**base, **desc.get("env", {})},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert res.returncode != 0 and "ENOTCACHED" in res.stderr, (label, res.stderr)
+        match = re.search(r"request to (\S+) failed", res.stderr)
+        assert match, (label, res.stderr)
+        requested = match.group(1)
+        assert requested.startswith(official if accepted_origin else LOCAL_MIRROR), (
+            label,
+            requested,
+        )
     logs = list((tmp_path / "npm-cache" / "_logs").glob("*.log"))
     assert logs and not any("http fetch" in p.read_text(encoding="utf-8") for p in logs)
