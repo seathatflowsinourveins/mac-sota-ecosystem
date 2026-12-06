@@ -15,7 +15,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -6986,14 +6986,105 @@ def _launch_dir(root: Path, desc: dict) -> tuple[Path | None, str | None]:
     return resolved, None
 
 
-def _npm_project(launch_dir: Path, root: Path) -> Path:
-    """npm's local prefix: nearest ancestor with package.json or node_modules, inside root."""
-    for candidate in (launch_dir, *launch_dir.parents):
-        if (candidate / "package.json").is_file() or (candidate / "node_modules").is_dir():
-            return candidate
-        if candidate == root.resolve():
-            break
-    return launch_dir
+def _expand_glob_braces(pattern: str) -> list[str]:
+    """Expand {a,b} brace alternatives as minimatch does."""
+    match = re.search(r"\{([^{},]+(?:,[^{},]+)+)\}", pattern)
+    if not match:
+        return [pattern]
+    prefix, suffix = pattern[: match.start()], pattern[match.end() :]
+    expanded: list[str] = []
+    for alt in match.group(1).split(","):
+        expanded.extend(_expand_glob_braces(f"{prefix}{alt}{suffix}"))
+    return expanded
+
+
+def _npm_glob_match(rel: str, pattern: str) -> bool:
+    """Match a POSIX relative path against one normalized npm workspace pattern (dot: false)."""
+    if not pattern:
+        return False
+    rel_path = PurePosixPath(rel)
+    has_dot = any(part.startswith(".") for part in rel_path.parts)
+    for expanded in _expand_glob_braces(pattern):
+        if has_dot and not any(part.startswith(".") for part in PurePosixPath(expanded).parts):
+            continue
+        if rel_path.full_match(expanded):
+            return True
+    return False
+
+
+def _npm_workspace_patterns(raw_patterns: list[str]) -> tuple[list[str], list[str]]:
+    """Normalize ordered workspace patterns with negations (npm 11.19.1 @npmcli/map-workspaces)."""
+    patterns: list[str] = []
+    negated: list[str] = []
+    for item in raw_patterns:
+        excl = len(item) - len(item.lstrip("!"))
+        pat = re.sub(r"^\.?/+", "", item[excl:].replace("\\", "/")).rstrip("/")
+        if excl % 2 == 1:
+            negated.append(pat)
+        else:
+            negated = [n for n in negated if not _npm_glob_match(pat, n)]
+            patterns.append(pat)
+    for neg in negated:
+        patterns = [p for p in patterns if not _npm_glob_match(p, neg)]
+    return patterns, negated
+
+
+def _npm_workspace_member_of(ancestor: Path, local_prefix: Path) -> tuple[bool, str | None]:
+    """True when ancestor/package.json declares local_prefix as a workspace member."""
+    try:
+        pkg = json.loads((ancestor / "package.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False, None
+    if not isinstance(pkg, dict) or not pkg.get("workspaces"):
+        return False, None
+    raw_ws = pkg["workspaces"]
+    if isinstance(raw_ws, dict) and isinstance(raw_ws.get("packages"), list):
+        raw_patterns = raw_ws["packages"]
+    elif isinstance(raw_ws, list):
+        raw_patterns = raw_ws
+    else:
+        return False, "workspace root package.json has invalid workspaces declaration"
+    if not all(isinstance(p, str) for p in raw_patterns):
+        return False, "workspace root package.json has invalid workspaces declaration"
+    try:
+        rel_path = local_prefix.relative_to(ancestor)
+    except ValueError:
+        return False, None
+    if "node_modules" in rel_path.parts:
+        return False, None
+    try:
+        member_pkg = json.loads((local_prefix / "package.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False, None
+    if not isinstance(member_pkg, dict):
+        return False, None
+    patterns, negated = _npm_workspace_patterns(raw_patterns)
+    rel = rel_path.as_posix()
+    matched = any(_npm_glob_match(rel, p) for p in patterns) and not any(
+        _npm_glob_match(rel, n) for n in negated
+    )
+    return matched, None
+
+
+def _npm_project(launch_dir: Path, root: Path) -> tuple[Path, str | None]:
+    """npm 11.19.1 @npmcli/config loadLocalPrefix: nearest ancestor with package.json or
+    node_modules, promoted to the enclosing workspace root when declared in workspaces."""
+    _ = root
+    launch = launch_dir.resolve()
+    local_prefix: Path | None = None
+    for candidate in (launch, *launch.parents):
+        has_pkg = (candidate / "package.json").is_file()
+        if local_prefix is None:
+            if has_pkg or (candidate / "node_modules").is_dir():
+                local_prefix = candidate
+                continue
+        elif has_pkg:
+            is_member, problem = _npm_workspace_member_of(candidate, local_prefix)
+            if problem:
+                return local_prefix, problem
+            if is_member:
+                return candidate, None
+    return local_prefix or launch, None
 
 
 def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | None:
@@ -7061,30 +7152,64 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
     return None
 
 
+def _npm_ini_unsafe(val: str) -> str:
+    """Decode one INI key or value using npm 11.19.1's bundled `ini` unsafe() semantics."""
+    val = val.strip()
+    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+        if val.startswith("'"):
+            val = val[1:-1]
+        try:
+            parsed = json.loads(val)
+        except json.JSONDecodeError:
+            return val
+        return parsed if isinstance(parsed, str) else json.dumps(parsed)
+    esc = False
+    unesc: list[str] = []
+    for ch in val:
+        if esc:
+            unesc.append(ch if ch in "\\;#" else "\\" + ch)
+            esc = False
+        elif ch in ";#":
+            break
+        elif ch == "\\":
+            esc = True
+        else:
+            unesc.append(ch)
+    if esc:
+        unesc.append("\\")
+    return "".join(unesc).strip()
+
+
 def _npm_project_config(project: Path, env: dict[str, str]) -> tuple[dict[str, str], str | None]:
-    """The npm configuration a project declares: `.npmrc` at npm's local prefix, overridden by
-    `npm_config_*` in the descriptor env (npm 11.19.1 @npmcli/config loadProjectConfig and
-    loadEnv: case-insensitive prefix, "_" read as "-", empty values ignored)."""
+    """The npm configuration a project declares: `.npmrc` at npm's effective local prefix (parsed
+    with npm 11.19.1 `ini` semantics), overridden by `npm_config_*` in the descriptor env
+    (@npmcli/config loadProjectConfig and loadEnv: case-insensitive prefix, "_" read as "-",
+    empty values ignored)."""
     conf: dict[str, str] = {}
     rc = project / ".npmrc"
     if rc.is_file():
-        for raw in rc.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line[0] in "#;":
+        for raw in re.split(r"[\r\n]+", rc.read_text(encoding="utf-8")):
+            stripped = raw.strip()
+            if not stripped or stripped[0] in "#;":
                 continue
-            if line.startswith("["):
+            if stripped.startswith("["):
                 return {}, "project .npmrc sections are not modelled"
-            key, sep, value = line.partition("=")
-            value = value.strip() if sep else "true"
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-                value = value[1:-1]
-            conf[key.strip()] = value
+            raw_key, sep, raw_value = raw.partition("=")
+            if not raw_key:
+                continue
+            key = _npm_ini_unsafe(raw_key)
+            if len(key) > 2 and key.endswith("[]"):
+                key = key[:-2]
+            if not key or key == "__proto__":
+                continue
+            value = _npm_ini_unsafe(raw_value).strip() if sep else "true"
+            conf[key] = value
     for name, value in env.items():
         if name.lower().startswith("npm_config_") and value != "":
             key = name[len("npm_config_") :]
             if not key.startswith("//"):
                 key = re.sub(r"(?!^)_", "-", key).lower()
-            conf[key] = value
+            conf[key] = value.strip()
     return conf, None
 
 
@@ -7128,16 +7253,30 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
     name, version = _split_npm_spec(launch["spec"])
     if name != package:
         return "official package is not the launcher's selected package"
-    project = _npm_project(launch_dir, root)
+    project, project_problem = _npm_project(launch_dir, root)
+    if project_problem:
+        return project_problem
     if version is not None:
         if not EXACT_SEMVER_RE.match(version):
             return f"npm selector {version!r} is not an exact version"
-        if (project / "node_modules" / package).exists():
-            # npx prefers a satisfying local install and trusts npm's hidden lockfile, so a
-            # local install must agree with its lock before the exact selector binds.
-            local = _npm_lock_violation(project, package, bin_name)
-            if local is not None:
-                return local
+        install_dirs: list[Path] = []
+        cur = launch_dir.resolve()
+        while True:
+            install_dirs.append(cur)
+            if cur == project or cur.parent == cur:
+                break
+            cur = cur.parent
+        if project not in install_dirs:
+            install_dirs.append(project)
+        has_local = False
+        for install_dir in install_dirs:
+            if (install_dir / "node_modules" / package).exists():
+                # npx prefers a satisfying local install and trusts npm's hidden lockfile, so a
+                # local install must agree with its lock before the exact selector binds.
+                local = _npm_lock_violation(install_dir, package, bin_name)
+                if local is not None:
+                    return local
+                has_local = True
         lock_path = project / "package-lock.json"
         if lock_path.is_file():
             entry = (json.loads(lock_path.read_text(encoding="utf-8")).get("packages") or {}).get(
@@ -7145,7 +7284,7 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
             )
             if isinstance(entry, dict) and entry.get("version") != version:
                 return "launcher version differs from the package-lock.json"
-        if (project / "node_modules" / package).exists():
+        if has_local:
             return None  # npm exec runs the local node whose pkgid is the exact spec
         # Nothing local: npm exec fetches the release (or reuses its cache) from the registry
         # the effective npm configuration selects for the package.
@@ -9315,6 +9454,226 @@ PIN_CASES += [
 ]
 
 
+# ---- Fourth Sentinel 516 review (5cd5f240): S4-P1 (npm workspace config) & S4-P2 (INI) ------
+FIXTURE_MIRROR = "https://registry-fixture.invalid/"
+
+
+def _setup_npm_workspace(
+    root: Path,
+    *,
+    workspaces: object = ("packages/*",),
+    root_npmrc: str | None = None,
+    member_rel: str = "packages/member",
+    member_npmrc: str | None = None,
+) -> Path:
+    """Create a disposable npm root and child package with independent package.json/.npmrc."""
+    root.mkdir(parents=True, exist_ok=True)
+    root_pkg: dict[str, Any] = {"name": "fixture-root", "private": True}
+    if workspaces is not None:
+        root_pkg["workspaces"] = list(workspaces) if isinstance(workspaces, tuple) else workspaces
+    (root / "package.json").write_text(json.dumps(root_pkg), encoding="utf-8")
+    if root_npmrc is not None:
+        (root / ".npmrc").write_text(root_npmrc, encoding="utf-8")
+    member = root / member_rel
+    member.mkdir(parents=True, exist_ok=True)
+    (member / "package.json").write_text(
+        json.dumps({"name": f"fixture-{member.name}", "version": "1.0.0"}), encoding="utf-8"
+    )
+    if member_npmrc is not None:
+        (member / ".npmrc").write_text(member_npmrc, encoding="utf-8")
+    return member
+
+
+PIN_CASES += [
+    # S4-P2: npm 11.19.1 INI inline comments (# and ;), quoting and escapes on registry entries.
+    PinCase(
+        "s4-npm-ini-official-hash-comment",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY} # official npm registry\n"),
+        None,
+    ),
+    PinCase(
+        "s4-npm-ini-official-semicolon-comment",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY} ; official npm registry\n"),
+        None,
+    ),
+    PinCase(
+        "s4-npm-ini-official-hash-no-space",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY}#official\n"),
+        None,
+    ),
+    PinCase(
+        "s4-npm-ini-official-semicolon-no-space",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY};official\n"),
+        None,
+    ),
+    PinCase(
+        "s4-npm-ini-scoped-official-hash-comment",
+        "S4-P2",
+        "playwright",
+        _d(_pw(["-y", PW_EXACT])),
+        _npmrc(
+            f"registry={FIXTURE_MIRROR}\n"
+            f"@playwright:registry={NPM_OFFICIAL_REGISTRY} # scoped official\n"
+        ),
+        None,
+    ),
+    PinCase(
+        "s4-npm-ini-scoped-official-semicolon-comment",
+        "S4-P2",
+        "playwright",
+        _d(_pw(["-y", PW_EXACT])),
+        _npmrc(
+            f"registry={FIXTURE_MIRROR}\n"
+            f"@playwright:registry={NPM_OFFICIAL_REGISTRY} ; scoped official\n"
+        ),
+        None,
+    ),
+    PinCase(
+        "s4-npm-ini-official-comment-with-env-syntax",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY} # not ${{NPM_MIRROR}}\n"),
+        None,
+    ),
+    PinCase(
+        "s4-npm-ini-mirror-with-official-hash-comment",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={FIXTURE_MIRROR} # {NPM_OFFICIAL_REGISTRY}\n"),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    PinCase(
+        "s4-npm-ini-mirror-with-official-semicolon-comment",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={FIXTURE_MIRROR} ; {NPM_OFFICIAL_REGISTRY}\n"),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    PinCase(
+        "s4-npm-ini-scoped-mirror-with-semicolon-comment",
+        "S4-P2",
+        "playwright",
+        _d(_pw(["-y", PW_EXACT])),
+        _npmrc(f"@playwright:registry={FIXTURE_MIRROR} ; {NPM_OFFICIAL_REGISTRY}\n"),
+        f"project npm @playwright:registry={FIXTURE_MIRROR} selects another origin",
+    ),
+    PinCase(
+        "s4-npm-ini-quoted-hash-preserved",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f'registry="{NPM_OFFICIAL_REGISTRY}#frag"\n'),
+        f"project npm registry={NPM_OFFICIAL_REGISTRY}#frag selects another origin",
+    ),
+    PinCase(
+        "s4-npm-ini-escaped-hash-preserved",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f"registry={NPM_OFFICIAL_REGISTRY}\\#frag\n"),
+        f"project npm registry={NPM_OFFICIAL_REGISTRY}#frag selects another origin",
+    ),
+    PinCase(
+        "s4-npm-ini-quoted-then-trailing-comment",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc(f'registry="{NPM_OFFICIAL_REGISTRY}" # trailing comment\n'),
+        f'project npm registry="{NPM_OFFICIAL_REGISTRY}" selects another origin',
+    ),
+    PinCase(
+        "s4-npm-ini-empty-value-with-comment",
+        "S4-P2",
+        "chrome-devtools",
+        _d(_cdm(["-y", CDM_EXACT])),
+        _npmrc("registry= # comment\n"),
+        "project npm registry= selects another origin for chrome-devtools-mcp",
+    ),
+    PinCase(
+        "s4-npm-ini-bracketed-cache-key",
+        "S4-P2",
+        "playwright",
+        _d(_pw(["--offline", PW_EXACT])),
+        _npmrc("cache[]=.npm-cache # comment\n"),
+        "project npm config sets cache, which changes how @playwright/mcp is fetched",
+    ),
+    # S4-P1 (AGY cwd): workspace member reads workspace root .npmrc; excluded standalone keeps own.
+    PinCase(
+        "s4-agy-cwd-workspace-mirror-root-over-official-member",
+        "S4-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "member")},
+        lambda r: _setup_npm_workspace(
+            r,
+            workspaces=("packages/*",),
+            root_npmrc=f"registry={FIXTURE_MIRROR}\n",
+            member_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        ),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        ("agy",),
+    ),
+    PinCase(
+        "s4-agy-cwd-workspace-official-root-over-mirror-member",
+        "S4-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "member")},
+        lambda r: _setup_npm_workspace(
+            r,
+            workspaces=("packages/*",),
+            root_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+            member_npmrc=f"registry={FIXTURE_MIRROR}\n",
+        ),
+        None,
+        ("agy",),
+    ),
+    PinCase(
+        "s4-agy-cwd-standalone-excluded-keeps-own-mirror",
+        "S4-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "standalone")},
+        lambda r: _setup_npm_workspace(
+            r,
+            workspaces=("packages/*", "!packages/standalone"),
+            root_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+            member_rel="packages/standalone",
+            member_npmrc=f"registry={FIXTURE_MIRROR}\n",
+        ),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        ("agy",),
+    ),
+    PinCase(
+        "s4-agy-cwd-standalone-excluded-keeps-own-official",
+        "S4-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "standalone")},
+        lambda r: _setup_npm_workspace(
+            r,
+            workspaces=("packages/*", "!packages/standalone"),
+            root_npmrc=f"registry={FIXTURE_MIRROR}\n",
+            member_rel="packages/standalone",
+            member_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        ),
+        None,
+        ("agy",),
+    ),
+]
+
+
 PIN_PARAMS = [
     pytest.param(project_file, case, id=f"{case.case_id}-{project_file}")
     for case in PIN_CASES
@@ -9628,3 +9987,378 @@ def test_adr0001_project_mcp_npm_fetch_origin_is_the_registry_npm_selects(tmp_pa
         )
     logs = list((tmp_path / "npm-cache" / "_logs").glob("*.log"))
     assert logs and not any("http fetch" in p.read_text(encoding="utf-8") for p in logs)
+
+
+@dataclass(frozen=True)
+class NpmWorkspaceCase:
+    case_id: str
+    workspaces: object
+    root_npmrc: str | None
+    member_rel: str
+    member_npmrc: str | None
+    expected: str | None
+    env_override: dict[str, str] | None = None
+
+
+NPM_WORKSPACE_CASES: tuple[NpmWorkspaceCase, ...] = (
+    NpmWorkspaceCase(
+        "ws-member-root-mirror-member-official",
+        ("packages/*",),
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/member",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    NpmWorkspaceCase(
+        "ws-member-root-official-member-mirror",
+        ("packages/*",),
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/member",
+        f"registry={FIXTURE_MIRROR}\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "ws-member-root-official-hash-comment-member-mirror",
+        ("packages/*",),
+        f"registry={NPM_OFFICIAL_REGISTRY} # workspace official\n",
+        "packages/member",
+        f"registry={FIXTURE_MIRROR}\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "ws-member-root-official-semicolon-comment-member-mirror",
+        ("packages/*",),
+        f"registry={NPM_OFFICIAL_REGISTRY} ; workspace official\n",
+        "packages/member",
+        f"registry={FIXTURE_MIRROR}\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "ws-member-root-mirror-hash-comment-member-official",
+        ("packages/*",),
+        f"registry={FIXTURE_MIRROR} # {NPM_OFFICIAL_REGISTRY}\n",
+        "packages/member",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    NpmWorkspaceCase(
+        "ws-member-root-absent-member-mirror",
+        ("packages/*",),
+        None,
+        "packages/member",
+        f"registry={FIXTURE_MIRROR}\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "ws-member-root-cache-member-official",
+        ("packages/*",),
+        "cache=.npm-cache\n",
+        "packages/member",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "project npm config sets cache, which changes how chrome-devtools-mcp is fetched",
+    ),
+    NpmWorkspaceCase(
+        "ws-member-root-official-member-cache",
+        ("packages/*",),
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/member",
+        "cache=.npm-cache\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "ws-member-object-workspaces-root-mirror",
+        {"packages": ["packages/*"]},
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/member",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    NpmWorkspaceCase(
+        "ws-member-object-workspaces-root-official",
+        {"packages": ["packages/*"]},
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/member",
+        f"registry={FIXTURE_MIRROR}\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "ws-member-env-official-overrides-root-mirror",
+        ("packages/*",),
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/member",
+        f"registry={FIXTURE_MIRROR}\n",
+        None,
+        {"npm_config_registry": NPM_OFFICIAL_REGISTRY},
+    ),
+    NpmWorkspaceCase(
+        "ws-member-env-mirror-overrides-root-official",
+        ("packages/*",),
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/member",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        {"npm_config_registry": FIXTURE_MIRROR},
+    ),
+    NpmWorkspaceCase(
+        "standalone-inside-nonws-parent-own-mirror",
+        None,
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/standalone",
+        f"registry={FIXTURE_MIRROR}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    NpmWorkspaceCase(
+        "standalone-inside-nonws-parent-own-official",
+        None,
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/standalone",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "standalone-negated-from-workspace-own-mirror",
+        ("packages/*", "!packages/standalone"),
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/standalone",
+        f"registry={FIXTURE_MIRROR}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+    ),
+    NpmWorkspaceCase(
+        "standalone-negated-from-workspace-own-official",
+        ("packages/*", "!packages/standalone"),
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/standalone",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "standalone-hash-comment-official",
+        None,
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/standalone",
+        f"registry={NPM_OFFICIAL_REGISTRY} # standalone official\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "standalone-semicolon-comment-official",
+        None,
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/standalone",
+        f"registry={NPM_OFFICIAL_REGISTRY} ; standalone official\n",
+        None,
+    ),
+    NpmWorkspaceCase(
+        "ws-member-invalid-root-workspaces",
+        "packages/*",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/member",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "workspace root package.json has invalid workspaces declaration",
+    ),
+)
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+@pytest.mark.parametrize("case", [pytest.param(c, id=c.case_id) for c in NPM_WORKSPACE_CASES])
+def test_adr0001_project_mcp_npm_workspace_and_standalone_config_pairs(
+    tmp_path: Path, project_file: str, case: NpmWorkspaceCase
+) -> None:
+    """S4-P1 & S4-P2: both client formats read npm's effective project config for workspace
+    members and standalone projects, including inline # and ; comments."""
+    member = _setup_npm_workspace(
+        tmp_path / "repo",
+        workspaces=case.workspaces,
+        root_npmrc=case.root_npmrc,
+        member_rel=case.member_rel,
+        member_npmrc=case.member_npmrc,
+    )
+    desc = _cdm(["-y", CDM_EXACT])
+    if case.env_override:
+        desc = {**desc, "env": {**desc["env"], **case.env_override}}
+    target = member / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"mcpServers": {"chrome-devtools": desc}}), encoding="utf-8")
+    violations = _project_mcp_registration_violations(member, releases=_fixture_releases())
+    if case.expected is None:
+        assert violations == [], (case.case_id, project_file, violations)
+    else:
+        assert len(violations) == 1, (case.case_id, project_file, violations)
+        assert case.expected in violations[0], (case.case_id, project_file, violations)
+        assert violations[0].startswith(f"{project_file}:chrome-devtools:"), violations
+
+
+@pytest.mark.skipif(NPM_BIN is None or NPX_BIN is None, reason="npm and npx are required")
+def test_adr0001_project_mcp_npm_workspace_and_comment_selection_matches_native_npm(
+    tmp_path: Path,
+) -> None:
+    """S4-P1 & S4-P2: native offline npm/npx selection matches the ordinary gate in both client
+    files across workspace members, standalone projects and inline #/; comments."""
+    npm, npx = NPM_BIN, NPX_BIN
+    assert npm is not None and npx is not None
+    base = {k: v for k, v in os.environ.items() if not k.lower().startswith("npm_config_")}
+    for rc in ("user-npmrc", "global-npmrc"):
+        (tmp_path / rc).write_text("", encoding="utf-8")
+    base |= {
+        "HOME": str(tmp_path),
+        "npm_config_offline": "true",
+        "npm_config_userconfig": str(tmp_path / "user-npmrc"),
+        "npm_config_globalconfig": str(tmp_path / "global-npmrc"),
+        "npm_config_prefix": str(tmp_path / "global-prefix"),
+        "npm_config_update_notifier": "false",
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+        "npm_config_loglevel": "http",
+    }
+    official = NPM_OFFICIAL_REGISTRY
+    mirror = FIXTURE_MIRROR
+    # Mirrors the eight preserved native npm 11.19.1 observations plus opposing mirror-comment
+    # and workspace-excluded standalone controls.
+    cases: tuple[tuple[str, object, str | None, str, str | None, str], ...] = (
+        (
+            "workspace-selects-root",
+            ("packages/*",),
+            f"registry={mirror}\n",
+            "packages/member",
+            f"registry={official}\n",
+            mirror,
+        ),
+        (
+            "workspace-selects-official-root",
+            ("packages/*",),
+            f"registry={official}\n",
+            "packages/member",
+            f"registry={mirror}\n",
+            official,
+        ),
+        (
+            "standalone-selects-own-registry",
+            None,
+            f"registry={official}\n",
+            "packages/standalone",
+            f"registry={mirror}\n",
+            mirror,
+        ),
+        (
+            "standalone-official-registry",
+            None,
+            f"registry={mirror}\n",
+            "packages/standalone",
+            f"registry={official}\n",
+            official,
+        ),
+        (
+            "standalone-hash-comment",
+            None,
+            f"registry={mirror}\n",
+            "packages/standalone",
+            f"registry={official} # official npm registry\n",
+            official,
+        ),
+        (
+            "standalone-semicolon-comment",
+            None,
+            f"registry={mirror}\n",
+            "packages/standalone",
+            f"registry={official} ; official npm registry\n",
+            official,
+        ),
+        (
+            "workspace-root-hash-comment",
+            ("packages/*",),
+            f"registry={official} # workspace root official\n",
+            "packages/member",
+            f"registry={mirror}\n",
+            official,
+        ),
+        (
+            "workspace-root-semicolon-comment",
+            ("packages/*",),
+            f"registry={official} ; workspace root official\n",
+            "packages/member",
+            f"registry={mirror}\n",
+            official,
+        ),
+        (
+            "workspace-root-mirror-hash-comment",
+            ("packages/*",),
+            f"registry={mirror} # {official}\n",
+            "packages/member",
+            f"registry={official}\n",
+            mirror,
+        ),
+        (
+            "standalone-excluded-from-workspace-official",
+            ("packages/*", "!packages/standalone"),
+            f"registry={mirror}\n",
+            "packages/standalone",
+            f"registry={official}\n",
+            official,
+        ),
+    )
+    desc = _cdm(["-y", CDM_EXACT])
+    for label, workspaces, root_npmrc, member_rel, member_npmrc, expected_origin in cases:
+        repo = tmp_path / label
+        member = _setup_npm_workspace(
+            repo,
+            workspaces=workspaces,
+            root_npmrc=root_npmrc,
+            member_rel=member_rel,
+            member_npmrc=member_npmrc,
+        )
+        # Ordinary gate with project file directly in the launch directory (both clients).
+        for project_file in PROJECT_MCP_FILES:
+            target = member / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                json.dumps({"mcpServers": {"chrome-devtools": desc}}), encoding="utf-8"
+            )
+        found = _project_mcp_registration_violations(member)
+        # Ordinary gate with AGY cwd from the enclosing repo root pointing to member.
+        agy_root = repo / ".agents" / "mcp_config.json"
+        agy_root.parent.mkdir(parents=True, exist_ok=True)
+        agy_root.write_text(
+            json.dumps({"mcpServers": {"chrome-devtools": {**desc, "cwd": str(member)}}}),
+            encoding="utf-8",
+        )
+        found_agy_cwd = _project_mcp_registration_violations(repo)
+        for project_file in PROJECT_MCP_FILES:
+            mine = [v for v in found if v.startswith(f"{project_file}:")]
+            if expected_origin == official:
+                assert mine == [], (label, project_file, mine)
+            else:
+                assert len(mine) == 1 and "selects another origin" in mine[0], (
+                    label,
+                    project_file,
+                    mine,
+                )
+        if expected_origin == official:
+            assert found_agy_cwd == [], (label, found_agy_cwd)
+        else:
+            assert len(found_agy_cwd) == 1 and "selects another origin" in found_agy_cwd[0], (
+                label,
+                found_agy_cwd,
+            )
+
+        # Native offline observations (empty per-case cache): npm view and npx both select the
+        # same origin and emit ENOTCACHED without any network request.
+        cache_dir = tmp_path / f"cache-{label}"
+        case_env = {**base, "npm_config_cache": str(cache_dir)}
+        for argv in (
+            [npm, "view", CDM_EXACT, "version", "--offline"],
+            [npx, *desc["args"]],
+        ):
+            res = subprocess.run(
+                argv,
+                cwd=member,
+                env={**case_env, **desc.get("env", {})},
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            assert res.returncode == 1 and "ENOTCACHED" in res.stderr, (label, argv, res.stderr)
+            match = re.search(r"request to (\S+) failed", res.stderr)
+            assert match, (label, argv, res.stderr)
+            assert match.group(1).startswith(expected_origin), (label, argv, match.group(1))
+        logs = list((cache_dir / "_logs").glob("*.log"))
+        assert logs and not any("http fetch" in p.read_text(encoding="utf-8") for p in logs), label
