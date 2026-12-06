@@ -4003,7 +4003,7 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
     assert not codex_log.exists()
     assert not claude_log.exists()
     agy_calls = [json.loads(ln) for ln in agy_log.read_text(encoding="utf-8").splitlines()]
-    assert agy_calls[-1]["argv"] == [
+    assert agy_calls[-1]["argv"][:7] == [
         "--model",
         "gemini-4-neon",
         "--effort",
@@ -4011,8 +4011,10 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
         "--mode",
         "auto",
         "--print",
-        "Implement scoped task",
     ]
+    assert "Implement scoped task" in agy_calls[-1]["argv"][7]
+    for contract_tok in ("open_gaps", "verdict", "summary"):
+        assert contract_tok in agy_calls[-1]["argv"][7]
 
     r_coord = subprocess.run(
         [
@@ -4033,7 +4035,7 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
     )
     assert r_coord.returncode == 0, f"stdout={r_coord.stdout}\nstderr={r_coord.stderr}"
     agy_calls = [json.loads(ln) for ln in agy_log.read_text(encoding="utf-8").splitlines()]
-    assert agy_calls[-1]["argv"] == [
+    assert agy_calls[-1]["argv"][:7] == [
         "--model",
         "gemini-4-neon",
         "--effort",
@@ -4041,8 +4043,10 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
         "--mode",
         "plan",
         "--print",
-        "Coordinate review freeze",
     ]
+    assert "Coordinate review freeze" in agy_calls[-1]["argv"][7]
+    for contract_tok in ("open_gaps", "verdict", "summary"):
+        assert contract_tok in agy_calls[-1]["argv"][7]
 
     # 3. Admission/reserve precheck hold (exit 3) blocks cloud launch before invoking agy;
     #    admission pass (exit 0) proceeds cleanly to native agy Gemini 4 Neon xhigh.
@@ -4091,7 +4095,7 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
     assert r_admit.returncode == 0, f"stdout={r_admit.stdout}\nstderr={r_admit.stderr}"
     agy_calls = [json.loads(ln) for ln in agy_log.read_text(encoding="utf-8").splitlines()]
     assert len(agy_calls) == prior_agy_count + 1
-    assert agy_calls[-1]["argv"] == [
+    assert agy_calls[-1]["argv"][:7] == [
         "--model",
         "gemini-4-neon",
         "--effort",
@@ -4099,8 +4103,10 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
         "--mode",
         "auto",
         "--print",
-        "Admitted routine task",
     ]
+    assert "Admitted routine task" in agy_calls[-1]["argv"][7]
+    for contract_tok in ("open_gaps", "verdict", "summary"):
+        assert contract_tok in agy_calls[-1]["argv"][7]
     prior_agy_count = len(agy_calls)
 
     # 4. Fail closed (exit 78) on sunset model or fast-mode attempt before launching any agent.
@@ -4248,3 +4254,370 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
         "--agent antigravity --model gemini-4-neon-xhigh"
         in (plan_doc["commands"]["dispatch_from_noesis"])
     )
+
+
+def test_offline_audit_eligibility_matrix_and_admission_controls(tmp_path: Path) -> None:
+    """Enforce offline eligibility before any worker or login probe across all selectors."""
+    script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+    repo = tmp_path / "disposable_repo"
+    repo.mkdir()
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    subprocess.run([git_bin, "init", "-q", str(repo)], env=git_env, check=True)
+    (repo / "README.md").write_text("# fixture\n", encoding="utf-8")
+    subprocess.run([git_bin, "-C", str(repo), "add", "README.md"], env=git_env, check=True)
+    subprocess.run(
+        [git_bin, "-C", str(repo), "commit", "-q", "-m", "init"], env=git_env, check=True
+    )
+
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    inv_log = tmp_path / "invocations.jsonl"
+
+    (mock_bin / "codex").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        f"with open({str(inv_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'codex', 'argv': sys.argv[1:]}) + '\\n')\n"
+        "if len(sys.argv) >= 2 and sys.argv[1] == 'login':\n"
+        "    sys.exit(int(os.environ.get('MOCK_CODEX_LOGIN_RC', '0')))\n"
+        "out_p = sys.argv[sys.argv.index('-o') + 1] if '-o' in sys.argv else None\n"
+        "if out_p:\n"
+        "    payload = json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'codex ok'})\n"
+        "    pathlib.Path(out_p).write_text(payload + '\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "codex").chmod(0o755)
+
+    (mock_bin / "claude").write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        "prompt_in = sys.stdin.read()\n"
+        f"with open({str(inv_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'claude', 'argv': sys.argv[1:], "
+        "'stdin': prompt_in}) + '\\n')\n"
+        "print(json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'claude ok'}))\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "claude").chmod(0o755)
+
+    (mock_bin / "agy").write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"with open({str(inv_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'antigravity', 'argv': sys.argv[1:]}) + '\\n')\n"
+        "print(json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'agy ok'}))\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "agy").chmod(0o755)
+
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    base_env = {
+        "HOME": str(home_dir),
+        "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+        "PYTHON_BIN": sys.executable,
+        "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
+        "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+        "PROBE_TIMEOUT_SECS": "0.5",
+    }
+
+    def _run_case(
+        args: list[str], extra_env: dict[str, str] | None = None
+    ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]]]:
+        if inv_log.exists():
+            inv_log.unlink()
+        env = {**base_env, **(extra_env or {})}
+        proc = subprocess.run(
+            [BASH_BIN, str(script), "--once", "--target-repo", str(repo), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        calls = (
+            [json.loads(ln) for ln in inv_log.read_text(encoding="utf-8").splitlines()]
+            if inv_log.exists()
+            else []
+        )
+        return proc, calls
+
+    # 1. Online refusing admission blocks default and every explicit selector before login/worker.
+    for extra_args in ([], ["--agent", "codex"], ["--agent", "claude"], ["--agent", "antigravity"]):
+        r_hold, calls = _run_case([*extra_args, "--admission-cmd", "exit 3"])
+        assert r_hold.returncode == 3, f"{extra_args}: rc={r_hold.returncode} err={r_hold.stderr}"
+        assert "HOLD:" in r_hold.stderr
+        assert calls == [], f"Expected zero calls on HOLD for {extra_args}, got {calls}"
+
+    # 2. Online explicit selection with passing admission runs only the selected worker.
+    for agent_name in ("codex", "claude", "antigravity"):
+        r_on, calls = _run_case(["--agent", agent_name, "--admission-cmd", "exit 0"])
+        assert r_on.returncode == 0, f"{agent_name}: {r_on.stdout}\n{r_on.stderr}"
+        assert json.loads(r_on.stdout)["verdict"] == "PASS"
+        assert {c["worker"] for c in calls} == {agent_name}
+
+    # 3. Offline with local Ollama AVAILABLE.
+    class _OllamaHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"models":[]}')
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ollama_up = f"http://127.0.0.1:{srv.server_address[1]}"
+        off_up = {"MAC_CONVERGENCE_OFFLINE": "1", "LOCAL_OLLAMA_URL": ollama_up}
+
+        # 3a. Default audit offline + Ollama up (with and without refusing admission):
+        #     ONLY Codex local Ollama runs; Claude skipped_offline; ZERO codex login probes.
+        for adm_args in ([], ["--admission-cmd", "exit 3"]):
+            r_def, calls = _run_case(adm_args, off_up)
+            assert r_def.returncode == 0, f"{adm_args}: {r_def.stdout}\n{r_def.stderr}"
+            doc = json.loads(r_def.stdout)
+            assert doc["verdict"] == "PASS"
+            assert doc["executed_workers"] == 1
+            assert doc["per_runtime"]["codex"]["mode"] == "codex_local_ollama_readonly"
+            assert doc["per_runtime"]["claude"]["mode"] == "skipped_offline"
+            assert len(calls) == 1
+            assert calls[0]["worker"] == "codex"
+            argv = calls[0]["argv"]
+            assert isinstance(argv, list)
+            assert argv[0] == "exec"
+            assert 'model_provider="ollama"' in argv
+
+        # 3b. Explicit Codex offline + Ollama up (with and without refusing admission):
+        for adm_args in ([], ["--admission-cmd", "exit 3"]):
+            r_cx, calls = _run_case(["--agent", "codex", *adm_args], off_up)
+            assert r_cx.returncode == 0, f"{adm_args}: {r_cx.stdout}\n{r_cx.stderr}"
+            doc = json.loads(r_cx.stdout)
+            assert doc["verdict"] == "PASS"
+            assert doc["per_runtime"]["codex"]["mode"] == "codex_local_ollama_readonly"
+            assert len(calls) == 1
+            assert calls[0]["worker"] == "codex"
+            cx_argv = calls[0]["argv"]
+            assert isinstance(cx_argv, list)
+            assert cx_argv[0] == "exec"
+
+        # 3c. Explicit cloud-only Claude & Antigravity offline + Ollama up -> fail closed exit 78.
+        for role in ("audit", "author", "coordinate"):
+            for cloud_agent in ("claude", "antigravity"):
+                for adm_args in ([], ["--admission-cmd", "exit 3"]):
+                    r_bad, calls = _run_case(
+                        ["--role", role, "--agent", cloud_agent, *adm_args], off_up
+                    )
+                    assert r_bad.returncode == 78, (
+                        f"{role}/{cloud_agent}/{adm_args}: rc={r_bad.returncode} err={r_bad.stderr}"
+                    )
+                    assert "FAIL-CLOSED:" in r_bad.stderr
+                    assert calls == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 4. Offline with local Ollama UNAVAILABLE.
+    off_down = {"MAC_CONVERGENCE_OFFLINE": "1", "LOCAL_OLLAMA_URL": "http://127.0.0.1:1"}
+    for sel_args in ([], ["--agent", "codex"]):
+        for adm_args in ([], ["--admission-cmd", "exit 3"]):
+            r_unavail, calls = _run_case([*sel_args, *adm_args], off_down)
+            assert r_unavail.returncode == 0, f"{sel_args}: {r_unavail.stdout}\n{r_unavail.stderr}"
+            doc = json.loads(r_unavail.stdout)
+            assert doc["verdict"] == "WARN_NO_MODEL_WORKERS"
+            assert doc["executed_workers"] == 0
+            assert doc["per_runtime"]["codex"]["mode"] == "skipped_offline"
+            if not sel_args:
+                assert doc["per_runtime"]["claude"]["mode"] == "skipped_offline"
+            assert calls == [], f"Expected zero worker/login calls, got {calls}"
+
+    for cloud_agent in ("claude", "antigravity"):
+        for adm_args in ([], ["--admission-cmd", "exit 3"]):
+            r_bad2, calls = _run_case(["--agent", cloud_agent, *adm_args], off_down)
+            assert r_bad2.returncode == 78
+            assert "FAIL-CLOSED:" in r_bad2.stderr
+            assert calls == []
+
+
+def test_custom_prompt_preserves_json_contract_and_strict_three_field_validator(
+    tmp_path: Path,
+) -> None:
+    """Custom prompts retain JSON response instructions and validator enforces all 3 fields."""
+    script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    rec_log = tmp_path / "prompts.jsonl"
+
+    (mock_bin / "agy").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "prompt = sys.argv[sys.argv.index('--print') + 1]\n"
+        f"with open({str(rec_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'antigravity', 'prompt': prompt}) + '\\n')\n"
+        "default_reply = json.dumps(\n"
+        "    {'open_gaps': [], 'verdict': 'PASS', 'summary': 'fixture complete'}\n"
+        ")\n"
+        "sys.stdout.write(os.environ.get('MOCK_REPLY', default_reply) + '\\n')\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "agy").chmod(0o755)
+
+    (mock_bin / "codex").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "if len(sys.argv) >= 2 and sys.argv[1] == 'login':\n"
+        "    sys.exit(0)\n"
+        "prompt = sys.argv[-1]\n"
+        f"with open({str(rec_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'codex', 'prompt': prompt}) + '\\n')\n"
+        "out_p = sys.argv[sys.argv.index('-o') + 1]\n"
+        "reply = os.environ.get('MOCK_REPLY', "
+        "json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'fixture complete'}))\n"
+        "pathlib.Path(out_p).write_text(reply + '\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "codex").chmod(0o755)
+
+    (mock_bin / "claude").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "prompt = sys.stdin.read()\n"
+        f"with open({str(rec_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'claude', 'prompt': prompt}) + '\\n')\n"
+        "default_reply = json.dumps(\n"
+        "    {'open_gaps': [], 'verdict': 'PASS', 'summary': 'fixture complete'}\n"
+        ")\n"
+        "sys.stdout.write(os.environ.get('MOCK_REPLY', default_reply) + '\\n')\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "claude").chmod(0o755)
+
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    base_env = {
+        "HOME": str(home_dir),
+        "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+        "PYTHON_BIN": sys.executable,
+        "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
+        "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+        "PROBE_TIMEOUT_SECS": "0.5",
+    }
+
+    def _run_prompt(
+        args: list[str], reply: str | None = None
+    ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, str]]]:
+        if rec_log.exists():
+            rec_log.unlink()
+        env = dict(base_env)
+        if reply is not None:
+            env["MOCK_REPLY"] = reply
+        proc = subprocess.run(
+            [BASH_BIN, str(script), "--once", "--target-repo", str(proj), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        recs = (
+            [json.loads(ln) for ln in rec_log.read_text(encoding="utf-8").splitlines()]
+            if rec_log.exists()
+            else []
+        )
+        return proc, recs
+
+    # 1. Custom task keeps BOTH custom text AND JSON contract across all ordinary roles/workers.
+    custom_task = "List changed filenames"
+    for role, agent_args, expected_workers in (
+        ("author", [], {"antigravity"}),
+        ("author", ["--agent", "codex"], {"codex"}),
+        ("author", ["--agent", "claude"], {"claude"}),
+        ("coordinate", [], {"antigravity"}),
+        ("coordinate", ["--agent", "codex"], {"codex"}),
+        ("coordinate", ["--agent", "claude"], {"claude"}),
+        ("audit", [], {"codex", "claude"}),
+        ("audit", ["--agent", "claude"], {"claude"}),
+        ("audit", ["--agent", "antigravity"], {"antigravity"}),
+    ):
+        proc, recs = _run_prompt(["--role", role, *agent_args, "--prompt", custom_task])
+        assert proc.returncode == 0, f"{role}/{agent_args}: {proc.stdout}\n{proc.stderr}"
+        assert {r["worker"] for r in recs} == expected_workers
+        for rec in recs:
+            assert custom_task in rec["prompt"]
+            for field in ("open_gaps", "verdict", "summary"):
+                assert field in rec["prompt"], f"{role}/{rec['worker']} missing {field}"
+            if role == "audit":
+                assert "Strictly READ-ONLY" in rec["prompt"]
+
+    # 2. Existing default prompts carry all three contract fields for every role.
+    for role in ("audit", "author", "coordinate"):
+        proc, recs = _run_prompt(["--role", role])
+        assert proc.returncode == 0, f"default {role}: {proc.stdout}\n{proc.stderr}"
+        assert recs
+        for rec in recs:
+            for field in ("open_gaps", "verdict", "summary"):
+                assert field in rec["prompt"], f"default {role} missing {field}"
+
+    # 3. Normal validator accepts complete replies and refuses missing/malformed fields.
+    r_ok, _ = _run_prompt(
+        ["--role", "author", "--prompt", custom_task],
+        reply='{"open_gaps":[],"verdict":"PASS","summary":"fixture complete"}',
+    )
+    assert r_ok.returncode == 0
+    assert json.loads(r_ok.stdout)["verdict"] == "PASS"
+
+    for label, bad_reply, expected_failure in (
+        ("plain_text", "README.md", "worker_invalid_json:antigravity"),
+        ("missing_summary", '{"open_gaps":[],"verdict":"PASS"}', "worker_invalid_json:antigravity"),
+        (
+            "blank_summary",
+            '{"open_gaps":[],"verdict":"PASS","summary":"   "}',
+            "worker_invalid_json:antigravity",
+        ),
+        (
+            "non_string_summary",
+            '{"open_gaps":[],"verdict":"PASS","summary":123}',
+            "worker_invalid_json:antigravity",
+        ),
+        (
+            "non_list_open_gaps",
+            '{"open_gaps":"none","verdict":"PASS","summary":"ok"}',
+            "worker_invalid_json:antigravity",
+        ),
+        (
+            "non_string_gap_elem",
+            '{"open_gaps":[123],"verdict":"PASS","summary":"ok"}',
+            "worker_invalid_json:antigravity",
+        ),
+        (
+            "missing_verdict",
+            '{"open_gaps":[],"summary":"ok"}',
+            "worker_invalid_json:antigravity",
+        ),
+        (
+            "non_string_verdict",
+            '{"open_gaps":[],"verdict":true,"summary":"ok"}',
+            "worker_invalid_json:antigravity",
+        ),
+        (
+            "invalid_verdict_token",
+            '{"open_gaps":[],"verdict":"BOGUS","summary":"ok"}',
+            "worker_verdict_bogus:antigravity",
+        ),
+    ):
+        r_bad, _ = _run_prompt(["--role", "author", "--prompt", custom_task], reply=bad_reply)
+        assert r_bad.returncode == 1, f"{label}: expected exit 1, got {r_bad.returncode}"
+        bad_doc = json.loads(r_bad.stdout)
+        assert bad_doc["verdict"] == "FAIL", f"{label}: {bad_doc}"
+        assert expected_failure in bad_doc["worker_failures"], f"{label}: {bad_doc}"

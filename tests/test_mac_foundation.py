@@ -6608,6 +6608,215 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert bad_codex.read_text(encoding="utf-8") == 'features = "not-a-table"\n'
 
 
+def test_installer_reconciles_user_owned_settings_symlinks_and_refuses_unsupported(
+    tmp_path: Path,
+) -> None:
+    """Reconcile user-owned dotfiles symlinks in place while refusing unsupported link targets."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    base_args = [
+        BASH_BIN,
+        str(installer),
+        "--skip-runtimes",
+        "--skip-uv-sync",
+        "--skip-doctor",
+    ]
+
+    # 1. Conforming, stale, and repeated installs via user-owned symlinks (relative + absolute).
+    sym_home, sym_env = _setup_non_dry_run_installer_env(tmp_path / "symlink_home")
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    real_codex = dotfiles / "codex-config.toml"
+    real_claude = dotfiles / "claude-settings.json"
+
+    codex_link = sym_home / ".codex" / "config.toml"
+    claude_link = sym_home / ".claude" / "settings.json"
+    codex_link.parent.mkdir(parents=True, exist_ok=True)
+    claude_link.parent.mkdir(parents=True, exist_ok=True)
+    rel_codex_target = os.path.relpath(real_codex, codex_link.parent)
+    codex_link.symlink_to(rel_codex_target)
+    claude_link.symlink_to(real_claude)
+
+    conforming_codex = (
+        "# Dotfiles comment preserved\n"
+        'model = "gpt-6.2-sol"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        'custom_dotfile_key = "retain"\n\n'
+        "[features]\n"
+        "fast_mode = false\n\n"
+        "[profiles.custom_dot]\n"
+        'service_tier = "priority"\n'
+    )
+    conforming_claude = (
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-fable-5-2",
+                "effortLevel": "xhigh",
+                "customDotfile": {"keep": True},
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    real_codex.write_text(conforming_codex, encoding="utf-8")
+    real_codex.chmod(0o640)
+    real_claude.write_text(conforming_claude, encoding="utf-8")
+    real_claude.chmod(0o600)
+    rcx_st0 = real_codex.stat()
+    rcl_st0 = real_claude.stat()
+
+    # 1a. Conforming symlinked files -> exit 0, links & bytes intact, zero backups anywhere.
+    r_conf = subprocess.run(base_args, env=sym_env, capture_output=True, text=True, check=False)
+    assert r_conf.returncode == 0, f"stdout={r_conf.stdout}\nstderr={r_conf.stderr}"
+    assert codex_link.is_symlink() and os.readlink(codex_link) == rel_codex_target
+    assert claude_link.is_symlink() and os.readlink(claude_link) == str(real_claude)
+    assert real_codex.read_text(encoding="utf-8") == conforming_codex
+    assert real_claude.read_text(encoding="utf-8") == conforming_claude
+    assert not list(codex_link.parent.glob("config.toml.bak.*"))
+    assert not list(claude_link.parent.glob("settings.json.bak.*"))
+    assert not list(dotfiles.glob("*.bak.*"))
+
+    # 1b. Mutate backing files to stale Fast Mode / model values -> dry-run & real reconciliation.
+    stale_codex_text = (
+        conforming_codex.replace('model = "gpt-6.2-sol"', 'model = "gpt-6.2-astra"')
+        .replace('service_tier = "default"', 'service_tier = "fast"')
+        .replace("fast_mode = false", "fast_mode = true")
+    )
+    stale_claude_text = conforming_claude.replace('"fastMode": false', '"fastMode": true')
+    real_codex.write_text(stale_codex_text, encoding="utf-8")
+    real_codex.chmod(0o640)
+    real_claude.write_text(stale_claude_text, encoding="utf-8")
+    real_claude.chmod(0o600)
+
+    r_dry = subprocess.run(
+        [*base_args, "--dry-run"], env=sym_env, capture_output=True, text=True, check=False
+    )
+    assert r_dry.returncode == 0, f"stdout={r_dry.stdout}\nstderr={r_dry.stderr}"
+    assert "symlink target" in r_dry.stdout
+    assert real_codex.read_text(encoding="utf-8") == stale_codex_text
+    assert real_claude.read_text(encoding="utf-8") == stale_claude_text
+    assert not list(dotfiles.glob("*.bak.*"))
+
+    r_stale1 = subprocess.run(base_args, env=sym_env, capture_output=True, text=True, check=False)
+    assert r_stale1.returncode == 0, f"stdout={r_stale1.stdout}\nstderr={r_stale1.stderr}"
+    assert codex_link.is_symlink() and os.readlink(codex_link) == rel_codex_target
+    assert claude_link.is_symlink() and os.readlink(claude_link) == str(real_claude)
+    assert not list(codex_link.parent.glob("config.toml.bak.*"))
+    assert not list(claude_link.parent.glob("settings.json.bak.*"))
+
+    after_codex_text = real_codex.read_text(encoding="utf-8")
+    assert "# Dotfiles comment preserved" in after_codex_text
+    after_codex_doc = tomllib.loads(after_codex_text)
+    assert after_codex_doc["model"] == "gpt-6.2-sol"
+    assert after_codex_doc["model_reasoning_effort"] == "high"
+    assert after_codex_doc["service_tier"] == "default"
+    assert after_codex_doc["features"]["fast_mode"] is False
+    assert after_codex_doc["custom_dotfile_key"] == "retain"
+    assert after_codex_doc["profiles"]["custom_dot"]["service_tier"] == "priority"
+    rcx_st1 = real_codex.stat()
+    assert (rcx_st1.st_mode & 0o777, rcx_st1.st_uid, rcx_st1.st_gid) == (
+        0o640,
+        rcx_st0.st_uid,
+        rcx_st0.st_gid,
+    )
+
+    after_claude_doc = json.loads(real_claude.read_text(encoding="utf-8"))
+    assert after_claude_doc["fastMode"] is False
+    assert after_claude_doc["model"] == "claude-fable-5-2"
+    assert after_claude_doc["effortLevel"] == "xhigh"
+    assert after_claude_doc["customDotfile"] == {"keep": True}
+    rcl_st1 = real_claude.stat()
+    assert (rcl_st1.st_mode & 0o777, rcl_st1.st_uid, rcl_st1.st_gid) == (
+        0o600,
+        rcl_st0.st_uid,
+        rcl_st0.st_gid,
+    )
+
+    codex_baks = sorted(dotfiles.glob("codex-config.toml.bak.*"))
+    claude_baks = sorted(dotfiles.glob("claude-settings.json.bak.*"))
+    assert len(codex_baks) == 1
+    assert len(claude_baks) == 1
+    assert codex_baks[0].read_text(encoding="utf-8") == stale_codex_text
+    assert claude_baks[0].read_text(encoding="utf-8") == stale_claude_text
+    assert (codex_baks[0].stat().st_mode & 0o777) == 0o640
+    assert (claude_baks[0].stat().st_mode & 0o777) == 0o600
+
+    # 1c. Repeat install on reconciled symlinks is strictly idempotent with zero new backups.
+    codex_bytes1 = real_codex.read_bytes()
+    claude_bytes1 = real_claude.read_bytes()
+    r_stale2 = subprocess.run(base_args, env=sym_env, capture_output=True, text=True, check=False)
+    assert r_stale2.returncode == 0, f"stdout={r_stale2.stdout}\nstderr={r_stale2.stderr}"
+    assert codex_link.is_symlink() and os.readlink(codex_link) == rel_codex_target
+    assert claude_link.is_symlink() and os.readlink(claude_link) == str(real_claude)
+    assert real_codex.read_bytes() == codex_bytes1
+    assert real_claude.read_bytes() == claude_bytes1
+    assert sorted(dotfiles.glob("codex-config.toml.bak.*")) == codex_baks
+    assert sorted(dotfiles.glob("claude-settings.json.bak.*")) == claude_baks
+
+    # 2. Unsupported symlink cases refuse explicitly BEFORE altering link or target.
+    # 2a. Dangling symlink at ~/.codex/config.toml.
+    dang_home, dang_env = _setup_non_dry_run_installer_env(tmp_path / "dangling")
+    dang_link = dang_home / ".codex" / "config.toml"
+    dang_link.parent.mkdir(parents=True, exist_ok=True)
+    dang_link.symlink_to(tmp_path / "nonexistent-codex.toml")
+    r_dang = subprocess.run(base_args, env=dang_env, capture_output=True, text=True, check=False)
+    assert r_dang.returncode != 0
+    assert dang_link.is_symlink() and not dang_link.exists()
+
+    # 2b. Symlink to a directory at ~/.claude/settings.json.
+    dir_home, dir_env = _setup_non_dry_run_installer_env(tmp_path / "dir_target")
+    dir_target = tmp_path / "claude_dir_target"
+    dir_target.mkdir()
+    dir_link = dir_home / ".claude" / "settings.json"
+    dir_link.parent.mkdir(parents=True, exist_ok=True)
+    dir_link.symlink_to(dir_target)
+    r_dir = subprocess.run(base_args, env=dir_env, capture_output=True, text=True, check=False)
+    assert r_dir.returncode != 0
+    assert dir_link.is_symlink() and os.readlink(dir_link) == str(dir_target)
+
+    # 2c. Hardlinked stale backing file refused before alteration.
+    hl_home, hl_env = _setup_non_dry_run_installer_env(tmp_path / "hardlink")
+    hl_dir = tmp_path / "hl_dots"
+    hl_dir.mkdir()
+    hl_target = hl_dir / "codex.toml"
+    hl_alias = hl_dir / "codex-alias.toml"
+    hl_target.write_text(stale_codex_text, encoding="utf-8")
+    os.link(hl_target, hl_alias)
+    hl_link = hl_home / ".codex" / "config.toml"
+    hl_link.parent.mkdir(parents=True, exist_ok=True)
+    hl_link.symlink_to(hl_target)
+    r_hl = subprocess.run(base_args, env=hl_env, capture_output=True, text=True, check=False)
+    assert r_hl.returncode != 0
+    assert "symlink_target_hardlinked" in r_hl.stderr
+    assert hl_link.is_symlink()
+    assert hl_target.read_text(encoding="utf-8") == stale_codex_text
+    assert not list(hl_dir.glob("*.bak.*"))
+
+    # 2d. Read-only stale backing file refused before alteration (when non-root).
+    if os.geteuid() != 0:
+        ro_home, ro_env = _setup_non_dry_run_installer_env(tmp_path / "readonly_target")
+        ro_dir = tmp_path / "ro_dots"
+        ro_dir.mkdir()
+        ro_target = ro_dir / "claude-settings.json"
+        ro_target.write_text(stale_claude_text, encoding="utf-8")
+        ro_target.chmod(0o444)
+        ro_link = ro_home / ".claude" / "settings.json"
+        ro_link.parent.mkdir(parents=True, exist_ok=True)
+        ro_link.symlink_to(ro_target)
+        try:
+            r_ro = subprocess.run(
+                base_args, env=ro_env, capture_output=True, text=True, check=False
+            )
+            assert r_ro.returncode != 0
+            assert "target_not_writable" in r_ro.stderr
+            assert ro_link.is_symlink()
+            assert ro_target.read_text(encoding="utf-8") == stale_claude_text
+            assert not list(ro_dir.glob("*.bak.*"))
+        finally:
+            ro_target.chmod(0o600)
+
+
 def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_path: Path) -> None:
     """Doctor enforces managed Codex/Claude presence, 4 Codex defaults, and Claude fastMode."""
     doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"

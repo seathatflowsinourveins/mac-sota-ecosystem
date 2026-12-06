@@ -152,6 +152,9 @@ render_template() {
   local force="${3:-true}"
   local age_recipient="${4:-}"
 
+  if [[ ( -e "${dst}" || -L "${dst}" ) && ! -f "${dst}" && "${force}" != true ]]; then
+    die "Refusing to overwrite non-regular or broken symlink path ${dst} (fix target or pass --force-runtime-configs)"
+  fi
   if [[ -f "${dst}" && "${force}" != true ]]; then
     log "Preserving existing ${dst} (pass --force-runtime-configs to replace)"
     return 0
@@ -2914,27 +2917,89 @@ install_runtimes() {
   verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.126.0"
 }
 
+resolve_managed_write_target() {
+  local dst="$1"
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf 'ERR:python_unavailable\n'
+    return 0
+  fi
+  "${py_bin}" -I - "${dst}" <<'PY'
+import os, stat, sys
+
+dst = sys.argv[1]
+try:
+    lst = os.lstat(dst)
+except FileNotFoundError:
+    print("ABSENT")
+    sys.exit(0)
+except OSError as exc:
+    print(f"REFUSE:lstat_error:{type(exc).__name__}")
+    sys.exit(0)
+
+if stat.S_ISREG(lst.st_mode):
+    print("REGULAR\t" + dst)
+    sys.exit(0)
+
+if stat.S_ISLNK(lst.st_mode):
+    try:
+        st = os.stat(dst)
+    except FileNotFoundError:
+        print("REFUSE:dangling_symlink")
+        sys.exit(0)
+    except OSError as exc:
+        print(f"REFUSE:unresolvable_symlink:{type(exc).__name__}")
+        sys.exit(0)
+    if not stat.S_ISREG(st.st_mode):
+        print("REFUSE:symlink_target_not_regular_file")
+        sys.exit(0)
+    real_target = os.path.realpath(dst)
+    try:
+        real_st = os.lstat(real_target)
+    except OSError as exc:
+        print(f"REFUSE:realpath_error:{type(exc).__name__}")
+        sys.exit(0)
+    if not stat.S_ISREG(real_st.st_mode):
+        print("REFUSE:symlink_target_not_regular_file")
+        sys.exit(0)
+    euid = os.geteuid()
+    if lst.st_uid != euid or real_st.st_uid != euid:
+        print("REFUSE:symlink_target_not_user_owned")
+        sys.exit(0)
+    if real_st.st_nlink > 1:
+        print("REFUSE:symlink_target_hardlinked")
+        sys.exit(0)
+    print("SYMLINK\t" + real_target)
+    sys.exit(0)
+
+print("REFUSE:not_a_regular_file")
+PY
+}
+
 migrate_managed_codebase_memory_paths() {
   local old_cmd="${HOME}/.local/bin/codebase-memory-mcp"
   local new_cmd="${HOME}/.local/share/mise/shims/codebase-memory-mcp"
   local codex_dst="${HOME}/.codex/config.toml"
   local opencode_dst="${HOME}/.config/opencode/opencode.json"
+  local tab=$'\t'
 
-  if [[ -f "${codex_dst}" ]]; then
+  if [[ -e "${codex_dst}" || -L "${codex_dst}" ]]; then
+    local codex_target_spec=""
+    codex_target_spec="$(resolve_managed_write_target "${codex_dst}")"
+    local codex_target_kind="${codex_target_spec%%"${tab}"*}"
+    local codex_write_dst="${codex_target_spec#*"${tab}"}"
+    if [[ "${codex_target_kind}" != "REGULAR" && "${codex_target_kind}" != "SYMLINK" ]]; then
+      die "Refusing to inspect/migrate ${codex_dst} (${codex_target_spec}); preserving existing path untouched"
+    fi
     local py_toml=""
     py_toml="$(resolve_python_toml_bin || true)"
     if [[ -z "${py_toml}" ]]; then
       die "Python TOML parser unavailable; cannot inspect/migrate ${codex_dst}"
     fi
-    local codex_tmp=""
-    if [[ "${DRY_RUN}" == true ]]; then
-      codex_tmp="$(mktemp)"
-    else
-      codex_tmp="$(mktemp "$(dirname "${codex_dst}")/.config.toml.mig.XXXXXX")"
-    fi
     local codex_res=""
-    codex_res="$("${py_toml}" - "${codex_dst}" "${codex_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
-import copy, json, os, pathlib, re, stat, sys
+    codex_res="$("${py_toml}" - "${codex_write_dst}" "${old_cmd}" "${new_cmd}" "${DRY_RUN}" <<'PY'
+import copy, json, os, pathlib, re, stat, sys, tempfile
 
 sys.path = [p for p in sys.path if p != ""]
 try:
@@ -2942,7 +3007,7 @@ try:
 except ImportError:
     import tomli as tomllib
 
-src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
+src_path, old_cmd, new_cmd, dry_run = sys.argv[1:5]
 src_stat = os.stat(src_path)
 src_mode = stat.S_IMODE(src_stat.st_mode)
 raw = pathlib.Path(src_path).read_text(encoding="utf-8")
@@ -3052,28 +3117,46 @@ if replaced[0] == 0 or verified_doc != expected_doc:
     print("ERR:codex_migration_verification_failed")
     sys.exit(0)
 
-pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
+parent_dir = os.path.dirname(src_path) or "."
+if not os.access(src_path, os.W_OK) or not os.access(parent_dir, os.W_OK):
+    print("ERR:target_not_writable")
+    sys.exit(0)
+
+if dry_run == "true":
+    print("DRY_MIGRATE")
+    sys.exit(0)
+
+with tempfile.NamedTemporaryFile(
+    mode="w",
+    encoding="utf-8",
+    dir=parent_dir,
+    prefix=".config.toml.mig.",
+    delete=False,
+) as tf:
+    tf.write(new_raw)
+    tmp_path = tf.name
 os.chmod(tmp_path, src_mode)
 try:
     os.chown(tmp_path, -1, src_stat.st_gid)
 except OSError:
     pass
-print("MIGRATED")
+print("MIGRATED\t" + tmp_path)
 PY
 )" || codex_res="ERR:python_failed"
-    if [[ "${codex_res}" == "MIGRATED" ]]; then
-      if [[ "${DRY_RUN}" == true ]]; then
-        rm -f "${codex_tmp}"
-        printf '[dry-run] migrate codebase-memory command in %s: %s -> %s\n' "${codex_dst}" "${old_cmd}" "${new_cmd}"
+    if [[ "${codex_res}" == "DRY_MIGRATE" ]]; then
+      printf '[dry-run] migrate codebase-memory command in %s: %s -> %s\n' "${codex_dst}" "${old_cmd}" "${new_cmd}"
+    elif [[ "${codex_res}" == MIGRATED"${tab}"* ]]; then
+      local codex_tmp="${codex_res#MIGRATED"${tab}"}"
+      backup_if_diff "${codex_tmp}" "${codex_write_dst}"
+      mv "${codex_tmp}" "${codex_write_dst}"
+      if [[ "${codex_target_kind}" == "SYMLINK" ]]; then
+        log "Migrated managed codebase-memory command in ${codex_dst} (symlink target ${codex_write_dst}) -> ${new_cmd}"
       else
-        backup_if_diff "${codex_tmp}" "${codex_dst}"
-        mv "${codex_tmp}" "${codex_dst}"
         log "Migrated managed codebase-memory command in ${codex_dst} -> ${new_cmd}"
       fi
     elif [[ "${codex_res}" == "UNCHANGED" ]]; then
-      rm -f "${codex_tmp}"
+      :
     else
-      rm -f "${codex_tmp}"
       die "Failed to inspect/migrate ${codex_dst}: ${codex_res}"
     fi
   fi
@@ -3153,27 +3236,29 @@ PY
 reconcile_managed_runtime_defaults() {
   local codex_dst="${HOME}/.codex/config.toml"
   local claude_dst="${HOME}/.claude/settings.json"
+  local tab=$'\t'
 
-  if [[ -f "${codex_dst}" ]]; then
+  if [[ -e "${codex_dst}" || -L "${codex_dst}" ]]; then
+    local codex_target_spec=""
+    codex_target_spec="$(resolve_managed_write_target "${codex_dst}")"
+    local codex_target_kind="${codex_target_spec%%"${tab}"*}"
+    local codex_write_dst="${codex_target_spec#*"${tab}"}"
+    if [[ "${codex_target_kind}" != "REGULAR" && "${codex_target_kind}" != "SYMLINK" ]]; then
+      die "Refusing to reconcile managed Codex defaults in ${codex_dst} (${codex_target_spec}); preserving existing path untouched"
+    fi
     local py_toml=""
     py_toml="$(resolve_python_toml_bin || true)"
     if [[ -z "${py_toml}" ]]; then
       die "Python TOML parser unavailable; cannot reconcile managed Codex defaults in ${codex_dst}"
     fi
-    local codex_tmp=""
-    if [[ "${DRY_RUN}" == true ]]; then
-      codex_tmp="$(mktemp)"
-    else
-      codex_tmp="$(mktemp "$(dirname "${codex_dst}")/.config.toml.tmp.XXXXXX")"
-    fi
     local codex_res=""
     codex_res="$("${py_toml}" - \
-      "${codex_dst}" \
-      "${codex_tmp}" \
+      "${codex_write_dst}" \
       "${CODEX_DEFAULT_MODEL}" \
       "${CODEX_DEFAULT_REASONING_EFFORT}" \
-      "${CODEX_DEFAULT_SERVICE_TIER}" <<'PY'
-import copy, json, os, pathlib, stat, sys
+      "${CODEX_DEFAULT_SERVICE_TIER}" \
+      "${DRY_RUN}" <<'PY'
+import copy, json, os, pathlib, stat, sys, tempfile
 
 sys.path = [p for p in sys.path if p != ""]
 try:
@@ -3181,7 +3266,7 @@ try:
 except ImportError:
     import tomli as tomllib
 
-src_path, tmp_path, want_model, want_effort, want_tier = sys.argv[1:6]
+src_path, want_model, want_effort, want_tier, dry_run = sys.argv[1:6]
 src_stat = os.stat(src_path)
 src_mode = stat.S_IMODE(src_stat.st_mode)
 raw = pathlib.Path(src_path).read_text(encoding="utf-8")
@@ -3560,50 +3645,74 @@ if verified_doc != expected_doc:
     print("ERR:codex_defaults_verification_failed")
     sys.exit(0)
 
-pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
+parent_dir = os.path.dirname(src_path) or "."
+if not os.access(src_path, os.W_OK) or not os.access(parent_dir, os.W_OK):
+    print("ERR:target_not_writable")
+    sys.exit(0)
+
+if dry_run == "true":
+    print("DRY_MIGRATE")
+    sys.exit(0)
+
+with tempfile.NamedTemporaryFile(
+    mode="w",
+    encoding="utf-8",
+    dir=parent_dir,
+    prefix=".config.toml.tmp.",
+    delete=False,
+) as tf:
+    tf.write(new_raw)
+    tmp_path = tf.name
 os.chmod(tmp_path, src_mode)
 try:
     os.chown(tmp_path, -1, src_stat.st_gid)
 except OSError:
     pass
-print("MIGRATED")
+print("MIGRATED\t" + tmp_path)
 PY
 )" || codex_res="ERR:python_failed"
-    if [[ "${codex_res}" == "MIGRATED" ]]; then
-      if [[ "${DRY_RUN}" == true ]]; then
-        rm -f "${codex_tmp}"
+    if [[ "${codex_res}" == "DRY_MIGRATE" ]]; then
+      if [[ "${codex_target_kind}" == "SYMLINK" ]]; then
+        printf '[dry-run] reconcile managed Codex defaults in %s (symlink target %s; model=%s, model_reasoning_effort=%s, service_tier=%s, features.fast_mode=false)\n' \
+          "${codex_dst}" "${codex_write_dst}" "${CODEX_DEFAULT_MODEL}" "${CODEX_DEFAULT_REASONING_EFFORT}" "${CODEX_DEFAULT_SERVICE_TIER}"
+      else
         printf '[dry-run] reconcile managed Codex defaults in %s (model=%s, model_reasoning_effort=%s, service_tier=%s, features.fast_mode=false)\n' \
           "${codex_dst}" "${CODEX_DEFAULT_MODEL}" "${CODEX_DEFAULT_REASONING_EFFORT}" "${CODEX_DEFAULT_SERVICE_TIER}"
+      fi
+    elif [[ "${codex_res}" == MIGRATED"${tab}"* ]]; then
+      local codex_tmp="${codex_res#MIGRATED"${tab}"}"
+      backup_if_diff "${codex_tmp}" "${codex_write_dst}"
+      mv "${codex_tmp}" "${codex_write_dst}"
+      if [[ "${codex_target_kind}" == "SYMLINK" ]]; then
+        log "Reconciled managed Codex defaults in ${codex_dst} via symlink target ${codex_write_dst} (model=${CODEX_DEFAULT_MODEL}, model_reasoning_effort=${CODEX_DEFAULT_REASONING_EFFORT}, service_tier=${CODEX_DEFAULT_SERVICE_TIER}, features.fast_mode=false)"
       else
-        backup_if_diff "${codex_tmp}" "${codex_dst}"
-        mv "${codex_tmp}" "${codex_dst}"
         log "Reconciled managed Codex defaults in ${codex_dst} (model=${CODEX_DEFAULT_MODEL}, model_reasoning_effort=${CODEX_DEFAULT_REASONING_EFFORT}, service_tier=${CODEX_DEFAULT_SERVICE_TIER}, features.fast_mode=false)"
       fi
     elif [[ "${codex_res}" == "UNCHANGED" ]]; then
-      rm -f "${codex_tmp}"
+      :
     else
-      rm -f "${codex_tmp}"
       die "Failed to inspect/reconcile managed Codex defaults in ${codex_dst}: ${codex_res}"
     fi
   fi
 
-  if [[ -f "${claude_dst}" ]]; then
+  if [[ -e "${claude_dst}" || -L "${claude_dst}" ]]; then
+    local claude_target_spec=""
+    claude_target_spec="$(resolve_managed_write_target "${claude_dst}")"
+    local claude_target_kind="${claude_target_spec%%"${tab}"*}"
+    local claude_write_dst="${claude_target_spec#*"${tab}"}"
+    if [[ "${claude_target_kind}" != "REGULAR" && "${claude_target_kind}" != "SYMLINK" ]]; then
+      die "Refusing to reconcile managed Claude defaults in ${claude_dst} (${claude_target_spec}); preserving existing path untouched"
+    fi
     local py_bin=""
     py_bin="$(resolve_python_bin || true)"
     if [[ -z "${py_bin}" ]]; then
       die "Python 3 unavailable; cannot reconcile managed Claude defaults in ${claude_dst}"
     fi
-    local claude_tmp=""
-    if [[ "${DRY_RUN}" == true ]]; then
-      claude_tmp="$(mktemp)"
-    else
-      claude_tmp="$(mktemp "$(dirname "${claude_dst}")/.settings.json.tmp.XXXXXX")"
-    fi
     local claude_res=""
-    claude_res="$("${py_bin}" -I - "${claude_dst}" "${claude_tmp}" <<'PY'
-import json, os, pathlib, stat, sys
+    claude_res="$("${py_bin}" -I - "${claude_write_dst}" "${DRY_RUN}" <<'PY'
+import json, os, pathlib, stat, sys, tempfile
 
-src_path, tmp_path = sys.argv[1:3]
+src_path, dry_run = sys.argv[1:3]
 src_stat = os.stat(src_path)
 src_mode = stat.S_IMODE(src_stat.st_mode)
 try:
@@ -3626,28 +3735,50 @@ if json.loads(rendered).get("fastMode") is not False:
     print("ERR:claude_defaults_verification_failed")
     sys.exit(0)
 
-pathlib.Path(tmp_path).write_text(rendered, encoding="utf-8")
+parent_dir = os.path.dirname(src_path) or "."
+if not os.access(src_path, os.W_OK) or not os.access(parent_dir, os.W_OK):
+    print("ERR:target_not_writable")
+    sys.exit(0)
+
+if dry_run == "true":
+    print("DRY_MIGRATE")
+    sys.exit(0)
+
+with tempfile.NamedTemporaryFile(
+    mode="w",
+    encoding="utf-8",
+    dir=parent_dir,
+    prefix=".settings.json.tmp.",
+    delete=False,
+) as tf:
+    tf.write(rendered)
+    tmp_path = tf.name
 os.chmod(tmp_path, src_mode)
 try:
     os.chown(tmp_path, -1, src_stat.st_gid)
 except OSError:
     pass
-print("MIGRATED")
+print("MIGRATED\t" + tmp_path)
 PY
 )" || claude_res="ERR:python_failed"
-    if [[ "${claude_res}" == "MIGRATED" ]]; then
-      if [[ "${DRY_RUN}" == true ]]; then
-        rm -f "${claude_tmp}"
-        printf '[dry-run] reconcile managed Claude defaults in %s (fastMode=false)\n' "${claude_dst}"
+    if [[ "${claude_res}" == "DRY_MIGRATE" ]]; then
+      if [[ "${claude_target_kind}" == "SYMLINK" ]]; then
+        printf '[dry-run] reconcile managed Claude defaults in %s (symlink target %s; fastMode=false)\n' "${claude_dst}" "${claude_write_dst}"
       else
-        backup_if_diff "${claude_tmp}" "${claude_dst}"
-        mv "${claude_tmp}" "${claude_dst}"
+        printf '[dry-run] reconcile managed Claude defaults in %s (fastMode=false)\n' "${claude_dst}"
+      fi
+    elif [[ "${claude_res}" == MIGRATED"${tab}"* ]]; then
+      local claude_tmp="${claude_res#MIGRATED"${tab}"}"
+      backup_if_diff "${claude_tmp}" "${claude_write_dst}"
+      mv "${claude_tmp}" "${claude_write_dst}"
+      if [[ "${claude_target_kind}" == "SYMLINK" ]]; then
+        log "Reconciled managed Claude defaults in ${claude_dst} via symlink target ${claude_write_dst} (fastMode=false)"
+      else
         log "Reconciled managed Claude defaults in ${claude_dst} (fastMode=false)"
       fi
     elif [[ "${claude_res}" == "UNCHANGED" ]]; then
-      rm -f "${claude_tmp}"
+      :
     else
-      rm -f "${claude_tmp}"
       die "Failed to inspect/reconcile managed Claude defaults in ${claude_dst}: ${claude_res}"
     fi
   fi

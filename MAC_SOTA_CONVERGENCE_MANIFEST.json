@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 27912,
-      "sha256": "58497b9a5dfdbd6ff7af10aa1a7a374fd9554c7e2de5634c498293552c794605"
+      "bytes": 28450,
+      "sha256": "98c2acbfed79c908f07f16b31cbf1ab08710d6aec329ec8ba548ebcdb2e674cf"
     },
     {
       "id": "ADR-0005",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "452f9fc3bd92a50b0863066cb9ddb27c68f4e793bcb2b46302a883ebd0bb0d95"
+      "sha256": "94e277a12c3525ca3381761a225e9a024f5dbd4e508fd8a3ea81b8820859b7ce"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -327,7 +327,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "2980b74ae8de401c20672d0f3c3c90050ffaf9d22eb9e9bd8e6918b6813315a7"
+      "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -446,8 +446,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 27912,
-      "sha256": "58497b9a5dfdbd6ff7af10aa1a7a374fd9554c7e2de5634c498293552c794605"
+      "bytes": 28450,
+      "sha256": "98c2acbfed79c908f07f16b31cbf1ab08710d6aec329ec8ba548ebcdb2e674cf"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 151996,
-      "sha256": "452f9fc3bd92a50b0863066cb9ddb27c68f4e793bcb2b46302a883ebd0bb0d95"
+      "bytes": 157167,
+      "sha256": "94e277a12c3525ca3381761a225e9a024f5dbd4e508fd8a3ea81b8820859b7ce"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -706,8 +706,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 34648,
-      "sha256": "2980b74ae8de401c20672d0f3c3c90050ffaf9d22eb9e9bd8e6918b6813315a7"
+      "bytes": 36704,
+      "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "3469e084f92c4fc7beff0cd991a8629d49491f70fa3f8e7d2f1c15f6c5ed13cb"
+  "corpus_sha256": "38c7032fdc2361e783677d2f535eff85fc12c27fffc37e28c496aef420ff2ada"
 }

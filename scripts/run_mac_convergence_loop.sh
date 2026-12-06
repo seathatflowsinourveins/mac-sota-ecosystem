@@ -33,7 +33,7 @@ Options:
   --role <audit|author|coordinate>  Execution role: read-only audit readback (default) or routine authoring/coordination
   --agent <auto|antigravity|codex|claude>
                                     Runtime selector (default: auto -> audit=codex+claude, author/coordinate=antigravity Gemini 4 Neon xhigh)
-  --prompt <text>                   Task prompt for --role author or --role coordinate
+  --prompt <text>                   Task prompt for audit, author, or coordinate (JSON response contract preserved)
   --admission-cmd <cmd>             Optional reserve/admission precheck command run fail-closed before cloud agent launch
   --once                            Execute a single convergence round or role launch and exit
   --dry-run                         Validate target repo, runtimes, launch routing, and status plan without invoking models
@@ -203,6 +203,16 @@ for _model_cand in "${AGY_MODEL}" "${CODEX_NATIVE_MODEL}" "${CODEX_OLLAMA_MODEL}
     exit 78
   fi
 done
+
+# Fail-closed offline eligibility guard before any worktree, router, login probe, or worker launch.
+if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+  case "${AGENT_SELECT}" in
+    claude|antigravity)
+      printf 'FAIL-CLOSED: explicit cloud agent %s is ineligible when MAC_CONVERGENCE_OFFLINE=1\n' "${AGENT_SELECT}" >&2
+      exit 78
+      ;;
+  esac
+fi
 
 TARGET_REPO="$(cd "${TARGET_REPO}" && pwd)"
 IS_GIT_REPO="0"
@@ -498,15 +508,30 @@ else
   CREATED_AUDIT_DIR="0"
 fi
 
-DEFAULT_AUDIT_PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
+RESPONSE_CONTRACT="Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
+DEFAULT_AUDIT_PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. ${RESPONSE_CONTRACT}"
+DEFAULT_COORDINATE_PROMPT="Coordinate worktree plan and verification read-only in the current workspace. ${RESPONSE_CONTRACT}"
+DEFAULT_AUTHOR_PROMPT="Execute the requested routine authoring task in the current workspace. ${RESPONSE_CONTRACT}"
 if [ -n "${TASK_PROMPT}" ]; then
-  PROMPT="${TASK_PROMPT}"
+  if [ "${ROLE}" = "audit" ]; then
+    PROMPT="${TASK_PROMPT}
+
+Strictly READ-ONLY (NEVER edit files). ${RESPONSE_CONTRACT}"
+  elif [ "${ROLE}" = "coordinate" ]; then
+    PROMPT="${TASK_PROMPT}
+
+Coordinate read-only in the current workspace. ${RESPONSE_CONTRACT}"
+  else
+    PROMPT="${TASK_PROMPT}
+
+${RESPONSE_CONTRACT}"
+  fi
 elif [ "${ROLE}" = "audit" ]; then
   PROMPT="${DEFAULT_AUDIT_PROMPT}"
 elif [ "${ROLE}" = "coordinate" ]; then
-  PROMPT="Coordinate worktree plan and verification read-only in the current workspace. Return compact JSON with keys: open_gaps, verdict, summary."
+  PROMPT="${DEFAULT_COORDINATE_PROMPT}"
 else
-  PROMPT="Execute the requested routine authoring task in the current workspace. Return compact JSON with keys: open_gaps, verdict, summary."
+  PROMPT="${DEFAULT_AUTHOR_PROMPT}"
 fi
 
 ROUTER_PROBE_FILE="${WORKDIR}/router_probe.json"
@@ -541,6 +566,11 @@ run_admission_gate() {
 }
 
 run_agy_worker() {
+  if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    printf '0 skipped_offline\n' > "${WORKDIR}/antigravity.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"antigravity ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/antigravity.out"
+    return 0
+  fi
   if [ "${AGY_AVAIL}" != "true" ]; then
     printf '0 skipped_not_installed\n' > "${WORKDIR}/antigravity.meta"
     printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"agy not installed"}\n' > "${WORKDIR}/antigravity.out"
@@ -605,6 +635,10 @@ run_codex_bg() {
       -c 'model_providers.ollama.env_key="OLLAMA_API_KEY"' \
       -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
     rc=$?
+  elif [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    mode="skipped_offline"
+    rc=0
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"offline and local Ollama unavailable"}\n' > "${WORKDIR}/codex.out"
   else
     mode="skipped_no_auth"
     rc=0
@@ -615,6 +649,11 @@ run_codex_bg() {
 }
 
 run_claude_bg() {
+  if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    printf '0 skipped_offline\n' > "${WORKDIR}/claude.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/claude.out"
+    return 0
+  fi
   local perm_mode="plan"
   local mode_name="claude_plan_readonly"
   if [ "${ROLE}" = "author" ]; then
@@ -664,14 +703,18 @@ SELECTED_RUNTIMES="codex,claude"
 if [ "${ROLE}" = "audit" ]; then
   case "${AGENT_SELECT}" in
     auto)
-      if [ "${MAC_CONVERGENCE_OFFLINE:-0}" != "1" ]; then
+      if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+        run_codex_bg
+        printf '0 skipped_offline\n' > "${WORKDIR}/claude.meta"
+        printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/claude.out"
+      else
         run_admission_gate
+        run_codex_bg &
+        PID_CODEX=$!
+        run_claude_bg &
+        PID_CLAUDE=$!
+        wait "${PID_CODEX}" "${PID_CLAUDE}"
       fi
-      run_codex_bg &
-      PID_CODEX=$!
-      run_claude_bg &
-      PID_CLAUDE=$!
-      wait "${PID_CODEX}" "${PID_CLAUDE}"
       SELECTED_RUNTIMES="codex,claude"
       ;;
     codex)
@@ -903,14 +946,25 @@ for name, info in per_runtime.items():
     if rc != 0:
         worker_failures.append(f"worker_exit_nonzero:{name}:{rc}")
         continue
-    if not info["valid_json"] or "verdict" not in parsed or not isinstance(parsed.get("open_gaps"), list):
+    raw_gaps = parsed.get("open_gaps")
+    raw_verdict = parsed.get("verdict")
+    raw_summary = parsed.get("summary")
+    if (
+        not info["valid_json"]
+        or not isinstance(raw_gaps, list)
+        or not all(isinstance(g, str) for g in raw_gaps)
+        or not isinstance(raw_verdict, str)
+        or not raw_verdict.strip()
+        or not isinstance(raw_summary, str)
+        or not raw_summary.strip()
+    ):
         worker_failures.append(f"worker_invalid_json:{name}")
         continue
-    w_verdict = str(parsed.get("verdict", "")).upper()
+    w_verdict = raw_verdict.strip().upper()
     if w_verdict not in ("PASS", "WARN", "SKIPPED"):
         worker_failures.append(f"worker_verdict_{w_verdict.lower()}:{name}")
-    for gap_item in parsed.get("open_gaps", []):
-        gap_str = str(gap_item).strip()
+    for gap_item in raw_gaps:
+        gap_str = gap_item.strip()
         if gap_str:
             agent_reported_gaps.append(f"{name}:{gap_str}")
 
