@@ -575,7 +575,7 @@ doc = {
         "headless_ssh_serve": shlex.join(headless_argv),
         "manual_pair_for_noesis": f"orca pair --address {shlex.quote(pair_endpoint)}",
         "register_on_noesis_wsl": f"orca environment add --name {shlex.quote(host_name)} --pairing-code '<PASTE_ORCA_PAIR_CODE>'",
-        "dispatch_from_noesis": f"orca orchestration worker-start --on {shlex.quote(host_name)} --worktree new-top-level --repo 'id:<macRepoId>' --agent claude --spec-file /tmp/task.md --json",
+        "dispatch_from_noesis": f"orca orchestration worker-start --on {shlex.quote(host_name)} --worktree new-top-level --repo 'id:<macRepoId>' --agent antigravity --model gemini-4-neon-xhigh --spec-file /tmp/task.md --json",
     },
     "notes": {
         "cold_start_order": (
