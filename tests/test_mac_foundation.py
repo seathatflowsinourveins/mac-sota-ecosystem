@@ -8034,6 +8034,99 @@ def _npm_validated_bin_target(
     return (pkg_dir / declared).resolve(), None
 
 
+def _npm_pre_inventory_short_circuit(
+    launch_dir: Path, project: Path, selector: str, *, force_npm: bool = False
+) -> tuple[dict[str, Any], str | None]:
+    """Model pinned npm 11.19.1 libnpmexec pre-inventory short-circuits without executing targets:
+    1) hasPkgBin(pkgPath, selector) via pacote.manifest (bin string/array/object + directories.bin)
+    2) localFileExists(localPrefix, selector, '/') via libnpmexec/lib/file-exists.js."""
+    npm_dir = _npm_package_dir()
+    if npm_dir is None or NODE_BIN is None:
+        return {}, "cannot resolve npm pre-inventory short-circuits without pinned npm"
+    pacote_mod = npm_dir / "node_modules" / "pacote"
+    file_exists_mod = npm_dir / "node_modules" / "libnpmexec" / "lib" / "file-exists.js"
+    if not pacote_mod.is_dir() or not file_exists_mod.is_file():
+        return {}, "cannot resolve npm pre-inventory short-circuits without pinned libnpmexec"
+    project_res = project.resolve()
+    pkg_dirs = list(dict.fromkeys((project_res, launch_dir.resolve())))
+    if not force_npm:
+        maybe_pkg_bin = False
+        for d in pkg_dirs:
+            pkg_json = d / "package.json"
+            if not pkg_json.is_file():
+                continue
+            try:
+                doc = json.loads(pkg_json.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                maybe_pkg_bin = True
+                break
+            if isinstance(doc, dict) and ("bin" in doc or "directories" in doc):
+                maybe_pkg_bin = True
+                break
+        maybe_local_bin = any(
+            (anc / "node_modules" / ".bin" / selector).is_file()
+            for anc in (project_res, *project_res.parents)
+        )
+        if not maybe_pkg_bin and not maybe_local_bin:
+            return {"found": False}, None
+    script = (
+        "const fs=require('node:fs'),path=require('node:path');"
+        "const pacote=require(process.argv[1]);"
+        "const {localFileExists}=require(process.argv[2]);"
+        "const projectDir=process.argv[3],selector=process.argv[4];"
+        "const pkgDirs=JSON.parse(process.argv[5]);"
+        "const real=p=>{try{return fs.realpathSync(p)}catch{return path.resolve(p)}};"
+        "(async()=>{"
+        "for(const p of pkgDirs){"
+        "if(!fs.existsSync(path.join(p,'package.json'))){continue;}"
+        "const mani=await pacote.manifest(p,{allowDirectory:'all'}).catch(()=>null);"
+        "if(mani&&mani.bin&&Object.prototype.hasOwnProperty.call(mani.bin,selector)){"
+        "const rel=mani.bin[selector];"
+        "console.log(JSON.stringify({ok:true,result:{found:true,kind:'pkg_bin',"
+        "pkg_dir:real(p),selector,bin_target:rel,target:real(path.resolve(p,rel))}}));"
+        "return;}}"
+        "const binDir=await localFileExists(projectDir,selector,'/');"
+        "if(binDir){"
+        "const entry=path.resolve(binDir,selector);"
+        "console.log(JSON.stringify({ok:true,result:{found:true,kind:'local_bin_selector',"
+        "bin_dir:real(binDir),entry,target:real(entry),"
+        "install_dir:real(path.dirname(path.dirname(binDir))),selector}}));"
+        "return;}"
+        "console.log(JSON.stringify({ok:true,result:{found:false}}));"
+        "})().catch(err=>{"
+        "console.log(JSON.stringify({ok:false,message:String(err&&err.message||err)}));"
+        "});"
+    )
+    res = subprocess.run(
+        [
+            NODE_BIN,
+            "-e",
+            script,
+            str(pacote_mod),
+            str(file_exists_mod),
+            str(project_res),
+            selector,
+            json.dumps([str(d) for d in pkg_dirs]),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return (
+            {},
+            f"pinned libnpmexec pre-inventory check failed: {res.stderr.strip()}",
+        )
+    payload = json.loads(res.stdout)
+    if not payload.get("ok"):
+        return (
+            {},
+            f"pinned libnpmexec pre-inventory check failed: {payload.get('message', 'unknown')}",
+        )
+    return dict(payload.get("result") or {}), None
+
+
 def _npm_project_bin_shadow(
     launch_dir: Path, project: Path, package: str, bin_name: str
 ) -> str | None:
@@ -8254,6 +8347,23 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
     if version is not None:
         if not EXACT_SEMVER_RE.match(version):
             return f"npm selector {version!r} is not an exact version"
+        short_circuit, sc_err = _npm_pre_inventory_short_circuit(
+            launch_dir, project, launch["spec"]
+        )
+        if sc_err is not None:
+            return sc_err
+        if short_circuit.get("found"):
+            if short_circuit.get("kind") == "pkg_bin":
+                return (
+                    f"project package.json bin ({short_circuit['pkg_dir']}/package.json -> "
+                    f"{short_circuit['bin_target']}) matches exact selector {launch['spec']!r}, "
+                    f"short-circuiting before {package}@{version} ownership verification"
+                )
+            return (
+                f"pre-inventory local bin ({short_circuit['entry']}) matches exact selector "
+                f"{launch['spec']!r}, short-circuiting before {package}@{version} "
+                "ownership verification"
+            )
         install_dirs: list[Path] = []
         cur = launch_dir.resolve()
         while True:
@@ -8358,6 +8468,19 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
         return _npm_fetch_origin_violation(project, package, desc["env"])
     if "no" not in launch["options"]:
         return "version omitted and the launcher may fetch an unlocked release"
+    short_circuit_no, sc_no_err = _npm_pre_inventory_short_circuit(
+        launch_dir, project, launch["spec"]
+    )
+    if sc_no_err is not None:
+        return sc_no_err
+    if short_circuit_no.get("found"):
+        if short_circuit_no.get("kind") == "pkg_bin":
+            return f"project package.json declares {launch['spec']}, shadowing the locked release"
+        if launch["spec"] != bin_name:
+            return (
+                f"pre-inventory local bin ({short_circuit_no['entry']}) matches selector "
+                f"{launch['spec']!r}, short-circuiting before {package} ownership verification"
+            )
     shadow = _npm_project_bin_shadow(launch_dir, project, package, bin_name)
     if shadow is not None:
         return shadow
@@ -10899,6 +11022,34 @@ PIN_CASES += [
         "first executable selected in npm's ordered search",
         ("agy",),
     ),
+    # S7-P1 (AGY cwd): pre-inventory libnpmexec selector short-circuits at localPrefix.
+    PinCase(
+        "s7-agy-cwd-workspace-root-local-bin-selector-refused",
+        "S7-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s7_workspace(r, root_cdm=True, root_local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+        ("agy",),
+    ),
+    PinCase(
+        "s7-agy-cwd-workspace-root-pkg-bin-selector-refused",
+        "S7-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s7_workspace(r, root_pkg_bin_selector=CDM_EXACT),
+        "project package.json bin",
+        ("agy",),
+    ),
+    PinCase(
+        "s7-agy-cwd-pw-scoped-local-bin-selector-refused",
+        "S7-P1",
+        "playwright",
+        lambda _c, r: {**_pw(["-y", PW_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s7_workspace(r, root_local_bin_selector=PW_EXACT),
+        "pre-inventory local bin",
+        ("agy",),
+    ),
 ]
 
 
@@ -12366,3 +12517,312 @@ def test_adr0001_project_mcp_npm_ordered_executable_path_identity_matches_npm(
                 len(found_agy_cwd) == 1
                 and "first executable selected in npm's ordered search" in found_agy_cwd[0]
             ), (label, found_agy_cwd)
+
+
+def _write_inert_selector_file(path: Path) -> Path:
+    """Write a harmless inert placeholder file for offline selector-ownership tests (never run)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n# inert fixture; never executed\nexit 99\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _setup_s7_project(
+    root: Path,
+    *,
+    locked_cdm: bool = False,
+    locked_pw: bool = False,
+    local_bin_selector: str | None = None,
+    cwd_relative_selector: str | None = None,
+    pkg_bin_selector: str | None = None,
+    directories_bin_selector: str | None = None,
+) -> Path:
+    """Build a disposable project for S7-P1 pre-inventory selector-ownership tests."""
+    root.mkdir(parents=True, exist_ok=True)
+    if locked_cdm:
+        _setup_cdm_lock(root)
+    if locked_pw:
+        _setup_pw_lock(root)
+    pkg_path = root / "package.json"
+    pkg_doc: dict[str, Any] = (
+        json.loads(pkg_path.read_text(encoding="utf-8"))
+        if pkg_path.is_file()
+        else {"name": "s7-fixture", "version": "1.0.0"}
+    )
+    if pkg_bin_selector is not None:
+        _write_inert_selector_file(root / "inert.sh")
+        pkg_doc["bin"] = {pkg_bin_selector: "./inert.sh"}
+    if directories_bin_selector is not None:
+        _write_inert_selector_file(root / "scripts" / directories_bin_selector)
+        pkg_doc["directories"] = {"bin": "scripts"}
+    pkg_path.write_text(json.dumps(pkg_doc), encoding="utf-8")
+    if local_bin_selector is not None:
+        _write_inert_selector_file(root / "node_modules" / ".bin" / local_bin_selector)
+    if cwd_relative_selector is not None:
+        _write_inert_selector_file(root / cwd_relative_selector)
+    return root
+
+
+def _setup_s7_workspace(
+    repo: Path,
+    *,
+    root_cdm: bool = False,
+    root_local_bin_selector: str | None = None,
+    root_pkg_bin_selector: str | None = None,
+) -> Path:
+    """Build a workspace whose root plants a pre-inventory selector short-circuit."""
+    member = _setup_npm_workspace(
+        repo,
+        workspaces=("packages/*",),
+        member_rel="packages/alpha",
+    )
+    if root_cdm:
+        _setup_ws_root_lock(repo, _setup_cdm_lock)
+    if root_local_bin_selector is not None:
+        _write_inert_selector_file(repo / "node_modules" / ".bin" / root_local_bin_selector)
+    if root_pkg_bin_selector is not None:
+        _write_inert_selector_file(repo / "inert.sh")
+        root_pkg = json.loads((repo / "package.json").read_text(encoding="utf-8"))
+        root_pkg["bin"] = {root_pkg_bin_selector: "./inert.sh"}
+        (repo / "package.json").write_text(json.dumps(root_pkg), encoding="utf-8")
+    return member
+
+
+S7_OWNERSHIP_CASES: tuple[tuple[str, str, dict, Callable[[Path], Path], str | None], ...] = (
+    (
+        "s7-cdm-absent-plant-genuine-fetch-accepted",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s7_project(r),
+        None,
+    ),
+    (
+        "s7-cdm-genuine-locked-install-accepted",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s7_project(r, locked_cdm=True),
+        None,
+    ),
+    (
+        "s7-cdm-local-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s7_project(r, local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+    ),
+    (
+        "s7-cdm-pkg-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s7_project(r, pkg_bin_selector=CDM_EXACT),
+        "project package.json bin",
+    ),
+    (
+        "s7-cdm-pkg-directories-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s7_project(r, directories_bin_selector=CDM_EXACT),
+        "project package.json bin",
+    ),
+    (
+        "s7-cdm-genuine-install-plus-local-bin-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s7_project(r, locked_cdm=True, local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+    ),
+    (
+        "s7-cdm-genuine-install-plus-pkg-bin-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s7_project(r, locked_cdm=True, pkg_bin_selector=CDM_EXACT),
+        "project package.json bin",
+    ),
+    (
+        "s7-pw-local-bin-scoped-exact-selector-refused",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s7_project(r, local_bin_selector=PW_EXACT, cwd_relative_selector=PW_EXACT),
+        "pre-inventory local bin",
+    ),
+    (
+        "s7-pw-scoped-pkg-bin-normalized-away-accepted",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s7_project(r, pkg_bin_selector=PW_EXACT),
+        None,
+    ),
+    (
+        "s7-pw-npx-no-local-bin-scoped-selector-refused",
+        "playwright",
+        _pw(["--no", "@playwright/mcp"]),
+        lambda r: _setup_s7_project(
+            r,
+            locked_pw=True,
+            local_bin_selector="@playwright/mcp",
+            cwd_relative_selector="@playwright/mcp",
+        ),
+        "pre-inventory local bin",
+    ),
+    (
+        "s7-cdm-npm-exec-local-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm(["exec", "--yes", "--", CDM_EXACT], command="npm"),
+        lambda r: _setup_s7_project(r, local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+    ),
+    (
+        "s7-cdm-absent-pin-refused",
+        "chrome-devtools",
+        _cdm(["chrome-devtools-mcp"]),
+        lambda r: _setup_s7_project(r, locked_cdm=True),
+        "version omitted",
+    ),
+    (
+        "s7-cdm-absent-lock-npx-no-refused",
+        "chrome-devtools",
+        _cdm(["--no", "chrome-devtools-mcp"]),
+        lambda r: _setup_s7_project(r),
+        "no package-lock.json",
+    ),
+)
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+@pytest.mark.parametrize("case", [pytest.param(c, id=c[0]) for c in S7_OWNERSHIP_CASES])
+def test_adr0001_project_mcp_npm_pre_inventory_ownership_pairs(
+    tmp_path: Path,
+    project_file: str,
+    case: tuple[str, str, dict, Callable[[Path], Path], str | None],
+) -> None:
+    """S7-P1: refuse libnpmexec pre-inventory selector short-circuits and preserve exact-release
+    positives/controls across both .mcp.json and .agents/mcp_config.json."""
+    case_id, name, desc, setup_fn, expected = case
+    proj = setup_fn(tmp_path / "proj")
+    target = proj / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+    violations = _project_mcp_registration_violations(proj, releases=_fixture_releases())
+    if expected is None:
+        assert violations == [], (case_id, project_file, violations)
+    else:
+        assert len(violations) == 1, (case_id, project_file, violations)
+        assert expected in violations[0], (case_id, project_file, violations)
+        assert violations[0].startswith(f"{project_file}:{name}:"), violations
+
+
+@pytest.mark.skipif(NPM_BIN is None or NODE_BIN is None, reason="npm and node are required")
+def test_adr0001_project_mcp_npm_pre_inventory_ownership_matches_npm(
+    tmp_path: Path,
+) -> None:
+    """S7-P1: offline observation asserting which effective executable pinned libnpmexec covers
+    (genuine in-package bin vs pre-inventory selector short-circuit) across .mcp.json,
+    .agents/mcp_config.json, and AGY cwd without executing any unverified executable."""
+    # 1. Genuine locked exact-release installs: no pre-inventory short-circuit, ordered executable
+    #    binds directly to the verified in-package server bin.
+    genuine_cases = (
+        (
+            "genuine-cdm",
+            "chrome-devtools",
+            CDM_EXACT,
+            "chrome-devtools-mcp",
+            _cdm([CDM_EXACT]),
+            lambda r: _setup_s7_project(r, locked_cdm=True),
+            lambda r: (
+                r / "node_modules" / "chrome-devtools-mcp" / CDM_BINS["chrome-devtools-mcp"]
+            ).resolve(),
+        ),
+        (
+            "genuine-pw",
+            "playwright",
+            PW_EXACT,
+            "playwright-mcp",
+            _pw(["-y", PW_EXACT]),
+            lambda r: _setup_s7_project(r, locked_pw=True),
+            lambda r: (r / "node_modules" / "@playwright" / "mcp" / "cli.js").resolve(),
+        ),
+    )
+    for label, name, selector, bin_name, desc, setup_fn, expected_bin_fn in genuine_cases:
+        proj = setup_fn(tmp_path / label)
+        sc, sc_err = _npm_pre_inventory_short_circuit(proj, proj, selector, force_npm=True)
+        assert sc_err is None and not sc.get("found"), (label, sc, sc_err)
+        sel, sel_err = _npm_first_selected_executable(proj, bin_name)
+        assert sel_err is None and sel.get("found") and sel.get("executable"), (label, sel, sel_err)
+        assert Path(sel["target"]) == expected_bin_fn(proj), (label, sel)
+        for project_file in PROJECT_MCP_FILES:
+            target = proj / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+        assert _project_mcp_registration_violations(proj) == [], label
+
+    # 2. Pre-inventory short-circuit plants: assert exact planted file identified by pinned
+    #    libnpmexec helpers and refused with matching reason in both clients and AGY cwd.
+    shadow_cases = (
+        (
+            "shadow-cdm-local-bin",
+            "chrome-devtools",
+            CDM_EXACT,
+            _cdm([CDM_EXACT]),
+            lambda r: _setup_s7_workspace(r, root_cdm=True, root_local_bin_selector=CDM_EXACT),
+            "local_bin_selector",
+            lambda r: (r / "node_modules" / ".bin" / CDM_EXACT).resolve(),
+            "pre-inventory local bin",
+        ),
+        (
+            "shadow-cdm-pkg-bin",
+            "chrome-devtools",
+            CDM_EXACT,
+            _cdm([CDM_EXACT]),
+            lambda r: _setup_s7_workspace(r, root_cdm=True, root_pkg_bin_selector=CDM_EXACT),
+            "pkg_bin",
+            lambda r: (r / "inert.sh").resolve(),
+            "project package.json bin",
+        ),
+        (
+            "shadow-pw-scoped-local-bin",
+            "playwright",
+            PW_EXACT,
+            _pw(["-y", PW_EXACT]),
+            lambda r: _setup_s7_workspace(r, root_local_bin_selector=PW_EXACT),
+            "local_bin_selector",
+            lambda r: (r / "node_modules" / ".bin" / PW_EXACT).resolve(),
+            "pre-inventory local bin",
+        ),
+    )
+    for (
+        label,
+        name,
+        selector,
+        desc,
+        setup_fn,
+        expected_kind,
+        expected_planted_fn,
+        expected_reason,
+    ) in shadow_cases:
+        repo = tmp_path / label
+        member = setup_fn(repo)
+        sc, sc_err = _npm_pre_inventory_short_circuit(member, repo, selector, force_npm=True)
+        assert sc_err is None and sc.get("found") and sc.get("kind") == expected_kind, (
+            label,
+            sc,
+            sc_err,
+        )
+        assert Path(sc["target"]) == expected_planted_fn(repo), (label, sc)
+        for project_file in PROJECT_MCP_FILES:
+            target = member / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+        found = _project_mcp_registration_violations(member)
+        for project_file in PROJECT_MCP_FILES:
+            mine = [v for v in found if v.startswith(f"{project_file}:{name}:")]
+            assert len(mine) == 1 and expected_reason in mine[0], (label, project_file, mine)
+        agy_root = repo / ".agents" / "mcp_config.json"
+        agy_root.parent.mkdir(parents=True, exist_ok=True)
+        agy_root.write_text(
+            json.dumps({"mcpServers": {name: {**desc, "cwd": str(member)}}}), encoding="utf-8"
+        )
+        found_agy_cwd = _project_mcp_registration_violations(repo)
+        assert len(found_agy_cwd) == 1 and expected_reason in found_agy_cwd[0], (
+            label,
+            found_agy_cwd,
+        )
