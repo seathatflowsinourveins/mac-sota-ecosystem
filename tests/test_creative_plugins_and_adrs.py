@@ -159,6 +159,26 @@ def test_adr_0004_independent_omp_and_pi_rationale_parity() -> None:
     assert "excluded-oh-my-pi-peer-harness" in m2_rejected
 
 
+def test_adr_0004_durable_normal_speed_and_routine_native_defaults() -> None:
+    adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
+    for required_token in (
+        'model = "gpt-6.2-sol"',
+        'model_reasoning_effort = "high"',
+        'service_tier = "default"',
+        "fast_mode = false",
+        '"fastMode": false',
+        "gemini-4-neon",
+        "xhigh",
+        "gemini-4-neon-xhigh",
+        "2e28d1f01ec7552ea4082c33d250d22931bcdc25",
+        "ADR-0059",
+        "reconcile_managed_runtime_defaults",
+    ):
+        assert required_token in adr0004, (
+            f"ADR-0004.md missing durable runtime default token: {required_token}"
+        )
+
+
 def test_adr_catalog_and_zensical_nav_match_all_adrs() -> None:
     catalog_text = CATALOG_MD.read_text(encoding="utf-8")
     zensical = tomllib.loads(ZENSICAL_TOML.read_text(encoding="utf-8"))

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Standalone Mac-native multi-runtime convergence loop (M3).
-# Runs mechanical gates + normal-speed read-only multi-model perspectives (codex/claude if installed)
-# in an isolated /tmp detached git worktree on ANY target git repo without touching its working tree.
-# Optional --dispatch-heavy-on-noesis hands off heavy GPU/sim jobs cleanly via noesis_dispatch.sh
-# (or appends to the explicit operator-confirmed offline queue when Noesis is sleeping).
+# Standalone Mac-native multi-runtime convergence loop & role-aware launcher (M2/M3).
+# Separates read-only audit readback (--role audit, default: parallel normal-speed codex/claude
+# in an isolated /tmp detached git worktree) from routine authoring/coordination (--role author|coordinate:
+# native Antigravity Gemini 4 Neon xhigh by default, with explicit role overrides, reserve/admission
+# precheck hook, offline Ollama fallback, and lock-free parallel execution across independent worktrees).
 # Strictly Bash 3.2+ compatible (macOS & Linux) and zero hardcoded user home paths.
 set -euo pipefail
 
@@ -19,15 +19,24 @@ DRY_RUN="0"
 FAIL_ON_ADVISORY_GAPS="0"
 TIMEOUT_SECS="180"
 DISPATCH_HEAVY_CMD=""
+ROLE="${MAC_CONVERGENCE_ROLE:-audit}"
+AGENT_SELECT="${MAC_CONVERGENCE_AGENT:-auto}"
+TASK_PROMPT=""
+ADMISSION_CMD="${MAC_CONVERGENCE_ADMISSION_CMD:-}"
 
 usage() {
   cat <<'EOF'
 Usage: scripts/run_mac_convergence_loop.sh [options]
 
 Options:
-  --target-repo <path>              Git repository to audit read-only (default: this repo)
-  --once                            Execute a single convergence round and exit
-  --dry-run                         Validate target repo, runtimes, and status plan without invoking models
+  --target-repo <path>              Git repository / worktree target (default: this repo)
+  --role <audit|author|coordinate>  Execution role: read-only audit readback (default) or routine authoring/coordination
+  --agent <auto|antigravity|codex|claude>
+                                    Runtime selector (default: auto -> audit=codex+claude, author/coordinate=antigravity Gemini 4 Neon xhigh)
+  --prompt <text>                   Task prompt for audit, author, or coordinate (JSON response contract preserved)
+  --admission-cmd <cmd>             Optional reserve/admission precheck command run fail-closed before cloud agent launch
+  --once                            Execute a single convergence round or role launch and exit
+  --dry-run                         Validate target repo, runtimes, launch routing, and status plan without invoking models
   --fail-on-advisory-gaps           Exit 1 if LLM workers report advisory open_gaps (default: ADVISORY_GAPS exit 0)
   --timeout-secs <N>                Per-worker timeout in seconds (default: 180)
   --dispatch-heavy-on-noesis <cmd>  Optional heavy GPU/sim command to dispatch on Noesis (or queue if offline)
@@ -40,6 +49,26 @@ while [ $# -gt 0 ]; do
     --target-repo)
       [ $# -ge 2 ] || { echo "error: --target-repo requires a path" >&2; exit 2; }
       TARGET_REPO="$2"
+      shift 2
+      ;;
+    --role)
+      [ $# -ge 2 ] || { echo "error: --role requires audit|author|coordinate" >&2; exit 2; }
+      ROLE="$2"
+      shift 2
+      ;;
+    --agent)
+      [ $# -ge 2 ] || { echo "error: --agent requires auto|antigravity|codex|claude" >&2; exit 2; }
+      AGENT_SELECT="$2"
+      shift 2
+      ;;
+    --prompt)
+      [ $# -ge 2 ] || { echo "error: --prompt requires text" >&2; exit 2; }
+      TASK_PROMPT="$2"
+      shift 2
+      ;;
+    --admission-cmd)
+      [ $# -ge 2 ] || { echo "error: --admission-cmd requires a command" >&2; exit 2; }
+      ADMISSION_CMD="$2"
       shift 2
       ;;
     --once)
@@ -77,12 +106,113 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "${ROLE}" in
+  audit|author|coordinate) ;;
+  *)
+    echo "error: --role must be audit, author, or coordinate (got '${ROLE}')" >&2
+    exit 2
+    ;;
+esac
+
+case "${AGENT_SELECT}" in
+  auto|antigravity|codex|claude) ;;
+  *)
+    echo "error: --agent must be auto, antigravity, codex, or claude (got '${AGENT_SELECT}')" >&2
+    exit 2
+    ;;
+esac
+
 case "${TIMEOUT_SECS}" in
   ""|*[^0-9]*)
     echo "error: --timeout-secs must be a positive integer" >&2
     exit 2
     ;;
 esac
+
+AGY_MODEL="${MAC_CONVERGENCE_AGY_MODEL:-gemini-4-neon}"
+AGY_EFFORT="${MAC_CONVERGENCE_AGY_EFFORT:-xhigh}"
+AGY_MODE="${MAC_CONVERGENCE_AGY_MODE:-}"
+if [ -z "${AGY_MODE}" ]; then
+  if [ "${ROLE}" = "author" ]; then
+    AGY_MODE="auto"
+  else
+    AGY_MODE="plan"
+  fi
+fi
+
+CODEX_NATIVE_MODEL="${MAC_CONVERGENCE_CODEX_MODEL:-gpt-6.2-sol}"
+CODEX_NATIVE_EFFORT="${MAC_CONVERGENCE_CODEX_EFFORT:-high}"
+CODEX_OLLAMA_MODEL="${MAC_CONVERGENCE_CODEX_OLLAMA_MODEL:-gemma4:26b-a4b}"
+CODEX_OLLAMA_EFFORT="${MAC_CONVERGENCE_CODEX_OLLAMA_EFFORT:-medium}"
+CODEX_SERVICE_TIER="${MAC_CONVERGENCE_CODEX_SERVICE_TIER:-default}"
+FAST_MODE_REQ="${MAC_CONVERGENCE_FAST_MODE:-false}"
+
+if [ -n "${MAC_CONVERGENCE_CLAUDE_MODEL:-}" ]; then
+  CLAUDE_MODEL="${MAC_CONVERGENCE_CLAUDE_MODEL}"
+elif [ "${ROLE}" = "audit" ]; then
+  CLAUDE_MODEL="sonnet"
+else
+  CLAUDE_MODEL="claude-fable-5-2"
+fi
+
+# Fail-closed speed-tier, effort, and 2026-11-30 sunset model guards (ADR-0004).
+if [ "${CODEX_SERVICE_TIER}" != "default" ]; then
+  printf 'FAIL-CLOSED: non-default Codex service_tier refused (%s); normal speed service_tier="default" is required\n' "${CODEX_SERVICE_TIER}" >&2
+  exit 78
+fi
+case "${FAST_MODE_REQ}" in
+  false|0|"") ;;
+  *)
+    printf 'FAIL-CLOSED: fast mode refused (MAC_CONVERGENCE_FAST_MODE=%s); normal speed is required\n' "${FAST_MODE_REQ}" >&2
+    exit 78
+    ;;
+esac
+case "${AGY_EFFORT}" in
+  low|medium|high|xhigh|max) ;;
+  *)
+    printf 'FAIL-CLOSED: invalid AGY effort (%s); expected low|medium|high|xhigh|max\n' "${AGY_EFFORT}" >&2
+    exit 78
+    ;;
+esac
+case "${AGY_MODE}" in
+  accept-edits|auto|plan) ;;
+  *)
+    printf 'FAIL-CLOSED: invalid AGY mode (%s); expected accept-edits|auto|plan\n' "${AGY_MODE}" >&2
+    exit 78
+    ;;
+esac
+case "${CODEX_NATIVE_EFFORT}" in
+  low|medium|high|xhigh) ;;
+  *)
+    printf 'FAIL-CLOSED: invalid Codex effort (%s); expected low|medium|high|xhigh\n' "${CODEX_NATIVE_EFFORT}" >&2
+    exit 78
+    ;;
+esac
+case "${CODEX_OLLAMA_EFFORT}" in
+  low|medium|high|xhigh) ;;
+  *)
+    printf 'FAIL-CLOSED: invalid Codex Ollama effort (%s); expected low|medium|high|xhigh\n' "${CODEX_OLLAMA_EFFORT}" >&2
+    exit 78
+    ;;
+esac
+
+SUNSET_MODEL_REGEX='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
+for _model_cand in "${AGY_MODEL}" "${CODEX_NATIVE_MODEL}" "${CODEX_OLLAMA_MODEL}" "${CLAUDE_MODEL}"; do
+  if printf '%s\n' "${_model_cand}" | grep -qiE "${SUNSET_MODEL_REGEX}"; then
+    printf 'FAIL-CLOSED: retiring 2026-11-30 sunset model slug refused (%s)\n' "${_model_cand}" >&2
+    exit 78
+  fi
+done
+
+# Fail-closed offline eligibility guard before any worktree, router, login probe, or worker launch.
+if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+  case "${AGENT_SELECT}" in
+    claude|antigravity)
+      printf 'FAIL-CLOSED: explicit cloud agent %s is ineligible when MAC_CONVERGENCE_OFFLINE=1\n' "${AGENT_SELECT}" >&2
+      exit 78
+      ;;
+  esac
+fi
 
 TARGET_REPO="$(cd "${TARGET_REPO}" && pwd)"
 IS_GIT_REPO="0"
@@ -159,6 +289,7 @@ except subprocess.TimeoutExpired:
 
 CODEX_AVAIL="false"; has_bin codex && CODEX_AVAIL="true"
 CLAUDE_AVAIL="false"; has_bin claude && CLAUDE_AVAIL="true"
+AGY_AVAIL="false"; has_bin agy && AGY_AVAIL="true"
 
 ROUTER_PROBE_SCRIPT="${SCRIPT_DIR}/model_router_probe.sh"
 
@@ -198,11 +329,39 @@ resolve_router_selection() {
 
 if [ "${DRY_RUN}" = "1" ]; then
   DRY_ROUTER_JSON="$(resolve_router_selection "--dry-run")"
-  "${PYTHON_BIN}" - "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" "${CODEX_AVAIL}" "${CLAUDE_AVAIL}" "${TIMEOUT_SECS}" "${DISPATCH_HEAVY_CMD}" "${DRY_ROUTER_JSON}" <<'PY'
+  "${PYTHON_BIN}" - \
+    "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" \
+    "${CODEX_AVAIL}" "${CLAUDE_AVAIL}" "${AGY_AVAIL}" \
+    "${TIMEOUT_SECS}" "${DISPATCH_HEAVY_CMD}" "${DRY_ROUTER_JSON}" \
+    "${ROLE}" "${AGENT_SELECT}" \
+    "${AGY_MODEL}" "${AGY_EFFORT}" "${AGY_MODE}" \
+    "${CODEX_NATIVE_MODEL}" "${CODEX_NATIVE_EFFORT}" \
+    "${CODEX_OLLAMA_MODEL}" "${CODEX_OLLAMA_EFFORT}" \
+    "${CLAUDE_MODEL}" <<'PY'
 import json, pathlib, re, shutil, subprocess, sys
 from datetime import datetime, timezone
 
-target, is_git, status_file, codex_ok, claude_ok, timeout_s, heavy_cmd, router_raw = sys.argv[1:9]
+(
+    target,
+    is_git,
+    status_file,
+    codex_ok,
+    claude_ok,
+    agy_ok,
+    timeout_s,
+    heavy_cmd,
+    router_raw,
+    role,
+    agent_select,
+    agy_model,
+    agy_effort,
+    agy_mode,
+    codex_model,
+    codex_effort,
+    codex_ollama_model,
+    codex_ollama_effort,
+    claude_model,
+) = sys.argv[1:20]
 router_doc = json.loads(router_raw)
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 probe_mode = "measured"
@@ -236,9 +395,14 @@ else:
         probe_mode = "unavailable_no_lsof_or_ss"
 open_hits = sorted(set(open_hits))
 probe_failed = probe_mode.startswith(("probe_failed", "unavailable"))
+codex_sandbox = "workspace-write" if role == "author" else "read-only"
+claude_perm = "auto" if role == "author" else "plan"
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "dry_run",
+    "role": role,
+    "agent_requested": agent_select,
+    "parallel_independent_worktrees": True,
     "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "target_repo": target,
     "is_git_repo": is_git == "1",
@@ -251,8 +415,74 @@ doc = {
     "active_model_endpoint": router_doc.get("active_endpoint"),
     "router_probe": router_doc,
     "runtimes_detected": {
+        "antigravity": agy_ok == "true",
         "codex": codex_ok == "true",
         "claude": claude_ok == "true",
+    },
+    "launch_routing": {
+        "routine_native": [
+            "agy",
+            "--model",
+            agy_model,
+            "--effort",
+            agy_effort,
+            "--mode",
+            agy_mode,
+            "--print",
+        ],
+        "orca_worker_selector": [
+            "--agent",
+            "antigravity",
+            "--model",
+            f"{agy_model}-{agy_effort}",
+        ],
+        "codex_native": [
+            "codex",
+            "exec",
+            "--sandbox",
+            codex_sandbox,
+            "--ephemeral",
+            "-C",
+            target,
+            "-m",
+            codex_model,
+            "-c",
+            'service_tier="default"',
+            "-c",
+            "features.fast_mode=false",
+            "-c",
+            f'model_reasoning_effort="{codex_effort}"',
+        ],
+        "codex_local_ollama": [
+            "codex",
+            "exec",
+            "--sandbox",
+            codex_sandbox,
+            "--ephemeral",
+            "-C",
+            target,
+            "-m",
+            codex_ollama_model,
+            "-c",
+            'service_tier="default"',
+            "-c",
+            "features.fast_mode=false",
+            "-c",
+            f'model_reasoning_effort="{codex_ollama_effort}"',
+            "-c",
+            'model_provider="ollama"',
+        ],
+        "claude_normal_speed": [
+            "claude",
+            "-p",
+            "--permission-mode",
+            claude_perm,
+            "--settings",
+            '{"fastMode":false}',
+            "--no-session-persistence",
+            "--model",
+            claude_model,
+        ],
     },
     "heavy_noesis_dispatch_requested": bool(heavy_cmd),
     "verdict": "DRY_RUN_OK" if (not open_hits and not probe_failed) else "FAIL",
@@ -268,7 +498,7 @@ mkdir -p "${CONV_DIR}"
 UTC_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 WORKDIR="$(mktemp -d "/tmp/mac_conv_work_${UTC_STAMP}_XXXXXX")"
 
-if [ "${IS_GIT_REPO}" = "1" ]; then
+if [ "${ROLE}" = "audit" ] && [ "${IS_GIT_REPO}" = "1" ]; then
   AUDIT_DIR="$(mktemp -d "/tmp/mac_conv_wt_${UTC_STAMP}_XXXXXX")"
   CREATED_AUDIT_DIR="1"
   rm -rf "${AUDIT_DIR}"
@@ -278,10 +508,31 @@ else
   CREATED_AUDIT_DIR="0"
 fi
 
-PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
+RESPONSE_CONTRACT="Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
+DEFAULT_AUDIT_PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. ${RESPONSE_CONTRACT}"
+DEFAULT_COORDINATE_PROMPT="Coordinate worktree plan and verification read-only in the current workspace. ${RESPONSE_CONTRACT}"
+DEFAULT_AUTHOR_PROMPT="Execute the requested routine authoring task in the current workspace. ${RESPONSE_CONTRACT}"
+if [ -n "${TASK_PROMPT}" ]; then
+  if [ "${ROLE}" = "audit" ]; then
+    PROMPT="${TASK_PROMPT}
 
-CODEX_OLLAMA_MODEL="${MAC_CONVERGENCE_CODEX_OLLAMA_MODEL:-gemma4:26b-a4b}"
-CLAUDE_MODEL="${MAC_CONVERGENCE_CLAUDE_MODEL:-sonnet}"
+Strictly READ-ONLY (NEVER edit files). ${RESPONSE_CONTRACT}"
+  elif [ "${ROLE}" = "coordinate" ]; then
+    PROMPT="${TASK_PROMPT}
+
+Coordinate read-only in the current workspace. ${RESPONSE_CONTRACT}"
+  else
+    PROMPT="${TASK_PROMPT}
+
+${RESPONSE_CONTRACT}"
+  fi
+elif [ "${ROLE}" = "audit" ]; then
+  PROMPT="${DEFAULT_AUDIT_PROMPT}"
+elif [ "${ROLE}" = "coordinate" ]; then
+  PROMPT="${DEFAULT_COORDINATE_PROMPT}"
+else
+  PROMPT="${DEFAULT_AUTHOR_PROMPT}"
+fi
 
 ROUTER_PROBE_FILE="${WORKDIR}/router_probe.json"
 resolve_router_selection "" "${ROUTER_PROBE_FILE}" >/dev/null
@@ -299,33 +550,84 @@ PY
 ${ROUTER_SELECTION}
 EOF
 
+run_admission_gate() {
+  if [ -z "${ADMISSION_CMD}" ]; then
+    return 0
+  fi
+  local adm_rc=0
+  set +e
+  bash -c "${ADMISSION_CMD}" >/dev/null 2>&1
+  adm_rc=$?
+  set -e
+  if [ "${adm_rc}" -ne 0 ]; then
+    printf 'HOLD: admission precheck refused launch (exit=%s)\n' "${adm_rc}" >&2
+    exit "${adm_rc}"
+  fi
+}
+
+run_agy_worker() {
+  if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    printf '0 skipped_offline\n' > "${WORKDIR}/antigravity.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"antigravity ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/antigravity.out"
+    return 0
+  fi
+  if [ "${AGY_AVAIL}" != "true" ]; then
+    printf '0 skipped_not_installed\n' > "${WORKDIR}/antigravity.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"agy not installed"}\n' > "${WORKDIR}/antigravity.out"
+    return 0
+  fi
+  local rc=0 mode="antigravity_native_${ROLE}"
+  set +e
+  (
+    cd "${AUDIT_DIR}" && \
+    run_with_timeout "${TIMEOUT_SECS}" agy \
+      --model "${AGY_MODEL}" \
+      --effort "${AGY_EFFORT}" \
+      --mode "${AGY_MODE}" \
+      --print "${PROMPT}"
+  ) >"${WORKDIR}/antigravity.out" 2>"${WORKDIR}/antigravity.err"
+  rc=$?
+  set -e
+  printf '%s %s\n' "${rc}" "${mode}" > "${WORKDIR}/antigravity.meta"
+}
+
 run_codex_bg() {
+  local sandbox_mode="read-only"
+  local mode_suffix="readonly"
+  if [ "${ROLE}" = "author" ]; then
+    sandbox_mode="workspace-write"
+    mode_suffix="author"
+  elif [ "${ROLE}" = "coordinate" ]; then
+    sandbox_mode="read-only"
+    mode_suffix="coordinate"
+  fi
   if [ "${CODEX_AVAIL}" != "true" ]; then
     printf '0 skipped_not_installed\n' > "${WORKDIR}/codex.meta"
     printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"codex not installed"}\n' > "${WORKDIR}/codex.out"
     return 0
   fi
-  local rc=0 mode="codex_readonly"
+  local rc=0 mode="codex_${mode_suffix}"
   set +e
-  if [ "${MAC_CONVERGENCE_PREFER_ROUTER:-0}" != "1" ] && codex login status >/dev/null 2>&1; then
-    mode="codex_native_oauth_readonly"
+  if [ "${MAC_CONVERGENCE_OFFLINE:-0}" != "1" ] && [ "${MAC_CONVERGENCE_PREFER_ROUTER:-0}" != "1" ] && codex login status >/dev/null 2>&1; then
+    mode="codex_native_oauth_${mode_suffix}"
     run_with_timeout "${TIMEOUT_SECS}" codex exec \
-      --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
+      --sandbox "${sandbox_mode}" --ephemeral -C "${AUDIT_DIR}" \
+      -m "${CODEX_NATIVE_MODEL}" \
       -c 'service_tier="default"' -c 'features.fast_mode=false' \
-      -c 'model_reasoning_effort="medium"' \
+      -c "model_reasoning_effort=\"${CODEX_NATIVE_EFFORT}\"" \
       -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
     rc=$?
   elif [ "${ROUTER_ROUTE}" = "local_ollama" ] && [ -n "${ROUTER_ENDPOINT}" ]; then
-    mode="codex_local_ollama_readonly"
+    mode="codex_local_ollama_${mode_suffix}"
     local ollama_v1="${ROUTER_ENDPOINT%/}/v1"
     OLLAMA_API_KEY="${OLLAMA_API_KEY:-ollama}" \
       MAC_CONVERGENCE_ACTIVE_ROUTE="${ROUTER_ROUTE}" \
       MAC_CONVERGENCE_ACTIVE_ENDPOINT="${ROUTER_ENDPOINT}" \
       run_with_timeout "${TIMEOUT_SECS}" codex exec \
-      --sandbox read-only --ephemeral -C "${AUDIT_DIR}" \
+      --sandbox "${sandbox_mode}" --ephemeral -C "${AUDIT_DIR}" \
       -m "${CODEX_OLLAMA_MODEL}" \
       -c 'service_tier="default"' -c 'features.fast_mode=false' \
-      -c 'model_reasoning_effort="medium"' \
+      -c "model_reasoning_effort=\"${CODEX_OLLAMA_EFFORT}\"" \
       -c 'model_provider="ollama"' \
       -c 'model_providers.ollama.name="Ollama"' \
       -c "model_providers.ollama.base_url=\"${ollama_v1}\"" \
@@ -333,6 +635,10 @@ run_codex_bg() {
       -c 'model_providers.ollama.env_key="OLLAMA_API_KEY"' \
       -o "${WORKDIR}/codex.out" "${PROMPT}" >"${WORKDIR}/codex.log" 2>&1
     rc=$?
+  elif [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    mode="skipped_offline"
+    rc=0
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"offline and local Ollama unavailable"}\n' > "${WORKDIR}/codex.out"
   else
     mode="skipped_no_auth"
     rc=0
@@ -343,6 +649,20 @@ run_codex_bg() {
 }
 
 run_claude_bg() {
+  if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    printf '0 skipped_offline\n' > "${WORKDIR}/claude.meta"
+    printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/claude.out"
+    return 0
+  fi
+  local perm_mode="plan"
+  local mode_name="claude_plan_readonly"
+  if [ "${ROLE}" = "author" ]; then
+    perm_mode="auto"
+    mode_name="claude_auto_author"
+  elif [ "${ROLE}" = "coordinate" ]; then
+    perm_mode="plan"
+    mode_name="claude_plan_coordinate"
+  fi
   if [ "${CLAUDE_AVAIL}" != "true" ]; then
     printf '0 skipped_not_installed\n' > "${WORKDIR}/claude.meta"
     printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude not installed"}\n' > "${WORKDIR}/claude.out"
@@ -350,28 +670,110 @@ run_claude_bg() {
   fi
   local rc=0
   set +e
-  (
-    cd "${AUDIT_DIR}" && \
-    printf '%s\n' "${PROMPT}" | run_with_timeout "${TIMEOUT_SECS}" claude -p \
-      --permission-mode plan \
-      --max-turns 14 \
-      --tools "Read,Grep,Glob" \
-      --strict-mcp-config \
-      --mcp-config '{"mcpServers":{}}' \
-      --no-session-persistence \
-      --model "${CLAUDE_MODEL}"
-  ) >"${WORKDIR}/claude.out" 2>"${WORKDIR}/claude.err"
-  rc=$?
+  if [ "${ROLE}" = "audit" ]; then
+    (
+      cd "${AUDIT_DIR}" && \
+      printf '%s\n' "${PROMPT}" | run_with_timeout "${TIMEOUT_SECS}" claude -p \
+        --permission-mode "${perm_mode}" \
+        --max-turns 14 \
+        --tools "Read,Grep,Glob" \
+        --strict-mcp-config \
+        --mcp-config '{"mcpServers":{}}' \
+        --settings '{"fastMode":false}' \
+        --no-session-persistence \
+        --model "${CLAUDE_MODEL}"
+    ) >"${WORKDIR}/claude.out" 2>"${WORKDIR}/claude.err"
+    rc=$?
+  else
+    (
+      cd "${AUDIT_DIR}" && \
+      printf '%s\n' "${PROMPT}" | run_with_timeout "${TIMEOUT_SECS}" claude -p \
+        --permission-mode "${perm_mode}" \
+        --settings '{"fastMode":false}' \
+        --no-session-persistence \
+        --model "${CLAUDE_MODEL}"
+    ) >"${WORKDIR}/claude.out" 2>"${WORKDIR}/claude.err"
+    rc=$?
+  fi
   set -e
-  printf '%s claude_plan_readonly\n' "${rc}" > "${WORKDIR}/claude.meta"
+  printf '%s %s\n' "${rc}" "${mode_name}" > "${WORKDIR}/claude.meta"
 }
 
-run_codex_bg &
-PID_CODEX=$!
-run_claude_bg &
-PID_CLAUDE=$!
-
-wait "${PID_CODEX}" "${PID_CLAUDE}"
+SELECTED_RUNTIMES="codex,claude"
+if [ "${ROLE}" = "audit" ]; then
+  case "${AGENT_SELECT}" in
+    auto)
+      if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+        run_codex_bg
+        printf '0 skipped_offline\n' > "${WORKDIR}/claude.meta"
+        printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/claude.out"
+      else
+        run_admission_gate
+        run_codex_bg &
+        PID_CODEX=$!
+        run_claude_bg &
+        PID_CLAUDE=$!
+        wait "${PID_CODEX}" "${PID_CLAUDE}"
+      fi
+      SELECTED_RUNTIMES="codex,claude"
+      ;;
+    codex)
+      if [ "${MAC_CONVERGENCE_OFFLINE:-0}" != "1" ]; then
+        run_admission_gate
+      fi
+      run_codex_bg
+      SELECTED_RUNTIMES="codex"
+      ;;
+    claude)
+      run_admission_gate
+      run_claude_bg
+      SELECTED_RUNTIMES="claude"
+      ;;
+    antigravity)
+      run_admission_gate
+      run_agy_worker
+      SELECTED_RUNTIMES="antigravity"
+      ;;
+  esac
+else
+  # Routine authoring or coordination: native Antigravity Gemini 4 Neon xhigh by default,
+  # with offline local Ollama fallback and explicit role overrides for normal-speed Codex/Claude.
+  case "${AGENT_SELECT}" in
+    auto)
+      if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ] || { [ "${AGY_AVAIL}" != "true" ] && [ "${ROUTER_ROUTE}" = "local_ollama" ]; }; then
+        if [ "${ROUTER_ROUTE}" = "local_ollama" ] && [ -n "${ROUTER_ENDPOINT}" ] && [ "${CODEX_AVAIL}" = "true" ]; then
+          MAC_CONVERGENCE_OFFLINE=1 run_codex_bg
+          SELECTED_RUNTIMES="codex"
+        else
+          printf '0 skipped_offline\n' > "${WORKDIR}/antigravity.meta"
+          printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"offline and local Ollama unavailable"}\n' > "${WORKDIR}/antigravity.out"
+          SELECTED_RUNTIMES="antigravity"
+        fi
+      else
+        run_admission_gate
+        run_agy_worker
+        SELECTED_RUNTIMES="antigravity"
+      fi
+      ;;
+    antigravity)
+      run_admission_gate
+      run_agy_worker
+      SELECTED_RUNTIMES="antigravity"
+      ;;
+    codex)
+      if [ "${MAC_CONVERGENCE_OFFLINE:-0}" != "1" ] && [ "${MAC_CONVERGENCE_PREFER_ROUTER:-0}" != "1" ]; then
+        run_admission_gate
+      fi
+      run_codex_bg
+      SELECTED_RUNTIMES="codex"
+      ;;
+    claude)
+      run_admission_gate
+      run_claude_bg
+      SELECTED_RUNTIMES="claude"
+      ;;
+  esac
+fi
 
 HEAVY_STATUS="not_requested"
 if [ -n "${DISPATCH_HEAVY_CMD}" ]; then
@@ -394,8 +796,10 @@ if [ -n "${DISPATCH_HEAVY_CMD}" ]; then
   fi
 fi
 
-"${PYTHON_BIN}" - "${AUDIT_DIR}" "${TARGET_REPO}" "${REPO_ROOT}" "${WORKDIR}" "${STATUS_FILE}" "${ONCE}" "${HEAVY_STATUS}" "${FAIL_ON_ADVISORY_GAPS}" <<'PY'
-import json, os, pathlib, re, shutil, subprocess, sys
+"${PYTHON_BIN}" - \
+  "${AUDIT_DIR}" "${TARGET_REPO}" "${REPO_ROOT}" "${WORKDIR}" "${STATUS_FILE}" \
+  "${ONCE}" "${HEAVY_STATUS}" "${FAIL_ON_ADVISORY_GAPS}" "${ROLE}" "${AGENT_SELECT}" "${SELECTED_RUNTIMES}" <<'PY'
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 from datetime import datetime, timezone
 
 audit_dir = pathlib.Path(sys.argv[1])
@@ -406,6 +810,9 @@ status_file = pathlib.Path(sys.argv[5])
 once_flag = sys.argv[6] == "1"
 heavy_status = sys.argv[7]
 fail_on_advisory = sys.argv[8] == "1"
+role = sys.argv[9]
+agent_requested = sys.argv[10]
+selected_runtimes = [r for r in sys.argv[11].split(",") if r]
 
 gaps = []
 worker_failures = []
@@ -527,7 +934,7 @@ def read_worker(name: str) -> dict:
         parsed = {"raw_excerpt": raw[:400]}
     return {"exit_code": rc, "mode": mode, "valid_json": valid_json, "parsed": parsed}
 
-per_runtime = {k: read_worker(k) for k in ("codex", "claude")}
+per_runtime = {k: read_worker(k) for k in selected_runtimes}
 executed_workers = 0
 for name, info in per_runtime.items():
     mode = info["mode"]
@@ -539,14 +946,25 @@ for name, info in per_runtime.items():
     if rc != 0:
         worker_failures.append(f"worker_exit_nonzero:{name}:{rc}")
         continue
-    if not info["valid_json"] or "verdict" not in parsed or not isinstance(parsed.get("open_gaps"), list):
+    raw_gaps = parsed.get("open_gaps")
+    raw_verdict = parsed.get("verdict")
+    raw_summary = parsed.get("summary")
+    if (
+        not info["valid_json"]
+        or not isinstance(raw_gaps, list)
+        or not all(isinstance(g, str) for g in raw_gaps)
+        or not isinstance(raw_verdict, str)
+        or not raw_verdict.strip()
+        or not isinstance(raw_summary, str)
+        or not raw_summary.strip()
+    ):
         worker_failures.append(f"worker_invalid_json:{name}")
         continue
-    w_verdict = str(parsed.get("verdict", "")).upper()
+    w_verdict = raw_verdict.strip().upper()
     if w_verdict not in ("PASS", "WARN", "SKIPPED"):
         worker_failures.append(f"worker_verdict_{w_verdict.lower()}:{name}")
-    for gap_item in parsed.get("open_gaps", []):
-        gap_str = str(gap_item).strip()
+    for gap_item in raw_gaps:
+        gap_str = gap_item.strip()
         if gap_str:
             agent_reported_gaps.append(f"{name}:{gap_str}")
 
@@ -570,6 +988,9 @@ if router_probe_file.is_file():
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "once" if once_flag else "loop",
+    "role": role,
+    "agent_requested": agent_requested,
+    "parallel_independent_worktrees": True,
     "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "target_repo": str(target_repo),
     "mac_broker_ports": len(open_broker_ports) if broker_probe_mode == "measured" else None,
@@ -589,9 +1010,17 @@ doc = {
     "verdict": verdict,
 }
 raw_json = json.dumps(doc, indent=2, allow_nan=False) + "\n"
-tmp = status_file.parent / f".{status_file.name}.tmp"
-tmp.write_text(raw_json, encoding="utf-8")
-os.replace(tmp, status_file)
+with tempfile.NamedTemporaryFile(
+    mode="w",
+    encoding="utf-8",
+    dir=status_file.parent,
+    prefix=f".{status_file.name}.{os.getpid()}.",
+    suffix=".tmp",
+    delete=False,
+) as tmp_fh:
+    tmp_fh.write(raw_json)
+    tmp_path = pathlib.Path(tmp_fh.name)
+os.replace(tmp_path, status_file)
 print(raw_json, end="")
 if verdict == "FAIL":
     sys.exit(1)

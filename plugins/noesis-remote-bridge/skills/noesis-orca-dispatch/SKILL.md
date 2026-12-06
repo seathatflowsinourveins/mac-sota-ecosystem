@@ -156,7 +156,8 @@ Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MAS
      --worktree new-top-level \
      --repo 'id:<macRepoId>' \
      --name mac-native-check \
-     --agent claude \
+     --agent antigravity \
+     --model gemini-4-neon-xhigh \
      --setup run \
      --spec-file /tmp/mac-task.md \
      --json
