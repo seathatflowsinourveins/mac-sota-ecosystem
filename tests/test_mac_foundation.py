@@ -10696,7 +10696,8 @@ def _setup_pw_lock_name_mismatch(repo: Path, mem: Path) -> None:
         encoding="utf-8",
     )
     (repo / "node_modules").mkdir(exist_ok=True)
-    (repo / "node_modules" / ".package-lock.json").write_text(
+    hidden_root = repo / "node_modules" / ".package-lock.json"
+    hidden_root.write_text(
         json.dumps(
             {
                 "lockfileVersion": 3,
@@ -10713,6 +10714,10 @@ def _setup_pw_lock_name_mismatch(repo: Path, mem: Path) -> None:
         ),
         encoding="utf-8",
     )
+    # Ensure Arborist's hidden-lockfile freshness check (assertNoNewer, 10ms window) is
+    # deterministic regardless of filesystem mtime granularity or runner load.
+    newer = time.time() + 2.0
+    os.utime(hidden_root, (newer, newer))
 
 
 S5_MEMBER_LOCAL_CASES: tuple[
@@ -10806,13 +10811,13 @@ def test_adr0001_project_mcp_npm_member_local_selector_pairs(
     (sibling / "package.json").write_text(
         json.dumps({"name": "fixture-beta", "version": "1.0.0"}), encoding="utf-8"
     )
-    setup_fn(repo, member)
     target = member / project_file
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
         json.dumps({"mcpServers": {"playwright": _pw(["-y", spec])}}),
         encoding="utf-8",
     )
+    setup_fn(repo, member)
     violations = _project_mcp_registration_violations(member, releases=_fixture_releases())
     if expected is None:
         assert violations == [], (case_id, project_file, violations)
