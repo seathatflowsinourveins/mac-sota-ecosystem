@@ -8044,8 +8044,9 @@ def _npm_pre_inventory_short_circuit(
     if npm_dir is None or NODE_BIN is None:
         return {}, "cannot resolve npm pre-inventory short-circuits without pinned npm"
     pacote_mod = npm_dir / "node_modules" / "pacote"
+    pkg_json_mod = npm_dir / "node_modules" / "@npmcli" / "package-json"
     file_exists_mod = npm_dir / "node_modules" / "libnpmexec" / "lib" / "file-exists.js"
-    if not pacote_mod.is_dir() or not file_exists_mod.is_file():
+    if not pacote_mod.is_dir() or not pkg_json_mod.is_dir() or not file_exists_mod.is_file():
         return {}, "cannot resolve npm pre-inventory short-circuits without pinned libnpmexec"
     project_res = project.resolve()
     pkg_dirs = list(dict.fromkeys((project_res, launch_dir.resolve())))
@@ -8072,16 +8073,21 @@ def _npm_pre_inventory_short_circuit(
     script = (
         "const fs=require('node:fs'),path=require('node:path');"
         "const pacote=require(process.argv[1]);"
-        "const {localFileExists}=require(process.argv[2]);"
-        "const projectDir=process.argv[3],selector=process.argv[4];"
-        "const pkgDirs=JSON.parse(process.argv[5]);"
+        "const PackageJson=require(process.argv[2]);"
+        "const {localFileExists}=require(process.argv[3]);"
+        "const projectDir=process.argv[4],selector=process.argv[5];"
+        "const pkgDirs=JSON.parse(process.argv[6]);"
         "const real=p=>{try{return fs.realpathSync(p)}catch{return path.resolve(p)}};"
         "(async()=>{"
         "for(const p of pkgDirs){"
         "if(!fs.existsSync(path.join(p,'package.json'))){continue;}"
         "const mani=await pacote.manifest(p,{allowDirectory:'all'}).catch(()=>null);"
-        "if(mani&&mani.bin&&Object.prototype.hasOwnProperty.call(mani.bin,selector)){"
-        "const rel=mani.bin[selector];"
+        "const norm=typeof PackageJson.normalize==='function'?"
+        "await PackageJson.normalize(p,{steps:['binDir',...(PackageJson.normalizeSteps||[])]})"
+        ".then(x=>x.content).catch(()=>null):null;"
+        "const bins={...((norm&&norm.bin)||{}),...((mani&&mani.bin)||{})};"
+        "if(Object.prototype.hasOwnProperty.call(bins,selector)){"
+        "const rel=bins[selector];"
         "console.log(JSON.stringify({ok:true,result:{found:true,kind:'pkg_bin',"
         "pkg_dir:real(p),selector,bin_target:rel,target:real(path.resolve(p,rel))}}));"
         "return;}}"
@@ -8103,6 +8109,7 @@ def _npm_pre_inventory_short_circuit(
             "-e",
             script,
             str(pacote_mod),
+            str(pkg_json_mod),
             str(file_exists_mod),
             str(project_res),
             selector,
