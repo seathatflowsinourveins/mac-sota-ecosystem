@@ -141,7 +141,7 @@ backup_if_diff() {
   if [[ -f "${dst}" ]] && ! cmp -s "${src}" "${dst}"; then
     local ts
     ts="$(date +%Y%m%d%H%M%S)"
-    run_cmd cp "${dst}" "${dst}.bak.${ts}"
+    run_cmd cp -p "${dst}" "${dst}.bak.${ts}"
     log "Backed up existing ${dst} -> ${dst}.bak.${ts}"
   fi
 }
@@ -2927,7 +2927,11 @@ migrate_managed_codebase_memory_paths() {
       die "Python TOML parser unavailable; cannot inspect/migrate ${codex_dst}"
     fi
     local codex_tmp=""
-    codex_tmp="$(mktemp)"
+    if [[ "${DRY_RUN}" == true ]]; then
+      codex_tmp="$(mktemp)"
+    else
+      codex_tmp="$(mktemp "$(dirname "${codex_dst}")/.config.toml.mig.XXXXXX")"
+    fi
     local codex_res=""
     codex_res="$("${py_toml}" - "${codex_dst}" "${codex_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
 import copy, json, os, pathlib, re, stat, sys
@@ -2939,7 +2943,8 @@ except ImportError:
     import tomli as tomllib
 
 src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
-src_mode = stat.S_IMODE(os.stat(src_path).st_mode)
+src_stat = os.stat(src_path)
+src_mode = stat.S_IMODE(src_stat.st_mode)
 raw = pathlib.Path(src_path).read_text(encoding="utf-8")
 try:
     doc = tomllib.loads(raw)
@@ -3049,6 +3054,10 @@ if replaced[0] == 0 or verified_doc != expected_doc:
 
 pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
 os.chmod(tmp_path, src_mode)
+try:
+    os.chown(tmp_path, -1, src_stat.st_gid)
+except OSError:
+    pass
 print("MIGRATED")
 PY
 )" || codex_res="ERR:python_failed"
@@ -3152,7 +3161,11 @@ reconcile_managed_runtime_defaults() {
       die "Python TOML parser unavailable; cannot reconcile managed Codex defaults in ${codex_dst}"
     fi
     local codex_tmp=""
-    codex_tmp="$(mktemp)"
+    if [[ "${DRY_RUN}" == true ]]; then
+      codex_tmp="$(mktemp)"
+    else
+      codex_tmp="$(mktemp "$(dirname "${codex_dst}")/.config.toml.tmp.XXXXXX")"
+    fi
     local codex_res=""
     codex_res="$("${py_toml}" - \
       "${codex_dst}" \
@@ -3169,7 +3182,8 @@ except ImportError:
     import tomli as tomllib
 
 src_path, tmp_path, want_model, want_effort, want_tier = sys.argv[1:6]
-src_mode = stat.S_IMODE(os.stat(src_path).st_mode)
+src_stat = os.stat(src_path)
+src_mode = stat.S_IMODE(src_stat.st_mode)
 raw = pathlib.Path(src_path).read_text(encoding="utf-8")
 try:
     doc = tomllib.loads(raw)
@@ -3548,6 +3562,10 @@ if verified_doc != expected_doc:
 
 pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
 os.chmod(tmp_path, src_mode)
+try:
+    os.chown(tmp_path, -1, src_stat.st_gid)
+except OSError:
+    pass
 print("MIGRATED")
 PY
 )" || codex_res="ERR:python_failed"
@@ -3576,13 +3594,18 @@ PY
       die "Python 3 unavailable; cannot reconcile managed Claude defaults in ${claude_dst}"
     fi
     local claude_tmp=""
-    claude_tmp="$(mktemp)"
+    if [[ "${DRY_RUN}" == true ]]; then
+      claude_tmp="$(mktemp)"
+    else
+      claude_tmp="$(mktemp "$(dirname "${claude_dst}")/.settings.json.tmp.XXXXXX")"
+    fi
     local claude_res=""
     claude_res="$("${py_bin}" -I - "${claude_dst}" "${claude_tmp}" <<'PY'
 import json, os, pathlib, stat, sys
 
 src_path, tmp_path = sys.argv[1:3]
-src_mode = stat.S_IMODE(os.stat(src_path).st_mode)
+src_stat = os.stat(src_path)
+src_mode = stat.S_IMODE(src_stat.st_mode)
 try:
     doc = json.loads(pathlib.Path(src_path).read_text(encoding="utf-8"))
 except Exception as exc:
@@ -3605,6 +3628,10 @@ if json.loads(rendered).get("fastMode") is not False:
 
 pathlib.Path(tmp_path).write_text(rendered, encoding="utf-8")
 os.chmod(tmp_path, src_mode)
+try:
+    os.chown(tmp_path, -1, src_stat.st_gid)
+except OSError:
+    pass
 print("MIGRATED")
 PY
 )" || claude_res="ERR:python_failed"

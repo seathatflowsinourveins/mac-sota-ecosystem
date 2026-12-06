@@ -113,6 +113,22 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         encoding="utf-8",
     )
     (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+    codex_cfg = fake_home / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+    codex_cfg.write_text(
+        'model = "gpt-6.2-sol"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        "[features]\n"
+        "fast_mode = false\n",
+        encoding="utf-8",
+    )
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+    claude_cfg.write_text(
+        json.dumps({"fastMode": False, "model": "claude-fable-5-2"}) + "\n",
+        encoding="utf-8",
+    )
     return fake_home, mock_bin
 
 

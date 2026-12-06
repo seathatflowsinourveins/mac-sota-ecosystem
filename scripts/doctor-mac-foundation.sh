@@ -618,7 +618,11 @@ PY
   fi
 
   local codex_cfg="${HOME}/.codex/config.toml"
-  if [[ -f "${codex_cfg}" ]]; then
+  if [[ ! -e "${codex_cfg}" && ! -L "${codex_cfg}" ]]; then
+    fail "Missing managed Codex config (${codex_cfg}): required by ADR-0004 for normal-speed defaults (model=${CODEX_DEFAULT_MODEL}, model_reasoning_effort=${CODEX_DEFAULT_REASONING_EFFORT}, service_tier=${CODEX_DEFAULT_SERVICE_TIER}, features.fast_mode=false); run scripts/install-mac-foundation.sh"
+  elif [[ ! -f "${codex_cfg}" ]]; then
+    fail "Managed Codex config (${codex_cfg}) is not a readable regular file: required by ADR-0004 for normal-speed defaults; run scripts/install-mac-foundation.sh"
+  else
     if [[ ! -r "${codex_cfg}" ]]; then
       fail "Codex config (${codex_cfg}) unreadable (permission denied)"
     elif [[ -z "${PYTHON_BIN}" ]]; then
@@ -763,7 +767,11 @@ PY
   fi
 
   local claude_cfg="${HOME}/.claude/settings.json"
-  if [[ -f "${claude_cfg}" ]]; then
+  if [[ ! -e "${claude_cfg}" && ! -L "${claude_cfg}" ]]; then
+    fail "Missing managed Claude config (${claude_cfg}): required by ADR-0004 for normal-speed defaults (fastMode=false); run scripts/install-mac-foundation.sh"
+  elif [[ ! -f "${claude_cfg}" ]]; then
+    fail "Managed Claude config (${claude_cfg}) is not a readable regular file: required by ADR-0004 for normal-speed defaults; run scripts/install-mac-foundation.sh"
+  else
     if [[ ! -r "${claude_cfg}" ]]; then
       fail "Claude config (${claude_cfg}) unreadable (permission denied)"
     elif [[ -z "${PYTHON_BIN}" ]]; then

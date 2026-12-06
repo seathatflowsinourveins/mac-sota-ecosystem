@@ -969,6 +969,22 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         encoding="utf-8",
     )
     (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+    codex_cfg = fake_home / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+    codex_cfg.write_text(
+        'model = "gpt-6.2-sol"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        "[features]\n"
+        "fast_mode = false\n",
+        encoding="utf-8",
+    )
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+    claude_cfg.write_text(
+        json.dumps({"fastMode": False, "model": "claude-fable-5-2"}) + "\n",
+        encoding="utf-8",
+    )
 
     proc = subprocess.run(
         [BASH_BIN, str(doctor_script), "--json"],
@@ -1151,6 +1167,22 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         encoding="utf-8",
     )
     (fake_home / ".gemini" / "config" / "plugins" / "sample-plugin").mkdir(parents=True)
+    codex_cfg = fake_home / ".codex" / "config.toml"
+    codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+    codex_cfg.write_text(
+        'model = "gpt-6.2-sol"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        "[features]\n"
+        "fast_mode = false\n",
+        encoding="utf-8",
+    )
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+    claude_cfg.write_text(
+        json.dumps({"fastMode": False, "model": "claude-fable-5-2"}) + "\n",
+        encoding="utf-8",
+    )
     return fake_home, mock_bin
 
 
@@ -6378,6 +6410,25 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     )
     stale_claude.write_text(stale_claude_init, encoding="utf-8")
     stale_claude.chmod(0o600)
+    stale_codex_st_before = stale_codex.stat()
+    stale_claude_st_before = stale_claude.stat()
+
+    # Protected credential/account paths must stay untouched byte-for-byte with intact modes/ids.
+    protected_paths = (
+        (stale_home / ".gemini" / "config" / "config.json", '{"keep":"agy-auth"}\n', 0o600),
+        (stale_home / ".config" / "fnox" / "age.txt", "AGE-PLACEHOLDER-TEST-ONLY\n", 0o600),
+        (stale_home / ".codex" / "auth.json", '{"keep":"codex-auth"}\n', 0o600),
+        (stale_home / ".claude.json", '{"keep":"claude-user"}\n', 0o600),
+    )
+    protected_before: list[tuple[Path, bytes, int, int, int]] = []
+    for ppath, pbody, pmode in protected_paths:
+        ppath.parent.mkdir(parents=True, exist_ok=True)
+        ppath.write_text(pbody, encoding="utf-8")
+        ppath.chmod(pmode)
+        pst = ppath.stat()
+        protected_before.append(
+            (ppath, ppath.read_bytes(), pst.st_mode & 0o777, pst.st_uid, pst.st_gid)
+        )
 
     r_dry = subprocess.run(
         [*base_args, "--dry-run"],
@@ -6422,6 +6473,10 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
         "args": ["--stdio"],
     }
     assert (stale_codex.stat().st_mode & 0o777) == 0o640
+    assert (stale_codex.stat().st_uid, stale_codex.stat().st_gid) == (
+        stale_codex_st_before.st_uid,
+        stale_codex_st_before.st_gid,
+    )
 
     claude_after = json.loads(stale_claude.read_text(encoding="utf-8"))
     assert claude_after["fastMode"] is False
@@ -6430,11 +6485,22 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert claude_after["customOwnerData"] == {"note": "preserve-me", "unicode": "caf\u00e9"}
     assert claude_after["permissions"] == {"defaultMode": "plan", "deny": ["Read(.env)"]}
     assert (stale_claude.stat().st_mode & 0o777) == 0o600
+    assert (stale_claude.stat().st_uid, stale_claude.stat().st_gid) == (
+        stale_claude_st_before.st_uid,
+        stale_claude_st_before.st_gid,
+    )
 
     codex_baks1 = sorted(stale_codex.parent.glob("config.toml.bak.*"))
     claude_baks1 = sorted(stale_claude.parent.glob("settings.json.bak.*"))
     assert len(codex_baks1) == 1
     assert len(claude_baks1) == 1
+    assert (codex_baks1[0].stat().st_mode & 0o777) == 0o640
+    assert (claude_baks1[0].stat().st_mode & 0o777) == 0o600
+
+    for ppath, pbytes, pmode, puid, pgid in protected_before:
+        assert ppath.read_bytes() == pbytes
+        pst = ppath.stat()
+        assert (pst.st_mode & 0o777, pst.st_uid, pst.st_gid) == (pmode, puid, pgid)
 
     stale_codex_bytes = stale_codex.read_bytes()
     stale_claude_bytes = stale_claude.read_bytes()
@@ -6452,6 +6518,10 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert sorted(stale_claude.parent.glob("settings.json.bak.*")) == claude_baks1
     assert (stale_codex.stat().st_mode & 0o777) == 0o640
     assert (stale_claude.stat().st_mode & 0o777) == 0o600
+    for ppath, pbytes, pmode, puid, pgid in protected_before:
+        assert ppath.read_bytes() == pbytes
+        pst = ppath.stat()
+        assert (pst.st_mode & 0o777, pst.st_uid, pst.st_gid) == (pmode, puid, pgid)
 
     # 3. Edge shapes: missing keys + dotted `features.*` (must not emit conflicting `[features]`),
     #    missing Claude `fastMode`, plus inline `features = { ... }` + historical ADR-0059 values.
@@ -6539,7 +6609,7 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
 
 
 def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_path: Path) -> None:
-    """Doctor enforces all 4 effective Codex defaults and Claude fastMode=false fail-closed."""
+    """Doctor enforces managed Codex/Claude presence, 4 Codex defaults, and Claude fastMode."""
     doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
     fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
     env = {"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"}
@@ -6550,6 +6620,7 @@ def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_pat
     claude_cfg.parent.mkdir(parents=True, exist_ok=True)
 
     conforming_codex = (
+        "# owner comment\n"
         'model = "gpt-6.2-sol"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
@@ -6563,19 +6634,123 @@ def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_pat
         {"fastMode": False, "model": "claude-fable-5-2", "customUserKey": "kept"}
     )
     codex_cfg.write_text(conforming_codex, encoding="utf-8")
+    codex_cfg.chmod(0o640)
     claude_cfg.write_text(conforming_claude + "\n", encoding="utf-8")
+    claude_cfg.chmod(0o600)
 
-    r_pass = subprocess.run(
-        [BASH_BIN, str(doctor_script), "--json"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r_pass.returncode == 0, f"stdout={r_pass.stdout}\nstderr={r_pass.stderr}"
-    pass_data = json.loads(r_pass.stdout)
-    assert pass_data["verdict"] == "PASS"
-    assert pass_data["fail_count"] == 0
+    def _run_readonly_doctor(*extra_args: str) -> tuple[int, dict[str, object]]:
+        before = {
+            p.relative_to(fake_home).as_posix(): (
+                p.lstat().st_mode,
+                p.lstat().st_uid,
+                p.lstat().st_gid,
+                p.read_bytes() if (p.is_file() and not p.is_symlink()) else None,
+            )
+            for p in sorted(fake_home.rglob("*"))
+        }
+        proc = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json", *extra_args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        after = {
+            p.relative_to(fake_home).as_posix(): (
+                p.lstat().st_mode,
+                p.lstat().st_uid,
+                p.lstat().st_gid,
+                p.read_bytes() if (p.is_file() and not p.is_symlink()) else None,
+            )
+            for p in sorted(fake_home.rglob("*"))
+        }
+        assert before == after, "doctor must remain strictly read-only"
+        return proc.returncode, json.loads(proc.stdout)
+
+    # 1. Conforming case passes cleanly under both ordinary --without-launchd and live modes.
+    for extra in (("--without-launchd",), ()):
+        rc_pass, pass_data = _run_readonly_doctor(*extra)
+        assert rc_pass == 0, f"extra={extra} data={pass_data}"
+        assert pass_data["verdict"] == "PASS"
+        assert pass_data["fail_count"] == 0
+
+    # 2. Missing managed Codex config alone -> actionable file-specific FAIL, Claude stays clean.
+    codex_cfg.unlink()
+    rc_miss_codex, miss_codex = _run_readonly_doctor("--without-launchd")
+    assert rc_miss_codex != 0
+    assert miss_codex["verdict"] == "FAIL"
+    assert miss_codex["fail_count"] == 1
+    miss_codex_failures = miss_codex["failures"]
+    assert isinstance(miss_codex_failures, list)
+    assert any(
+        "Missing managed Codex config" in f
+        and str(codex_cfg) in f
+        and "ADR-0004" in f
+        and "scripts/install-mac-foundation.sh" in f
+        for f in miss_codex_failures
+    ), miss_codex_failures
+    assert not any("Claude config" in f for f in miss_codex_failures), miss_codex_failures
+
+    # 3. Missing managed Claude config alone -> actionable file-specific FAIL, Codex stays clean.
+    codex_cfg.write_text(conforming_codex, encoding="utf-8")
+    codex_cfg.chmod(0o640)
+    claude_cfg.unlink()
+    rc_miss_claude, miss_claude = _run_readonly_doctor("--without-launchd")
+    assert rc_miss_claude != 0
+    assert miss_claude["verdict"] == "FAIL"
+    assert miss_claude["fail_count"] == 1
+    miss_claude_failures = miss_claude["failures"]
+    assert isinstance(miss_claude_failures, list)
+    assert any(
+        "Missing managed Claude config" in f
+        and str(claude_cfg) in f
+        and "ADR-0004" in f
+        and "scripts/install-mac-foundation.sh" in f
+        for f in miss_claude_failures
+    ), miss_claude_failures
+    assert not any("Codex config" in f for f in miss_claude_failures), miss_claude_failures
+
+    # 4. Both managed configs missing -> FAIL with BOTH distinct file-specific actionable reasons.
+    codex_cfg.unlink()
+    rc_miss_both, miss_both = _run_readonly_doctor("--without-launchd")
+    assert rc_miss_both != 0
+    assert miss_both["verdict"] == "FAIL"
+    assert miss_both["fail_count"] == 2
+    miss_both_failures = miss_both["failures"]
+    assert isinstance(miss_both_failures, list)
+    assert any(
+        "Missing managed Codex config" in f and str(codex_cfg) in f for f in miss_both_failures
+    ), miss_both_failures
+    assert any(
+        "Missing managed Claude config" in f and str(claude_cfg) in f for f in miss_both_failures
+    ), miss_both_failures
+
+    # 5. Non-regular paths (dangling symlink / directory) fail closed explicitly for each file.
+    codex_cfg.symlink_to(fake_home / ".codex" / "dangling-target.toml")
+    claude_cfg.mkdir()
+    try:
+        rc_nonreg, nonreg = _run_readonly_doctor("--without-launchd")
+        assert rc_nonreg != 0
+        assert nonreg["verdict"] == "FAIL"
+        nonreg_failures = nonreg["failures"]
+        assert isinstance(nonreg_failures, list)
+        assert any(
+            "Managed Codex config" in f and "not a readable regular file" in f
+            for f in nonreg_failures
+        ), nonreg_failures
+        assert any(
+            "Managed Claude config" in f and "not a readable regular file" in f
+            for f in nonreg_failures
+        ), nonreg_failures
+    finally:
+        codex_cfg.unlink()
+        claude_cfg.rmdir()
+
+    # Restore conforming files for wrong-value controls.
+    codex_cfg.write_text(conforming_codex, encoding="utf-8")
+    codex_cfg.chmod(0o640)
+    claude_cfg.write_text(conforming_claude + "\n", encoding="utf-8")
+    claude_cfg.chmod(0o600)
 
     for label, drifted_toml, expected_token in (
         (
@@ -6601,19 +6776,24 @@ def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_pat
             "model_reasoning_effort=",
         ),
         (
+            "priority_tier",
+            conforming_codex.replace('service_tier = "default"', 'service_tier = "priority"', 1),
+            "service_tier=priority!=default",
+        ),
+        (
             "fast_tier",
-            conforming_codex.replace('service_tier = "default"', 'service_tier = "fast"'),
-            "service_tier=",
+            conforming_codex.replace('service_tier = "default"', 'service_tier = "fast"', 1),
+            "service_tier=fast!=default",
         ),
         (
             "missing_tier",
-            conforming_codex.replace('service_tier = "default"\n', ""),
+            conforming_codex.replace('service_tier = "default"\n', "", 1),
             "service_tier=",
         ),
         (
             "fast_mode_true",
             conforming_codex.replace("fast_mode = false", "fast_mode = true"),
-            "features.fast_mode=",
+            "features.fast_mode=true!=false",
         ),
         (
             "missing_fast_mode",
@@ -6634,40 +6814,37 @@ def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_pat
         ),
     ):
         codex_cfg.write_text(drifted_toml, encoding="utf-8")
-        r_bad = subprocess.run(
-            [BASH_BIN, str(doctor_script), "--json"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert r_bad.returncode != 0, f"Expected doctor FAIL for Codex {label}"
-        bad_data = json.loads(r_bad.stdout)
+        codex_cfg.chmod(0o640)
+        rc_bad, bad_data = _run_readonly_doctor("--without-launchd")
+        assert rc_bad != 0, f"Expected doctor FAIL for Codex {label}"
         assert bad_data["verdict"] == "FAIL"
-        assert any("Codex config" in f and expected_token in f for f in bad_data["failures"]), (
-            f"{label}: missing {expected_token} in {bad_data['failures']}"
+        bad_failures = bad_data["failures"]
+        assert isinstance(bad_failures, list)
+        assert any("Codex config" in f and expected_token in f for f in bad_failures), (
+            f"{label}: missing {expected_token} in {bad_failures}"
         )
 
     # Restore conforming Codex and test every Claude fastMode drift/invalid case.
     codex_cfg.write_text(conforming_codex, encoding="utf-8")
+    codex_cfg.chmod(0o640)
     for label, bad_claude_raw, expected_substr in (
-        ("fastMode_true", '{"fastMode": true, "model": "claude-fable-5-2"}\n', "fastMode=true"),
+        (
+            "fastMode_true",
+            '{"fastMode": true, "model": "claude-fable-5-2"}\n',
+            "fastMode=true!=false",
+        ),
         ("fastMode_missing", '{"model": "claude-fable-5-2"}\n', "fastMode=<unset>"),
         ("fastMode_string", '{"fastMode": "false"}\n', "fastMode"),
         ("fastMode_zero", '{"fastMode": 0}\n', "fastMode"),
         ("malformed_json", "{\n", "Claude config"),
     ):
         claude_cfg.write_text(bad_claude_raw, encoding="utf-8")
-        r_bad_c = subprocess.run(
-            [BASH_BIN, str(doctor_script), "--json"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert r_bad_c.returncode != 0, f"Expected doctor FAIL for Claude {label}"
-        bad_c_data = json.loads(r_bad_c.stdout)
+        claude_cfg.chmod(0o600)
+        rc_bad_c, bad_c_data = _run_readonly_doctor("--without-launchd")
+        assert rc_bad_c != 0, f"Expected doctor FAIL for Claude {label}"
         assert bad_c_data["verdict"] == "FAIL"
-        assert any("Claude config" in f and expected_substr in f for f in bad_c_data["failures"]), (
-            f"{label}: missing {expected_substr} in {bad_c_data['failures']}"
+        bad_c_failures = bad_c_data["failures"]
+        assert isinstance(bad_c_failures, list)
+        assert any("Claude config" in f and expected_substr in f for f in bad_c_failures), (
+            f"{label}: missing {expected_substr} in {bad_c_failures}"
         )

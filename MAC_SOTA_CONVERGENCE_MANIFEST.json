@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 27626,
-      "sha256": "2a166726660e4d18516c626fed91be0ada5a913c871f24277e71b312319c449e"
+      "bytes": 27912,
+      "sha256": "58497b9a5dfdbd6ff7af10aa1a7a374fd9554c7e2de5634c498293552c794605"
     },
     {
       "id": "ADR-0005",
@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "a07eb4954c21444b6721ad8e698d7491f38ccff2a2d9be7366c659ea98f25c55"
+      "sha256": "7d2d6ff3501aae21d2f729eaeb21f6f34bb5ad612a11ea72a0d6ccb1ca1ad346"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "5db0e34b632ae909865637ecbff4fa7174eedde024c0b5ab21296ebb6b6402da"
+      "sha256": "452f9fc3bd92a50b0863066cb9ddb27c68f4e793bcb2b46302a883ebd0bb0d95"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -446,8 +446,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 27626,
-      "sha256": "2a166726660e4d18516c626fed91be0ada5a913c871f24277e71b312319c449e"
+      "bytes": 27912,
+      "sha256": "58497b9a5dfdbd6ff7af10aa1a7a374fd9554c7e2de5634c498293552c794605"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -661,8 +661,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 62473,
-      "sha256": "a07eb4954c21444b6721ad8e698d7491f38ccff2a2d9be7366c659ea98f25c55"
+      "bytes": 63411,
+      "sha256": "7d2d6ff3501aae21d2f729eaeb21f6f34bb5ad612a11ea72a0d6ccb1ca1ad346"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 151293,
-      "sha256": "5db0e34b632ae909865637ecbff4fa7174eedde024c0b5ab21296ebb6b6402da"
+      "bytes": 151996,
+      "sha256": "452f9fc3bd92a50b0863066cb9ddb27c68f4e793bcb2b46302a883ebd0bb0d95"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "1765f2069a10ec7e383df5c6bdf3e1466e3166cad204eae8ebb60b1639282acb"
+  "corpus_sha256": "3469e084f92c4fc7beff0cd991a8629d49491f70fa3f8e7d2f1c15f6c5ed13cb"
 }
