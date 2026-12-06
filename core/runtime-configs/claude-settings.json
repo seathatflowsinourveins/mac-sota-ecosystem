@@ -30,6 +30,7 @@
   },
   "skipDangerousModePermissionPrompt": true,
   "model": "claude-fable-5-2",
+  "fastMode": false,
   "fallbackModel": [
     "opus",
     "sonnet"

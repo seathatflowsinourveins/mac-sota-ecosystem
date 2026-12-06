@@ -49,6 +49,11 @@ readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
 readonly OLLAMA_KEEP_ALIVE_CAP="2m"
 readonly OLLAMA_NUM_PARALLEL_CAP="1"
 
+# Approved Mac durable normal-speed runtime defaults (ADR-0004)
+readonly CODEX_DEFAULT_MODEL="gpt-6.2-sol"
+readonly CODEX_DEFAULT_REASONING_EFFORT="high"
+readonly CODEX_DEFAULT_SERVICE_TIER="default"
+
 usage() {
   cat <<'EOF'
 Usage: install-mac-foundation.sh [OPTIONS]
@@ -2925,7 +2930,7 @@ migrate_managed_codebase_memory_paths() {
     codex_tmp="$(mktemp)"
     local codex_res=""
     codex_res="$("${py_toml}" - "${codex_dst}" "${codex_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
-import copy, json, pathlib, re, sys
+import copy, json, os, pathlib, re, stat, sys
 
 sys.path = [p for p in sys.path if p != ""]
 try:
@@ -2934,6 +2939,7 @@ except ImportError:
     import tomli as tomllib
 
 src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
+src_mode = stat.S_IMODE(os.stat(src_path).st_mode)
 raw = pathlib.Path(src_path).read_text(encoding="utf-8")
 try:
     doc = tomllib.loads(raw)
@@ -3042,6 +3048,7 @@ if replaced[0] == 0 or verified_doc != expected_doc:
     sys.exit(0)
 
 pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
+os.chmod(tmp_path, src_mode)
 print("MIGRATED")
 PY
 )" || codex_res="ERR:python_failed"
@@ -3072,9 +3079,10 @@ PY
     oc_tmp="$(mktemp)"
     local oc_res=""
     oc_res="$("${py_bin}" -I - "${opencode_dst}" "${oc_tmp}" "${old_cmd}" "${new_cmd}" <<'PY'
-import json, pathlib, sys
+import json, os, pathlib, stat, sys
 
 src_path, tmp_path, old_cmd, new_cmd = sys.argv[1:5]
+src_mode = stat.S_IMODE(os.stat(src_path).st_mode)
 try:
     doc = json.loads(pathlib.Path(src_path).read_text(encoding="utf-8"))
 except Exception as exc:
@@ -3111,6 +3119,7 @@ if not changed:
     sys.exit(0)
 
 pathlib.Path(tmp_path).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+os.chmod(tmp_path, src_mode)
 print("MIGRATED")
 PY
 )" || oc_res="ERR:python_failed"
@@ -3128,6 +3137,491 @@ PY
     else
       rm -f "${oc_tmp}"
       die "Failed to inspect/migrate ${opencode_dst}: ${oc_res}"
+    fi
+  fi
+}
+
+reconcile_managed_runtime_defaults() {
+  local codex_dst="${HOME}/.codex/config.toml"
+  local claude_dst="${HOME}/.claude/settings.json"
+
+  if [[ -f "${codex_dst}" ]]; then
+    local py_toml=""
+    py_toml="$(resolve_python_toml_bin || true)"
+    if [[ -z "${py_toml}" ]]; then
+      die "Python TOML parser unavailable; cannot reconcile managed Codex defaults in ${codex_dst}"
+    fi
+    local codex_tmp=""
+    codex_tmp="$(mktemp)"
+    local codex_res=""
+    codex_res="$("${py_toml}" - \
+      "${codex_dst}" \
+      "${codex_tmp}" \
+      "${CODEX_DEFAULT_MODEL}" \
+      "${CODEX_DEFAULT_REASONING_EFFORT}" \
+      "${CODEX_DEFAULT_SERVICE_TIER}" <<'PY'
+import copy, json, os, pathlib, stat, sys
+
+sys.path = [p for p in sys.path if p != ""]
+try:
+    import tomllib
+except ImportError:
+    import tomli as tomllib
+
+src_path, tmp_path, want_model, want_effort, want_tier = sys.argv[1:6]
+src_mode = stat.S_IMODE(os.stat(src_path).st_mode)
+raw = pathlib.Path(src_path).read_text(encoding="utf-8")
+try:
+    doc = tomllib.loads(raw)
+except Exception as exc:
+    print(f"ERR:invalid_toml:{type(exc).__name__}")
+    sys.exit(0)
+
+if "features" in doc and not isinstance(doc["features"], dict):
+    print("ERR:invalid_features_type")
+    sys.exit(0)
+
+features_cur = doc.get("features")
+if (
+    doc.get("model") == want_model
+    and doc.get("model_reasoning_effort") == want_effort
+    and doc.get("service_tier") == want_tier
+    and isinstance(features_cur, dict)
+    and features_cur.get("fast_mode") is False
+):
+    print("UNCHANGED")
+    sys.exit(0)
+
+expected_doc = copy.deepcopy(doc)
+expected_doc["model"] = want_model
+expected_doc["model_reasoning_effort"] = want_effort
+expected_doc["service_tier"] = want_tier
+exp_features = expected_doc.get("features")
+if not isinstance(exp_features, dict):
+    exp_features = {}
+    expected_doc["features"] = exp_features
+exp_features["fast_mode"] = False
+
+default_nl = "\r\n" if "\r\n" in raw else "\n"
+managed_top = {
+    "model": json.dumps(want_model),
+    "model_reasoning_effort": json.dumps(want_effort),
+    "service_tier": json.dumps(want_tier),
+}
+
+
+def scan_line(body, in_ml):
+    """Return (code_part, comment_part, next_in_ml) for one TOML line without line ending."""
+    i = 0
+    n = len(body)
+    cur_ml = in_ml
+    while i < n:
+        if cur_ml == '"""':
+            if body[i] == "\\":
+                i += 2
+                continue
+            if body.startswith('"""', i):
+                # Consume up to 2 extra quotes at end of multiline basic string (TOML 1.0 rule).
+                j = i + 3
+                while j < n and body[j] == '"' and (j - i) < 5:
+                    j += 1
+                i = j
+                cur_ml = None
+                continue
+            i += 1
+            continue
+        if cur_ml == "'''":
+            if body.startswith("'''", i):
+                j = i + 3
+                while j < n and body[j] == "'" and (j - i) < 5:
+                    j += 1
+                i = j
+                cur_ml = None
+                continue
+            i += 1
+            continue
+        ch = body[i]
+        if ch == "#":
+            return body[:i], body[i:], None
+        if body.startswith('"""', i):
+            cur_ml = '"""'
+            i += 3
+            continue
+        if body.startswith("'''", i):
+            cur_ml = "'''"
+            i += 3
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if body[i] == "\\":
+                    i += 2
+                    continue
+                if body[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            i += 1
+            while i < n and body[i] != "'":
+                i += 1
+            if i < n:
+                i += 1
+            continue
+        i += 1
+    return body, "", cur_ml
+
+
+def split_top_eq(code):
+    """Split code at the first '=' outside quotes. Returns (lhs, rhs) or (None, None)."""
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        if ch == "=":
+            return code[:i], code[i + 1 :]
+        if ch == '"':
+            i += 1
+            while i < n:
+                if code[i] == "\\":
+                    i += 2
+                    continue
+                if code[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            i += 1
+            while i < n and code[i] != "'":
+                i += 1
+            if i < n:
+                i += 1
+            continue
+        i += 1
+    return None, None
+
+
+def parse_key_path(lhs_text):
+    try:
+        parsed = tomllib.loads(f"{lhs_text.strip()} = 0\n")
+    except Exception:
+        return None
+    parts = []
+    cur = parsed
+    while isinstance(cur, dict) and len(cur) == 1:
+        k, v = next(iter(cur.items()))
+        parts.append(k)
+        cur = v
+    return tuple(parts) if parts else None
+
+
+def parse_section_header(code_stripped):
+    if code_stripped.startswith("[[") and code_stripped.endswith("]]"):
+        return ("__array__",)
+    if code_stripped.startswith("[") and code_stripped.endswith("]"):
+        try:
+            parsed = tomllib.loads(f"{code_stripped}\n")
+        except Exception:
+            return None
+        parts = []
+        cur = parsed
+        while isinstance(cur, dict) and len(cur) == 1:
+            k, v = next(iter(cur.items()))
+            parts.append(k)
+            cur = v
+        return tuple(parts) if parts else None
+    return None
+
+
+def update_inline_features_table(rhs_raw):
+    stripped = rhs_raw.strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")):
+        return None
+    inner = stripped[1:-1]
+    entries = []
+    buf = []
+    depth_brace = 0
+    depth_brack = 0
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch == '"':
+            buf.append(ch)
+            i += 1
+            while i < n:
+                buf.append(inner[i])
+                if inner[i] == "\\" and i + 1 < n:
+                    i += 1
+                    buf.append(inner[i])
+                elif inner[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            buf.append(ch)
+            i += 1
+            while i < n:
+                buf.append(inner[i])
+                if inner[i] == "'":
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "{":
+            depth_brace += 1
+        elif ch == "}":
+            depth_brace = max(0, depth_brace - 1)
+        elif ch == "[":
+            depth_brack += 1
+        elif ch == "]":
+            depth_brack = max(0, depth_brack - 1)
+        elif ch == "," and depth_brace == 0 and depth_brack == 0:
+            entries.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf or entries:
+        tail = "".join(buf)
+        if tail.strip():
+            entries.append(tail)
+
+    new_entries = []
+    replaced_fm = False
+    for ent in entries:
+        elhs, _ = split_top_eq(ent)
+        if elhs is not None and parse_key_path(elhs) == ("fast_mode",):
+            new_entries.append(f"{elhs.strip()} = false")
+            replaced_fm = True
+        elif ent.strip():
+            new_entries.append(ent.strip())
+    if not replaced_fm:
+        new_entries.append("fast_mode = false")
+    return "{ " + ", ".join(new_entries) + " }"
+
+
+lines = raw.splitlines(keepends=True)
+out_lines = []
+current_section = ()
+in_ml = None
+skip_until_ml_close = False
+first_table_out_idx = None
+features_header_out_idx = None
+last_dotted_features_out_idx = None
+updated_top = set()
+updated_fast_mode = False
+
+for line in lines:
+    nl = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+    body = line[: -len(nl)] if nl else line
+    if skip_until_ml_close:
+        _, _, in_ml = scan_line(body, in_ml)
+        if in_ml is None:
+            skip_until_ml_close = False
+        continue
+    if in_ml is not None:
+        _, _, in_ml = scan_line(body, in_ml)
+        out_lines.append(line)
+        continue
+
+    code_part, comment_part, next_ml = scan_line(body, None)
+    code_stripped = code_part.strip()
+
+    if not code_stripped:
+        in_ml = next_ml
+        out_lines.append(line)
+        continue
+
+    sec = parse_section_header(code_stripped)
+    if sec is not None:
+        current_section = sec
+        if first_table_out_idx is None:
+            first_table_out_idx = len(out_lines)
+        if current_section == ("features",) and features_header_out_idx is None:
+            features_header_out_idx = len(out_lines)
+        in_ml = next_ml
+        out_lines.append(line)
+        continue
+
+    lhs, rhs = split_top_eq(code_part)
+    if lhs is not None and rhs is not None:
+        kpath = parse_key_path(lhs)
+        lead_ws = lhs[: len(lhs) - len(lhs.lstrip())]
+        lhs_clean = lhs.strip()
+        trailing_comment = f" {comment_part}" if comment_part else ""
+
+        if current_section == () and kpath is not None and len(kpath) == 1 and kpath[0] in managed_top:
+            key_name = kpath[0]
+            out_lines.append(f"{lead_ws}{lhs_clean} = {managed_top[key_name]}{trailing_comment}{nl}")
+            updated_top.add(key_name)
+            if next_ml is not None:
+                in_ml = next_ml
+                skip_until_ml_close = True
+            continue
+
+        if current_section == () and kpath == ("features", "fast_mode"):
+            out_lines.append(f"{lead_ws}{lhs_clean} = false{trailing_comment}{nl}")
+            updated_fast_mode = True
+            last_dotted_features_out_idx = len(out_lines) - 1
+            if next_ml is not None:
+                in_ml = next_ml
+                skip_until_ml_close = True
+            continue
+
+        if current_section == () and kpath is not None and len(kpath) >= 2 and kpath[0] == "features":
+            last_dotted_features_out_idx = len(out_lines)
+
+        if current_section == () and kpath == ("features",):
+            new_inline = update_inline_features_table(rhs)
+            if new_inline is not None:
+                out_lines.append(f"{lead_ws}{lhs_clean} = {new_inline}{trailing_comment}{nl}")
+                updated_fast_mode = True
+                in_ml = next_ml
+                continue
+
+        if current_section == ("features",) and kpath == ("fast_mode",):
+            out_lines.append(f"{lead_ws}{lhs_clean} = false{trailing_comment}{nl}")
+            updated_fast_mode = True
+            if next_ml is not None:
+                in_ml = next_ml
+                skip_until_ml_close = True
+            continue
+
+    in_ml = next_ml
+    out_lines.append(line)
+
+missing_top_lines = [
+    f"{k} = {managed_top[k]}{default_nl}"
+    for k in ("model", "model_reasoning_effort", "service_tier")
+    if k not in updated_top
+]
+if missing_top_lines:
+    if first_table_out_idx is not None:
+        insert_pos = first_table_out_idx
+        out_lines[insert_pos:insert_pos] = missing_top_lines
+        delta = len(missing_top_lines)
+        if features_header_out_idx is not None and features_header_out_idx >= insert_pos:
+            features_header_out_idx += delta
+        if last_dotted_features_out_idx is not None and last_dotted_features_out_idx >= insert_pos:
+            last_dotted_features_out_idx += delta
+    else:
+        if out_lines and not out_lines[-1].endswith(("\n", "\r\n")):
+            out_lines[-1] = out_lines[-1] + default_nl
+        out_lines.extend(missing_top_lines)
+
+if not updated_fast_mode:
+    if features_header_out_idx is not None:
+        if not out_lines[features_header_out_idx].endswith(("\n", "\r\n")):
+            out_lines[features_header_out_idx] = out_lines[features_header_out_idx] + default_nl
+        out_lines.insert(features_header_out_idx + 1, f"fast_mode = false{default_nl}")
+    elif last_dotted_features_out_idx is not None:
+        if not out_lines[last_dotted_features_out_idx].endswith(("\n", "\r\n")):
+            out_lines[last_dotted_features_out_idx] = (
+                out_lines[last_dotted_features_out_idx] + default_nl
+            )
+        out_lines.insert(
+            last_dotted_features_out_idx + 1, f"features.fast_mode = false{default_nl}"
+        )
+    else:
+        if out_lines and not out_lines[-1].endswith(("\n", "\r\n")):
+            out_lines[-1] = out_lines[-1] + default_nl
+        if out_lines and out_lines[-1].strip():
+            out_lines.append(default_nl)
+        out_lines.append(f"[features]{default_nl}")
+        out_lines.append(f"fast_mode = false{default_nl}")
+
+new_raw = "".join(out_lines)
+try:
+    verified_doc = tomllib.loads(new_raw)
+except Exception as exc:
+    print(f"ERR:rewritten_toml_invalid:{type(exc).__name__}")
+    sys.exit(0)
+
+if verified_doc != expected_doc:
+    print("ERR:codex_defaults_verification_failed")
+    sys.exit(0)
+
+pathlib.Path(tmp_path).write_text(new_raw, encoding="utf-8")
+os.chmod(tmp_path, src_mode)
+print("MIGRATED")
+PY
+)" || codex_res="ERR:python_failed"
+    if [[ "${codex_res}" == "MIGRATED" ]]; then
+      if [[ "${DRY_RUN}" == true ]]; then
+        rm -f "${codex_tmp}"
+        printf '[dry-run] reconcile managed Codex defaults in %s (model=%s, model_reasoning_effort=%s, service_tier=%s, features.fast_mode=false)\n' \
+          "${codex_dst}" "${CODEX_DEFAULT_MODEL}" "${CODEX_DEFAULT_REASONING_EFFORT}" "${CODEX_DEFAULT_SERVICE_TIER}"
+      else
+        backup_if_diff "${codex_tmp}" "${codex_dst}"
+        mv "${codex_tmp}" "${codex_dst}"
+        log "Reconciled managed Codex defaults in ${codex_dst} (model=${CODEX_DEFAULT_MODEL}, model_reasoning_effort=${CODEX_DEFAULT_REASONING_EFFORT}, service_tier=${CODEX_DEFAULT_SERVICE_TIER}, features.fast_mode=false)"
+      fi
+    elif [[ "${codex_res}" == "UNCHANGED" ]]; then
+      rm -f "${codex_tmp}"
+    else
+      rm -f "${codex_tmp}"
+      die "Failed to inspect/reconcile managed Codex defaults in ${codex_dst}: ${codex_res}"
+    fi
+  fi
+
+  if [[ -f "${claude_dst}" ]]; then
+    local py_bin=""
+    py_bin="$(resolve_python_bin || true)"
+    if [[ -z "${py_bin}" ]]; then
+      die "Python 3 unavailable; cannot reconcile managed Claude defaults in ${claude_dst}"
+    fi
+    local claude_tmp=""
+    claude_tmp="$(mktemp)"
+    local claude_res=""
+    claude_res="$("${py_bin}" -I - "${claude_dst}" "${claude_tmp}" <<'PY'
+import json, os, pathlib, stat, sys
+
+src_path, tmp_path = sys.argv[1:3]
+src_mode = stat.S_IMODE(os.stat(src_path).st_mode)
+try:
+    doc = json.loads(pathlib.Path(src_path).read_text(encoding="utf-8"))
+except Exception as exc:
+    print(f"ERR:invalid_json:{type(exc).__name__}")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("ERR:invalid_root_type")
+    sys.exit(0)
+
+if "fastMode" in doc and doc["fastMode"] is False:
+    print("UNCHANGED")
+    sys.exit(0)
+
+doc["fastMode"] = False
+rendered = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+if json.loads(rendered).get("fastMode") is not False:
+    print("ERR:claude_defaults_verification_failed")
+    sys.exit(0)
+
+pathlib.Path(tmp_path).write_text(rendered, encoding="utf-8")
+os.chmod(tmp_path, src_mode)
+print("MIGRATED")
+PY
+)" || claude_res="ERR:python_failed"
+    if [[ "${claude_res}" == "MIGRATED" ]]; then
+      if [[ "${DRY_RUN}" == true ]]; then
+        rm -f "${claude_tmp}"
+        printf '[dry-run] reconcile managed Claude defaults in %s (fastMode=false)\n' "${claude_dst}"
+      else
+        backup_if_diff "${claude_tmp}" "${claude_dst}"
+        mv "${claude_tmp}" "${claude_dst}"
+        log "Reconciled managed Claude defaults in ${claude_dst} (fastMode=false)"
+      fi
+    elif [[ "${claude_res}" == "UNCHANGED" ]]; then
+      rm -f "${claude_tmp}"
+    else
+      rm -f "${claude_tmp}"
+      die "Failed to inspect/reconcile managed Claude defaults in ${claude_dst}: ${claude_res}"
     fi
   fi
 }
@@ -3171,6 +3665,7 @@ wire_charter_and_runtimes() {
   render_template "${CORE_DIR}/runtime-configs/codex-config.toml.template" "${HOME}/.codex/config.toml" "${FORCE_RUNTIME_CONFIGS}"
   render_template "${CORE_DIR}/runtime-configs/opencode.json.template" "${HOME}/.config/opencode/opencode.json" "${FORCE_RUNTIME_CONFIGS}"
   migrate_managed_codebase_memory_paths
+  reconcile_managed_runtime_defaults
 }
 
 read_plugin_version() {

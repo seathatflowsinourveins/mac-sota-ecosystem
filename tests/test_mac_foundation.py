@@ -123,12 +123,15 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
             encoding="utf-8"
         )
     )
+    assert codex_cfg["model"] == "gpt-6.2-sol"
+    assert codex_cfg["model_reasoning_effort"] == "high"
+    assert codex_cfg["service_tier"] == "default"
     assert codex_cfg["approval_policy"] == "never"
     assert codex_cfg["sandbox_mode"] == "workspace-write"
-    assert codex_cfg.get("service_tier") not in {"priority", "fast", "ultrafast"}
     features = codex_cfg.get("features", {})
+    assert isinstance(features, dict)
     assert "hooks" not in features
-    assert features.get("fast_mode") is not True
+    assert features.get("fast_mode") is False
     assert features.get("ultrafast_mode") is not True
 
     local_models = tomllib.loads(
@@ -173,6 +176,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
             encoding="utf-8"
         )
     )
+    assert agy_cfg["model"] == "Gemini 4 Neon (XHigh)"
     assert agy_cfg["agentMode"] == "auto"
     assert agy_cfg["artifactReviewPolicy"] == "always-proceed"
     assert agy_cfg["enableTerminalSandbox"] is True
@@ -183,6 +187,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
             encoding="utf-8"
         )
     )
+    assert claude_cfg["fastMode"] is False
     assert claude_cfg["permissions"]["defaultMode"] == "auto"
     assert claude_cfg["skipDangerousModePermissionPrompt"] is True
 
@@ -1440,8 +1445,18 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
         "failures"
     ]
 
-    # Mixed (hooks=true overrides legacy codex_hooks=false) passes per Codex 0.172.0 precedence.
-    codex_cfg.write_text("[features]\nhooks = true\ncodex_hooks = false\n", encoding="utf-8")
+    # Mixed (hooks=true overrides legacy codex_hooks=false) passes per Codex 0.172.0 precedence
+    # when the four managed Codex runtime defaults are also present.
+    codex_cfg.write_text(
+        'model = "gpt-6.2-sol"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        "[features]\n"
+        "fast_mode = false\n"
+        "hooks = true\n"
+        "codex_hooks = false\n",
+        encoding="utf-8",
+    )
     proc_mixed_ok = subprocess.run(
         [BASH_BIN, str(doctor_script), "--json"],
         env=env,
@@ -3725,6 +3740,9 @@ def test_p1_3_doctor_and_installer_runtime_commands_and_migration(tmp_path: Path
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
     codex_cfg.write_text(
         "# User comment preserved\n"
+        'model = "gpt-6.2-astra"\n'
+        "project_doc_max_bytes = 98304\n\n"
+        "[profiles.owner_custom]\n"
         'model = "owner-custom-model"\n\n'
         "[mcp_servers.codebase-memory]\n"
         f'command = "{old_cbm}"\n'
@@ -3776,7 +3794,12 @@ def test_p1_3_doctor_and_installer_runtime_commands_and_migration(tmp_path: Path
     codex_after_text = codex_cfg.read_text(encoding="utf-8")
     assert "# User comment preserved" in codex_after_text
     codex_after = tomllib.loads(codex_after_text)
-    assert codex_after["model"] == "owner-custom-model"
+    assert codex_after["model"] == "gpt-6.2-sol"
+    assert codex_after["model_reasoning_effort"] == "high"
+    assert codex_after["service_tier"] == "default"
+    assert codex_after["features"]["fast_mode"] is False
+    assert codex_after["project_doc_max_bytes"] == 98304
+    assert codex_after["profiles"]["owner_custom"]["model"] == "owner-custom-model"
     assert codex_after["mcp_servers"]["codebase-memory"]["command"] == new_cbm
 
     opencode_after = json.loads(opencode_cfg.read_text(encoding="utf-8"))
@@ -6238,4 +6261,413 @@ for raw in sys.stdin:
             text=True,
             timeout=15,
             check=False,
+        )
+
+
+def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotently(
+    tmp_path: Path,
+) -> None:
+    """Verify fresh-home, existing-home migration, TOML shapes, permissions, and idempotence."""
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    base_args = [
+        BASH_BIN,
+        str(installer),
+        "--skip-runtimes",
+        "--skip-uv-sync",
+        "--skip-doctor",
+    ]
+
+    # 1. Fresh home -> all 4 Codex defaults + Claude fastMode=false + AGY Neon XHigh explicit;
+    #    repeated install is byte-identical with zero backup churn.
+    fresh_home, fresh_env = _setup_non_dry_run_installer_env(tmp_path / "fresh")
+    r_fresh1 = subprocess.run(
+        base_args,
+        env=fresh_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_fresh1.returncode == 0, f"stdout={r_fresh1.stdout}\nstderr={r_fresh1.stderr}"
+
+    fresh_codex = fresh_home / ".codex" / "config.toml"
+    fresh_claude = fresh_home / ".claude" / "settings.json"
+    fresh_agy = fresh_home / ".gemini" / "antigravity-cli" / "settings.json"
+    codex_doc1 = tomllib.loads(fresh_codex.read_text(encoding="utf-8"))
+    claude_doc1 = json.loads(fresh_claude.read_text(encoding="utf-8"))
+    agy_doc1 = json.loads(fresh_agy.read_text(encoding="utf-8"))
+
+    assert codex_doc1["model"] == "gpt-6.2-sol"
+    assert codex_doc1["model_reasoning_effort"] == "high"
+    assert codex_doc1["service_tier"] == "default"
+    assert codex_doc1["features"]["fast_mode"] is False
+    assert "hooks" not in codex_doc1["features"]
+    assert claude_doc1["fastMode"] is False
+    assert claude_doc1["model"] == "claude-fable-5-2"
+    assert claude_doc1["effortLevel"] == "xhigh"
+    assert agy_doc1["model"] == "Gemini 4 Neon (XHigh)"
+    assert not list(fresh_codex.parent.glob("config.toml.bak.*"))
+    assert not list(fresh_claude.parent.glob("settings.json.bak.*"))
+
+    codex_bytes1 = fresh_codex.read_bytes()
+    claude_bytes1 = fresh_claude.read_bytes()
+    r_fresh2 = subprocess.run(
+        base_args,
+        env=fresh_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_fresh2.returncode == 0, f"stdout={r_fresh2.stdout}\nstderr={r_fresh2.stderr}"
+    assert fresh_codex.read_bytes() == codex_bytes1
+    assert fresh_claude.read_bytes() == claude_bytes1
+    assert not list(fresh_codex.parent.glob("config.toml.bak.*"))
+    assert not list(fresh_claude.parent.glob("settings.json.bak.*"))
+
+    # 2. Existing home with explicitly fast/stale Codex & Claude settings + custom keys, profiles,
+    #    comments, and custom file permissions -> dry-run leaves untouched, live reconciles ONLY
+    #    managed keys while preserving unrelated settings/profiles/permissions, repeat is no-op.
+    stale_home, stale_env = _setup_non_dry_run_installer_env(tmp_path / "stale")
+    stale_codex = stale_home / ".codex" / "config.toml"
+    stale_claude = stale_home / ".claude" / "settings.json"
+    stale_codex.parent.mkdir(parents=True, exist_ok=True)
+    stale_claude.parent.mkdir(parents=True, exist_ok=True)
+
+    stale_codex_init = (
+        "# Owner custom header comment\n"
+        'model = "gpt-6.2-astra" # previous default\n'
+        'model_reasoning_effort = "xhigh"\n'
+        'service_tier = "fast"\n'
+        'custom_owner_note = "retain-me"\n'
+        "\n"
+        "[features]\n"
+        "fast_mode = true # turn off\n"
+        "multi_agent_v2 = true\n"
+        "custom_experimental = true\n"
+        "\n"
+        "[profiles.review_fast]\n"
+        'model = "gpt-6.2-astra"\n'
+        'model_reasoning_effort = "xhigh"\n'
+        'service_tier = "priority"\n'
+        "\n"
+        '[projects."/opt/custom-worktree"]\n'
+        'trust_level = "trusted"\n'
+        "\n"
+        "[mcp_servers.custom_local]\n"
+        'command = "/opt/custom/bin/tool"\n'
+        'args = ["--stdio"]\n'
+    )
+    stale_codex.write_text(stale_codex_init, encoding="utf-8")
+    stale_codex.chmod(0o640)
+
+    stale_claude_init = (
+        json.dumps(
+            {
+                "fastMode": True,
+                "model": "claude-fable-5-2",
+                "effortLevel": "xhigh",
+                "customOwnerData": {"note": "preserve-me", "unicode": "caf\u00e9"},
+                "permissions": {"defaultMode": "plan", "deny": ["Read(.env)"]},
+                "modelSettings": {
+                    "claude-fable-5-2": {"effortLevel": "xhigh", "autoCompactWindow": 600000}
+                },
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
+    stale_claude.write_text(stale_claude_init, encoding="utf-8")
+    stale_claude.chmod(0o600)
+
+    r_dry = subprocess.run(
+        [*base_args, "--dry-run"],
+        env=stale_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_dry.returncode == 0, f"stdout={r_dry.stdout}\nstderr={r_dry.stderr}"
+    assert "reconcile managed Codex defaults" in r_dry.stdout
+    assert "reconcile managed Claude defaults" in r_dry.stdout
+    assert stale_codex.read_text(encoding="utf-8") == stale_codex_init
+    assert stale_claude.read_text(encoding="utf-8") == stale_claude_init
+
+    r_stale1 = subprocess.run(
+        base_args,
+        env=stale_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_stale1.returncode == 0, f"stdout={r_stale1.stdout}\nstderr={r_stale1.stderr}"
+
+    codex_after_text = stale_codex.read_text(encoding="utf-8")
+    assert "# Owner custom header comment" in codex_after_text
+    codex_after = tomllib.loads(codex_after_text)
+    assert codex_after["model"] == "gpt-6.2-sol"
+    assert codex_after["model_reasoning_effort"] == "high"
+    assert codex_after["service_tier"] == "default"
+    assert codex_after["features"]["fast_mode"] is False
+    assert codex_after["features"]["multi_agent_v2"] is True
+    assert codex_after["features"]["custom_experimental"] is True
+    assert codex_after["custom_owner_note"] == "retain-me"
+    assert codex_after["profiles"]["review_fast"] == {
+        "model": "gpt-6.2-astra",
+        "model_reasoning_effort": "xhigh",
+        "service_tier": "priority",
+    }
+    assert codex_after["projects"]["/opt/custom-worktree"]["trust_level"] == "trusted"
+    assert codex_after["mcp_servers"]["custom_local"] == {
+        "command": "/opt/custom/bin/tool",
+        "args": ["--stdio"],
+    }
+    assert (stale_codex.stat().st_mode & 0o777) == 0o640
+
+    claude_after = json.loads(stale_claude.read_text(encoding="utf-8"))
+    assert claude_after["fastMode"] is False
+    assert claude_after["model"] == "claude-fable-5-2"
+    assert claude_after["effortLevel"] == "xhigh"
+    assert claude_after["customOwnerData"] == {"note": "preserve-me", "unicode": "caf\u00e9"}
+    assert claude_after["permissions"] == {"defaultMode": "plan", "deny": ["Read(.env)"]}
+    assert (stale_claude.stat().st_mode & 0o777) == 0o600
+
+    codex_baks1 = sorted(stale_codex.parent.glob("config.toml.bak.*"))
+    claude_baks1 = sorted(stale_claude.parent.glob("settings.json.bak.*"))
+    assert len(codex_baks1) == 1
+    assert len(claude_baks1) == 1
+
+    stale_codex_bytes = stale_codex.read_bytes()
+    stale_claude_bytes = stale_claude.read_bytes()
+    r_stale2 = subprocess.run(
+        base_args,
+        env=stale_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_stale2.returncode == 0, f"stdout={r_stale2.stdout}\nstderr={r_stale2.stderr}"
+    assert stale_codex.read_bytes() == stale_codex_bytes
+    assert stale_claude.read_bytes() == stale_claude_bytes
+    assert sorted(stale_codex.parent.glob("config.toml.bak.*")) == codex_baks1
+    assert sorted(stale_claude.parent.glob("settings.json.bak.*")) == claude_baks1
+    assert (stale_codex.stat().st_mode & 0o777) == 0o640
+    assert (stale_claude.stat().st_mode & 0o777) == 0o600
+
+    # 3. Edge shapes: missing keys + dotted `features.*` (must not emit conflicting `[features]`),
+    #    missing Claude `fastMode`, plus inline `features = { ... }` + historical ADR-0059 values.
+    dotted_home, dotted_env = _setup_non_dry_run_installer_env(tmp_path / "dotted")
+    dotted_codex = dotted_home / ".codex" / "config.toml"
+    dotted_claude = dotted_home / ".claude" / "settings.json"
+    dotted_codex.parent.mkdir(parents=True, exist_ok=True)
+    dotted_claude.parent.mkdir(parents=True, exist_ok=True)
+    dotted_codex.write_text('features.memories = true\ncustom_key = "kept"\n', encoding="utf-8")
+    dotted_claude.write_text(
+        json.dumps({"model": "opus", "customKey": 42}, indent=2) + "\n", encoding="utf-8"
+    )
+    r_dotted = subprocess.run(
+        base_args, env=dotted_env, capture_output=True, text=True, check=False
+    )
+    assert r_dotted.returncode == 0, f"stdout={r_dotted.stdout}\nstderr={r_dotted.stderr}"
+    dotted_doc = tomllib.loads(dotted_codex.read_text(encoding="utf-8"))
+    assert dotted_doc == {
+        "model": "gpt-6.2-sol",
+        "model_reasoning_effort": "high",
+        "service_tier": "default",
+        "custom_key": "kept",
+        "features": {"memories": True, "fast_mode": False},
+    }
+    dotted_claude_doc = json.loads(dotted_claude.read_text(encoding="utf-8"))
+    assert dotted_claude_doc == {"model": "opus", "customKey": 42, "fastMode": False}
+
+    inline_home, inline_env = _setup_non_dry_run_installer_env(tmp_path / "inline")
+    inline_codex = inline_home / ".codex" / "config.toml"
+    inline_codex.parent.mkdir(parents=True, exist_ok=True)
+    inline_codex.write_text(
+        'model = "gpt-6.1-sol"\n'
+        'model_reasoning_effort = "max"\n'
+        'service_tier = "priority"\n'
+        "features = { fast_mode = true, goals = true }\n",
+        encoding="utf-8",
+    )
+    r_inline = subprocess.run(
+        base_args, env=inline_env, capture_output=True, text=True, check=False
+    )
+    assert r_inline.returncode == 0, f"stdout={r_inline.stdout}\nstderr={r_inline.stderr}"
+    inline_doc = tomllib.loads(inline_codex.read_text(encoding="utf-8"))
+    assert inline_doc == {
+        "model": "gpt-6.2-sol",
+        "model_reasoning_effort": "high",
+        "service_tier": "default",
+        "features": {"fast_mode": False, "goals": True},
+    }
+
+    # 4. Already conforming existing home -> zero write, zero backup, custom data preserved.
+    ok_home, ok_env = _setup_non_dry_run_installer_env(tmp_path / "conforming")
+    ok_codex = ok_home / ".codex" / "config.toml"
+    ok_claude = ok_home / ".claude" / "settings.json"
+    ok_codex.parent.mkdir(parents=True, exist_ok=True)
+    ok_claude.parent.mkdir(parents=True, exist_ok=True)
+    ok_codex_raw = (
+        "# Already conforming\n"
+        'model = "gpt-6.2-sol"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        'unrelated = "stay"\n'
+        "[features]\n"
+        "fast_mode = false\n"
+    )
+    ok_claude_raw = '{"fastMode": false, "unrelated": "stay"}\n'
+    ok_codex.write_text(ok_codex_raw, encoding="utf-8")
+    ok_codex.chmod(0o640)
+    ok_claude.write_text(ok_claude_raw, encoding="utf-8")
+    ok_claude.chmod(0o600)
+    r_ok = subprocess.run(base_args, env=ok_env, capture_output=True, text=True, check=False)
+    assert r_ok.returncode == 0, f"stdout={r_ok.stdout}\nstderr={r_ok.stderr}"
+    assert ok_codex.read_text(encoding="utf-8") == ok_codex_raw
+    assert ok_claude.read_text(encoding="utf-8") == ok_claude_raw
+    assert not list(ok_codex.parent.glob("config.toml.bak.*"))
+    assert not list(ok_claude.parent.glob("settings.json.bak.*"))
+
+    # 5. Fail closed on corrupt Codex TOML or Claude JSON without clobbering file contents.
+    bad_home, bad_env = _setup_non_dry_run_installer_env(tmp_path / "corrupt")
+    bad_codex = bad_home / ".codex" / "config.toml"
+    bad_codex.parent.mkdir(parents=True, exist_ok=True)
+    bad_codex.write_text('features = "not-a-table"\n', encoding="utf-8")
+    r_bad = subprocess.run(base_args, env=bad_env, capture_output=True, text=True, check=False)
+    assert r_bad.returncode != 0
+    assert bad_codex.read_text(encoding="utf-8") == 'features = "not-a-table"\n'
+
+
+def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_path: Path) -> None:
+    """Doctor enforces all 4 effective Codex defaults and Claude fastMode=false fail-closed."""
+    doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    env = {"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"}
+
+    codex_cfg = fake_home / ".codex" / "config.toml"
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    codex_cfg.parent.mkdir(parents=True, exist_ok=True)
+    claude_cfg.parent.mkdir(parents=True, exist_ok=True)
+
+    conforming_codex = (
+        'model = "gpt-6.2-sol"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        'custom_user_key = "kept"\n'
+        "[features]\n"
+        "fast_mode = false\n"
+        "[profiles.custom]\n"
+        'service_tier = "priority"\n'
+    )
+    conforming_claude = json.dumps(
+        {"fastMode": False, "model": "claude-fable-5-2", "customUserKey": "kept"}
+    )
+    codex_cfg.write_text(conforming_codex, encoding="utf-8")
+    claude_cfg.write_text(conforming_claude + "\n", encoding="utf-8")
+
+    r_pass = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_pass.returncode == 0, f"stdout={r_pass.stdout}\nstderr={r_pass.stderr}"
+    pass_data = json.loads(r_pass.stdout)
+    assert pass_data["verdict"] == "PASS"
+    assert pass_data["fail_count"] == 0
+
+    for label, drifted_toml, expected_token in (
+        (
+            "stale_model",
+            conforming_codex.replace('model = "gpt-6.2-sol"', 'model = "gpt-6.2-astra"'),
+            "model=",
+        ),
+        (
+            "historical_model",
+            conforming_codex.replace('model = "gpt-6.2-sol"', 'model = "gpt-6.1-sol"'),
+            "model=",
+        ),
+        (
+            "missing_model",
+            conforming_codex.replace('model = "gpt-6.2-sol"\n', ""),
+            "model=",
+        ),
+        (
+            "stale_effort",
+            conforming_codex.replace(
+                'model_reasoning_effort = "high"', 'model_reasoning_effort = "xhigh"'
+            ),
+            "model_reasoning_effort=",
+        ),
+        (
+            "fast_tier",
+            conforming_codex.replace('service_tier = "default"', 'service_tier = "fast"'),
+            "service_tier=",
+        ),
+        (
+            "missing_tier",
+            conforming_codex.replace('service_tier = "default"\n', ""),
+            "service_tier=",
+        ),
+        (
+            "fast_mode_true",
+            conforming_codex.replace("fast_mode = false", "fast_mode = true"),
+            "features.fast_mode=",
+        ),
+        (
+            "missing_fast_mode",
+            conforming_codex.replace("fast_mode = false\n", ""),
+            "features.fast_mode=",
+        ),
+        (
+            "quoted_fast_mode",
+            conforming_codex.replace("fast_mode = false", 'fast_mode = "false"'),
+            "features.fast_mode=",
+        ),
+        (
+            "ultrafast_mode_true",
+            conforming_codex.replace(
+                "fast_mode = false", "fast_mode = false\nultrafast_mode = true"
+            ),
+            "features.ultrafast_mode=",
+        ),
+    ):
+        codex_cfg.write_text(drifted_toml, encoding="utf-8")
+        r_bad = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_bad.returncode != 0, f"Expected doctor FAIL for Codex {label}"
+        bad_data = json.loads(r_bad.stdout)
+        assert bad_data["verdict"] == "FAIL"
+        assert any("Codex config" in f and expected_token in f for f in bad_data["failures"]), (
+            f"{label}: missing {expected_token} in {bad_data['failures']}"
+        )
+
+    # Restore conforming Codex and test every Claude fastMode drift/invalid case.
+    codex_cfg.write_text(conforming_codex, encoding="utf-8")
+    for label, bad_claude_raw, expected_substr in (
+        ("fastMode_true", '{"fastMode": true, "model": "claude-fable-5-2"}\n', "fastMode=true"),
+        ("fastMode_missing", '{"model": "claude-fable-5-2"}\n', "fastMode=<unset>"),
+        ("fastMode_string", '{"fastMode": "false"}\n', "fastMode"),
+        ("fastMode_zero", '{"fastMode": 0}\n', "fastMode"),
+        ("malformed_json", "{\n", "Claude config"),
+    ):
+        claude_cfg.write_text(bad_claude_raw, encoding="utf-8")
+        r_bad_c = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_bad_c.returncode != 0, f"Expected doctor FAIL for Claude {label}"
+        bad_c_data = json.loads(r_bad_c.stdout)
+        assert bad_c_data["verdict"] == "FAIL"
+        assert any("Claude config" in f and expected_substr in f for f in bad_c_data["failures"]), (
+            f"{label}: missing {expected_substr} in {bad_c_data['failures']}"
         )

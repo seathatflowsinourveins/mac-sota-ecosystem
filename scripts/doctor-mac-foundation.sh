@@ -31,6 +31,9 @@ readonly CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB="512"
 readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
 readonly OLLAMA_KEEP_ALIVE_CAP="2m"
 readonly OLLAMA_NUM_PARALLEL_CAP="1"
+readonly CODEX_DEFAULT_MODEL="gpt-6.2-sol"
+readonly CODEX_DEFAULT_REASONING_EFFORT="high"
+readonly CODEX_DEFAULT_SERVICE_TIER="default"
 
 PASS_COUNT=0
 WARN_COUNT=0
@@ -621,10 +624,14 @@ PY
     elif [[ -z "${PYTHON_BIN}" ]]; then
       fail "Codex config (${codex_cfg}) cannot be validated: Python 3 interpreter unavailable"
     else
-      local codex_hooks_check=""
+      local codex_check_out=""
       local codex_py_rc=0
       set +e
-      codex_hooks_check="$("${PYTHON_BIN}" - "${codex_cfg}" <<'PY'
+      codex_check_out="$("${PYTHON_BIN}" - \
+        "${codex_cfg}" \
+        "${CODEX_DEFAULT_MODEL}" \
+        "${CODEX_DEFAULT_REASONING_EFFORT}" \
+        "${CODEX_DEFAULT_SERVICE_TIER}" <<'PY'
 import sys
 
 sys.path = [p for p in sys.path if p != ""]
@@ -635,62 +642,172 @@ except ImportError:
     try:
         import tomli as tomllib
     except ImportError:
-        print("MISSING_TOML_PARSER")
+        print("FATAL:MISSING_TOML_PARSER")
         sys.exit(0)
 
-path = sys.argv[1]
+path, want_model, want_effort, want_tier = sys.argv[1:5]
 try:
     with open(path, "rb") as fh:
         doc = tomllib.load(fh)
 except Exception as exc:
-    print(f"ERR:{type(exc).__name__}")
+    print(f"FATAL:ERR:{type(exc).__name__}")
     sys.exit(0)
 
+
+def fmt_val(val):
+    if val is None:
+        return "<unset>"
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, str):
+        safe = val.replace("\n", " ").replace("\r", " ")
+        return safe[:48] if len(safe) > 48 else safe
+    return f"<{type(val).__name__}>"
+
+
+# 1. Hooks check (Codex 0.172.0 precedence: canonical `hooks` overrides legacy `codex_hooks`).
 if "features" not in doc:
-    print("OK")
-    sys.exit(0)
-
-features = doc["features"]
-if not isinstance(features, dict):
-    print(f"INVALID_TYPE:features expected table/dict, got {type(features).__name__}")
-    sys.exit(0)
-
-for key in ("hooks", "codex_hooks"):
-    if key in features and not isinstance(features[key], bool):
-        print(f"INVALID_TYPE:features.{key} expected bool, got {type(features[key]).__name__}")
-        sys.exit(0)
-
-# Upstream Codex 0.172.0 precedence: canonical `hooks` overrides legacy `codex_hooks` alias.
-if "hooks" in features:
-    if features["hooks"] is False:
-        print("DISABLED:features.hooks")
-    else:
-        print("OK")
-elif "codex_hooks" in features:
-    if features["codex_hooks"] is False:
-        print("DISABLED:features.codex_hooks")
-    else:
-        print("OK")
+    print("HOOKS:OK")
 else:
-    print("OK")
+    features = doc["features"]
+    if not isinstance(features, dict):
+        print(f"HOOKS:INVALID_TYPE:features expected table/dict, got {type(features).__name__}")
+    else:
+        invalid_hook = None
+        for key in ("hooks", "codex_hooks"):
+            if key in features and not isinstance(features[key], bool):
+                invalid_hook = f"features.{key} expected bool, got {type(features[key]).__name__}"
+                break
+        if invalid_hook is not None:
+            print(f"HOOKS:INVALID_TYPE:{invalid_hook}")
+        elif "hooks" in features:
+            print("HOOKS:DISABLED:features.hooks" if features["hooks"] is False else "HOOKS:OK")
+        elif "codex_hooks" in features:
+            print(
+                "HOOKS:DISABLED:features.codex_hooks"
+                if features["codex_hooks"] is False
+                else "HOOKS:OK"
+            )
+        else:
+            print("HOOKS:OK")
+
+# 2. Four effective normal-speed Codex defaults + ultrafast_mode guard.
+drift = []
+got_model = doc.get("model")
+if not isinstance(got_model, str) or got_model != want_model:
+    drift.append(f"model={fmt_val(got_model)}!={want_model}")
+
+got_effort = doc.get("model_reasoning_effort")
+if not isinstance(got_effort, str) or got_effort != want_effort:
+    drift.append(f"model_reasoning_effort={fmt_val(got_effort)}!={want_effort}")
+
+got_tier = doc.get("service_tier")
+if not isinstance(got_tier, str) or got_tier != want_tier:
+    drift.append(f"service_tier={fmt_val(got_tier)}!={want_tier}")
+
+features_tbl = doc.get("features")
+if not isinstance(features_tbl, dict):
+    drift.append(f"features.fast_mode={fmt_val(None)}!=false")
+else:
+    if "fast_mode" not in features_tbl or features_tbl["fast_mode"] is not False:
+        drift.append(f"features.fast_mode={fmt_val(features_tbl.get('fast_mode'))}!=false")
+    if "ultrafast_mode" in features_tbl and features_tbl["ultrafast_mode"] is not False:
+        drift.append(f"features.ultrafast_mode={fmt_val(features_tbl.get('ultrafast_mode'))}!=false")
+
+if drift:
+    print("DEFAULTS:DRIFT:" + ",".join(drift))
+else:
+    print("DEFAULTS:OK")
 PY
 )"
       codex_py_rc=$?
       set -e
-      if [[ "${codex_py_rc}" -ne 0 ]]; then
+      if [[ "${codex_py_rc}" -ne 0 || -z "${codex_check_out}" ]]; then
         fail "Codex config (${codex_cfg}) check failed (python exit=${codex_py_rc})"
-      elif [[ "${codex_hooks_check}" == "OK" ]]; then
-        pass "Codex config (~/.codex/config.toml) preserves Orca-managed hooks (features.hooks not disabled)"
-      elif [[ "${codex_hooks_check}" == "DISABLED:features.hooks" ]]; then
-        fail "Codex config (${codex_cfg}) sets features.hooks = false, disabling Orca-managed Codex hooks"
-      elif [[ "${codex_hooks_check}" == "DISABLED:features.codex_hooks" ]]; then
-        fail "Codex config (${codex_cfg}) sets legacy features.codex_hooks = false, disabling Orca-managed Codex hooks"
-      elif [[ "${codex_hooks_check}" == "MISSING_TOML_PARSER" ]]; then
-        fail "Codex config (${codex_cfg}) cannot be validated: Python TOML parser missing (require Python 3.11+ tomllib or tomli)"
-      elif [[ "${codex_hooks_check}" == INVALID_TYPE:* ]]; then
-        fail "Codex config (${codex_cfg}) has schema-invalid hooks setting (${codex_hooks_check#INVALID_TYPE:})"
       else
-        fail "Codex config (${codex_cfg}) parse error while checking features.hooks: ${codex_hooks_check}"
+        local codex_line=""
+        while IFS= read -r codex_line; do
+          [[ -n "${codex_line}" ]] || continue
+          case "${codex_line}" in
+            FATAL:MISSING_TOML_PARSER)
+              fail "Codex config (${codex_cfg}) cannot be validated: Python TOML parser missing (require Python 3.11+ tomllib or tomli)"
+              ;;
+            FATAL:*)
+              fail "Codex config (${codex_cfg}) parse error while checking features.hooks: ${codex_line#FATAL:}"
+              ;;
+            HOOKS:OK)
+              pass "Codex config (~/.codex/config.toml) preserves Orca-managed hooks (features.hooks not disabled)"
+              ;;
+            HOOKS:DISABLED:features.hooks)
+              fail "Codex config (${codex_cfg}) sets features.hooks = false, disabling Orca-managed Codex hooks"
+              ;;
+            HOOKS:DISABLED:features.codex_hooks)
+              fail "Codex config (${codex_cfg}) sets legacy features.codex_hooks = false, disabling Orca-managed Codex hooks"
+              ;;
+            HOOKS:INVALID_TYPE:*)
+              fail "Codex config (${codex_cfg}) has schema-invalid hooks setting (${codex_line#HOOKS:INVALID_TYPE:})"
+              ;;
+            DEFAULTS:OK)
+              pass "Codex config (~/.codex/config.toml) effective defaults verified (model=${CODEX_DEFAULT_MODEL}, model_reasoning_effort=${CODEX_DEFAULT_REASONING_EFFORT}, service_tier=${CODEX_DEFAULT_SERVICE_TIER}, features.fast_mode=false)"
+              ;;
+            DEFAULTS:DRIFT:*)
+              fail "Codex config (${codex_cfg}) managed defaults drift (${codex_line#DEFAULTS:DRIFT:})"
+              ;;
+            *)
+              fail "Codex config (${codex_cfg}) unexpected validator output: ${codex_line}"
+              ;;
+          esac
+        done <<< "${codex_check_out}"
+      fi
+    fi
+  fi
+
+  local claude_cfg="${HOME}/.claude/settings.json"
+  if [[ -f "${claude_cfg}" ]]; then
+    if [[ ! -r "${claude_cfg}" ]]; then
+      fail "Claude config (${claude_cfg}) unreadable (permission denied)"
+    elif [[ -z "${PYTHON_BIN}" ]]; then
+      fail "Claude config (${claude_cfg}) cannot be validated: Python 3 interpreter unavailable"
+    else
+      local claude_check=""
+      local claude_py_rc=0
+      set +e
+      claude_check="$("${PYTHON_BIN}" -I - "${claude_cfg}" <<'PY'
+import json, sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("INVALID_TYPE:root expected object")
+    sys.exit(0)
+
+if "fastMode" not in doc:
+    print("DRIFT:fastMode=<unset>!=false")
+elif not isinstance(doc["fastMode"], bool):
+    print(f"INVALID_TYPE:fastMode expected bool, got {type(doc['fastMode']).__name__}")
+elif doc["fastMode"] is not False:
+    print("DRIFT:fastMode=true!=false")
+else:
+    print("OK")
+PY
+)"
+      claude_py_rc=$?
+      set -e
+      if [[ "${claude_py_rc}" -ne 0 || -z "${claude_check}" ]]; then
+        fail "Claude config (${claude_cfg}) check failed (python exit=${claude_py_rc})"
+      elif [[ "${claude_check}" == "OK" ]]; then
+        pass "Claude config (~/.claude/settings.json) effective defaults verified (fastMode=false)"
+      elif [[ "${claude_check}" == DRIFT:* ]]; then
+        fail "Claude config (${claude_cfg}) managed defaults drift (${claude_check#DRIFT:})"
+      elif [[ "${claude_check}" == INVALID_TYPE:* ]]; then
+        fail "Claude config (${claude_cfg}) has schema-invalid defaults setting (${claude_check#INVALID_TYPE:})"
+      else
+        fail "Claude config (${claude_cfg}) invalid JSON or parse error: ${claude_check}"
       fi
     fi
   fi

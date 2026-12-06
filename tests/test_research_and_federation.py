@@ -3705,3 +3705,546 @@ def test_sync_mirror_retains_last_verified_receipt_across_failures(tmp_path: Pat
         (mirror / "mirror_receipt.json").write_text(json.dumps(stripped), encoding="utf-8")
         rc, still_failed = writer()
         assert rc == 1 and still_failed["last_verified_receipt"] is None
+
+
+def test_convergence_loop_codex_native_vs_ollama_and_claude_normal_speed_argv(
+    tmp_path: Path,
+) -> None:
+    """Audit readback enforces normal-speed Codex (native vs Ollama) and Claude fastMode=false."""
+    script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    codex_argv_log = tmp_path / "codex_argv.json"
+    claude_argv_log = tmp_path / "claude_argv.json"
+
+    (mock_bin / "codex").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "if len(sys.argv) >= 2 and sys.argv[1] == 'login':\n"
+        "    sys.exit(int(os.environ.get('MOCK_CODEX_LOGIN_RC', '0')))\n"
+        f"pathlib.Path({str(codex_argv_log)!r}).write_text(\n"
+        "    json.dumps(sys.argv[1:]), encoding='utf-8'\n"
+        ")\n"
+        "out_p = None\n"
+        "for i, tok in enumerate(sys.argv[1:], 1):\n"
+        "    if tok == '-o' and i + 1 < len(sys.argv):\n"
+        "        out_p = sys.argv[i + 1]\n"
+        "if out_p:\n"
+        "    payload = json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'ok'})\n"
+        "    pathlib.Path(out_p).write_text(payload + '\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "codex").chmod(0o755)
+
+    (mock_bin / "claude").write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        "sys.stdin.read()\n"
+        f"pathlib.Path({str(claude_argv_log)!r}).write_text(\n"
+        "    json.dumps(sys.argv[1:]), encoding='utf-8'\n"
+        ")\n"
+        "print(json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'ok'}))\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "claude").chmod(0o755)
+
+    # 1. Native OAuth Codex + normal-speed Claude audit readback.
+    base_env = {
+        "HOME": str(tmp_path / "home_native"),
+        "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "MAC_SOTA_STATE_DIR": str(tmp_path / "state_native"),
+        "PYTHON_BIN": sys.executable,
+        "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
+        "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+        "PROBE_TIMEOUT_SECS": "0.5",
+        "MOCK_CODEX_LOGIN_RC": "0",
+    }
+    Path(base_env["HOME"]).mkdir(parents=True)
+    r_native = subprocess.run(
+        [BASH_BIN, str(script), "--once", "--target-repo", str(proj)],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_native.returncode == 0, f"stdout={r_native.stdout}\nstderr={r_native.stderr}"
+    doc_native = json.loads(r_native.stdout)
+    assert doc_native["verdict"] == "PASS"
+    assert doc_native["per_runtime"]["codex"]["mode"] == "codex_native_oauth_readonly"
+    assert doc_native["per_runtime"]["claude"]["mode"] == "claude_plan_readonly"
+
+    codex_argv = json.loads(codex_argv_log.read_text(encoding="utf-8"))
+    assert codex_argv[:5] == ["exec", "--sandbox", "read-only", "--ephemeral", "-C"]
+    assert codex_argv[codex_argv.index("-m") : codex_argv.index("-m") + 2] == ["-m", "gpt-6.2-sol"]
+    assert 'service_tier="default"' in codex_argv
+    assert "features.fast_mode=false" in codex_argv
+    assert 'model_reasoning_effort="high"' in codex_argv
+    assert 'model_provider="ollama"' not in codex_argv
+
+    claude_argv = json.loads(claude_argv_log.read_text(encoding="utf-8"))
+    assert "-p" in claude_argv
+    assert "--no-session-persistence" in claude_argv
+    s_idx = claude_argv.index("--settings")
+    assert json.loads(claude_argv[s_idx + 1]) == {"fastMode": False}
+    m_idx = claude_argv.index("--model")
+    assert claude_argv[m_idx + 1] == "sonnet"
+
+    # 2. Explicit role override for audit readback preserves normal-speed guards.
+    r_override = subprocess.run(
+        [BASH_BIN, str(script), "--once", "--target-repo", str(proj)],
+        env={
+            **base_env,
+            "MAC_CONVERGENCE_CODEX_EFFORT": "medium",
+            "MAC_CONVERGENCE_CLAUDE_MODEL": "opus",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_override.returncode == 0, f"stdout={r_override.stdout}\nstderr={r_override.stderr}"
+    codex_ov = json.loads(codex_argv_log.read_text(encoding="utf-8"))
+    assert 'model_reasoning_effort="medium"' in codex_ov
+    assert 'service_tier="default"' in codex_ov
+    assert "features.fast_mode=false" in codex_ov
+    claude_ov = json.loads(claude_argv_log.read_text(encoding="utf-8"))
+    assert claude_ov[claude_ov.index("--model") + 1] == "opus"
+    assert json.loads(claude_ov[claude_ov.index("--settings") + 1]) == {"fastMode": False}
+
+    # 3. Distinct offline local Ollama route when Codex native OAuth is signed out.
+    class _OllamaHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"models":[]}')
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ollama_url = f"http://127.0.0.1:{srv.server_address[1]}"
+        r_ollama = subprocess.run(
+            [BASH_BIN, str(script), "--once", "--target-repo", str(proj)],
+            env={
+                **base_env,
+                "LOCAL_OLLAMA_URL": ollama_url,
+                "MOCK_CODEX_LOGIN_RC": "1",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_ollama.returncode == 0, f"stdout={r_ollama.stdout}\nstderr={r_ollama.stderr}"
+        doc_ol = json.loads(r_ollama.stdout)
+        assert doc_ol["per_runtime"]["codex"]["mode"] == "codex_local_ollama_readonly"
+        ol_argv = json.loads(codex_argv_log.read_text(encoding="utf-8"))
+        assert ol_argv[ol_argv.index("-m") + 1] == "gemma4:26b-a4b"
+        assert 'service_tier="default"' in ol_argv
+        assert "features.fast_mode=false" in ol_argv
+        assert 'model_reasoning_effort="medium"' in ol_argv
+        assert 'model_provider="ollama"' in ol_argv
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktrees(
+    tmp_path: Path,
+) -> None:
+    """Verify routine Gemini 4 Neon xhigh routing, roles, admission, offline, and parallel runs."""
+    script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+    remote_helper = SCRIPTS_DIR / "orca_mac_remote_serve.sh"
+    wt_a = tmp_path / "wt_a"
+    wt_b = tmp_path / "wt_b"
+    wt_a.mkdir()
+    wt_b.mkdir()
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+
+    agy_log = tmp_path / "agy_argv.jsonl"
+    codex_log = tmp_path / "codex_argv.jsonl"
+    claude_log = tmp_path / "claude_argv.jsonl"
+    barrier_dir = tmp_path / "barrier"
+    barrier_dir.mkdir()
+
+    (mock_bin / "agy").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "rec = {'argv': sys.argv[1:], 'cwd': os.getcwd()}\n"
+        f"with open({str(agy_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(rec) + '\\n')\n"
+        "print(json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'agy ok'}))\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "agy").chmod(0o755)
+
+    (mock_bin / "codex").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys, time\n"
+        "if len(sys.argv) >= 2 and sys.argv[1] == 'login':\n"
+        "    sys.exit(int(os.environ.get('MOCK_CODEX_LOGIN_RC', '0')))\n"
+        "bfile = os.environ.get('TEST_PARALLEL_ENTER', '')\n"
+        "wfile = os.environ.get('TEST_PARALLEL_WAIT', '')\n"
+        "if bfile:\n"
+        "    pathlib.Path(bfile).write_text('entered', encoding='utf-8')\n"
+        "if wfile:\n"
+        "    deadline = time.monotonic() + 10.0\n"
+        "    while not pathlib.Path(wfile).exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.05)\n"
+        "    if not pathlib.Path(wfile).exists():\n"
+        "        sys.exit(42)\n"
+        "rec = {'argv': sys.argv[1:], 'cwd': os.getcwd()}\n"
+        f"with open({str(codex_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(rec) + '\\n')\n"
+        "out_p = None\n"
+        "for i, tok in enumerate(sys.argv[1:], 1):\n"
+        "    if tok == '-o' and i + 1 < len(sys.argv):\n"
+        "        out_p = sys.argv[i + 1]\n"
+        "if out_p:\n"
+        "    payload = json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'codex ok'})\n"
+        "    pathlib.Path(out_p).write_text(payload + '\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "codex").chmod(0o755)
+
+    (mock_bin / "claude").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys, time\n"
+        "sys.stdin.read()\n"
+        "bfile = os.environ.get('TEST_PARALLEL_ENTER', '')\n"
+        "wfile = os.environ.get('TEST_PARALLEL_WAIT', '')\n"
+        "if bfile:\n"
+        "    pathlib.Path(bfile).write_text('entered', encoding='utf-8')\n"
+        "if wfile:\n"
+        "    deadline = time.monotonic() + 10.0\n"
+        "    while not pathlib.Path(wfile).exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.05)\n"
+        "    if not pathlib.Path(wfile).exists():\n"
+        "        sys.exit(42)\n"
+        "rec = {'argv': sys.argv[1:], 'cwd': os.getcwd()}\n"
+        f"with open({str(claude_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(rec) + '\\n')\n"
+        "print(json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'claude ok'}))\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "claude").chmod(0o755)
+
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    state_dir = tmp_path / "shared_state"
+    env_base = {
+        "HOME": str(home_dir),
+        "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "MAC_SOTA_STATE_DIR": str(state_dir),
+        "PYTHON_BIN": sys.executable,
+        "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
+        "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+        "PROBE_TIMEOUT_SECS": "0.5",
+    }
+
+    # 1. Dry-run routine authoring reports native Gemini 4 Neon xhigh argv + Orca selector.
+    r_dry = subprocess.run(
+        [BASH_BIN, str(script), "--dry-run", "--role", "author", "--target-repo", str(wt_a)],
+        env=env_base,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_dry.returncode == 0, f"stdout={r_dry.stdout}\nstderr={r_dry.stderr}"
+    dry_doc = json.loads(r_dry.stdout)
+    assert dry_doc["role"] == "author"
+    assert dry_doc["parallel_independent_worktrees"] is True
+    assert dry_doc["runtimes_detected"]["antigravity"] is True
+    assert dry_doc["launch_routing"]["routine_native"] == [
+        "agy",
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "xhigh",
+        "--mode",
+        "auto",
+        "--print",
+    ]
+    assert dry_doc["launch_routing"]["orca_worker_selector"] == [
+        "--agent",
+        "antigravity",
+        "--model",
+        "gemini-4-neon-xhigh",
+    ]
+
+    # 2. Live routine authoring & coordination enforce native agy Gemini 4 Neon xhigh --print
+    #    and do NOT invoke audit-only codex/claude workers.
+    r_author = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--role",
+            "author",
+            "--prompt",
+            "Implement scoped task",
+            "--target-repo",
+            str(wt_a),
+        ],
+        env=env_base,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_author.returncode == 0, f"stdout={r_author.stdout}\nstderr={r_author.stderr}"
+    author_doc = json.loads(r_author.stdout)
+    assert author_doc["verdict"] == "PASS"
+    assert author_doc["role"] == "author"
+    assert author_doc["per_runtime"]["antigravity"]["mode"] == "antigravity_native_author"
+    assert not codex_log.exists()
+    assert not claude_log.exists()
+    agy_calls = [json.loads(ln) for ln in agy_log.read_text(encoding="utf-8").splitlines()]
+    assert agy_calls[-1]["argv"] == [
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "xhigh",
+        "--mode",
+        "auto",
+        "--print",
+        "Implement scoped task",
+    ]
+
+    r_coord = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--role",
+            "coordinate",
+            "--prompt",
+            "Coordinate review freeze",
+            "--target-repo",
+            str(wt_a),
+        ],
+        env=env_base,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_coord.returncode == 0, f"stdout={r_coord.stdout}\nstderr={r_coord.stderr}"
+    agy_calls = [json.loads(ln) for ln in agy_log.read_text(encoding="utf-8").splitlines()]
+    assert agy_calls[-1]["argv"] == [
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "xhigh",
+        "--mode",
+        "plan",
+        "--print",
+        "Coordinate review freeze",
+    ]
+
+    # 3. Admission/reserve precheck hold (exit 3) blocks cloud launch before invoking agy;
+    #    admission pass (exit 0) proceeds cleanly to native agy Gemini 4 Neon xhigh.
+    prior_agy_count = len(agy_calls)
+    r_hold = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--role",
+            "author",
+            "--admission-cmd",
+            "exit 3",
+            "--prompt",
+            "Should hold",
+            "--target-repo",
+            str(wt_a),
+        ],
+        env=env_base,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_hold.returncode == 3
+    assert len(agy_log.read_text(encoding="utf-8").splitlines()) == prior_agy_count
+
+    r_admit = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--role",
+            "author",
+            "--admission-cmd",
+            "exit 0",
+            "--prompt",
+            "Admitted routine task",
+            "--target-repo",
+            str(wt_a),
+        ],
+        env=env_base,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_admit.returncode == 0, f"stdout={r_admit.stdout}\nstderr={r_admit.stderr}"
+    agy_calls = [json.loads(ln) for ln in agy_log.read_text(encoding="utf-8").splitlines()]
+    assert len(agy_calls) == prior_agy_count + 1
+    assert agy_calls[-1]["argv"] == [
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "xhigh",
+        "--mode",
+        "auto",
+        "--print",
+        "Admitted routine task",
+    ]
+    prior_agy_count = len(agy_calls)
+
+    # 4. Fail closed (exit 78) on sunset model or fast-mode attempt before launching any agent.
+    for bad_env in (
+        {"MAC_CONVERGENCE_AGY_MODEL": "gemini-4-argon"},
+        {"MAC_CONVERGENCE_FAST_MODE": "true"},
+        {"MAC_CONVERGENCE_CODEX_SERVICE_TIER": "fast"},
+    ):
+        r_refuse = subprocess.run(
+            [BASH_BIN, str(script), "--once", "--role", "author", "--target-repo", str(wt_a)],
+            env={**env_base, **bad_env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_refuse.returncode == 78, (
+            f"{bad_env}: rc={r_refuse.returncode} stderr={r_refuse.stderr}"
+        )
+    assert len(agy_log.read_text(encoding="utf-8").splitlines()) == prior_agy_count
+
+    # 5. Full parallel execution across two independent worktrees (normal-speed Codex + Claude)
+    #    proves concurrent overlap via mutual barrier without serialization locks.
+    enter_codex = barrier_dir / "codex_entered"
+    enter_claude = barrier_dir / "claude_entered"
+    p_codex = subprocess.Popen(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--role",
+            "author",
+            "--agent",
+            "codex",
+            "--prompt",
+            "Parallel codex worktree",
+            "--target-repo",
+            str(wt_a),
+        ],
+        env={
+            **env_base,
+            "TEST_PARALLEL_ENTER": str(enter_codex),
+            "TEST_PARALLEL_WAIT": str(enter_claude),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    p_claude = subprocess.Popen(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--role",
+            "author",
+            "--agent",
+            "claude",
+            "--prompt",
+            "Parallel claude worktree",
+            "--target-repo",
+            str(wt_b),
+        ],
+        env={
+            **env_base,
+            "TEST_PARALLEL_ENTER": str(enter_claude),
+            "TEST_PARALLEL_WAIT": str(enter_codex),
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    out_c, err_c = p_codex.communicate(timeout=20)
+    out_cl, err_cl = p_claude.communicate(timeout=20)
+    assert p_codex.returncode == 0, f"codex parallel failed: stdout={out_c}\nstderr={err_c}"
+    assert p_claude.returncode == 0, f"claude parallel failed: stdout={out_cl}\nstderr={err_cl}"
+    c_rec = json.loads(codex_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert "--sandbox" in c_rec["argv"] and "workspace-write" in c_rec["argv"]
+    assert c_rec["argv"][c_rec["argv"].index("-m") + 1] == "gpt-6.2-sol"
+    assert 'service_tier="default"' in c_rec["argv"]
+    assert "features.fast_mode=false" in c_rec["argv"]
+    assert 'model_reasoning_effort="high"' in c_rec["argv"]
+    cl_rec = json.loads(claude_log.read_text(encoding="utf-8").splitlines()[-1])
+    assert "-p" in cl_rec["argv"]
+    assert json.loads(cl_rec["argv"][cl_rec["argv"].index("--settings") + 1]) == {"fastMode": False}
+    assert cl_rec["argv"][cl_rec["argv"].index("--model") + 1] == "claude-fable-5-2"
+
+    # 6. Offline routine authoring falls back cleanly to local Ollama without calling cloud agy.
+    class _OllamaHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"models":[]}')
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        r_off = subprocess.run(
+            [
+                BASH_BIN,
+                str(script),
+                "--once",
+                "--role",
+                "author",
+                "--prompt",
+                "Offline edit",
+                "--target-repo",
+                str(wt_a),
+            ],
+            env={
+                **env_base,
+                "MAC_CONVERGENCE_OFFLINE": "1",
+                "LOCAL_OLLAMA_URL": f"http://127.0.0.1:{srv.server_address[1]}",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_off.returncode == 0, f"stdout={r_off.stdout}\nstderr={r_off.stderr}"
+        off_doc = json.loads(r_off.stdout)
+        assert off_doc["per_runtime"]["codex"]["mode"] == "codex_local_ollama_author"
+        assert len(agy_log.read_text(encoding="utf-8").splitlines()) == prior_agy_count
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 7. orca_mac_remote_serve.sh plan emits native Antigravity Gemini 4 Neon xhigh selector.
+    r_plan = subprocess.run(
+        [BASH_BIN, str(remote_helper), "plan", "--dry-run"],
+        env={
+            "HOME": str(home_dir),
+            "PATH": "/usr/bin:/bin",
+            "PYTHON_BIN": sys.executable,
+            "MAC_TAILSCALE_APP_BIN": str(tmp_path / "missing_tailscale"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_plan.returncode == 0, r_plan.stderr
+    plan_doc = json.loads(r_plan.stdout)
+    assert (
+        "--agent antigravity --model gemini-4-neon-xhigh"
+        in (plan_doc["commands"]["dispatch_from_noesis"])
+    )
