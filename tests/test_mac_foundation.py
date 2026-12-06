@@ -7138,6 +7138,107 @@ def _npm_arborist_exact_matches(
     return list(payload.get("matches") or []), None
 
 
+def _npm_first_selected_executable(
+    launch_dir: Path, bin_name: str
+) -> tuple[dict[str, Any], str | None]:
+    """Resolve the first executable npm 11.19.1 selects for `bin_name` in its ordered
+    run-script PATH (`@npmcli/run-script/lib/set-path.js`) without executing it."""
+    npm_dir = _npm_package_dir()
+    if npm_dir is None or NODE_BIN is None:
+        return {}, "cannot resolve npm executable search path without pinned npm"
+    set_path_mod = npm_dir / "node_modules" / "@npmcli" / "run-script" / "lib" / "set-path.js"
+    if not set_path_mod.is_file():
+        return {}, "cannot resolve npm executable search path without pinned @npmcli/run-script"
+    script = (
+        "const fs=require('node:fs'),path=require('node:path');"
+        "const setPATH=require(process.argv[1]);"
+        "const launchDir=process.argv[2],binName=process.argv[3];"
+        "const real=p=>{try{return fs.realpathSync(p)}catch{return path.resolve(p)}};"
+        "try{"
+        "const env=setPATH(launchDir,[],{PATH:''});"
+        "const dirs=(env.PATH||'').split(path.delimiter).filter(Boolean);"
+        "let selected={found:false};"
+        "for(const dir of dirs){"
+        "const entry=path.join(dir,binName);"
+        "let lst=null;"
+        "try{lst=fs.lstatSync(entry)}catch{lst=null}"
+        "if(!lst){continue;}"
+        "let st=null;"
+        "try{st=fs.statSync(entry)}catch{st=null}"
+        "const installDir=real(path.dirname(path.dirname(dir)));"
+        "if(st&&st.isFile()&&(st.mode&0o111)){"
+        "selected={found:true,executable:true,bin_dir:real(dir),entry,"
+        "target:real(entry),install_dir:installDir};"
+        "}else{"
+        "selected={found:true,executable:false,bin_dir:real(dir),entry,"
+        "target:null,install_dir:installDir};"
+        "}"
+        "break;"
+        "}"
+        "console.log(JSON.stringify({ok:true,selected}));"
+        "}catch(err){"
+        "console.log(JSON.stringify({ok:false,message:String(err&&err.message||err)}));"
+        "}"
+    )
+    res = subprocess.run(
+        [NODE_BIN, "-e", script, str(set_path_mod), str(launch_dir.resolve()), bin_name],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return (
+            {},
+            f"pinned @npmcli/run-script set-path failed: {res.stderr.strip()}",
+        )
+    payload = json.loads(res.stdout)
+    if not payload.get("ok"):
+        return {}, f"pinned @npmcli/run-script set-path failed: {payload.get('message', 'unknown')}"
+    return dict(payload.get("selected") or {}), None
+
+
+def _npm_validated_bin_target(
+    install_dir: Path, package: str, bin_name: str, *, expected_version: str | None = None
+) -> tuple[Path | None, str | None]:
+    """Validate lock/integrity/containment at install_dir and return the declared bin target."""
+    err = _npm_lock_violation(install_dir, package, bin_name, expected_version=expected_version)
+    if err is not None:
+        return None, err
+    pkg_dir = install_dir / "node_modules" / package
+    installed = json.loads((pkg_dir / "package.json").read_text(encoding="utf-8"))
+    bins = installed.get("bin")
+    if isinstance(bins, str):
+        bins = {package.rsplit("/", 1)[-1]: bins}
+    declared = (bins or {}).get(bin_name) if isinstance(bins, dict) else None
+    if not declared:
+        return None, f"installed package declares no {bin_name} bin"
+    return (pkg_dir / declared).resolve(), None
+
+
+def _npm_project_bin_shadow(
+    launch_dir: Path, project: Path, package: str, bin_name: str
+) -> str | None:
+    """Detect a project/workspace package.json bin entry that libnpmexec hasPkgBin would run."""
+    names = {package, bin_name}
+    for pkg_root in dict.fromkeys((launch_dir.resolve(), project)):
+        pkg_path = pkg_root / "package.json"
+        if not pkg_path.is_file():
+            continue
+        try:
+            doc = json.loads(pkg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        bins = doc.get("bin")
+        if isinstance(bins, str) and doc.get("name") in names:
+            return f"project package.json declares {bin_name}, shadowing the locked release"
+        if isinstance(bins, dict) and any(k in bins for k in names):
+            return f"project package.json declares {bin_name}, shadowing the locked release"
+    return None
+
+
 def _npm_project(launch_dir: Path, root: Path) -> tuple[Path, str | None]:
     """npm 11.19.1 @npmcli/config loadLocalPrefix: nearest ancestor with package.json or
     node_modules, promoted to the enclosing workspace root when declared in workspaces."""
@@ -7374,6 +7475,7 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
                         f"local {package}@{version} in workspace is outside the launch "
                         "directory's module path"
                     )
+                validated_targets: dict[Path, Path] = {}
                 for match in in_path_matches:
                     install_dir = Path(match["install_dir"])
                     if match.get("is_link"):
@@ -7383,11 +7485,44 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
                         return "local package candidate is not a locked node_modules install"
                     # npx prefers a satisfying local install and trusts npm's hidden lockfile, so
                     # the matched candidate must agree with its lock for both package and version.
-                    local = _npm_lock_violation(
+                    target, local_err = _npm_validated_bin_target(
                         install_dir, package, bin_name, expected_version=version
                     )
-                    if local is not None:
-                        return local
+                    if local_err is not None or target is None:
+                        return local_err or f"{bin_name} target could not be validated"
+                    validated_targets[install_dir] = target
+                # Bind the first executable npm's ordered run-script PATH selects from launch_dir
+                # to a validated in-package target for the requested exact release.
+                selected, sel_err = _npm_first_selected_executable(launch_dir, bin_name)
+                if sel_err is not None:
+                    return sel_err
+                if not selected.get("found"):
+                    return (
+                        f"no executable {bin_name} found in npm's ordered search path for "
+                        f"{package}@{version}"
+                    )
+                if not selected.get("executable"):
+                    return (
+                        f"first {bin_name} entry in npm's ordered search path "
+                        f"({selected['entry']}) is ambiguous or not executable"
+                    )
+                winner_dir = Path(selected["install_dir"])
+                winner_target = Path(selected["target"])
+                expected_target = validated_targets.get(winner_dir)
+                if expected_target is None and winner_dir in reachable_dirs:
+                    # A valid dual-install at winner_dir may not appear in root's hidden lockfile;
+                    # verify winner_dir's own lock, integrity and exact version directly.
+                    target, local_err = _npm_validated_bin_target(
+                        winner_dir, package, bin_name, expected_version=version
+                    )
+                    if local_err is None and target is not None:
+                        expected_target = target
+                if expected_target is None or winner_target != expected_target:
+                    return (
+                        f"first executable selected in npm's ordered search ({selected['entry']} "
+                        f"-> {winner_target}) does not resolve to the validated "
+                        f"{package}@{version} {bin_name} bin"
+                    )
                 matched_local = True
         lock_path = project / "package-lock.json"
         if lock_path.is_file():
@@ -7397,7 +7532,7 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
             if isinstance(entry, dict) and entry.get("version") != version:
                 return "launcher version differs from the package-lock.json"
         if matched_local:
-            return None  # npm exec runs the validated local node whose pkgid is the exact spec
+            return None  # npm exec runs the validated local node whose bin wins ordered search
         # Nothing local satisfies package@version: npm exec fetches the release (or reuses its
         # cache) from the registry the effective npm configuration selects for the package.
         if (package, version) not in OFFICIAL_NPM_RELEASES:
@@ -7405,6 +7540,46 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
         return _npm_fetch_origin_violation(project, package, desc["env"])
     if "no" not in launch["options"]:
         return "version omitted and the launcher may fetch an unlocked release"
+    shadow = _npm_project_bin_shadow(launch_dir, project, package, bin_name)
+    if shadow is not None:
+        return shadow
+    install_dirs_no: list[Path] = []
+    cur_no = launch_dir.resolve()
+    while True:
+        install_dirs_no.append(cur_no)
+        if cur_no == project or cur_no.parent == cur_no:
+            break
+        cur_no = cur_no.parent
+    if project not in install_dirs_no:
+        install_dirs_no.append(project)
+    selected_no, sel_no_err = _npm_first_selected_executable(launch_dir, bin_name)
+    if sel_no_err is not None:
+        return sel_no_err
+    if selected_no.get("found"):
+        if not selected_no.get("executable"):
+            winner_no_dir = Path(selected_no["install_dir"])
+            if winner_no_dir == project:
+                return _npm_lock_violation(project, package, bin_name)
+            return (
+                f"first {bin_name} entry in npm's ordered search path "
+                f"({selected_no['entry']}) is ambiguous or not executable"
+            )
+        winner_no_dir = Path(selected_no["install_dir"])
+        winner_no_target = Path(selected_no["target"])
+        if winner_no_dir not in set(install_dirs_no):
+            return (
+                f"first executable selected in npm's ordered search ({selected_no['entry']} -> "
+                f"{winner_no_target}) is outside the project's locked module path"
+            )
+        target_no, err_no = _npm_validated_bin_target(winner_no_dir, package, bin_name)
+        if err_no is not None or target_no is None:
+            return err_no or f"{bin_name} target could not be validated"
+        if winner_no_target != target_no:
+            return (
+                f"first executable selected in npm's ordered search ({selected_no['entry']} -> "
+                f"{winner_no_target}) does not resolve to the validated {package} {bin_name} bin"
+            )
+        return None
     return _npm_lock_violation(project, package, bin_name)
 
 
@@ -9867,6 +10042,45 @@ PIN_CASES += [
         "no official release evidence for @playwright/mcp@0.0.85",
         ("agy",),
     ),
+    # S6-P1 (AGY cwd): ordered run-script executable selection from launch_dir through root.
+    PinCase(
+        "s6-agy-cwd-dual-install-genuine-accepted",
+        "S6-P1",
+        "playwright",
+        lambda _c, r: {**_pw(["-y", PW_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s6_workspace(r, root_pw=True, member_pw=True),
+        None,
+        ("agy",),
+    ),
+    PinCase(
+        "s6-agy-cwd-root-086-shadowed-by-member-085-refused",
+        "S6-P1",
+        "playwright",
+        lambda _c, r: {**_pw(["-y", PW_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s6_workspace(
+            r,
+            root_pw=True,
+            member_inert_bin=("@playwright/mcp", "0.0.85", "playwright-mcp", "cli.js"),
+        ),
+        "first executable selected in npm's ordered search",
+        ("agy",),
+    ),
+    PinCase(
+        "s6-agy-cwd-nested-subdir-shadow-bin-refused",
+        "S6-P1",
+        "playwright",
+        lambda _c, r: {**_pw(["-y", PW_EXACT]), "cwd": str(r / "packages" / "alpha" / "sub")},
+        lambda r: (
+            _setup_s6_workspace(
+                r,
+                root_pw=True,
+                member_inert_bin=("@playwright/mcp", "0.0.85", "playwright-mcp", "cli.js"),
+            ),
+            (r / "packages" / "alpha" / "sub").mkdir(parents=True, exist_ok=True),
+        ),
+        "first executable selected in npm's ordered search",
+        ("agy",),
+    ),
 ]
 
 
@@ -11013,3 +11227,324 @@ def test_adr0001_project_mcp_npm_grouped_workspaces_and_member_local_match_nativ
         )
         found_agy_m = _project_mcp_registration_violations(repo_m)
         assert len(found_agy_m) == 1 and expected_err in found_agy_m[0], (label, found_agy_m)
+
+
+# ---- Sixth Sentinel 516 review (e1d5c5ed): S6-P1 (ordered executable selection binding) -----
+def _write_inert_bin_pkg(
+    parent_dir: Path,
+    pkg_name: str,
+    version: str,
+    bin_name: str,
+    rel_target: str,
+    *,
+    executable: bool = True,
+) -> Path:
+    """Create a harmless, never-executed inert package + .bin symlink for path-identity checks."""
+    pkg_dir = parent_dir / "node_modules" / pkg_name
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "package.json").write_text(
+        json.dumps({"name": pkg_name, "version": version, "bin": {bin_name: rel_target}}),
+        encoding="utf-8",
+    )
+    target = pkg_dir / rel_target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "#!/bin/sh\n# inert data-only fixture; never executed\nexit 99\n", encoding="utf-8"
+    )
+    target.chmod(0o755 if executable else 0o644)
+    bin_dir = parent_dir / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    link = bin_dir / bin_name
+    link.unlink(missing_ok=True)
+    link.symlink_to(os.path.relpath(target, bin_dir))
+    return target.resolve()
+
+
+def _setup_ws_root_lock(repo: Path, setup_lock: Callable[[Path], None]) -> None:
+    """Install a genuine locked package at workspace root while preserving workspaces."""
+    ws_doc = json.loads((repo / "package.json").read_text(encoding="utf-8"))
+    setup_lock(repo)
+    installed_root = json.loads((repo / "package.json").read_text(encoding="utf-8"))
+    installed_root["workspaces"] = ws_doc["workspaces"]
+    (repo / "package.json").write_text(json.dumps(installed_root), encoding="utf-8")
+
+
+def _setup_s6_workspace(
+    repo: Path,
+    *,
+    root_pw: bool = False,
+    member_pw: bool = False,
+    root_cdm: bool = False,
+    member_cdm: bool = False,
+    member_inert_bin: tuple[str, str, str, str] | None = None,
+    member_unattributed_bin: tuple[str, bool] | None = None,
+    member_pkg_bin_shadow: str | None = None,
+) -> Path:
+    """Build a disposable workspace for S6-P1 ordered executable-selection tests."""
+    member = _setup_npm_workspace(
+        repo,
+        workspaces=("packages/*",),
+        root_npmrc=f"registry={FIXTURE_MIRROR}\n",
+        member_rel="packages/alpha",
+    )
+    if root_pw:
+        _setup_ws_root_lock(repo, _setup_pw_lock)
+    if root_cdm:
+        _setup_ws_root_lock(repo, _setup_cdm_lock)
+    if member_pw:
+        _setup_pw_lock(member)
+    if member_cdm:
+        _setup_cdm_lock(member)
+    if member_inert_bin is not None:
+        pkg_name, version, bin_name, rel_target = member_inert_bin
+        _write_inert_bin_pkg(member, pkg_name, version, bin_name, rel_target)
+    if member_unattributed_bin is not None:
+        bin_name, is_exec = member_unattributed_bin
+        bin_dir = member / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        shadow = bin_dir / bin_name
+        shadow.write_text(
+            "#!/bin/sh\n# inert unattributed fixture; never executed\nexit 99\n", encoding="utf-8"
+        )
+        shadow.chmod(0o755 if is_exec else 0o644)
+    if member_pkg_bin_shadow is not None:
+        pkg_doc = json.loads((member / "package.json").read_text(encoding="utf-8"))
+        pkg_doc["bin"] = {member_pkg_bin_shadow: "./shadow.js"}
+        (member / "package.json").write_text(json.dumps(pkg_doc), encoding="utf-8")
+    return member
+
+
+S6_ORDERED_BIN_CASES: tuple[tuple[str, str, dict, Callable[[Path], Path], str | None], ...] = (
+    (
+        "s6-pw-root-only-genuine-selected",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s6_workspace(r, root_pw=True),
+        None,
+    ),
+    (
+        "s6-pw-member-only-genuine-selected",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s6_workspace(r, member_pw=True),
+        None,
+    ),
+    (
+        "s6-pw-dual-install-genuine-member-wins",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s6_workspace(r, root_pw=True, member_pw=True),
+        None,
+    ),
+    (
+        "s6-cdm-dual-install-genuine-member-wins",
+        "chrome-devtools",
+        _cdm(["-y", CDM_EXACT]),
+        lambda r: _setup_s6_workspace(r, root_cdm=True, member_cdm=True),
+        None,
+    ),
+    (
+        "s6-pw-root-086-shadowed-by-member-085-bin",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s6_workspace(
+            r,
+            root_pw=True,
+            member_inert_bin=("@playwright/mcp", "0.0.85", "playwright-mcp", "cli.js"),
+        ),
+        "first executable selected in npm's ordered search",
+    ),
+    (
+        "s6-cdm-root-1150-shadowed-by-member-other-pkg-bin",
+        "chrome-devtools",
+        _cdm(["-y", CDM_EXACT]),
+        lambda r: _setup_s6_workspace(
+            r,
+            root_cdm=True,
+            member_inert_bin=("inert-other-pkg", "1.0.0", "chrome-devtools-mcp", "bin/shadow.js"),
+        ),
+        "first executable selected in npm's ordered search",
+    ),
+    (
+        "s6-pw-root-086-shadowed-by-unattributed-member-file",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s6_workspace(
+            r, root_pw=True, member_unattributed_bin=("playwright-mcp", True)
+        ),
+        "first executable selected in npm's ordered search",
+    ),
+    (
+        "s6-pw-root-086-shadowed-by-ambiguous-nonexec-member-entry",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s6_workspace(
+            r, root_pw=True, member_unattributed_bin=("playwright-mcp", False)
+        ),
+        "ambiguous or not executable",
+    ),
+    (
+        "s6-pw-npx-no-root-086-shadowed-by-member-085-bin",
+        "playwright",
+        _pw(["--no", "@playwright/mcp"]),
+        lambda r: _setup_s6_workspace(
+            r,
+            root_pw=True,
+            member_inert_bin=("@playwright/mcp", "0.0.85", "playwright-mcp", "cli.js"),
+        ),
+        "no package-lock.json",
+    ),
+    (
+        "s6-cdm-npx-no-shadowed-by-project-package-bin",
+        "chrome-devtools",
+        _cdm(["--no", "chrome-devtools-mcp"]),
+        lambda r: _setup_s6_workspace(
+            r, root_cdm=True, member_pkg_bin_shadow="chrome-devtools-mcp"
+        ),
+        "project package.json declares chrome-devtools-mcp, shadowing the locked release",
+    ),
+)
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+@pytest.mark.parametrize("case", [pytest.param(c, id=c[0]) for c in S6_ORDERED_BIN_CASES])
+def test_adr0001_project_mcp_npm_ordered_executable_selection_pairs(
+    tmp_path: Path,
+    project_file: str,
+    case: tuple[str, str, dict, Callable[[Path], Path], str | None],
+) -> None:
+    """S6-P1: bind the first executable selected in npm's ordered run-script search path to
+    the validated declared server bin for both .mcp.json and .agents/mcp_config.json."""
+    case_id, name, desc, setup_fn, expected = case
+    member = setup_fn(tmp_path / "repo")
+    target = member / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+    violations = _project_mcp_registration_violations(member, releases=_fixture_releases())
+    if expected is None:
+        assert violations == [], (case_id, project_file, violations)
+    else:
+        assert len(violations) == 1, (case_id, project_file, violations)
+        assert expected in violations[0], (case_id, project_file, violations)
+        assert violations[0].startswith(f"{project_file}:{name}:"), violations
+
+
+@pytest.mark.skipif(NPM_BIN is None or NODE_BIN is None, reason="npm and node are required")
+def test_adr0001_project_mcp_npm_ordered_executable_path_identity_matches_npm(
+    tmp_path: Path,
+) -> None:
+    """S6-P1: harmless offline path/identity observation comparing pinned npm's
+    @npmcli/run-script/lib/set-path.js selection with the ordinary gate across both clients
+    and AGY cwd without executing any unattributed program."""
+    cases = (
+        (
+            "root-only-pw",
+            "playwright",
+            "playwright-mcp",
+            _pw(["-y", PW_EXACT]),
+            lambda r: _setup_s6_workspace(r, root_pw=True),
+            lambda r, _m: (r / "node_modules" / "@playwright" / "mcp" / "cli.js").resolve(),
+            True,
+        ),
+        (
+            "member-only-pw",
+            "playwright",
+            "playwright-mcp",
+            _pw(["-y", PW_EXACT]),
+            lambda r: _setup_s6_workspace(r, member_pw=True),
+            lambda _r, m: (m / "node_modules" / "@playwright" / "mcp" / "cli.js").resolve(),
+            True,
+        ),
+        (
+            "dual-genuine-pw",
+            "playwright",
+            "playwright-mcp",
+            _pw(["-y", PW_EXACT]),
+            lambda r: _setup_s6_workspace(r, root_pw=True, member_pw=True),
+            lambda _r, m: (m / "node_modules" / "@playwright" / "mcp" / "cli.js").resolve(),
+            True,
+        ),
+        (
+            "dual-genuine-cdm",
+            "chrome-devtools",
+            "chrome-devtools-mcp",
+            _cdm(["-y", CDM_EXACT]),
+            lambda r: _setup_s6_workspace(r, root_cdm=True, member_cdm=True),
+            lambda _r, m: (
+                m / "node_modules" / "chrome-devtools-mcp" / CDM_BINS["chrome-devtools-mcp"]
+            ).resolve(),
+            True,
+        ),
+        (
+            "root-086-member-085-shadow",
+            "playwright",
+            "playwright-mcp",
+            _pw(["-y", PW_EXACT]),
+            lambda r: _setup_s6_workspace(
+                r,
+                root_pw=True,
+                member_inert_bin=("@playwright/mcp", "0.0.85", "playwright-mcp", "cli.js"),
+            ),
+            lambda _r, m: (m / "node_modules" / "@playwright" / "mcp" / "cli.js").resolve(),
+            False,
+        ),
+        (
+            "root-1150-member-other-shadow",
+            "chrome-devtools",
+            "chrome-devtools-mcp",
+            _cdm(["-y", CDM_EXACT]),
+            lambda r: _setup_s6_workspace(
+                r,
+                root_cdm=True,
+                member_inert_bin=(
+                    "inert-other-pkg",
+                    "1.0.0",
+                    "chrome-devtools-mcp",
+                    "bin/shadow.js",
+                ),
+            ),
+            lambda _r, m: (m / "node_modules" / "inert-other-pkg" / "bin" / "shadow.js").resolve(),
+            False,
+        ),
+    )
+    for label, name, bin_name, desc, setup_fn, expected_winner_fn, should_accept in cases:
+        repo = tmp_path / label
+        member = setup_fn(repo)
+        selected, sel_err = _npm_first_selected_executable(member, bin_name)
+        assert sel_err is None and selected.get("found") and selected.get("executable"), (
+            label,
+            selected,
+            sel_err,
+        )
+        assert Path(selected["target"]) == expected_winner_fn(repo, member), (label, selected)
+
+        for project_file in PROJECT_MCP_FILES:
+            target = member / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+        found = _project_mcp_registration_violations(member)
+
+        agy_root = repo / ".agents" / "mcp_config.json"
+        agy_root.parent.mkdir(parents=True, exist_ok=True)
+        agy_root.write_text(
+            json.dumps({"mcpServers": {name: {**desc, "cwd": str(member)}}}), encoding="utf-8"
+        )
+        found_agy_cwd = _project_mcp_registration_violations(repo)
+
+        if should_accept:
+            assert found == [] and found_agy_cwd == [], (label, found, found_agy_cwd)
+        else:
+            for project_file in PROJECT_MCP_FILES:
+                mine = [v for v in found if v.startswith(f"{project_file}:{name}:")]
+                assert (
+                    len(mine) == 1
+                    and "first executable selected in npm's ordered search" in mine[0]
+                ), (
+                    label,
+                    project_file,
+                    mine,
+                )
+            assert (
+                len(found_agy_cwd) == 1
+                and "first executable selected in npm's ordered search" in found_agy_cwd[0]
+            ), (label, found_agy_cwd)
