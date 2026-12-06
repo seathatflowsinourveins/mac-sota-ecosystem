@@ -8038,8 +8038,10 @@ def _npm_pre_inventory_short_circuit(
     launch_dir: Path, project: Path, selector: str, *, force_npm: bool = False
 ) -> tuple[dict[str, Any], str | None]:
     """Model pinned npm 11.19.1 libnpmexec pre-inventory short-circuits without executing targets:
-    1) hasPkgBin(pkgPath, selector) via pacote.manifest (bin string/array/object + directories.bin)
-    2) localFileExists(localPrefix, selector, '/') via libnpmexec/lib/file-exists.js."""
+    1) hasPkgBin(pkgPath, selector) via pacote.manifest + @npmcli/package-json binDir across
+       launch_dir through project (covering implicit workspace members and workspace root)
+    2) localFileExists(startDir, selector, '/') via libnpmexec/lib/file-exists.js starting from
+       launch_dir (matching npm execWorkspaces member-first dispatch) through project up to '/'."""
     npm_dir = _npm_package_dir()
     if npm_dir is None or NODE_BIN is None:
         return {}, "cannot resolve npm pre-inventory short-circuits without pinned npm"
@@ -8048,8 +8050,18 @@ def _npm_pre_inventory_short_circuit(
     file_exists_mod = npm_dir / "node_modules" / "libnpmexec" / "lib" / "file-exists.js"
     if not pacote_mod.is_dir() or not pkg_json_mod.is_dir() or not file_exists_mod.is_file():
         return {}, "cannot resolve npm pre-inventory short-circuits without pinned libnpmexec"
+    launch_res = launch_dir.resolve()
     project_res = project.resolve()
-    pkg_dirs = list(dict.fromkeys((project_res, launch_dir.resolve())))
+    pkg_dirs: list[Path] = []
+    cur = launch_res
+    while True:
+        pkg_dirs.append(cur)
+        if cur == project_res or cur.parent == cur:
+            break
+        cur = cur.parent
+    if project_res not in pkg_dirs:
+        pkg_dirs.append(project_res)
+    search_roots = list(dict.fromkeys((launch_res, project_res)))
     if not force_npm:
         maybe_pkg_bin = False
         for d in pkg_dirs:
@@ -8066,7 +8078,8 @@ def _npm_pre_inventory_short_circuit(
                 break
         maybe_local_bin = any(
             (anc / "node_modules" / ".bin" / selector).is_file()
-            for anc in (project_res, *project_res.parents)
+            for root_dir in search_roots
+            for anc in (root_dir, *root_dir.parents)
         )
         if not maybe_pkg_bin and not maybe_local_bin:
             return {"found": False}, None
@@ -8075,7 +8088,7 @@ def _npm_pre_inventory_short_circuit(
         "const pacote=require(process.argv[1]);"
         "const PackageJson=require(process.argv[2]);"
         "const {localFileExists}=require(process.argv[3]);"
-        "const projectDir=process.argv[4],selector=process.argv[5];"
+        "const searchRoots=JSON.parse(process.argv[4]),selector=process.argv[5];"
         "const pkgDirs=JSON.parse(process.argv[6]);"
         "const real=p=>{try{return fs.realpathSync(p)}catch{return path.resolve(p)}};"
         "(async()=>{"
@@ -8091,13 +8104,14 @@ def _npm_pre_inventory_short_circuit(
         "console.log(JSON.stringify({ok:true,result:{found:true,kind:'pkg_bin',"
         "pkg_dir:real(p),selector,bin_target:rel,target:real(path.resolve(p,rel))}}));"
         "return;}}"
-        "const binDir=await localFileExists(projectDir,selector,'/');"
+        "for(const sdir of searchRoots){"
+        "const binDir=await localFileExists(sdir,selector,'/');"
         "if(binDir){"
         "const entry=path.resolve(binDir,selector);"
         "console.log(JSON.stringify({ok:true,result:{found:true,kind:'local_bin_selector',"
         "bin_dir:real(binDir),entry,target:real(entry),"
         "install_dir:real(path.dirname(path.dirname(binDir))),selector}}));"
-        "return;}"
+        "return;}}"
         "console.log(JSON.stringify({ok:true,result:{found:false}}));"
         "})().catch(err=>{"
         "console.log(JSON.stringify({ok:false,message:String(err&&err.message||err)}));"
@@ -8111,7 +8125,7 @@ def _npm_pre_inventory_short_circuit(
             str(pacote_mod),
             str(pkg_json_mod),
             str(file_exists_mod),
-            str(project_res),
+            json.dumps([str(d) for d in search_roots]),
             selector,
             json.dumps([str(d) for d in pkg_dirs]),
         ],
@@ -11057,6 +11071,54 @@ PIN_CASES += [
         "pre-inventory local bin",
         ("agy",),
     ),
+    # S8-P1 (AGY cwd): member-level pre-inventory selector short-circuits in implicit workspaces.
+    PinCase(
+        "s8-agy-cwd-member-clean-fetch-accepted",
+        "S8-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm([CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s8_member_workspace(r),
+        None,
+        ("agy",),
+    ),
+    PinCase(
+        "s8-agy-cwd-member-local-bin-selector-refused",
+        "S8-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm([CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s8_member_workspace(r, member_local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+        ("agy",),
+    ),
+    PinCase(
+        "s8-agy-cwd-member-pkg-bin-selector-refused",
+        "S8-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm([CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s8_member_workspace(r, member_pkg_bin_selector=CDM_EXACT),
+        "project package.json bin",
+        ("agy",),
+    ),
+    PinCase(
+        "s8-agy-cwd-member-directories-bin-selector-refused",
+        "S8-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm([CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_s8_member_workspace(r, member_directories_bin_selector=CDM_EXACT),
+        "project package.json bin",
+        ("agy",),
+    ),
+    PinCase(
+        "s8-agy-cwd-nested-subdir-member-local-bin-selector-refused",
+        "S8-P1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm([CDM_EXACT]), "cwd": str(r / "packages" / "alpha" / "sub")},
+        lambda r: _setup_s8_member_workspace(
+            r, member_local_bin_selector=CDM_EXACT, subdir_rel="sub"
+        ),
+        "pre-inventory local bin",
+        ("agy",),
+    ),
 ]
 
 
@@ -12822,6 +12884,291 @@ def test_adr0001_project_mcp_npm_pre_inventory_ownership_matches_npm(
         found = _project_mcp_registration_violations(member)
         for project_file in PROJECT_MCP_FILES:
             mine = [v for v in found if v.startswith(f"{project_file}:{name}:")]
+            assert len(mine) == 1 and expected_reason in mine[0], (label, project_file, mine)
+        agy_root = repo / ".agents" / "mcp_config.json"
+        agy_root.parent.mkdir(parents=True, exist_ok=True)
+        agy_root.write_text(
+            json.dumps({"mcpServers": {name: {**desc, "cwd": str(member)}}}), encoding="utf-8"
+        )
+        found_agy_cwd = _project_mcp_registration_violations(repo)
+        assert len(found_agy_cwd) == 1 and expected_reason in found_agy_cwd[0], (
+            label,
+            found_agy_cwd,
+        )
+
+
+def _write_inert_data_file(path: Path) -> Path:
+    """Write a non-executable mode-0644 inert data fixture (never executed)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("inert data fixture; never executed\n", encoding="utf-8")
+    path.chmod(0o644)
+    return path
+
+
+def _setup_s8_member_workspace(
+    repo: Path,
+    *,
+    root_cdm: bool = False,
+    member_cdm: bool = False,
+    member_pw: bool = False,
+    member_local_bin_selector: str | None = None,
+    member_cwd_relative_selector: str | None = None,
+    member_pkg_bin_selector: str | None = None,
+    member_directories_bin_selector: str | None = None,
+    subdir_rel: str | None = None,
+) -> Path:
+    """Build a workspace with member-level pre-inventory selector fixtures (inert, never run)."""
+    member = _setup_npm_workspace(
+        repo,
+        workspaces=("packages/*",),
+        member_rel="packages/alpha",
+    )
+    if root_cdm:
+        _setup_ws_root_lock(repo, _setup_cdm_lock)
+    if member_cdm:
+        _setup_cdm_lock(member)
+    if member_pw:
+        _setup_pw_lock(member)
+    if member_pkg_bin_selector is not None or member_directories_bin_selector is not None:
+        member_pkg_path = member / "package.json"
+        member_pkg: dict[str, Any] = json.loads(member_pkg_path.read_text(encoding="utf-8"))
+        if member_pkg_bin_selector is not None:
+            _write_inert_data_file(member / "inert-member.sh")
+            member_pkg["bin"] = {member_pkg_bin_selector: "./inert-member.sh"}
+        if member_directories_bin_selector is not None:
+            _write_inert_data_file(member / "scripts" / member_directories_bin_selector)
+            member_pkg["directories"] = {"bin": "scripts"}
+        member_pkg_path.write_text(json.dumps(member_pkg), encoding="utf-8")
+    if member_local_bin_selector is not None:
+        _write_inert_data_file(member / "node_modules" / ".bin" / member_local_bin_selector)
+    if member_cwd_relative_selector is not None:
+        _write_inert_data_file(member / member_cwd_relative_selector)
+    if subdir_rel is not None:
+        (member / subdir_rel).mkdir(parents=True, exist_ok=True)
+    return member
+
+
+S8_MEMBER_OWNERSHIP_CASES: tuple[tuple[str, str, dict, Callable[[Path], Path], str | None], ...] = (
+    (
+        "s8-member-cdm-clean-fetch-accepted",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s8_member_workspace(r),
+        None,
+    ),
+    (
+        "s8-member-cdm-genuine-locked-accepted",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s8_member_workspace(r, member_cdm=True),
+        None,
+    ),
+    (
+        "s8-member-pw-genuine-locked-accepted",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s8_member_workspace(r, member_pw=True),
+        None,
+    ),
+    (
+        "s8-member-cdm-local-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s8_member_workspace(r, member_local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+    ),
+    (
+        "s8-member-cdm-root-locked-plus-member-local-bin-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s8_member_workspace(r, root_cdm=True, member_local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+    ),
+    (
+        "s8-member-cdm-pkg-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s8_member_workspace(r, member_pkg_bin_selector=CDM_EXACT),
+        "project package.json bin",
+    ),
+    (
+        "s8-member-cdm-directories-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm([CDM_EXACT]),
+        lambda r: _setup_s8_member_workspace(r, member_directories_bin_selector=CDM_EXACT),
+        "project package.json bin",
+    ),
+    (
+        "s8-member-pw-scoped-local-bin-exact-selector-refused",
+        "playwright",
+        _pw(["-y", PW_EXACT]),
+        lambda r: _setup_s8_member_workspace(
+            r, member_local_bin_selector=PW_EXACT, member_cwd_relative_selector=PW_EXACT
+        ),
+        "pre-inventory local bin",
+    ),
+    (
+        "s8-member-pw-npx-no-scoped-local-bin-refused",
+        "playwright",
+        _pw(["--no", "@playwright/mcp"]),
+        lambda r: _setup_s8_member_workspace(
+            r,
+            member_pw=True,
+            member_local_bin_selector="@playwright/mcp",
+            member_cwd_relative_selector="@playwright/mcp",
+        ),
+        "pre-inventory local bin",
+    ),
+    (
+        "s8-member-cdm-npm-exec-local-bin-exact-selector-refused",
+        "chrome-devtools",
+        _cdm(["exec", "--yes", "--", CDM_EXACT], command="npm"),
+        lambda r: _setup_s8_member_workspace(r, member_local_bin_selector=CDM_EXACT),
+        "pre-inventory local bin",
+    ),
+)
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+@pytest.mark.parametrize("case", [pytest.param(c, id=c[0]) for c in S8_MEMBER_OWNERSHIP_CASES])
+def test_adr0001_project_mcp_npm_member_pre_inventory_ownership_pairs(
+    tmp_path: Path,
+    project_file: str,
+    case: tuple[str, str, dict, Callable[[Path], Path], str | None],
+) -> None:
+    """S8-P1: refuse member-level libnpmexec pre-inventory selector short-circuits across
+    both .mcp.json and .agents/mcp_config.json while preserving member exact-release positives."""
+    case_id, name, desc, setup_fn, expected = case
+    member = setup_fn(tmp_path / "repo")
+    target = member / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+    violations = _project_mcp_registration_violations(member, releases=_fixture_releases())
+    if expected is None:
+        assert violations == [], (case_id, project_file, violations)
+    else:
+        assert len(violations) == 1, (case_id, project_file, violations)
+        assert expected in violations[0], (case_id, project_file, violations)
+        assert violations[0].startswith(f"{project_file}:{name}:"), violations
+
+
+@pytest.mark.skipif(NPM_BIN is None or NODE_BIN is None, reason="npm and node are required")
+def test_adr0001_project_mcp_npm_member_pre_inventory_ownership_matches_npm(
+    tmp_path: Path,
+) -> None:
+    """S8-P1: non-executing offline pinned-npm resolver observation covering all five client
+    entries (Claude root, Claude member, AGY root, AGY member, AGY configured cwd) for genuine
+    exact-release installs vs member-level pre-inventory selector plants."""
+    # 1. Genuine locked exact-release installs at workspace root and workspace member.
+    repo_gen = tmp_path / "genuine-ws"
+    member_gen = _setup_s8_member_workspace(repo_gen, root_cdm=True, member_cdm=True)
+    for launch_dir, expected_pkg_root in ((repo_gen, repo_gen), (member_gen, member_gen)):
+        sc, sc_err = _npm_pre_inventory_short_circuit(
+            launch_dir, repo_gen, CDM_EXACT, force_npm=True
+        )
+        assert sc_err is None and not sc.get("found"), (launch_dir, sc, sc_err)
+        sel, sel_err = _npm_first_selected_executable(launch_dir, "chrome-devtools-mcp")
+        assert sel_err is None and sel.get("found") and sel.get("executable"), (sel, sel_err)
+        expected_bin = (
+            expected_pkg_root
+            / "node_modules"
+            / "chrome-devtools-mcp"
+            / CDM_BINS["chrome-devtools-mcp"]
+        ).resolve()
+        assert Path(sel["target"]) == expected_bin, (launch_dir, sel, expected_bin)
+        for project_file in PROJECT_MCP_FILES:
+            target = launch_dir / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                json.dumps({"mcpServers": {"chrome-devtools": _cdm([CDM_EXACT])}}),
+                encoding="utf-8",
+            )
+        assert _project_mcp_registration_violations(launch_dir) == [], launch_dir
+    agy_cwd_gen = repo_gen / ".agents" / "mcp_config.json"
+    agy_cwd_gen.write_text(
+        json.dumps(
+            {"mcpServers": {"chrome-devtools": {**_cdm([CDM_EXACT]), "cwd": str(member_gen)}}}
+        ),
+        encoding="utf-8",
+    )
+    assert _project_mcp_registration_violations(repo_gen) == []
+
+    # 2. Member-level inert data plants: assert pinned npm detects the member file and refuses
+    #    in Claude member (.mcp.json), AGY member (.agents/mcp_config.json), and AGY cwd.
+    member_plants = (
+        (
+            "member-local-bin-cdm",
+            "chrome-devtools",
+            CDM_EXACT,
+            _cdm([CDM_EXACT]),
+            lambda r: _setup_s8_member_workspace(r, member_local_bin_selector=CDM_EXACT),
+            "local_bin_selector",
+            lambda _r, m: (m / "node_modules" / ".bin" / CDM_EXACT).resolve(),
+            "pre-inventory local bin",
+        ),
+        (
+            "member-local-bin-pw-scoped",
+            "playwright",
+            PW_EXACT,
+            _pw(["-y", PW_EXACT]),
+            lambda r: _setup_s8_member_workspace(r, member_local_bin_selector=PW_EXACT),
+            "local_bin_selector",
+            lambda _r, m: (m / "node_modules" / ".bin" / PW_EXACT).resolve(),
+            "pre-inventory local bin",
+        ),
+        (
+            "member-pkg-bin-cdm",
+            "chrome-devtools",
+            CDM_EXACT,
+            _cdm([CDM_EXACT]),
+            lambda r: _setup_s8_member_workspace(r, member_pkg_bin_selector=CDM_EXACT),
+            "pkg_bin",
+            lambda _r, m: (m / "inert-member.sh").resolve(),
+            "project package.json bin",
+        ),
+        (
+            "member-directories-bin-cdm",
+            "chrome-devtools",
+            CDM_EXACT,
+            _cdm([CDM_EXACT]),
+            lambda r: _setup_s8_member_workspace(r, member_directories_bin_selector=CDM_EXACT),
+            "pkg_bin",
+            lambda _r, m: (m / "scripts" / CDM_EXACT).resolve(),
+            "project package.json bin",
+        ),
+    )
+    for (
+        label,
+        name,
+        selector,
+        desc,
+        setup_fn,
+        expected_kind,
+        expected_target_fn,
+        expected_reason,
+    ) in member_plants:
+        repo = tmp_path / label
+        member = setup_fn(repo)
+        sc, sc_err = _npm_pre_inventory_short_circuit(member, repo, selector, force_npm=True)
+        assert sc_err is None and sc.get("found") and sc.get("kind") == expected_kind, (
+            label,
+            sc,
+            sc_err,
+        )
+        assert Path(sc["target"]) == expected_target_fn(repo, member), (label, sc)
+        # Workspace root itself does not see the member-level plant (confirms why member-first
+        # lookup is required for member launches).
+        sc_root, sc_root_err = _npm_pre_inventory_short_circuit(
+            repo, repo, selector, force_npm=True
+        )
+        assert sc_root_err is None and not sc_root.get("found"), (label, sc_root, sc_root_err)
+        for project_file in PROJECT_MCP_FILES:
+            target = member / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"mcpServers": {name: desc}}), encoding="utf-8")
+        found_member = _project_mcp_registration_violations(member)
+        for project_file in PROJECT_MCP_FILES:
+            mine = [v for v in found_member if v.startswith(f"{project_file}:{name}:")]
             assert len(mine) == 1 and expected_reason in mine[0], (label, project_file, mine)
         agy_root = repo / ".agents" / "mcp_config.json"
         agy_root.parent.mkdir(parents=True, exist_ok=True)
