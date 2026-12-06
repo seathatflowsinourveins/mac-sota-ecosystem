@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import plistlib
@@ -15,7 +16,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -6986,84 +6987,155 @@ def _launch_dir(root: Path, desc: dict) -> tuple[Path | None, str | None]:
     return resolved, None
 
 
-def _expand_glob_braces(pattern: str) -> list[str]:
-    """Expand {a,b} brace alternatives as minimatch does."""
-    match = re.search(r"\{([^{},]+(?:,[^{},]+)+)\}", pattern)
-    if not match:
-        return [pattern]
-    prefix, suffix = pattern[: match.start()], pattern[match.end() :]
-    expanded: list[str] = []
-    for alt in match.group(1).split(","):
-        expanded.extend(_expand_glob_braces(f"{prefix}{alt}{suffix}"))
-    return expanded
+NODE_BIN = shutil.which("node")
+NPM_BIN = shutil.which("npm")
+NPX_BIN = shutil.which("npx")
 
 
-def _npm_glob_match(rel: str, pattern: str) -> bool:
-    """Match a POSIX relative path against one normalized npm workspace pattern (dot: false)."""
-    if not pattern:
-        return False
-    rel_path = PurePosixPath(rel)
-    has_dot = any(part.startswith(".") for part in rel_path.parts)
-    for expanded in _expand_glob_braces(pattern):
-        if has_dot and not any(part.startswith(".") for part in PurePosixPath(expanded).parts):
-            continue
-        if rel_path.full_match(expanded):
-            return True
-    return False
-
-
-def _npm_workspace_patterns(raw_patterns: list[str]) -> tuple[list[str], list[str]]:
-    """Normalize ordered workspace patterns with negations (npm 11.19.1 @npmcli/map-workspaces)."""
-    patterns: list[str] = []
-    negated: list[str] = []
-    for item in raw_patterns:
-        excl = len(item) - len(item.lstrip("!"))
-        pat = re.sub(r"^\.?/+", "", item[excl:].replace("\\", "/")).rstrip("/")
-        if excl % 2 == 1:
-            negated.append(pat)
-        else:
-            negated = [n for n in negated if not _npm_glob_match(pat, n)]
-            patterns.append(pat)
-    for neg in negated:
-        patterns = [p for p in patterns if not _npm_glob_match(p, neg)]
-    return patterns, negated
+@functools.lru_cache(maxsize=1)
+def _npm_package_dir() -> Path | None:
+    """Locate pinned npm's package root (for @npmcli/map-workspaces and @npmcli/arborist)."""
+    if NPM_BIN is None or NODE_BIN is None:
+        return None
+    resolved = Path(NPM_BIN).resolve()
+    for candidate in (
+        resolved.parent.parent / "lib" / "node_modules" / "npm",
+        resolved.parent.parent / "node_modules" / "npm",
+        resolved.parent.parent,
+    ):
+        if (candidate / "node_modules" / "@npmcli" / "map-workspaces").is_dir():
+            return candidate
+    res = subprocess.run(
+        [NPM_BIN, "root", "-g"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode == 0:
+        candidate = Path(res.stdout.strip()) / "npm"
+        if (candidate / "node_modules" / "@npmcli" / "map-workspaces").is_dir():
+            return candidate
+    return None
 
 
 def _npm_workspace_member_of(ancestor: Path, local_prefix: Path) -> tuple[bool, str | None]:
-    """True when ancestor/package.json declares local_prefix as a workspace member."""
+    """True when ancestor/package.json declares local_prefix as a workspace member using pinned
+    npm's own @npmcli/package-json and @npmcli/map-workspaces (npm 11.19.1 @npmcli/config
+    loadLocalPrefix)."""
     try:
         pkg = json.loads((ancestor / "package.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False, None
     if not isinstance(pkg, dict) or not pkg.get("workspaces"):
         return False, None
-    raw_ws = pkg["workspaces"]
-    if isinstance(raw_ws, dict) and isinstance(raw_ws.get("packages"), list):
-        raw_patterns = raw_ws["packages"]
-    elif isinstance(raw_ws, list):
-        raw_patterns = raw_ws
-    else:
-        return False, "workspace root package.json has invalid workspaces declaration"
-    if not all(isinstance(p, str) for p in raw_patterns):
-        return False, "workspace root package.json has invalid workspaces declaration"
-    try:
-        rel_path = local_prefix.relative_to(ancestor)
-    except ValueError:
-        return False, None
-    if "node_modules" in rel_path.parts:
-        return False, None
-    try:
-        member_pkg = json.loads((local_prefix / "package.json").read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False, None
-    if not isinstance(member_pkg, dict):
-        return False, None
-    patterns, negated = _npm_workspace_patterns(raw_patterns)
-    rel = rel_path.as_posix()
-    matched = any(_npm_glob_match(rel, p) for p in patterns) and not any(
-        _npm_glob_match(rel, n) for n in negated
+    npm_dir = _npm_package_dir()
+    if npm_dir is None or NODE_BIN is None:
+        return False, "cannot resolve ancestor package.json workspaces without pinned npm"
+    pkg_json_mod = npm_dir / "node_modules" / "@npmcli" / "package-json"
+    map_ws_mod = npm_dir / "node_modules" / "@npmcli" / "map-workspaces"
+    if not pkg_json_mod.is_dir() or not map_ws_mod.is_dir():
+        return False, "cannot resolve ancestor package.json workspaces without pinned npm"
+    script = (
+        "const fs=require('node:fs'),path=require('node:path');"
+        "const pkgJson=require(process.argv[1]);"
+        "const mapWorkspaces=require(process.argv[2]);"
+        "const cwd=process.argv[3];"
+        "const real=p=>{try{return fs.realpathSync(p)}catch{return path.resolve(p)}};"
+        "(async()=>{"
+        "try{"
+        "const {content:pkg}=await pkgJson.normalize(cwd).catch(()=>({content:{}}));"
+        "if(!pkg||!pkg.workspaces){console.log(JSON.stringify({ok:true,workspaces:[]}));return;}"
+        "const ws=await mapWorkspaces({cwd,pkg});"
+        "console.log(JSON.stringify({ok:true,workspaces:[...ws.values()].map(real)}));"
+        "}catch(err){"
+        "console.log(JSON.stringify({ok:false,code:err&&err.code||'ERR',"
+        "message:String(err&&err.message||err)}));"
+        "}})();"
     )
-    return matched, None
+    res = subprocess.run(
+        [NODE_BIN, "-e", script, str(pkg_json_mod), str(map_ws_mod), str(ancestor.resolve())],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return (
+            False,
+            f"pinned @npmcli/map-workspaces failed on ancestor package.json: {res.stderr.strip()}",
+        )
+    payload = json.loads(res.stdout)
+    if not payload.get("ok"):
+        return (
+            False,
+            "workspace root package.json has invalid workspaces declaration: "
+            f"{payload.get('message', 'unknown error')}",
+        )
+    return str(local_prefix.resolve()) in set(payload.get("workspaces") or []), None
+
+
+def _npm_arborist_exact_matches(
+    project: Path, package: str, version: str
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Query pinned npm's @npmcli/arborist actual inventory for exact package@version matches
+    (npm 11.19.1 npm/lib/commands/exec.js + libnpmexec/lib/index.js missingFromTree)."""
+    npm_dir = _npm_package_dir()
+    if npm_dir is None or NODE_BIN is None:
+        return [], "cannot verify npm local package inventory without pinned npm"
+    arborist_mod = npm_dir / "node_modules" / "@npmcli" / "arborist"
+    if not arborist_mod.is_dir():
+        return [], "cannot verify npm local package inventory without pinned @npmcli/arborist"
+    script = (
+        "const fs=require('node:fs'),path=require('node:path');"
+        "const Arborist=require(process.argv[1]);"
+        "const rootPath=process.argv[2],pkgName=process.argv[3],reqSpec=process.argv[4];"
+        "const real=p=>{try{return fs.realpathSync(p)}catch{return path.resolve(p)}};"
+        "(async()=>{"
+        "try{"
+        "const tree=await new Arborist({path:rootPath}).loadActual();"
+        "const matches=[];"
+        "for(const node of tree.inventory.query('packageName',pkgName)){"
+        "if(node.pkgid===reqSpec){"
+        "matches.push({"
+        "path:real(node.path),"
+        "location:node.location||'',"
+        "install_dir:node.parent?real(node.parent.path):null,"
+        "name:node.package&&node.package.name||'',"
+        "version:node.package&&node.package.version||'',"
+        "pkgid:node.pkgid||'',"
+        "is_link:Boolean(node.isLink),"
+        "});}"
+        "}"
+        "console.log(JSON.stringify({ok:true,matches}));"
+        "}catch(err){"
+        "console.log(JSON.stringify({ok:false,message:String(err&&err.message||err)}));"
+        "}})();"
+    )
+    res = subprocess.run(
+        [
+            NODE_BIN,
+            "-e",
+            script,
+            str(arborist_mod),
+            str(project.resolve()),
+            package,
+            f"{package}@{version}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        return (
+            [],
+            f"pinned @npmcli/arborist failed to load actual inventory: {res.stderr.strip()}",
+        )
+    payload = json.loads(res.stdout)
+    if not payload.get("ok"):
+        return [], f"pinned @npmcli/arborist failed: {payload.get('message', 'unknown error')}"
+    return list(payload.get("matches") or []), None
 
 
 def _npm_project(launch_dir: Path, root: Path) -> tuple[Path, str | None]:
@@ -7087,7 +7159,9 @@ def _npm_project(launch_dir: Path, root: Path) -> tuple[Path, str | None]:
     return local_prefix or launch, None
 
 
-def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | None:
+def _npm_lock_violation(
+    project: Path, package: str, bin_name: str, *, expected_version: str | None = None
+) -> str | None:
     """Lock, npm's hidden lockfile, installed package and its declared bin must agree, and the
     bin must resolve to an executable file inside the installed package directory."""
     lock_path = project / "package-lock.json"
@@ -7103,6 +7177,8 @@ def _npm_lock_violation(project: Path, package: str, bin_name: str) -> str | Non
     version = str(entry.get("version", ""))
     if not EXACT_SEMVER_RE.match(version):
         return "locked version is not exact"
+    if expected_version is not None and version != expected_version:
+        return f"locked version {version} differs from requested {expected_version}"
     if not SRI_SHA512_RE.match(str(entry.get("integrity", ""))):
         return "locked entry has no sha512 integrity"
     official = OFFICIAL_NPM_RELEASES.get((package, version))
@@ -7268,15 +7344,51 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
             cur = cur.parent
         if project not in install_dirs:
             install_dirs.append(project)
-        has_local = False
-        for install_dir in install_dirs:
-            if (install_dir / "node_modules" / package).exists():
-                # npx prefers a satisfying local install and trusts npm's hidden lockfile, so a
-                # local install must agree with its lock before the exact selector binds.
-                local = _npm_lock_violation(install_dir, package, bin_name)
-                if local is not None:
-                    return local
-                has_local = True
+        project_has_workspaces = False
+        root_pkg_path = project / "package.json"
+        if root_pkg_path.is_file():
+            try:
+                root_pkg_doc = json.loads(root_pkg_path.read_text(encoding="utf-8"))
+                project_has_workspaces = isinstance(root_pkg_doc, dict) and bool(
+                    root_pkg_doc.get("workspaces")
+                )
+            except (OSError, json.JSONDecodeError):
+                project_has_workspaces = False
+        needs_inventory = project_has_workspaces or any(
+            (d / "node_modules").is_dir() for d in install_dirs
+        )
+        matched_local = False
+        if needs_inventory:
+            matches, inv_problem = _npm_arborist_exact_matches(project, package, version)
+            if inv_problem:
+                return inv_problem
+            if matches:
+                reachable_dirs = set(install_dirs)
+                in_path_matches = [
+                    m
+                    for m in matches
+                    if m.get("install_dir") is not None and Path(m["install_dir"]) in reachable_dirs
+                ]
+                if not in_path_matches:
+                    return (
+                        f"local {package}@{version} in workspace is outside the launch "
+                        "directory's module path"
+                    )
+                for match in in_path_matches:
+                    install_dir = Path(match["install_dir"])
+                    if match.get("is_link"):
+                        return "installed package directory is a link"
+                    expected_pkg_dir = (install_dir / "node_modules" / package).resolve()
+                    if Path(match["path"]) != expected_pkg_dir:
+                        return "local package candidate is not a locked node_modules install"
+                    # npx prefers a satisfying local install and trusts npm's hidden lockfile, so
+                    # the matched candidate must agree with its lock for both package and version.
+                    local = _npm_lock_violation(
+                        install_dir, package, bin_name, expected_version=version
+                    )
+                    if local is not None:
+                        return local
+                matched_local = True
         lock_path = project / "package-lock.json"
         if lock_path.is_file():
             entry = (json.loads(lock_path.read_text(encoding="utf-8")).get("packages") or {}).get(
@@ -7284,10 +7396,10 @@ def _npm_release_violation(root: Path, launch_dir: Path, kind: str, desc: dict) 
             )
             if isinstance(entry, dict) and entry.get("version") != version:
                 return "launcher version differs from the package-lock.json"
-        if has_local:
-            return None  # npm exec runs the local node whose pkgid is the exact spec
-        # Nothing local: npm exec fetches the release (or reuses its cache) from the registry
-        # the effective npm configuration selects for the package.
+        if matched_local:
+            return None  # npm exec runs the validated local node whose pkgid is the exact spec
+        # Nothing local satisfies package@version: npm exec fetches the release (or reuses its
+        # cache) from the registry the effective npm configuration selects for the package.
         if (package, version) not in OFFICIAL_NPM_RELEASES:
             return f"no official release evidence for {package}@{version}"
         return _npm_fetch_origin_violation(project, package, desc["env"])
@@ -9671,6 +9783,90 @@ PIN_CASES += [
         None,
         ("agy",),
     ),
+    # S5-P1-1 & S5-P1-2 (AGY cwd): equivalent grouped workspaces and member-local selector matching.
+    PinCase(
+        "s5-agy-cwd-extglob-group-ignores-member-cache",
+        "S5-P1-1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_npm_workspace(
+            r,
+            workspaces=("packages/@(alpha|beta)",),
+            root_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+            member_rel="packages/alpha",
+            member_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\ncache=.private-cache\n",
+        ),
+        None,
+        ("agy",),
+    ),
+    PinCase(
+        "s5-agy-cwd-extglob-group-enforces-root-mirror",
+        "S5-P1-1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_npm_workspace(
+            r,
+            workspaces=("packages/@(alpha|beta)",),
+            root_npmrc=f"registry={FIXTURE_MIRROR}\n",
+            member_rel="packages/alpha",
+            member_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        ),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        ("agy",),
+    ),
+    PinCase(
+        "s5-agy-cwd-extglob-nested-sub-enforces-root-mirror",
+        "S5-P1-1",
+        "chrome-devtools",
+        lambda _c, r: {**_cdm(["-y", CDM_EXACT]), "cwd": str(r / "packages" / "alpha" / "sub")},
+        lambda r: (
+            _setup_npm_workspace(
+                r,
+                workspaces=("packages/@(alpha|beta)",),
+                root_npmrc=f"registry={FIXTURE_MIRROR}\n",
+                member_rel="packages/alpha",
+                member_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+            ),
+            (r / "packages" / "alpha" / "sub").mkdir(parents=True, exist_ok=True),
+        ),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        ("agy",),
+    ),
+    PinCase(
+        "s5-agy-cwd-member-local-exact-match-no-root-lock",
+        "S5-P1-2",
+        "playwright",
+        lambda _c, r: {**_pw(["-y", PW_EXACT]), "cwd": str(r / "packages" / "alpha")},
+        lambda r: _setup_pw_lock(
+            _setup_npm_workspace(
+                r,
+                workspaces=("packages/*",),
+                root_npmrc=f"registry={FIXTURE_MIRROR}\n",
+                member_rel="packages/alpha",
+            )
+        ),
+        None,
+        ("agy",),
+    ),
+    PinCase(
+        "s5-agy-cwd-member-local-version-mismatch-refused",
+        "S5-P1-2",
+        "playwright",
+        lambda _c, r: {
+            **_pw(["-y", "@playwright/mcp@0.0.85"]),
+            "cwd": str(r / "packages" / "alpha"),
+        },
+        lambda r: _setup_pw_lock(
+            _setup_npm_workspace(
+                r,
+                workspaces=("packages/*",),
+                root_npmrc=f"registry={NPM_OFFICIAL_REGISTRY}\n",
+                member_rel="packages/alpha",
+            )
+        ),
+        "no official release evidence for @playwright/mcp@0.0.85",
+        ("agy",),
+    ),
 ]
 
 
@@ -9800,10 +9996,6 @@ def test_adr0001_project_mcp_isolation_failure_and_empty_project_stay_separate(
     assert _project_mcp_registration_violations(tmp_path) == [
         f"{project_file}:playwright:forbidden --extension"
     ]
-
-
-NPM_BIN = shutil.which("npm")
-NPX_BIN = shutil.which("npx")
 
 
 def _offline_npm_env(tmp_path: Path) -> dict[str, str]:
@@ -10362,3 +10554,453 @@ def test_adr0001_project_mcp_npm_workspace_and_comment_selection_matches_native_
             assert match.group(1).startswith(expected_origin), (label, argv, match.group(1))
         logs = list((cache_dir / "_logs").glob("*.log"))
         assert logs and not any("http fetch" in p.read_text(encoding="utf-8") for p in logs), label
+
+
+# ---- Fifth Sentinel 516 review (9f8254f1): S5-P1-1 (workspace parity) & S5-P1-2 (local) -----
+S5_GROUPED_WORKSPACE_CASES: tuple[tuple[str, object, str, str, str, str | None, bool], ...] = (
+    (
+        "s5-ws-explicit-list-ignores-member-cache",
+        ("packages/alpha", "packages/beta"),
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/alpha",
+        f"registry={NPM_OFFICIAL_REGISTRY}\ncache=.private-cache\n",
+        None,
+        False,
+    ),
+    (
+        "s5-ws-extglob-at-group-ignores-member-cache",
+        ("packages/@(alpha|beta)",),
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/alpha",
+        f"registry={NPM_OFFICIAL_REGISTRY}\ncache=.private-cache\n",
+        None,
+        False,
+    ),
+    (
+        "s5-ws-extglob-plus-group-enforces-root-mirror",
+        ("packages/+(alpha|beta)",),
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/alpha",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        False,
+    ),
+    (
+        "s5-ws-nested-braces-enforces-root-mirror",
+        ("packages/{alpha,{beta,gamma}}",),
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/alpha",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        False,
+    ),
+    (
+        "s5-ws-extglob-excluded-keeps-own-cache",
+        ("packages/@(alpha|beta)", "!packages/alpha"),
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        "packages/alpha",
+        f"registry={NPM_OFFICIAL_REGISTRY}\ncache=.private-cache\n",
+        "project npm config sets cache, which changes how chrome-devtools-mcp is fetched",
+        False,
+    ),
+    (
+        "s5-ws-extglob-excluded-keeps-own-official",
+        ("packages/@(alpha|beta)", "!packages/alpha"),
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/alpha",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        None,
+        False,
+    ),
+    (
+        "s5-ws-nested-subdir-of-extglob-member-enforces-root-mirror",
+        ("packages/@(alpha|beta)",),
+        f"registry={FIXTURE_MIRROR}\n",
+        "packages/alpha",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for chrome-devtools-mcp",
+        True,
+    ),
+)
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+@pytest.mark.parametrize("case", [pytest.param(c, id=c[0]) for c in S5_GROUPED_WORKSPACE_CASES])
+def test_adr0001_project_mcp_npm_grouped_workspace_config_pairs(
+    tmp_path: Path,
+    project_file: str,
+    case: tuple[str, object, str, str, str, str | None, bool],
+) -> None:
+    """S5-P1-1: equivalent npm workspace declarations (explicit, extglob, nested braces,
+    exclusions, nested subdir) select the same project config as pinned npm 11.19.1."""
+    case_id, workspaces, root_npmrc, member_rel, member_npmrc, expected, use_subdir = case
+    repo = tmp_path / "repo"
+    member = _setup_npm_workspace(
+        repo,
+        workspaces=workspaces,
+        root_npmrc=root_npmrc,
+        member_rel=member_rel,
+        member_npmrc=member_npmrc,
+    )
+    # Create sibling package beta so grouped declarations match multiple real workspaces.
+    sibling = repo / "packages" / "beta"
+    sibling.mkdir(parents=True, exist_ok=True)
+    (sibling / "package.json").write_text(
+        json.dumps({"name": "fixture-beta", "version": "1.0.0"}), encoding="utf-8"
+    )
+    launch = member / "sub" if use_subdir else member
+    launch.mkdir(parents=True, exist_ok=True)
+    target = launch / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps({"mcpServers": {"chrome-devtools": _cdm(["-y", CDM_EXACT])}}),
+        encoding="utf-8",
+    )
+    violations = _project_mcp_registration_violations(launch, releases=_fixture_releases())
+    if expected is None:
+        assert violations == [], (case_id, project_file, violations)
+    else:
+        assert len(violations) == 1, (case_id, project_file, violations)
+        assert expected in violations[0], (case_id, project_file, violations)
+        assert violations[0].startswith(f"{project_file}:chrome-devtools:"), violations
+
+
+def _write_inert_metadata_pkg(
+    parent_dir: Path,
+    folder_pkg: str,
+    *,
+    declared_name: str,
+    declared_version: str,
+) -> None:
+    """Write an inert metadata-only package directory (no executable payload)."""
+    pkg_dir = parent_dir / "node_modules" / folder_pkg
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "package.json").write_text(
+        json.dumps({"name": declared_name, "version": declared_version}),
+        encoding="utf-8",
+    )
+
+
+def _setup_pw_lock_name_mismatch(repo: Path, mem: Path) -> None:
+    """Member lock + forged root hidden lockfile whose on-disk package.json names another pkg."""
+    _setup_pw_lock(mem)
+    (mem / "node_modules" / "@playwright" / "mcp" / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "inert-other-pkg",
+                "version": "0.0.86",
+                "main": "index.js",
+                "bin": {"playwright-mcp": "cli.js"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (repo / "node_modules").mkdir(exist_ok=True)
+    (repo / "node_modules" / ".package-lock.json").write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "packages/alpha": {"name": "fixture-alpha", "version": "1.0.0"},
+                    "packages/alpha/node_modules/@playwright/mcp": {
+                        "version": "0.0.86",
+                        "resolved": "https://registry.npmjs.org/@playwright/mcp/-/mcp-0.0.86.tgz",
+                        "integrity": PIN_PW_INTEGRITY,
+                        "bin": {"playwright-mcp": "cli.js"},
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+S5_MEMBER_LOCAL_CASES: tuple[
+    tuple[str, str, str, Callable[[Path, Path], None], str | None], ...
+] = (
+    (
+        "s5-local-exact-match-member-lock-no-root-lock",
+        PW_EXACT,
+        f"registry={FIXTURE_MIRROR}\n",
+        lambda _repo, mem: _setup_pw_lock(mem),
+        None,
+    ),
+    (
+        "s5-local-version-mismatch-unevidenced-selector",
+        "@playwright/mcp@0.0.85",
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        lambda _repo, mem: _setup_pw_lock(mem),
+        "no official release evidence for @playwright/mcp@0.0.85",
+    ),
+    (
+        "s5-local-inert-version-mismatch-falls-through-mirror",
+        PW_EXACT,
+        f"registry={FIXTURE_MIRROR}\n",
+        lambda _repo, mem: _write_inert_metadata_pkg(
+            mem, "@playwright/mcp", declared_name="@playwright/mcp", declared_version="0.0.85"
+        ),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for @playwright/mcp",
+    ),
+    (
+        "s5-local-inert-version-mismatch-falls-through-official",
+        PW_EXACT,
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        lambda _repo, mem: _write_inert_metadata_pkg(
+            mem, "@playwright/mcp", declared_name="@playwright/mcp", declared_version="0.0.85"
+        ),
+        None,
+    ),
+    (
+        "s5-local-inert-package-name-mismatch-falls-through-mirror",
+        PW_EXACT,
+        f"registry={FIXTURE_MIRROR}\n",
+        lambda _repo, mem: _write_inert_metadata_pkg(
+            mem, "@playwright/mcp", declared_name="inert-other-pkg", declared_version="0.0.86"
+        ),
+        f"project npm registry={FIXTURE_MIRROR} selects another origin for @playwright/mcp",
+    ),
+    (
+        "s5-local-forged-hidden-lock-name-mismatch-refused",
+        PW_EXACT,
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        lambda repo, mem: _setup_pw_lock_name_mismatch(repo, mem),
+        "installed package differs from the lock",
+    ),
+    (
+        "s5-local-exact-match-unlocked-member-refused",
+        PW_EXACT,
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        lambda _repo, mem: _setup_pw_lock(mem, lock=False),
+        "no package-lock.json",
+    ),
+    (
+        "s5-local-sibling-member-outside-module-path-refused",
+        PW_EXACT,
+        f"registry={NPM_OFFICIAL_REGISTRY}\n",
+        lambda repo, _mem: _setup_pw_lock(repo / "packages" / "beta"),
+        "outside the launch directory's module path",
+    ),
+)
+
+
+@pytest.mark.parametrize("project_file", PROJECT_MCP_FILES)
+@pytest.mark.parametrize("case", [pytest.param(c, id=c[0]) for c in S5_MEMBER_LOCAL_CASES])
+def test_adr0001_project_mcp_npm_member_local_selector_pairs(
+    tmp_path: Path,
+    project_file: str,
+    case: tuple[str, str, str, Callable[[Path, Path], None], str | None],
+) -> None:
+    """S5-P1-2: member-local installs earn local credit only when Arborist selects a candidate
+    matching both requested package name and exact version on the launch module path and its
+    lock/integrity/bin checks pass; mismatches fall through to release and origin policy."""
+    case_id, spec, root_npmrc, setup_fn, expected = case
+    repo = tmp_path / "repo"
+    member = _setup_npm_workspace(
+        repo,
+        workspaces=("packages/*",),
+        root_npmrc=root_npmrc,
+        member_rel="packages/alpha",
+    )
+    sibling = repo / "packages" / "beta"
+    sibling.mkdir(parents=True, exist_ok=True)
+    (sibling / "package.json").write_text(
+        json.dumps({"name": "fixture-beta", "version": "1.0.0"}), encoding="utf-8"
+    )
+    setup_fn(repo, member)
+    target = member / project_file
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        json.dumps({"mcpServers": {"playwright": _pw(["-y", spec])}}),
+        encoding="utf-8",
+    )
+    violations = _project_mcp_registration_violations(member, releases=_fixture_releases())
+    if expected is None:
+        assert violations == [], (case_id, project_file, violations)
+    else:
+        assert len(violations) == 1, (case_id, project_file, violations)
+        assert expected in violations[0], (case_id, project_file, violations)
+        assert violations[0].startswith(f"{project_file}:playwright:"), violations
+
+
+@pytest.mark.skipif(NPM_BIN is None or NPX_BIN is None, reason="npm and npx are required")
+def test_adr0001_project_mcp_npm_grouped_workspaces_and_member_local_match_native_npm(
+    tmp_path: Path,
+) -> None:
+    """S5-P1-1 & S5-P1-2: compare equivalent grouped workspace declarations and member-local
+    exact-match vs inert mismatch cases directly against pinned offline native npm/npx."""
+    npm, npx = NPM_BIN, NPX_BIN
+    assert npm is not None and npx is not None
+    base = {k: v for k, v in os.environ.items() if not k.lower().startswith("npm_config_")}
+    for rc in ("user-npmrc", "global-npmrc"):
+        (tmp_path / rc).write_text("", encoding="utf-8")
+    base |= {
+        "HOME": str(tmp_path),
+        "npm_config_offline": "true",
+        "npm_config_userconfig": str(tmp_path / "user-npmrc"),
+        "npm_config_globalconfig": str(tmp_path / "global-npmrc"),
+        "npm_config_prefix": str(tmp_path / "global-prefix"),
+        "npm_config_update_notifier": "false",
+        "npm_config_audit": "false",
+        "npm_config_fund": "false",
+        "npm_config_loglevel": "http",
+    }
+    official = NPM_OFFICIAL_REGISTRY
+    mirror = FIXTURE_MIRROR
+
+    # Part A (S5-P1-1): explicit list, extglob groupings, nested braces, excluded, standalone.
+    prefix_cases: tuple[tuple[str, object, bool], ...] = (
+        ("explicit-list", ("packages/alpha", "packages/beta"), True),
+        ("extglob-at", ("packages/@(alpha|beta)",), True),
+        ("extglob-plus", ("packages/+(alpha|beta)",), True),
+        ("nested-braces", ("packages/{alpha,{beta,gamma}}",), True),
+        ("excluded-extglob", ("packages/@(alpha|beta)", "!packages/alpha"), False),
+        ("standalone", None, False),
+    )
+    desc_cdm = _cdm(["-y", CDM_EXACT])
+    for label, workspaces, expects_root in prefix_cases:
+        repo = tmp_path / f"p1-{label}"
+        member = _setup_npm_workspace(
+            repo,
+            workspaces=workspaces,
+            root_npmrc=f"registry={official}\n",
+            member_rel="packages/alpha",
+            member_npmrc=f"registry={official}\ncache=.private-cache\n",
+        )
+        sibling = repo / "packages" / "beta"
+        sibling.mkdir(parents=True, exist_ok=True)
+        (sibling / "package.json").write_text(
+            json.dumps({"name": "fixture-beta", "version": "1.0.0"}), encoding="utf-8"
+        )
+        # Native npm prefix must match our gate's workspace/standalone selection.
+        pref = subprocess.run(
+            [npm, "prefix"], cwd=member, env=base, capture_output=True, text=True, timeout=60
+        )
+        assert pref.returncode == 0, (label, pref.stderr)
+        expected_prefix = repo.resolve() if expects_root else member.resolve()
+        assert Path(pref.stdout.strip()).resolve() == expected_prefix, (label, pref.stdout)
+
+        for project_file in PROJECT_MCP_FILES:
+            target = member / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                json.dumps({"mcpServers": {"chrome-devtools": desc_cdm}}), encoding="utf-8"
+            )
+        found = _project_mcp_registration_violations(member)
+        agy_root = repo / ".agents" / "mcp_config.json"
+        agy_root.parent.mkdir(parents=True, exist_ok=True)
+        agy_root.write_text(
+            json.dumps({"mcpServers": {"chrome-devtools": {**desc_cdm, "cwd": str(member)}}}),
+            encoding="utf-8",
+        )
+        found_agy_cwd = _project_mcp_registration_violations(repo)
+        if expects_root:
+            assert found == [] and found_agy_cwd == [], (label, found, found_agy_cwd)
+        else:
+            for project_file in PROJECT_MCP_FILES:
+                mine = [v for v in found if v.startswith(f"{project_file}:")]
+                assert len(mine) == 1 and "project npm config sets cache" in mine[0], (label, mine)
+            assert (
+                len(found_agy_cwd) == 1 and "project npm config sets cache" in found_agy_cwd[0]
+            ), (label, found_agy_cwd)
+
+    # Part B (S5-P1-2): genuine member-local exact match vs inert version/name mismatches.
+    # 1. Genuine exact match (member lock, no root lock, mirror root): npx runs locally.
+    repo_ok = tmp_path / "p2-exact"
+    mem_ok = _setup_npm_workspace(
+        repo_ok,
+        workspaces=("packages/*",),
+        root_npmrc=f"registry={mirror}\n",
+        member_rel="packages/alpha",
+    )
+    _setup_pw_lock(mem_ok)
+    cache_ok = tmp_path / "cache-p2-exact"
+    res_ok = subprocess.run(
+        [npx, "-y", PW_EXACT],
+        cwd=mem_ok,
+        env={**base, "npm_config_cache": str(cache_ok)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert res_ok.returncode == 0 and res_ok.stdout.strip() == PW_EXACT, (
+        res_ok.returncode,
+        res_ok.stdout,
+        res_ok.stderr,
+    )
+    for project_file in PROJECT_MCP_FILES:
+        target = mem_ok / project_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps({"mcpServers": {"playwright": _pw(["-y", PW_EXACT])}}), encoding="utf-8"
+        )
+    assert _project_mcp_registration_violations(mem_ok) == []
+
+    # 2. Version mismatch & package-name mismatch: npx falls through to mirror fetch (ENOTCACHED),
+    #    zero HTTP requests, and gate refuses in both clients and AGY cwd.
+    mismatch_specs = (
+        (
+            "p2-version-mismatch-085",
+            "@playwright/mcp@0.0.85",
+            lambda m: _setup_pw_lock(m),
+            "no official release evidence for @playwright/mcp@0.0.85",
+        ),
+        (
+            "p2-inert-version-mismatch-086",
+            PW_EXACT,
+            lambda m: _write_inert_metadata_pkg(
+                m, "@playwright/mcp", declared_name="@playwright/mcp", declared_version="0.0.85"
+            ),
+            f"project npm registry={mirror} selects another origin for @playwright/mcp",
+        ),
+        (
+            "p2-inert-name-mismatch-086",
+            PW_EXACT,
+            lambda m: _write_inert_metadata_pkg(
+                m, "@playwright/mcp", declared_name="inert-other-pkg", declared_version="0.0.86"
+            ),
+            f"project npm registry={mirror} selects another origin for @playwright/mcp",
+        ),
+    )
+    for label, spec, setup_mem, expected_err in mismatch_specs:
+        repo_m = tmp_path / label
+        mem_m = _setup_npm_workspace(
+            repo_m,
+            workspaces=("packages/*",),
+            root_npmrc=f"registry={mirror}\n",
+            member_rel="packages/alpha",
+        )
+        setup_mem(mem_m)
+        cache_m = tmp_path / f"cache-{label}"
+        res_m = subprocess.run(
+            [npx, "-y", spec],
+            cwd=mem_m,
+            env={**base, "npm_config_cache": str(cache_m)},
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert res_m.returncode == 1 and "ENOTCACHED" in res_m.stderr, (label, res_m.stderr)
+        match = re.search(r"request to (\S+) failed", res_m.stderr)
+        assert match and match.group(1).startswith(mirror), (label, res_m.stderr)
+        logs = list((cache_m / "_logs").glob("*.log"))
+        assert logs and not any("http fetch" in p.read_text(encoding="utf-8") for p in logs), label
+
+        desc_m = _pw(["-y", spec])
+        for project_file in PROJECT_MCP_FILES:
+            target = mem_m / project_file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps({"mcpServers": {"playwright": desc_m}}), encoding="utf-8")
+        found_m = _project_mcp_registration_violations(mem_m)
+        for project_file in PROJECT_MCP_FILES:
+            mine = [v for v in found_m if v.startswith(f"{project_file}:")]
+            assert len(mine) == 1 and expected_err in mine[0], (label, project_file, mine)
+        agy_m = repo_m / ".agents" / "mcp_config.json"
+        agy_m.parent.mkdir(parents=True, exist_ok=True)
+        agy_m.write_text(
+            json.dumps({"mcpServers": {"playwright": {**desc_m, "cwd": str(mem_m)}}}),
+            encoding="utf-8",
+        )
+        found_agy_m = _project_mcp_registration_violations(repo_m)
+        assert len(found_agy_m) == 1 and expected_err in found_agy_m[0], (label, found_agy_m)
