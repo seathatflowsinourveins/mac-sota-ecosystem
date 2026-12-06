@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 23778,
-      "sha256": "4c95211c756b31e715ce49538dd1ca787ab5df987a290bd6e2571a9d6b452d89"
+      "bytes": 28450,
+      "sha256": "98c2acbfed79c908f07f16b31cbf1ab08710d6aec329ec8ba548ebcdb2e674cf"
     },
     {
       "id": "ADR-0005",
@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "d0348bb7915a663650912e5186fa0f4e37b8974bb4c64f7282a83b88aa0b989a"
+      "sha256": "7d2d6ff3501aae21d2f729eaeb21f6f34bb5ad612a11ea72a0d6ccb1ca1ad346"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -307,7 +307,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "491e4e9bac127cb9cf68806e0b714e0cc3379c19b7ac4ee772a8076ab12a0a70"
+      "sha256": "94e277a12c3525ca3381761a225e9a024f5dbd4e508fd8a3ea81b8820859b7ce"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -319,7 +319,7 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "sha256": "90913c4c8f7668b7155e2e597c49cfed1a7799bfd4d07a669b0b897703793947"
+      "sha256": "ba413aee402b1acb57c162c9c7c8af21a13c7ccbb286309a784cf44948e764a6"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -327,7 +327,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "3927bdcd953d497721ff1dc8a2c3cee70b742ef7ea90d90e7a7c9f8c857f16a2"
+      "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -446,8 +446,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 23778,
-      "sha256": "4c95211c756b31e715ce49538dd1ca787ab5df987a290bd6e2571a9d6b452d89"
+      "bytes": 28450,
+      "sha256": "98c2acbfed79c908f07f16b31cbf1ab08710d6aec329ec8ba548ebcdb2e674cf"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -596,8 +596,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 19469,
-      "sha256": "cef72137b9b8a1bc30911faddaecf092300dc98abc24aef7addc26fd0c00782e"
+      "bytes": 19509,
+      "sha256": "f413bb6145c88135fa3a8e0d33dd89f3aa7581f656041f78d2f6fd60c4ec5b21"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -661,8 +661,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 57784,
-      "sha256": "d0348bb7915a663650912e5186fa0f4e37b8974bb4c64f7282a83b88aa0b989a"
+      "bytes": 63411,
+      "sha256": "7d2d6ff3501aae21d2f729eaeb21f6f34bb5ad612a11ea72a0d6ccb1ca1ad346"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -671,8 +671,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 134958,
-      "sha256": "491e4e9bac127cb9cf68806e0b714e0cc3379c19b7ac4ee772a8076ab12a0a70"
+      "bytes": 157167,
+      "sha256": "94e277a12c3525ca3381761a225e9a024f5dbd4e508fd8a3ea81b8820859b7ce"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -696,8 +696,8 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "bytes": 29461,
-      "sha256": "90913c4c8f7668b7155e2e597c49cfed1a7799bfd4d07a669b0b897703793947"
+      "bytes": 29494,
+      "sha256": "ba413aee402b1acb57c162c9c7c8af21a13c7ccbb286309a784cf44948e764a6"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -706,8 +706,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 22757,
-      "sha256": "3927bdcd953d497721ff1dc8a2c3cee70b742ef7ea90d90e7a7c9f8c857f16a2"
+      "bytes": 36704,
+      "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -760,5 +760,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "91c7dd85871ef2ee0813da6440dd3c0836154b66a22e55373cf26f64086bbdb7"
+  "corpus_sha256": "4170b44fa7e61b3755e8142bd97339175cb358da708597700c77dea33098da4c"
 }

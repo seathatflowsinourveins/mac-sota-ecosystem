@@ -1,13 +1,15 @@
 # ~/.codex/config.toml — Domain-Neutral macOS Apple Silicon Codex CLI Config
 # Strictly post-Nov-30 frontier model, normal speed by default, Orca hooks unset, 2 global stdio MCPs only.
 
-model = "gpt-6.2-astra"
-model_reasoning_effort = "xhigh"
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+service_tier = "default"
 approval_policy = "never"
 sandbox_mode = "workspace-write"
 project_doc_max_bytes = 65536
 
 [features]
+fast_mode = false
 multi_agent_v2 = true
 memories = true
 goals = true
