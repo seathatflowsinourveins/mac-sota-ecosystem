@@ -10696,12 +10696,16 @@ def _setup_pw_lock_name_mismatch(repo: Path, mem: Path) -> None:
         encoding="utf-8",
     )
     (repo / "node_modules").mkdir(exist_ok=True)
+    ws_link = repo / "node_modules" / "fixture-alpha"
+    ws_link.unlink(missing_ok=True)
+    ws_link.symlink_to("../packages/alpha")
     hidden_root = repo / "node_modules" / ".package-lock.json"
     hidden_root.write_text(
         json.dumps(
             {
                 "lockfileVersion": 3,
                 "packages": {
+                    "node_modules/fixture-alpha": {"resolved": "packages/alpha", "link": True},
                     "packages/alpha": {"name": "fixture-alpha", "version": "1.0.0"},
                     "packages/alpha/node_modules/@playwright/mcp": {
                         "version": "0.0.86",
