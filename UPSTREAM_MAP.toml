@@ -358,7 +358,7 @@ license = "MIT"
 
 [pins.duckdb]
 layer = "M3"
-repo = "duckdb/duckdb"
+repo = "duckdb/duckdb-python"
 pypi_package = "duckdb"
 version = "2.0.1"
 license = "MIT"
@@ -401,7 +401,7 @@ license = "MIT"
 [pins."gokayfem/shader-skills"]
 layer = "M4"
 repo = "gokayfem/shader-skills"
-version = "2026-11-28"
+version = "3.0.0"
 license = "MIT"
 
 [pins.supercollider-mcp]

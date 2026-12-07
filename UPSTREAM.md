@@ -35,13 +35,13 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M3** | `optuna-dashboard` | [optuna/optuna-dashboard](https://github.com/optuna/optuna-dashboard) | MIT | `0.21.0` | Loopback Optuna study dashboard (`127.0.0.1:8280`) |
 | **M3** | `marimo` | [marimo-team/marimo](https://github.com/marimo-team/marimo) | Apache-2.0 | `0.26.0` | Reactive Python research notebooks (`127.0.0.1:2718`) |
 | **M3** | `polars` | [pola-rs/polars](https://github.com/pola-rs/polars) | MIT | `2.2.0` | High-throughput Arrow DataFrame engine |
-| **M3** | `duckdb` | [duckdb/duckdb](https://github.com/duckdb/duckdb) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
+| **M3** | `duckdb` | [duckdb/duckdb-python](https://github.com/duckdb/duckdb-python) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
 | **M3** | `pydantic` | [pydantic/pydantic](https://github.com/pydantic/pydantic) | MIT | `2.14.4` | Typed schema & data validation |
 | **M3** | `skillevaluator` | [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | Apache-2.0 | `1.2.1` | Skill quality/security/similarity evaluator |
 | **M3** | `promptfoo` | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | `0.126.0` | Local/interactive adversarial prompt-injection red-teaming & agent eval CLI |
 | **M4** | `8beeeaaat/touchdesigner-mcp` | [8beeeaaat/touchdesigner-mcp](https://github.com/8beeeaaat/touchdesigner-mcp) | MIT | `2.3.0` | TouchDesigner loopback MCP bridge (`touchdesigner-mcp-server`) |
 | **M4** | `@bottobot/td-mcp` | [r-spring/touchdesigner-mcp-server](https://github.com/r-spring/touchdesigner-mcp-server) | MIT | `2.8.0` | TouchDesigner documentation & Python API MCP |
-| **M4** | `gokayfem/shader-skills` | [gokayfem/shader-skills](https://github.com/gokayfem/shader-skills) | MIT | `2026-11-28` | GLSL/shader authoring skill pack |
+| **M4** | `gokayfem/shader-skills` | [gokayfem/shader-skills](https://github.com/gokayfem/shader-skills) | MIT | `3.0.0` | GLSL/shader authoring skill pack |
 | **M4** | `supercollider-mcp` | [Tok/SuperColliderMCP](https://github.com/Tok/SuperColliderMCP) | MIT | `0.2.1` | SuperCollider audio synthesis MCP |
 | **M4** | `threejs-devtools-mcp` | [DmitriyGolub/threejs-devtools-mcp](https://github.com/DmitriyGolub/threejs-devtools-mcp) | MIT | `0.5.0` | Three.js scene inspection & devtools MCP |
 | **M4** | `ffmpeg-mcp-lite` | [kevinwatt/ffmpeg-mcp-lite](https://github.com/kevinwatt/ffmpeg-mcp-lite) | MIT | `0.2.2` | Lightweight FFmpeg media processing MCP |
