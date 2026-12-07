@@ -1784,14 +1784,17 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
     practice_pin = next(line for line in adr0004.splitlines() if "pins `agy-sota-practice`" in line)
     for token in (
-        "ae9b69a58ef6e3f80e87558934684551986d4885",
-        "d0e5556db585d36261610121b4621d2801fca6bf",
+        "3f22f5af97b69112441ba1f5a3ddaa40bcdba561",
+        "b93f98268a55fb26132c5e830dc8a94d7d567e37",
         "25 tracked files",
-        "212,066 bytes",
+        "213,749 bytes",
     ):
         assert token in practice_pin
     for token in (
         "`v3.4.0`",
+        "ae9b69a58ef6e3f80e87558934684551986d4885",
+        "d0e5556db585d36261610121b4621d2801fca6bf",
+        "212,066 bytes",
         "c1a18e7c876a37e34ef5f5e8e4b68a7d6af2edec",
         "73361635a766a0a4bb3d31c44b96fc7af672b740",
         "208,467 bytes",

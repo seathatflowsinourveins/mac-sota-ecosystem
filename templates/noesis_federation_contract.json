@@ -18,7 +18,7 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.288",
+        "version_pin": "1.4.295",
         "port": 6768,
         "host_name": "Mac-SOTA",
         "environment_name": "Mac-SOTA",
@@ -126,9 +126,9 @@
       "strict_host_key_checking": true
     },
     "orca_server": {
-      "version_pin": "1.4.288",
+      "version_pin": "1.4.295",
       "wsl_verification_status": "pending_wsl_owner_verification_as_of_2026-12-04",
-      "wsl_alignment_note": "The pinned target is 1.4.288. On 2026-12-04 the Windows owner verified the native Windows app and CLI at 1.4.288 and authenticated Mac-SOTA at 1.4.287. WSL MASTER verified Noesis-WSL-GUI and Noesis-WSL-SOTA ready at 1.4.285. The WSL headless cutover awaits owner verification on the target release.",
+      "wsl_alignment_note": "The pinned target is 1.4.295. On 2026-12-04 the Windows owner verified the native Windows app and CLI at 1.4.288 and authenticated Mac-SOTA at 1.4.287. WSL MASTER verified Noesis-WSL-GUI and Noesis-WSL-SOTA ready at 1.4.285. The WSL headless cutover awaits owner verification on the target release.",
       "port": 6768,
       "environment_name": "Noesis-WSL-SOTA",
       "legacy_environment_alias": "noesis",

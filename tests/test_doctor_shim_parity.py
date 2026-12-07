@@ -454,7 +454,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
     version = "3.4.0"
-    sha = "ae9b69a58ef6e3f80e87558934684551986d4885"
+    sha = "3f22f5af97b69112441ba1f5a3ddaa40bcdba561"
     manifest.write_text(json.dumps({"version": version}))
     for old in (
         None,
@@ -473,6 +473,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
         "87682c731d921418d56fd26de33b0dd831f4ff3c\n",
         "59429318b4c25bfceaf207813e190bbcc921b08a\n",
         "c1a18e7c876a37e34ef5f5e8e4b68a7d6af2edec\n",
+        "ae9b69a58ef6e3f80e87558934684551986d4885\n",
         sha + "\nextra\n",
     ):
         if old is not None:

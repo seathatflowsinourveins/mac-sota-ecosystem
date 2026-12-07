@@ -2167,7 +2167,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         env.update(extra)
         return env
 
-    # 1. Illustrative `plan --dry-run` emits exact native Orca v1.4.288 argv with
+    # 1. Illustrative `plan --dry-run` emits exact native Orca v1.4.295 argv with
     #    `--environment local` pinned, cold-start execution order, quoted repo ID, and
     #    explicit sample-placeholder flags when omitted.
     r_plan = subprocess.run(
@@ -2623,8 +2623,8 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         assert "FAIL-CLOSED" in r_bad.stderr
 
     # 7. `status` pins `--environment local` for host name, clears ambient ORCA_ENVIRONMENT for
-    #    local-only `orca auth status --json` (Orca v1.4.288 rejects `--environment` on auth
-    #    status), queries each native command strictly ONCE, preserves authentic Orca v1.4.288
+    #    local-only `orca auth status --json` (Orca v1.4.295 rejects `--environment` on auth
+    #    status), queries each native command strictly ONCE, preserves authentic Orca v1.4.295
     #    signed-out exit-1 JSON, and fails closed (exit 1) on failed or unverifiable probes.
     orca_mock_dir = tmp_path / "orca_mock"
     orca_mock_dir.mkdir()
@@ -2657,7 +2657,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         "serve service status --json",
     ]
 
-    # Authentic Orca v1.4.288 status contracts:
+    # Authentic Orca v1.4.295 status contracts:
     # (a) installed=true + verdict="live" + signed-out (exit 1) -> exit 0, ok=true, failures=[]
     # (b) missing/not-loaded (installed=false, verdict="exited", detail="not loaded") -> exit 1
     # (c) installed-but-stopped service (installed=true, verdict="exited") -> exit 1
@@ -2770,8 +2770,8 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     contract_text = (TEMPLATES_DIR / "noesis_federation_contract.json").read_text(encoding="utf-8")
     contract = json.loads(contract_text)
     mac_orca = contract["peers"]["mac"]["orca_server"]
-    assert mac_orca["version_pin"] == "1.4.288"
-    assert contract["transport"]["orca_server"]["version_pin"] == "1.4.288"
+    assert mac_orca["version_pin"] == "1.4.295"
+    assert contract["transport"]["orca_server"]["version_pin"] == "1.4.295"
     assert mac_orca["host_name"] == "Mac-SOTA"
     assert mac_orca["launchd_service_label"] == "com.stablyai.orca.serve"
     assert (
