@@ -9,13 +9,29 @@ dependencies = []
 
 [dependency-groups]
 dev = [
-    "hypothesis>=6.170.15",
+    "hypothesis>=6.170.24",
     "jsonschema>=4.23.0",
     "pytest>=9.2.0",
     "pyyaml>=6.0.2",
     "ruff>=0.17.6",
-    "ty>=0.0.113",
+    "ty>=0.0.114",
     "zensical>=0.1.4",
+]
+sdk = [
+    "anthropic==2.16.0",
+    "opentelemetry-exporter-otlp==1.45.2",
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-semantic-conventions==0.66b2",
+]
+cloud = [
+    "dbos==3.7.0",
+    "pydantic-ai==2.77.0",
+]
+eval = [
+    "dspy>=3.5.0",
+    "harbor==0.27.0",
+    "inspect-ai>=0.3.292",
+    "inspect-harbor==1.0.0",
 ]
 research = [
     "dspy>=3.5.0",
