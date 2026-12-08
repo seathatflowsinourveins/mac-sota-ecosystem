@@ -464,7 +464,7 @@ license = "MIT"
 layer = "M6"
 repo = "astral-sh/ty"
 pypi_package = "ty"
-version = "0.0.113"
+version = "0.0.114"
 license = "MIT"
 
 [pins.ast-grep]
@@ -526,7 +526,7 @@ license = "MIT"
 layer = "M6"
 repo = "HypothesisWorks/hypothesis"
 pypi_package = "hypothesis"
-version = "6.170.23"
+version = "6.170.24"
 license = "MPL-2.0"
 
 [pins.zensical]

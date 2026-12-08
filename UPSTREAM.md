@@ -50,7 +50,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.295` | Heterogeneous worktree, terminal, mail & automation orchestrator (2026-12-07 live-host reconciliation waiver aligning all three paired hosts on official `v1.4.295`) |
 | **M6** | `prek` | [j178/prek](https://github.com/j178/prek) | MIT | `0.5.12` | Fast Rust pre-commit hook runner |
 | **M6** | `ruff` | [astral-sh/ruff](https://github.com/astral-sh/ruff) | MIT | `0.17.6` | Fast Python linter & formatter |
-| **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `0.0.113` | Fast Rust Python static type checker |
+| **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `0.0.114` | Fast Rust Python static type checker |
 | **M6** | `ast-grep` | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep) | MIT | `0.51.3` | Structural AST rule scanner (`sgconfig.yml`) |
 | **M6** | `gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | MIT | `8.30.1` | Secret leak detector (working tree & git history) |
 | **M6** | `trivy` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | Apache-2.0 | `0.76.2` | Filesystem CVE, misconfig, secret & SPDX license scanner |
@@ -60,7 +60,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M6** | `shellcheck` | [koalaman/shellcheck](https://github.com/koalaman/shellcheck) | GPL-3.0-or-later | `0.11.0` | Static shell script analyzer (`scripts/` & `plugins/*/bin/`) |
 | **M6** | `actionlint` | [rhysd/actionlint](https://github.com/rhysd/actionlint) | MIT | `1.7.12` | Static GitHub Actions workflow syntax & expression linter |
 | **M6** | `pytest` | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) | MIT | `9.2.0` | Python unit & contract test runner |
-| **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.170.23` | Property-based fuzz testing library |
+| **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.170.24` | Property-based fuzz testing library |
 | **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.4` | Strict static documentation & MADR 4.0 ADR site builder |
 
 ## Non-OSI Opt-In Boundaries

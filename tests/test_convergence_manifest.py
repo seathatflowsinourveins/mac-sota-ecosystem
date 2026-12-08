@@ -972,7 +972,7 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
         for valid_spec, target_spec in (
             ("ruff==0.17.6", '"ruff>=0.17.6"'),
             ("ruff>=0.17.6", '"ruff>=0.17.6"'),
-            ("ty~=0.0.113", '"ty>=0.0.113"'),
+            ("ty~=0.0.114", '"ty>=0.0.114"'),
             ("ruff [sample] == 0.17.6", '"ruff>=0.17.6"'),
             ("ruff (==0.17.6)", '"ruff>=0.17.6"'),
             ("ruff>=0.17.0, ==0.17.6", '"ruff>=0.17.6"'),
@@ -2598,3 +2598,38 @@ def test_upstream_identity_and_tag_evidence_controls(monkeypatch: pytest.MonkeyP
         {"checked_count": 9, "lookup_failed_count": 0, "items": [{"name": n} for n in pins]}, rows
     )
     assert (report["lifecycle_negative_count"], report["lifecycle_unknown_count"]) == (2, 3)
+
+
+def test_layer_a_framework_pin_parity() -> None:
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dep_groups = pyproject.get("dependency-groups", {})
+    assert {"dev", "sdk", "cloud", "eval", "research"} <= set(dep_groups.keys())
+
+    uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    locked = {
+        str(pkg.get("name", "")).lower().replace("_", "-"): str(pkg.get("version", ""))
+        for pkg in uv_lock.get("package", [])
+    }
+
+    expected_pins = {
+        "ty": "0.0.114",
+        "hypothesis": "6.170.24",
+        "anthropic": "2.16.0",
+        "pydantic-ai": "2.77.0",
+        "dbos": "3.7.0",
+        "inspect-ai": "0.3.292",
+        "inspect-harbor": "1.0.0",
+        "harbor": "0.27.0",
+        "dspy": "3.5.0",
+        "opentelemetry-sdk": "1.45.2",
+        "opentelemetry-exporter-otlp": "1.45.2",
+        "opentelemetry-semantic-conventions": "0.66b2",
+    }
+    for pkg, version in expected_pins.items():
+        assert locked.get(pkg) == version, (
+            f"uv.lock parity mismatch for {pkg}: got {locked.get(pkg)!r}, expected {version!r}"
+        )
+
+    upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    banned = {b.lower().replace("_", "-") for b in upstream_cfg["rules"]["banned_packages"]}
+    assert not (banned & set(locked.keys()))

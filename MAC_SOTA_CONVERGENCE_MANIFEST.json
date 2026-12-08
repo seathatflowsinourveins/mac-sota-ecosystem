@@ -354,19 +354,29 @@
     "shellcheck": "0.11.0",
     "syft": "1.57.2",
     "trivy": "0.76.2",
-    "ty": "0.0.113",
+    "ty": "0.0.114",
     "uv": "0.13.10",
     "zizmor": "1.33.1"
   },
   "pyproject_groups": {
+    "cloud": [
+      "dbos==3.7.0",
+      "pydantic-ai==2.77.0"
+    ],
     "dev": [
-      "hypothesis>=6.170.15",
+      "hypothesis>=6.170.24",
       "jsonschema>=4.23.0",
       "pytest>=9.2.0",
       "pyyaml>=6.0.2",
       "ruff>=0.17.6",
-      "ty>=0.0.113",
+      "ty>=0.0.114",
       "zensical>=0.1.4"
+    ],
+    "eval": [
+      "dspy>=3.5.0",
+      "harbor==0.27.0",
+      "inspect-ai>=0.3.292",
+      "inspect-harbor==1.0.0"
     ],
     "research": [
       "dspy>=3.5.0",
@@ -379,6 +389,12 @@
       "optuna>=5.1.0",
       "polars>=2.2.0",
       "pydantic>=2.14.4"
+    ],
+    "sdk": [
+      "anthropic==2.16.0",
+      "opentelemetry-exporter-otlp==1.45.2",
+      "opentelemetry-sdk==1.45.2",
+      "opentelemetry-semantic-conventions==0.66b2"
     ]
   },
   "mac_broker_ports": 0,
@@ -422,12 +438,12 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 11657,
-      "sha256": "232946612a35d0a70dda56113a040bf97d1ea713f02bafac4bc2fdb8f3666b1c"
+      "sha256": "eeb4b7ed2bf064db02ceba7d85279d28ca91ee1ae23e9057fef9b1ce2e972d49"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 12658,
-      "sha256": "0ff8cf2be014e18cfbf1f5ea424ed12cb9ced27c4354d1a3c21449e88c4a161f"
+      "sha256": "160ab4eeacec0e2f18eec451fbc7ac7553568dae1342adab56a6ccf5a8dd203b"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -487,7 +503,7 @@
     {
       "path": "mise.toml",
       "bytes": 715,
-      "sha256": "f00416b27c7547191a4a31ce1082e3c1881fe9aba3a7014122b34bde9c13b08c"
+      "sha256": "41bd680e64d39fcc0c929dc7fa2dc403599e4cf3d05e6675c85742ecb75779c7"
     },
     {
       "path": "plugins/creative-av-sota-mcp/bin/launch_ableton_mcp.sh",
@@ -646,8 +662,8 @@
     },
     {
       "path": "pyproject.toml",
-      "bytes": 1301,
-      "sha256": "8f2ba03e516ddc7575de2e500bcf5ed01ae4526cfd124e2c1945f815051ff179"
+      "bytes": 1628,
+      "sha256": "e2fd1a499a5b02bca7a73c7f82a2f66a1c7692bfbc6fc2f47184465fab63a6e9"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -751,8 +767,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 186296,
-      "sha256": "a70682f8433d6934cebed80253fe06ba7e7136b404cf1bdf10971d5339394ecb"
+      "bytes": 261743,
+      "sha256": "a723146196a278368ee4580f8e74c9068df2ce55725d6361b3ee47dc1daca867"
     },
     {
       "path": "zensical.toml",
@@ -760,5 +776,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "c43d31bacbf79351fd974f083626b40cc43dad632672f38b12909a4e66ae7273"
+  "corpus_sha256": "8e9cc2c6ced6d666684bad3216dc1222d25a105f45db246f8c840b8575435741"
 }
