@@ -1,9 +1,9 @@
 # Mac SOTA Ecosystem
 
-Domain-neutral Apple Silicon foundation, off-repo plugins, evals, and ADRs. Extends [core/CHARTER.md](core/CHARTER.md) and [AGY guardrails](https://github.com/seathatflowsinourveins/agy-sota-convergence/blob/8cba0396a074b9684f10dcf4bb777a1a4bf09846/plugins/agy-sota-practice/rules/sota-harness-guardrails.md); plugin rules: `plugins/*/rules/AGENTS.md`.
+Domain-neutral Apple Silicon foundation, plugins, evals, and ADRs. Extends [core/CHARTER.md](core/CHARTER.md) & [AGY guardrails](https://github.com/seathatflowsinourveins/agy-sota-convergence/blob/8cba0396a074b9684f10dcf4bb777a1a4bf09846/plugins/agy-sota-practice/rules/sota-harness-guardrails.md); plugin rules: `plugins/*/rules/AGENTS.md`.
 
-1. **Upstream-First:** Make evidence-based upstream-first autonomous in-scope decisions ([ADRs](docs/adr/CATALOG.md)); no shims or unpinned installs.
-2. **One Tool Per Job:** Keep one pinned upstream per job (`M0`–`M7`: [UPSTREAM_MAP.toml](UPSTREAM_MAP.toml), `mise.toml`, `uv.lock`). Add/replace only for a real consumer, retiring overlap and its refs together; sync tracked edits via `scripts/sync_mac_manifest.py`.
-3. **Clients & APIs:** Use native signed-in interactive clients and agent workflows ([ADR-0004](docs/adr/ADR-0004.md); normal speed, no OAuth proxies; Bifrost held, direct `Ollama`/`mlx-lm`). Use official provider SDKs and approved banked credentials (`fnox`, never `.env*`) only for named framework/API consumers.
-4. **Isolation:** Loopback `127.0.0.1` only (no Funnel/AirPlay `5000`/`7000`), `MAC_BROKER_PORTS=0` (no broker/CDP ports or raw secrets), project MCPs out of Layer A/B ([ADR-0001](docs/adr/ADR-0001.md)), `/bin/bash` 3.2 scripts.
-5. **Checks ([justfile](justfile)):** `uv sync --locked --group dev`; `just check` (functional `pytest`, `ruff`, `ty`, `ast-grep`, manifest/pin/docs, `shellcheck`, `actionlint`, redacted `gitleaks`), `just security`, `just doctor`, `just plugins-validate`.
+1. **Upstream-First Autonomy:** Resolve in-scope work autonomously via evidence-based upstream choices ([ADRs](docs/adr/CATALOG.md)); no shims or unpinned installs.
+2. **Delete-to-Add Zero Bloat:** One pinned upstream per job (`M0`-`M7`: [UPSTREAM_MAP.toml](UPSTREAM_MAP.toml), `mise.toml`, `uv.lock`). Retire obsolete overlap/bloat/refs when adding; seal via `scripts/sync_mac_manifest.py`.
+3. **Clients & Unthrottled Local Evals:** Native signed-in clients ([ADR-0004](docs/adr/ADR-0004.md); normal speed, no OAuth proxies; Bifrost held, direct `Ollama`/`mlx-lm`); official SDKs + `fnox` (no `.env*`). Keep SIM/PAPER-equivalent local evals unthrottled and domain-neutral ([ADR-0002](docs/adr/ADR-0002.md)).
+4. **Non-Bureaucratic Security Hygiene:** Fail-closed defaults: `127.0.0.1` loopback (no Funnel/AirPlay `5000`/`7000`), `MAC_BROKER_PORTS=0`, zero raw secrets, project MCPs out of Layer A/B ([ADR-0001](docs/adr/ADR-0001.md)), `/bin/bash` 3.2.
+5. **Anti-False-Green Checks ([justfile](justfile)):** `uv sync --locked --group dev`, `just check`, `just security`, `just doctor`, `just plugins-validate`. Report verbatim counts/exit codes/blockers; never grade skips or partial runs green.

@@ -121,8 +121,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 3338,
-      "sha256": "8546164bf35583886e3dc16a872b296eee6cc075e501fda4c7f9df8ed77ad591"
+      "bytes": 5644,
+      "sha256": "7987baa949de0d69884390ed5ef8ca44899565f7f3e2d74d4b1a95a633da1823"
     },
     {
       "id": "ADR-0003",
@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 4653,
-      "sha256": "765ca7a8d082ad2d372673444e9718f9a4c742745d4240383b73abc4e6ebd00c"
+      "bytes": 5225,
+      "sha256": "1ea914f46e16006d85715d2567c98bb7bad06ca853386eb0259075069e8f3e23"
     },
     {
       "id": "ADR-0006",
@@ -452,8 +452,8 @@
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 3338,
-      "sha256": "8546164bf35583886e3dc16a872b296eee6cc075e501fda4c7f9df8ed77ad591"
+      "bytes": 5644,
+      "sha256": "7987baa949de0d69884390ed5ef8ca44899565f7f3e2d74d4b1a95a633da1823"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -467,8 +467,8 @@
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 4653,
-      "sha256": "765ca7a8d082ad2d372673444e9718f9a4c742745d4240383b73abc4e6ebd00c"
+      "bytes": 5225,
+      "sha256": "1ea914f46e16006d85715d2567c98bb7bad06ca853386eb0259075069e8f3e23"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -776,5 +776,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "8e9cc2c6ced6d666684bad3216dc1222d25a105f45db246f8c840b8575435741"
+  "corpus_sha256": "a5fe7f843635be53c6ef98caf90fc330b04aa25a4891ab12400f4c361e737709"
 }
