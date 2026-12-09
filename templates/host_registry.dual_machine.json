@@ -1,8 +1,8 @@
 {
   "$schema": "./registry.schema.json",
   "schema_version": 1,
-  "as_of": "2026-12-04",
-  "scope": "Bidirectional dual-machine host registry (2026-12-04) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
+  "as_of": "2026-12-08",
+  "scope": "Bidirectional dual-machine host registry (2026-12-08) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
   "machines": {
     "threadripper-4090": {
       "status": "verified",
@@ -46,14 +46,15 @@
         "source": [
           "Owner sovereign Mac dual-machine architecture directive (2026-11-28)",
           "Live Mac foundation doctor & native Orca 1.4.285 com.stablyai.orca.serve verification (2026-12-01)",
-          "Signed Orca 1.4.287, supervised Mac listener and released native task (2026-12-03)"
+          "Signed Orca 1.4.287, supervised Mac listener and released native task (2026-12-03)",
+          "Live Mac Orca 1.4.297 app/CLI & com.stablyai.orca.serve LaunchAgent verification receipt + dated cross-plane waiver (2026-12-08)"
         ],
-        "date": "2026-12-03"
+        "date": "2026-12-08"
       },
       "notes": [
         "Sovereign general-purpose, creative studio (TouchDesigner/AV), independent research convergence, and optional Noesis coordination workstation.",
         "Enforces MAC_BROKER_PORTS=0 (no broker ports, no live trading keys, no global trading MCPs).",
-        "Enrolled on Tailscale (direct /Applications/Tailscale.app/Contents/MacOS/Tailscale fallback when tailscale CLI is not on PATH) with live native Orca 1.4.288 LaunchAgent com.stablyai.orca.serve, verified on the Mac and by authenticated Windows and WSL peers on 2026-12-04. Upgraded to official notarized Orca 1.4.295 (darwin/1.4.295) across Mac, WSL, and native Windows paired hosts on 2026-12-07, and split-pinned Mac darwin to official Orca 1.4.297 (2026-12-08) while paired Win32 and WSL hosts remain on 1.4.295."
+        "Enrolled on Tailscale (direct /Applications/Tailscale.app/Contents/MacOS/Tailscale fallback when tailscale CLI is not on PATH) with live native Orca 1.4.288 LaunchAgent com.stablyai.orca.serve, verified on the Mac and by authenticated Windows and WSL peers on 2026-12-04. Upgraded to official notarized Orca 1.4.295 (darwin/1.4.295) across Mac, WSL, and native Windows paired hosts on 2026-12-07, and governed under a dated 2026-12-08 cross-plane waiver keeping Mac darwin on verified live Orca 1.4.297 with no downgrade while paired Win32 and WSL hosts stay on 1.4.295 (empirically observed Electron + Squirrel.framework + electron-updater with desktop app settings automaticUpdateMode 'off'|'notify'|'auto' and updateDelayDays 0..90; all 3 planes converge on the next 7d-cooled release)."
       ]
     }
   },
@@ -179,9 +180,12 @@
           "name": "orca-serve-mac",
           "target_version": "1.4.297",
           "version": "1.4.297",
+          "observed_version": "1.4.297",
+          "verified_at": "2026-12-08",
+          "verification_status": "verified-live-2026-12-08-with-cross-plane-waiver",
           "bind": "<MAC_TAILSCALE_IP>:6768",
           "manager": "Native LaunchAgent `com.stablyai.orca.serve` via `orca serve service install --port 6768 --bind '<MAC_TAILSCALE_IP>' --pairing-address '<MAC_TAILSCALE_HOST>:6768' --refuse-public` (internally adds `--supervise --no-pairing`)",
-          "notes": "Signed Mac Orca server verified live at 1.4.287 on 2026-12-03 (`orca serve service install ...` first, then `orca host name --environment local --name Mac-SOTA`; `--grant-desktop-control` OFF by default; GUI login domain via `com.stablyai.orca.serve` or foreground `env ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH). Local foundation/research/creative ports stay strictly loopback-only (zero wildcard binds), while Orca Desktop interactive listeners coordinate failover with persistent Tailscale-bound `com.stablyai.orca.serve` (:6768, `--refuse-public`)."
+          "notes": "Verified live at Orca 1.4.297 on 2026-12-08 (`defaults read /Applications/Orca.app/Contents/Info CFBundleShortVersionString` = 1.4.297, `~/.local/bin/orca --version` = 1.4.297, `launchctl print gui/<uid>/com.stablyai.orca.serve` state=running, and `bash scripts/orca_mac_remote_serve.sh status` ok=true, host_name=Mac-SOTA, serve_service.verdict=live, detail=running; supersedes earlier 2026-12-03 1.4.287 and 2026-12-04 1.4.288 observations). Governed by the dated 2026-12-08 cross-plane waiver (no downgrade on Mac while paired Win32/WSL stay on 1.4.295; empirically observed Electron + Squirrel.framework + electron-updater with zero Sparkle Info.plist keys and no macOS defaults plist switch or CLI env var — controlled via Orca desktop app settings `automaticUpdateMode` `'off'|'notify'|'auto'` and `updateDelayDays` `0..90`; 3-plane convergence on the next 7d-cooled release). Provisioning order: `orca serve service install ...` first, then `orca host name --environment local --name Mac-SOTA`; `--grant-desktop-control` OFF by default; GUI login domain via `com.stablyai.orca.serve` or foreground `env ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH. Local foundation/research/creative ports stay strictly loopback-only (zero wildcard binds), while Orca Desktop interactive listeners coordinate failover with persistent Tailscale-bound `com.stablyai.orca.serve` (:6768, `--refuse-public`)."
         }
       ],
       "checkouts": [],

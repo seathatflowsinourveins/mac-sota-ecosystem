@@ -13,7 +13,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M0** | `uv` | [astral-sh/uv](https://github.com/astral-sh/uv) | Apache-2.0 | `0.13.11` | Python environment, lockfile & isolated tool manager |
 | **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
 | **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.50.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`) |
-| **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.3.2` | Modern file encryption backend for `fnox` |
+| **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.4.0` | Modern file encryption backend for `fnox` |
 | **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` (`mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1` authoritative on macOS; 16 KB PyPI `uv tool` downloader shim documented as secondary alternative) |
 | **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon (`org.xerj.node`, `--disable-feedback` / `XERJ_DISABLE_FEEDBACK=true`); adopted frictionlessly per Owner Decision D3 (`2026-12-02`, quality-and-SOTA-only policy); prebuilt release binaries since `rc.101` use index format 4/5 (`xerj-infer`/`xerj-serve`/`xerj-exec`), whereas source builds use index format 3 (not interchangeable) |
 | **M1** | `context7` | [upstash/context7](https://github.com/upstash/context7) | MIT | `4.9.1` | Live upstream library documentation MCP |
@@ -47,7 +47,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M4** | `ffmpeg-mcp-lite` | [kevinwatt/ffmpeg-mcp-lite](https://github.com/kevinwatt/ffmpeg-mcp-lite) | MIT | `0.2.2` | Lightweight FFmpeg media processing MCP |
 | **M4** | `mcp-for-blender` | [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) | MIT | `2.3.4` | Blender 3D MCP bridge (`DISABLE_TELEMETRY=true`) |
 | **M4** | `ableton-mcp` | [ahujasid/ableton-mcp](https://github.com/ahujasid/ableton-mcp) | MIT | `1.5.0` | Ableton Live MCP bridge (`DISABLE_TELEMETRY=true`) |
-| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.297` | Heterogeneous worktree, terminal, mail & automation orchestrator (2026-12-08 Mac `darwin` split-pin `v1.4.297`; paired Win32 & WSL hosts remain on `1.4.295`) |
+| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.297` | Heterogeneous worktree, terminal, mail & automation orchestrator (dated `2026-12-08` cross-plane waiver: Mac `darwin` stays on verified live `v1.4.297` with no downgrade while paired Win32 & WSL hosts stay on `1.4.295`; Electron + `Squirrel.framework` desktop settings `automaticUpdateMode` `'off'`/`'notify'`/`'auto'` & `updateDelayDays` `0..90`; 3-plane convergence on next 7d-cooled release) |
 | **M6** | `prek` | [j178/prek](https://github.com/j178/prek) | MIT | `0.6.0` | Fast Rust pre-commit hook runner |
 | **M6** | `ruff` | [astral-sh/ruff](https://github.com/astral-sh/ruff) | MIT | `0.17.6` | Fast Python linter & formatter |
 | **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `1.0.0` | Fast Rust Python static type checker |
@@ -67,7 +67,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 
 | Name | Kind | Pinned Version | License Class | Boundary |
 | :--- | :--- | :--- | :--- | :--- |
-| **Antigravity** | `first-party-cli-and-app` | `App 2.37.0 / agy CLI 1.5.22` | First-Party Proprietary (SDK `google-antigravity` Apache-2.0) | Interactive macOS GUI & CLI host; ecosystem plugins live off-repo under `~/.gemini/config/plugins/` and never mutate `~/.gemini/config/config.json`. |
+| **Antigravity** | `first-party-cli-and-app` | `App 2.37.0 / agy CLI 1.5.22` | First-Party Proprietary (SDK `google-antigravity` Apache-2.0) | Interactive macOS GUI & CLI host; ecosystem plugins live off-repo under `~/.gemini/config/plugins/` and never mutate `~/.gemini/config/config.json`. Governed `mise.toml` / `core/mise.config.toml` export `AGY_CLI_DISABLE_AUTO_UPDATE=true` (Item 110; empirically honored by `agy` `1.5.22`/`1.5.25` while `agy update --help` exits `2` with zero flags) to prevent silent in-place self-updates. |
 | **Claude Code** | `first-party-cli` | `2.1.334` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`); zero global trading MCPs. |
 | **TouchDesigner/TDMCP** | `vendor-scoped-optional-mcp` | `1.1.58 (TDMCPSkills 1.4.3)` | Derivative Shared Use License + TDMCP Tool ToU (`NOASSERTION` — Non-OSI) | Explicit owner opt-in variant only (`plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json`, loopback `127.0.0.1:13316`); default bundle uses strict MIT `8beeeaaat/touchdesigner-mcp` + `@bottobot/td-mcp`. |
 

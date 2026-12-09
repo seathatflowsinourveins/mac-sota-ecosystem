@@ -29,9 +29,7 @@ cloud = [
 ]
 eval = [
     "dspy>=3.5.0",
-    "harbor==0.27.0",
     "inspect-ai>=0.3.292",
-    "inspect-harbor==1.0.0",
 ]
 research = [
     "dspy>=3.5.0",
@@ -48,6 +46,9 @@ research = [
 
 [tool.uv]
 default-groups = ["dev"]
+# 7-day supply-chain cooldown enforced on uv resolution (documented urgent-fix
+# exceptions belong in [tool.uv.exclude-newer-package] when explicitly authorized).
+exclude-newer = "7 days"
 environments = [
     "sys_platform == 'darwin' and platform_machine == 'arm64'",
     "sys_platform == 'linux' and platform_machine == 'x86_64'",

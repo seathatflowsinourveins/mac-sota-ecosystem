@@ -112,6 +112,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     mise_core = tomllib.loads((REPO_ROOT / "core" / "mise.config.toml").read_text(encoding="utf-8"))
     assert mise_root["tools"] == mise_core["tools"]
     assert mise_root["env"] == mise_core["env"]
+    assert mise_root["env"].get("AGY_CLI_DISABLE_AUTO_UPDATE") == "true"
     for env_key in (
         "PROMPTFOO_DISABLE_TELEMETRY",
         "PROMPTFOO_DISABLE_UPDATE",
