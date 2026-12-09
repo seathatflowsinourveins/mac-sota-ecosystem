@@ -65,7 +65,7 @@ name = "Antigravity"
 kind = "first-party-cli-and-app"
 version = "App 2.37.0 / agy CLI 1.5.22"
 license_class = "First-Party Proprietary (SDK google-antigravity Apache-2.0)"
-boundary = "Interactive macOS GUI & CLI host; all ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json."
+boundary = "Interactive macOS GUI & CLI host; all ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json. Governed shells export AGY_CLI_DISABLE_AUTO_UPDATE=true (Item 110; empirically honored by agy 1.5.22/1.5.25 while `agy update --help` exits 2 with zero flags) so pinned agy installs do not silently overwrite themselves in place."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "Claude Code"
@@ -209,7 +209,7 @@ license = "MIT"
 [pins.age]
 layer = "M0"
 repo = "FiloSottile/age"
-version = "1.3.2"
+version = "1.4.0"
 license = "BSD-3-Clause"
 
 [pins.codebase-memory-mcp]
@@ -446,6 +446,7 @@ layer = "M5"
 repo = "stablyai/orca"
 version = "1.4.297"
 license = "MIT"
+cross_plane_waiver_note = "Dated 2026-12-08 cross-plane waiver: Mac darwin stays on verified live 1.4.297 with no downgrade while paired Win32 and WSL hosts remain on 1.4.295; all 3 planes converge together on the next release clearing the 7-day cooldown. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
 
 [pins.prek]
 layer = "M6"

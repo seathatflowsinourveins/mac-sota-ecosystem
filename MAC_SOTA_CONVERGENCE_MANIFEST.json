@@ -121,8 +121,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 6170,
-      "sha256": "f6484ac6e0d835d0d56b4a7f5e4f3587e37d35660b70e10bf83932da91393934"
+      "bytes": 6429,
+      "sha256": "c03f7030d7a68f14898dfabed7f8e0005896d1200c2862e2116777cc4f33e59f"
     },
     {
       "id": "ADR-0003",
@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 32973,
-      "sha256": "2c8f1d97580fc1ca25c9e9248df25fa1175db64c346175181559d8951a06e0a5"
+      "bytes": 34340,
+      "sha256": "596aa20290f50ee4973632e6aa303c60085db57e57078385ad3aeebafe951eae"
     },
     {
       "id": "ADR-0005",
@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 5421,
-      "sha256": "0c47b9e4262c8adde1208ffc9ad5c6926b200aae3c472583b67f2c4a0d2a8cc4"
+      "bytes": 5630,
+      "sha256": "56373773a4fb68bc61cb145f247fef0d0024f5d72f736d3029ab8f62acb5a425"
     },
     {
       "id": "ADR-0006",
@@ -176,8 +176,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 12578,
-      "sha256": "a4a3739cc7a3673e2f6c4ed239458b4a04b42bd99abbc77d3037967f227e147f"
+      "bytes": 13504,
+      "sha256": "b84af4dcbd25d8478941c3be61a318fb108ba8d5b932480e35f86d06bbe03116"
     },
     {
       "id": "ADR-0008",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 8108,
-      "sha256": "0f411924f14db58214cb38024949822a5118846931b55737653aab22dd690099"
+      "bytes": 8374,
+      "sha256": "606ee0e4a4d51ba786525fdaaa97ccbb1fd4c44accaaae86cd40b86140e26ea4"
     }
   ],
   "plugins": [
@@ -335,12 +335,12 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "98293aabce81737d9d5e8f57e27b67f170e111670a877d29fb257be386ee307a"
+      "sha256": "c463dcae047689d52afd0a9cf2326ec88b0114e815446c54d403c9d8c2924d19"
     }
   ],
   "mise_tools": {
     "actionlint": "1.7.12",
-    "age": "1.3.2",
+    "age": "1.4.0",
     "ast-grep": "0.51.3",
     "fnox": "1.50.0",
     "github:DeusData/codebase-memory-mcp": "v0.12.1",
@@ -374,9 +374,7 @@
     ],
     "eval": [
       "dspy>=3.5.0",
-      "harbor==0.27.0",
-      "inspect-ai>=0.3.292",
-      "inspect-harbor==1.0.0"
+      "inspect-ai>=0.3.292"
     ],
     "research": [
       "dspy>=3.5.0",
@@ -437,13 +435,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 11646,
-      "sha256": "1c81cf8adda319c13b8c4b59c09c44abebc2e86e26ff0b2ce9f58aa013406731"
+      "bytes": 12124,
+      "sha256": "0cef66ac14599dbf832682365e1accdf742459597c89e04264a705bc8269f057"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 12654,
-      "sha256": "19e1cfa0746643e2f68d6285541b13a0a1d3e61772a0a066c2c0b6d024fcfa7f"
+      "bytes": 13390,
+      "sha256": "7b5c5e6b90439f17aaa02042a6843aa231bb3517d41bcc4ed3b8f5dbb9c8af94"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -452,8 +450,8 @@
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 6170,
-      "sha256": "f6484ac6e0d835d0d56b4a7f5e4f3587e37d35660b70e10bf83932da91393934"
+      "bytes": 6429,
+      "sha256": "c03f7030d7a68f14898dfabed7f8e0005896d1200c2862e2116777cc4f33e59f"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -462,13 +460,13 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 32973,
-      "sha256": "2c8f1d97580fc1ca25c9e9248df25fa1175db64c346175181559d8951a06e0a5"
+      "bytes": 34340,
+      "sha256": "596aa20290f50ee4973632e6aa303c60085db57e57078385ad3aeebafe951eae"
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 5421,
-      "sha256": "0c47b9e4262c8adde1208ffc9ad5c6926b200aae3c472583b67f2c4a0d2a8cc4"
+      "bytes": 5630,
+      "sha256": "56373773a4fb68bc61cb145f247fef0d0024f5d72f736d3029ab8f62acb5a425"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -477,13 +475,13 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 12578,
-      "sha256": "a4a3739cc7a3673e2f6c4ed239458b4a04b42bd99abbc77d3037967f227e147f"
+      "bytes": 13504,
+      "sha256": "b84af4dcbd25d8478941c3be61a318fb108ba8d5b932480e35f86d06bbe03116"
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 8108,
-      "sha256": "0f411924f14db58214cb38024949822a5118846931b55737653aab22dd690099"
+      "bytes": 8374,
+      "sha256": "606ee0e4a4d51ba786525fdaaa97ccbb1fd4c44accaaae86cd40b86140e26ea4"
     },
     {
       "path": "justfile",
@@ -502,8 +500,8 @@
     },
     {
       "path": "mise.toml",
-      "bytes": 712,
-      "sha256": "8e54974a89c0ca12a0781d35b1efc03bd789679eb6b3e0476875987f48844a3d"
+      "bytes": 864,
+      "sha256": "1836dc70006e7c58519be6a1878ea8cf66d72e30f2194a08c57ff12774d43a4b"
     },
     {
       "path": "plugins/creative-av-sota-mcp/bin/launch_ableton_mcp.sh",
@@ -662,8 +660,8 @@
     },
     {
       "path": "pyproject.toml",
-      "bytes": 1626,
-      "sha256": "b76e5b845a41b5b3ee410e7fcb9784a3680c3884f21fa2e66719d12bee35adc3"
+      "bytes": 1763,
+      "sha256": "75c99c44a6d1b2f93a4acbfc7b60b1064ce32133bb97a4c578e34178d84a7a13"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -737,8 +735,8 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 14858,
-      "sha256": "98293aabce81737d9d5e8f57e27b67f170e111670a877d29fb257be386ee307a"
+      "bytes": 15314,
+      "sha256": "c463dcae047689d52afd0a9cf2326ec88b0114e815446c54d403c9d8c2924d19"
     },
     {
       "path": "sgconfig.yml",
@@ -747,13 +745,13 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 11969,
-      "sha256": "a85b0f1ab7f43fddce8fb05602eb931cf259e1e6b087c1367e981c5055e2727e"
+      "bytes": 13392,
+      "sha256": "bde254b0a7a022f74a704073870a5c895bcd7b94f5e1b0968498824230f2484e"
     },
     {
       "path": "templates/noesis_federation_contract.json",
-      "bytes": 8725,
-      "sha256": "8310be470c7dea812fc409befa62a42f154c15b00bd5db60191df1c897950652"
+      "bytes": 9378,
+      "sha256": "59ad5d88d4e27c5f1c3f09c4dd18c6a4d240528c4dbe835c43d0fe6d1fa8c246"
     },
     {
       "path": "templates/ssh_config.noesis",
@@ -767,8 +765,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 261732,
-      "sha256": "258708e98d85ea743a92e58f7c9c103c7d1c8b271274c898ea12ce9f4c172f55"
+      "bytes": 234726,
+      "sha256": "086fa24589927bf633da0c1b5531c742958ad50e37f37704bd1fef30b41e0be5"
     },
     {
       "path": "zensical.toml",
@@ -776,5 +774,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "544ca73c2c8ed2fb0972fd49478f9a6f599c9136cb8f199ce15795b2b9350906"
+  "corpus_sha256": "d2be4021138084d0b7e1fad9095ab695f1cc3983712b7a5d0c7a53f54661b850"
 }

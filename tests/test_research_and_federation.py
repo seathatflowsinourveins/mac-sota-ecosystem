@@ -2771,6 +2771,15 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     contract = json.loads(contract_text)
     mac_orca = contract["peers"]["mac"]["orca_server"]
     assert mac_orca["version_pin"] == "1.4.297"
+    waiver = mac_orca["cross_plane_waiver"]
+    assert waiver["date"] == "2026-12-08"
+    assert waiver["mac_version"] == "1.4.297"
+    assert waiver["paired_win32_wsl_version"] == "1.4.295"
+    assert waiver["downgrade_policy"] == "no-downgrade-on-mac"
+    assert waiver["convergence_target"] == "next-release-clearing-7d-cooldown"
+    assert waiver["desktop_update_controls"]["automaticUpdateMode"] == ["off", "notify", "auto"]
+    assert waiver["desktop_update_controls"]["updateDelayDays_range"] == [0, 90]
+    assert waiver["live_receipt_verified_at"] == "2026-12-08"
     assert contract["transport"]["orca_server"]["version_pin"] == "1.4.295"
     assert mac_orca["host_name"] == "Mac-SOTA"
     assert mac_orca["launchd_service_label"] == "com.stablyai.orca.serve"
@@ -2798,6 +2807,8 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     mac_orca_svc = next(s for s in mac_host["services"] if s["name"] == "orca-serve-mac")
     assert mac_orca_svc["target_version"] == mac_orca["version_pin"] == "1.4.297"
     assert mac_orca_svc["version"] == mac_orca["version_pin"] == "1.4.297"
+    assert mac_orca_svc["observed_version"] == "1.4.297"
+    assert mac_orca_svc["verified_at"] == "2026-12-08"
     remote_host = next(h for h in registry_doc["hosts"] if h["id"] == "noesis-sota")
     remote_orca = next(s for s in remote_host["services"] if s["name"] == "orca-serve")
     assert remote_orca["target_version"] == contract["transport"]["orca_server"]["version_pin"]

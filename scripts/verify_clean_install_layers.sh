@@ -55,6 +55,12 @@ installer_text = (repo_root / "scripts" / "install-mac-foundation.sh").read_text
 # 1. M0: mise.toml <-> core/mise.config.toml 1:1 parity & UPSTREAM_MAP CLI pins
 if mise_root.get("tools") != mise_core.get("tools"):
     errors.append("M0: mise.toml [tools] != core/mise.config.toml [tools]")
+if mise_root.get("env") != mise_core.get("env"):
+    errors.append("M0: mise.toml [env] != core/mise.config.toml [env]")
+if mise_root.get("env", {}).get("AGY_CLI_DISABLE_AUTO_UPDATE") != "true":
+    errors.append('M0: mise.toml [env] missing AGY_CLI_DISABLE_AUTO_UPDATE = "true" (Item 110)')
+if pyproject_cfg.get("tool", {}).get("uv", {}).get("exclude-newer") != "7 days":
+    errors.append('M0: pyproject.toml [tool.uv] missing exclude-newer = "7 days"')
 
 expected_mise_cli_winners = (
     "uv",

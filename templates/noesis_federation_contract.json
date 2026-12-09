@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-04",
+  "as_of": "2026-12-08",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -19,6 +19,19 @@
       },
       "orca_server": {
         "version_pin": "1.4.297",
+        "cross_plane_waiver": {
+          "date": "2026-12-08",
+          "mac_version": "1.4.297",
+          "paired_win32_wsl_version": "1.4.295",
+          "downgrade_policy": "no-downgrade-on-mac",
+          "convergence_target": "next-release-clearing-7d-cooldown",
+          "updater_mechanism": "Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys; no macOS defaults plist switch or CLI env var)",
+          "desktop_update_controls": {
+            "automaticUpdateMode": ["off", "notify", "auto"],
+            "updateDelayDays_range": [0, 90]
+          },
+          "live_receipt_verified_at": "2026-12-08"
+        },
         "port": 6768,
         "host_name": "Mac-SOTA",
         "environment_name": "Mac-SOTA",

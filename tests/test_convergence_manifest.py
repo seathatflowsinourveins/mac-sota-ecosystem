@@ -2665,6 +2665,16 @@ def test_layer_a_framework_pin_parity() -> None:
     dep_groups = pyproject.get("dependency-groups", {})
     assert {"dev", "sdk", "cloud", "eval", "research"} <= set(dep_groups.keys())
 
+    uv_cfg = pyproject.get("tool", {}).get("uv", {})
+    assert uv_cfg.get("exclude-newer") == "7 days"
+
+    eval_deps = {
+        spec.split("=", 1)[0].split(">", 1)[0].split("<", 1)[0].strip().lower().replace("_", "-")
+        for spec in dep_groups["eval"]
+    }
+    assert "harbor" not in eval_deps
+    assert "inspect-harbor" not in eval_deps
+
     uv_lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     locked = {
         str(pkg.get("name", "")).lower().replace("_", "-"): str(pkg.get("version", ""))
@@ -2678,8 +2688,6 @@ def test_layer_a_framework_pin_parity() -> None:
         "pydantic-ai": "2.77.0",
         "dbos": "3.7.0",
         "inspect-ai": "0.3.292",
-        "inspect-harbor": "1.0.0",
-        "harbor": "0.27.0",
         "dspy": "3.5.0",
         "opentelemetry-sdk": "1.45.2",
         "opentelemetry-exporter-otlp": "1.45.2",
@@ -2689,6 +2697,8 @@ def test_layer_a_framework_pin_parity() -> None:
         assert locked.get(pkg) == version, (
             f"uv.lock parity mismatch for {pkg}: got {locked.get(pkg)!r}, expected {version!r}"
         )
+    assert "harbor" not in locked
+    assert "inspect-harbor" not in locked
 
     upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
     banned = {b.lower().replace("_", "-") for b in upstream_cfg["rules"]["banned_packages"]}
