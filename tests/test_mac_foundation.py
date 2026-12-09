@@ -967,7 +967,7 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.27; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
@@ -1165,7 +1165,7 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.27; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)

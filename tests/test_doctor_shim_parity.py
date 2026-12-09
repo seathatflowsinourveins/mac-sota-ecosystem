@@ -93,7 +93,7 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.22; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.27; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
@@ -491,16 +491,148 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
 
 
 def test_agy_cli_pin_parity_and_mismatch_warning(tmp_path: Path) -> None:
-    version = "1.5.22"
+    version = "1.5.27"
     for name in (
         "README.md",
         "UPSTREAM.md",
         "UPSTREAM_MAP.toml",
         "scripts/doctor-mac-foundation.sh",
     ):
-        assert version in (REPO_ROOT / name).read_text()
+        assert version in (REPO_ROOT / name).read_text(encoding="utf-8")
     fake_home, mock_bin = _make_clean_home(tmp_path)
-    (mock_bin / "agy").write_text("#!/bin/sh\necho 1.5.20\n")
+    (mock_bin / "agy").write_text("#!/bin/sh\necho 1.5.28\n", encoding="utf-8")
+    (mock_bin / "agy").chmod(0o755)
     rc, data = _run_doctor_json(fake_home, mock_bin)
     assert rc == 0
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
     assert any("agy CLI" in message and version in message for message in data["warnings"])
+
+
+def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
+    tmp_path: Path,
+) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    matching_mocks = {
+        "agy": "1.5.27",
+        "codex": "codex-cli 0.174.0",
+        "opencode": "opencode v2.4.5",
+        "claude": "2.1.337 (Claude Code)",
+        "orca": "1.4.297",
+        "gemini": "0.72.0",
+    }
+    for bin_name, version_str in matching_mocks.items():
+        cli_path = mock_bin / bin_name
+        cli_path.write_text(
+            "#!/usr/bin/env bash\n"
+            f'if [ "${{1:-}}" = --version ]; then echo "{version_str}"; fi\n'
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        cli_path.chmod(0o755)
+
+    rc_match, data_match = _run_doctor_json(fake_home, mock_bin)
+    assert rc_match == 0, f"Matching Mac harness baselines failed: {data_match}"
+    assert data_match["verdict"] == "PASS"
+    assert data_match["fail_count"] == 0
+    assert data_match["warn_count"] == 0
+
+    # Newer upstream-stable harness auto-updates must emit WARN, never fatal FAIL.
+    (mock_bin / "orca").write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "1.4.300"; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    (mock_bin / "orca").chmod(0o755)
+    (mock_bin / "codex").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = --version ]; then echo "codex-cli 0.175.0"; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "codex").chmod(0o755)
+    rc_drift, data_drift = _run_doctor_json(fake_home, mock_bin)
+    assert rc_drift == 0, f"Harness version drift must WARN not FAIL: {data_drift}"
+    assert data_drift["verdict"] == "PASS"
+    assert data_drift["fail_count"] == 0
+    assert data_drift["warn_count"] == 2
+    assert any("orca CLI" in msg and "1.4.297" in msg for msg in data_drift["warnings"])
+    assert any("codex CLI" in msg and "0.174.0" in msg for msg in data_drift["warnings"])
+
+
+def test_doctor_agy_plugin_validate_prefix_warning_warns_while_errors_fail_closed(
+    tmp_path: Path,
+) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    prefix_warn_payload = json.dumps(
+        {
+            "name": "sample-plugin",
+            "findings": [
+                {
+                    "severity": "warning",
+                    "file": "mcp_config.json",
+                    "message": (
+                        'server "rag-fetch": tools with names longer than 29 characters '
+                        "won't load: their names start with "
+                        '"mcp_sample-plugin_rag-fetch_" (35 characters), '
+                        "and a tool name can have at most 64. Shorten the plugin or server name"
+                    ),
+                }
+            ],
+        }
+    )
+    agy_bin = mock_bin / "agy"
+    agy_bin.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = --version ]; then echo 1.5.27; exit 0; fi\n'
+        'if [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
+        "  cat <<'JSON_EOF'\n"
+        f"{prefix_warn_payload}\n"
+        "JSON_EOF\n"
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    agy_bin.chmod(0o755)
+
+    rc_warn, data_warn = _run_doctor_json(fake_home, mock_bin)
+    assert rc_warn == 0, f"Prefix-length-only warning must WARN not FAIL: {data_warn}"
+    assert data_warn["verdict"] == "PASS"
+    assert data_warn["fail_count"] == 0
+    assert any(
+        "MCP 64-char prefix-length warning" in msg and "sample-plugin" in msg
+        for msg in data_warn["warnings"]
+    )
+
+    # Real error finding must still FAIL closed.
+    err_payload = json.dumps(
+        {
+            "name": "sample-plugin",
+            "findings": [
+                {
+                    "severity": "error",
+                    "file": "plugin.json",
+                    "message": "missing required field",
+                }
+            ],
+        }
+    )
+    agy_bin.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = --version ]; then echo 1.5.27; exit 0; fi\n'
+        'if [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
+        "  cat <<'JSON_EOF'\n"
+        f"{err_payload}\n"
+        "JSON_EOF\n"
+        "  exit 1\n"
+        "fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    agy_bin.chmod(0o755)
+    rc_err, data_err = _run_doctor_json(fake_home, mock_bin)
+    assert rc_err != 0
+    assert data_err["verdict"] == "FAIL"
+    assert any(
+        "agy plugin validate --strict FAILED: sample-plugin" in m for m in data_err["failures"]
+    )

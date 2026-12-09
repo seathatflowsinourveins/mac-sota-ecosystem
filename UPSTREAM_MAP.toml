@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-12-08"
+verified_date = "2026-12-09"
 
 [rules]
 platform_target = "darwin-arm64"
@@ -63,16 +63,16 @@ note = "First-party interactive CLIs and vendor-scoped tools are explicitly outs
 [[non_osi_opt_in_boundaries.entries]]
 name = "Antigravity"
 kind = "first-party-cli-and-app"
-version = "App 2.37.0 / agy CLI 1.5.22"
+version = "App 2.37.0 / agy CLI 1.5.27"
 license_class = "First-Party Proprietary (SDK google-antigravity Apache-2.0)"
-boundary = "Interactive macOS GUI & CLI host; all ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json. Governed shells export AGY_CLI_DISABLE_AUTO_UPDATE=true (Item 110; empirically honored by agy 1.5.22/1.5.25 while `agy update --help` exits 2 with zero flags) so pinned agy installs do not silently overwrite themselves in place."
+boundary = "Interactive macOS GUI & CLI host governed under the 2026-12-09 Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004): verified Mac agy 1.5.27 (installed under ~/.local/share/mise/installs/agy/1.5.25 via in-place auto-update; retained 1.5.22 preserved in mise prune.exclude for governed checks). All ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json. Governed shells export AGY_CLI_DISABLE_AUTO_UPDATE=true (Item 110; empirically honored by agy 1.5.22/1.5.25 while `agy update --help` exits 2 with zero flags) so pinned agy installs do not silently overwrite themselves in place."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "Claude Code"
 kind = "first-party-cli"
-version = "2.1.334"
+version = "2.1.337"
 license_class = "First-Party Proprietary"
-boundary = "Optional native OAuth CLI participant in 6-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md); zero global trading MCPs."
+boundary = "Optional native OAuth CLI participant in 6-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), recorded per machine at verified upstream-stable 2.1.337 (2026-12-09, ADR-0004); zero global trading MCPs."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "TouchDesigner/TDMCP"
@@ -187,12 +187,14 @@ layer = "M0"
 repo = "jdx/mise"
 version = "2026.12.0"
 license = "MIT"
+host_waiver_note = "Dated 2026-12-09 non-harness host early-adoption waiver: Mac host runs mise 2026.12.4 (released 2026-12-06; clears 7d cooldown 2026-12-13T11:05:00Z); repo mise.toml/CI pin stays on cooled 2026.12.0."
 
 [pins.uv]
 layer = "M0"
 repo = "astral-sh/uv"
 version = "0.13.11"
 license = "Apache-2.0"
+host_waiver_note = "Dated 2026-12-09 non-harness host early-adoption waiver: Mac host runs uv 0.13.13 (clears 7d cooldown 2026-12-11T15:28:00Z); repo mise.toml/CI pin stays on cooled 0.13.11."
 
 [pins.just]
 layer = "M0"
@@ -270,14 +272,16 @@ license = "MIT"
 [pins.codex]
 layer = "M2"
 repo = "openai/codex"
-version = "0.172.0"
+version = "0.174.0"
 license = "Apache-2.0"
+version_policy = "interactive-harness-upstream-stable-per-machine"
 
 [pins.opencode]
 layer = "M2"
 repo = "anomalyco/opencode"
-version = "2.4.3"
+version = "2.4.5"
 license = "MIT"
+version_policy = "interactive-harness-upstream-stable-per-machine"
 
 [pins.pi]
 layer = "M2"
@@ -288,8 +292,9 @@ license = "MIT"
 [pins.gemini-cli]
 layer = "M2"
 repo = "google-gemini/gemini-cli"
-version = "0.71.1"
+version = "0.72.0"
 license = "Apache-2.0"
+version_policy = "interactive-harness-upstream-stable-per-machine"
 
 [pins.bifrost]
 layer = "M2"
@@ -383,6 +388,7 @@ repo = "promptfoo/promptfoo"
 npm_package = "promptfoo"
 version = "0.126.0"
 license = "MIT"
+host_waiver_note = "Dated 2026-12-09 non-harness host early-adoption waiver: Mac host runs promptfoo 0.127.0 (clears 7d cooldown 2026-12-09T23:17:00Z); repo pin stays on cooled 0.126.0 with 0.126.0 retained in mise prune.exclude for study-harness."
 
 [pins."8beeeaaat/touchdesigner-mcp"]
 layer = "M4"
@@ -446,7 +452,8 @@ layer = "M5"
 repo = "stablyai/orca"
 version = "1.4.297"
 license = "MIT"
-cross_plane_waiver_note = "Dated 2026-12-08 cross-plane waiver: Mac darwin stays on verified live 1.4.297 with no downgrade while paired Win32 and WSL hosts remain on 1.4.295; all 3 planes converge together on the next release clearing the 7-day cooldown. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
+version_policy = "interactive-harness-upstream-stable-per-machine"
+cross_plane_waiver_note = "Governed under the 2026-12-09 cross-plane Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (superseding temporary 2026-12-08 waiver framing): Mac darwin is recorded at verified upstream-stable 1.4.297 with no downgrade while paired Win32 and WSL hosts remain on 1.4.295; doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
 
 [pins.prek]
 layer = "M6"

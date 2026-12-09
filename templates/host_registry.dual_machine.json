@@ -1,7 +1,7 @@
 {
   "$schema": "./registry.schema.json",
   "schema_version": 1,
-  "as_of": "2026-12-08",
+  "as_of": "2026-12-09",
   "scope": "Bidirectional dual-machine host registry (2026-12-08) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
   "machines": {
     "threadripper-4090": {
@@ -47,9 +47,46 @@
           "Owner sovereign Mac dual-machine architecture directive (2026-11-28)",
           "Live Mac foundation doctor & native Orca 1.4.285 com.stablyai.orca.serve verification (2026-12-01)",
           "Signed Orca 1.4.287, supervised Mac listener and released native task (2026-12-03)",
-          "Live Mac Orca 1.4.297 app/CLI & com.stablyai.orca.serve LaunchAgent verification receipt + dated cross-plane waiver (2026-12-08)"
+          "Live Mac Orca 1.4.297 app/CLI & com.stablyai.orca.serve LaunchAgent verification receipt + dated cross-plane waiver (2026-12-08)",
+          "Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine verified Mac harness inventory & dated host-tool waivers (2026-12-09)"
         ],
-        "date": "2026-12-08"
+        "date": "2026-12-09"
+      },
+      "recorded_harnesses": {
+        "policy": "upstream-stable-per-machine",
+        "verified_at": "2026-12-09",
+        "never_restart_live_sessions": true,
+        "versions": {
+          "orca": "1.4.297",
+          "agy": "1.5.27",
+          "claude": "2.1.337",
+          "codex": "0.174.0",
+          "opencode": "2.4.5",
+          "gemini-cli": "0.72.0"
+        },
+        "notes": {
+          "agy": "Installed under ~/.local/share/mise/installs/agy/1.5.25 via in-place auto-update; retained 1.5.22 preserved in mise prune.exclude for governed checks.",
+          "orca": "Mac runs verified upstream-stable 1.4.297 while paired WSL/Windows run 1.4.295."
+        }
+      },
+      "non_harness_host_waivers": {
+        "mise": {
+          "host_version": "2026.12.4",
+          "repo_pin": "2026.12.0",
+          "released_date": "2026-12-06",
+          "cooldown_clears_at_utc": "2026-12-13T11:05:00Z"
+        },
+        "uv": {
+          "host_version": "0.13.13",
+          "repo_pin": "0.13.11",
+          "cooldown_clears_at_utc": "2026-12-11T15:28:00Z"
+        },
+        "promptfoo": {
+          "host_version": "0.127.0",
+          "repo_pin": "0.126.0",
+          "cooldown_clears_at_utc": "2026-12-09T23:17:00Z",
+          "retained_in_prune_exclude": "0.126.0"
+        }
       },
       "notes": [
         "Sovereign general-purpose, creative studio (TouchDesigner/AV), independent research convergence, and optional Noesis coordination workstation.",

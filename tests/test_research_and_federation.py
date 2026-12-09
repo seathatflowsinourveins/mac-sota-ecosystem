@@ -2781,6 +2781,18 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert waiver["desktop_update_controls"]["updateDelayDays_range"] == [0, 90]
     assert waiver["live_receipt_verified_at"] == "2026-12-08"
     assert contract["transport"]["orca_server"]["version_pin"] == "1.4.295"
+    harness_policy = contract["peers"]["mac"]["harness_version_policy"]
+    assert harness_policy["rule"] == "lockfiles-7d-harnesses-upstream-stable-per-machine"
+    assert harness_policy["drift_diagnostic_level"] == "WARN"
+    assert harness_policy["never_restart_live_sessions"] is True
+    assert harness_policy["recorded_mac_harnesses"] == {
+        "orca": "1.4.297",
+        "agy": "1.5.27",
+        "claude": "2.1.337",
+        "codex": "0.174.0",
+        "opencode": "2.4.5",
+        "gemini-cli": "0.72.0",
+    }
     assert mac_orca["host_name"] == "Mac-SOTA"
     assert mac_orca["launchd_service_label"] == "com.stablyai.orca.serve"
     assert (
@@ -2809,6 +2821,18 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert mac_orca_svc["version"] == mac_orca["version_pin"] == "1.4.297"
     assert mac_orca_svc["observed_version"] == "1.4.297"
     assert mac_orca_svc["verified_at"] == "2026-12-08"
+    mac_machine = registry_doc["machines"]["mac-portable"]
+    assert mac_machine["recorded_harnesses"]["versions"] == {
+        "orca": "1.4.297",
+        "agy": "1.5.27",
+        "claude": "2.1.337",
+        "codex": "0.174.0",
+        "opencode": "2.4.5",
+        "gemini-cli": "0.72.0",
+    }
+    assert mac_machine["non_harness_host_waivers"]["mise"]["repo_pin"] == "2026.12.0"
+    assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.11"
+    assert mac_machine["non_harness_host_waivers"]["promptfoo"]["repo_pin"] == "0.126.0"
     remote_host = next(h for h in registry_doc["hosts"] if h["id"] == "noesis-sota")
     remote_orca = next(s for s in remote_host["services"] if s["name"] == "orca-serve")
     assert remote_orca["target_version"] == contract["transport"]["orca_server"]["version_pin"]
