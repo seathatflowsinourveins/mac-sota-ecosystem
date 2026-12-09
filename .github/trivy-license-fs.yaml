@@ -1,4 +1,4 @@
-# Declarative Trivy v0.76.2 config for repo & uv.lock SPDX license audit.
+# Declarative Trivy v0.77.0 config for repo & uv.lock SPDX license audit.
 exit-code: 1
 format: table
 severity:

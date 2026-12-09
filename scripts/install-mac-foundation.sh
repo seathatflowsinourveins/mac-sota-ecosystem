@@ -10,7 +10,7 @@ LAUNCHD_DIR="${ROOT_DIR}/launchd"
 PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 
-readonly MISE_VERSION_PIN="v2026.11.14"
+readonly MISE_VERSION_PIN="v2026.12.0"
 readonly CODEBASE_MEMORY_VERSION="0.12.1"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
 readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"
@@ -21,8 +21,8 @@ readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.4.0"
-readonly AGY_PRACTICE_COMMIT_SHA="3f22f5af97b69112441ba1f5a3ddaa40bcdba561"
-readonly AGY_PRACTICE_TREE_SHA="b93f98268a55fb26132c5e830dc8a94d7d567e37"
+readonly AGY_PRACTICE_COMMIT_SHA="6a785bfd982eaf61a1908ca0a19ec1de7149415b"
+readonly AGY_PRACTICE_TREE_SHA="35cc79ab62788ffaa558fd1a2b477c72a44b9fb5"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
@@ -1778,7 +1778,7 @@ install_uv_tools_and_research() {
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
-  run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.2.1"
+  run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.3.1"
 
   if [[ "${SKIP_UV_SYNC}" == true ]]; then
     log "Skipping repo uv sync (--skip-uv-sync; existing environment preserved)"

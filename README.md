@@ -31,7 +31,7 @@ Once `mise` and `just` are installed, you can re-run idempotent updates anytime 
   1. `general-research-rag` *(enabled)*: native `XERJ` (`127.0.0.1:9200`), `Context7` (`4.9.1`), `Docling-MCP` (`3.5.1` MPS), `MarkItDown-MCP` (`0.0.1a8`), SSRF-hardened `mcp-server-fetch` (`2026.11.27`).
   2. `touchdesigner-sota-mcp` *(creative, disabled by default)*: MIT `8beeeaaat/touchdesigner-mcp` (`2.3.0`, `127.0.0.1:9981`) + offline `@bottobot/td-mcp` (`2.8.0`) + GLSL shader skills (with opt-in `Embody` & Derivative Official `TDMCP` variants).
   3. `creative-av-sota-mcp` *(disabled by default)*: MIT `SuperColliderMCP`, `threejs-devtools-mcp`, `ffmpeg-mcp-lite` (+ opt-in telemetry-disabled Blender & Ableton launchers).
-  4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + bidirectional Orca federation targeting `v1.4.295` (`Mac-SOTA` <-> `Noesis-WSL-SOTA` `:6768`, `--on-client` bot mail, Phone E2EE v2 Relay/Push) + `systemd-run` / `tmux` sleep-proof dispatch. Jobs use the executing WSL profile and selected project, including its worktree base override and nesting setting. See [ADR-0007](docs/adr/ADR-0007.md) for the headless and GUI observations and the pending ext4 migration.
+  4. `noesis-remote-bridge` *(disabled by default)*: Tailscale remote Noesis XERJ (`--no-autostart`, `<=1.5s` offline fallback) + bidirectional Orca federation (Mac `darwin` split-pin `v1.4.297`, paired Win32/WSL `1.4.295`; `Mac-SOTA` <-> `Noesis-WSL-SOTA` `:6768`, `--on-client` bot mail, Phone E2EE v2 Relay/Push) + `systemd-run` / `tmux` sleep-proof dispatch. Jobs use the executing WSL profile and selected project, including its worktree base override and nesting setting. See [ADR-0007](docs/adr/ADR-0007.md) for the headless and GUI observations and the pending ext4 migration.
 - **Independent Research Convergence & Evals (`M3`, `pyproject.toml`, `scripts/research_portals.sh`, `evals/`):**
   - Pure-OSI `uv.lock` (`dev` + `research` groups: `inspect-ai`, `dspy`, `gepa`, `mlflow`, `optuna`, `optuna-dashboard`, `marimo`, `polars`, `duckdb`, `pydantic`), paired with isolated `skillevaluator` (`uv tool install` so `uv.lock` stays free of banned packages) and local/interactive Node CLI `promptfoo` (`mise use -g "npm:promptfoo@0.126.0"`).
   - AirPlay-safe passwordless Mac loopback portals (`CONVERGENCE_PORT_OFFSET=200`: `Zensical :8210`, `MLflow :5250`, `Optuna :8280`, `Inspect :7775`, `marimo --no-token :2918`; hard fail-closed refusal of macOS AirPlay ports `5000`/`7000`).
@@ -49,5 +49,5 @@ just security          # Gitleaks, Zizmor (offline), actionlint, and Trivy vuln/
 just research-up       # Start AirPlay-safe Mac loopback research portals
 just converge          # Run multi-runtime read-only convergence loop in isolated /tmp worktree
 just noesis-probe      # Check hybrid model router + Noesis Tailscale reachability (<=1.5s)
-just orca-remote-plan  # Preview hardened native Mac Orca v1.4.295 remote serve plan (--refuse-public)
+just orca-remote-plan  # Preview hardened native Mac Orca v1.4.297 remote serve plan (--refuse-public)
 ```

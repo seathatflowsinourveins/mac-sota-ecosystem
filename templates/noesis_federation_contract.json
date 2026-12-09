@@ -18,7 +18,7 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.295",
+        "version_pin": "1.4.297",
         "port": 6768,
         "host_name": "Mac-SOTA",
         "environment_name": "Mac-SOTA",

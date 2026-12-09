@@ -70,7 +70,7 @@ resolve_bin() {
   return 1
 }
 
-UVX_BIN="$(resolve_bin uvx)" || fail_closed "uvx not found (install uv==0.13.10 via mise)"
+UVX_BIN="$(resolve_bin uvx)" || fail_closed "uvx not found (install uv==0.13.11 via mise)"
 export DOCLING_MCP_CONVERSION_MODE="${mode}"
 export PYTHONDONTWRITEBYTECODE="1"
 

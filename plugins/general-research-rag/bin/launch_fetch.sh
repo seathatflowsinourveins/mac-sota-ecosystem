@@ -34,7 +34,7 @@ resolve_bin() {
   return 1
 }
 
-UVX_BIN="$(resolve_bin uvx)" || fail_closed "uvx not found (install uv==0.13.10 via mise)"
+UVX_BIN="$(resolve_bin uvx)" || fail_closed "uvx not found (install uv==0.13.11 via mise)"
 export PYTHONDONTWRITEBYTECODE="1"
 
 exec "${UVX_BIN}" --python 3.13 "mcp-server-fetch==${FETCH_MCP_VERSION}" "$@"

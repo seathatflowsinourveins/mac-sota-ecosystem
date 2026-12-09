@@ -55,6 +55,18 @@ def test_charter_within_strict_budget_and_domain_neutral() -> None:
     assert "MAC_BROKER_PORTS=0" in text
 
 
+def test_root_agents_md_within_strict_budget_and_domain_neutral() -> None:
+    agents_md = REPO_ROOT / "AGENTS.md"
+    assert agents_md.is_file()
+    text = agents_md.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert len(lines) <= 45, f"AGENTS.md exceeds 45 lines: {len(lines)}"
+    assert len(text) <= 1600, f"AGENTS.md exceeds 1,600 chars: {len(text)}"
+    assert "<!--" not in text
+    assert not TRADING_BLEED_RE.search(text)
+    assert "MAC_BROKER_PORTS=0" in text
+
+
 def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
         "org.xerj.local.plist.template": ("org.xerj.local", True, True),
