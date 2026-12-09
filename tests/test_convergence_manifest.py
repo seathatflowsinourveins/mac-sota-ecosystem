@@ -894,6 +894,7 @@ def test_check_upstream_drift_online_network_and_gh_failures_degrade_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import http.client
+    from urllib.parse import urlparse
 
     from scripts import check_upstream_drift
 
@@ -915,9 +916,16 @@ def test_check_upstream_drift_online_network_and_gh_failures_degrade_cleanly(
 
     # 1. RemoteDisconnected / OSError across endpoints degrades to lookup-failed without crash
     def _drop_conn(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
-        if "pypi.org" in url:
+        if urlparse(url).hostname == "pypi.org":
             raise OSError("network unreachable")
         raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    with pytest.raises(OSError, match="network unreachable"):
+        _drop_conn("https://pypi.org/pypi/ruff/json")
+    with pytest.raises(http.client.RemoteDisconnected):
+        _drop_conn("https://evil.com/pypi.org")
+    with pytest.raises(http.client.RemoteDisconnected):
+        _drop_conn("https://pypi.org.evil.com/pypi/ruff/json")
 
     monkeypatch.setattr(check_upstream_drift.shutil, "which", lambda _name: None)
     monkeypatch.setattr(check_upstream_drift, "_https_get_json", _drop_conn)
