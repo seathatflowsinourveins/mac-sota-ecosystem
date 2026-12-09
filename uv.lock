@@ -1646,7 +1646,7 @@ dev = [
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pyyaml", specifier = ">=6.0.2" },
     { name = "ruff", specifier = ">=0.17.6" },
-    { name = "ty", specifier = ">=0.0.114" },
+    { name = "ty", specifier = ">=1.0.0" },
     { name = "zensical", specifier = ">=0.1.4" },
 ]
 eval = [
@@ -3217,13 +3217,13 @@ wheels = [
 
 [[package]]
 name = "ty"
-version = "0.0.114"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/cc/05/9fbfdda77442ea08d5afafe71574d77405f75e559500748c786c65130896/ty-0.0.114.tar.gz", hash = "sha256:0d97342cbd1a569bcdc488d5c84712080000759a6d50c0a2dfe16ad6093aa82c", size = 8479737, upload-time = "2026-11-30T02:40:38.099Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e6/e9/d4d4e729d3a30ed05d6736dd64496ed73a1bbac0fef2cc33b6a469fbfdb3/ty-1.0.0.tar.gz", hash = "sha256:f44c2c8febc10a3ef0a6afddf694ded0d7a6ce07f5a8f586ba6989cfba9cfc40", size = 8486013, upload-time = "2026-12-01T16:47:31.676Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/54/ef/2a85c0cc0eade0583cce4c8e8568f4eefbe9ab65114c157dc4f5d452a8cd/ty-0.0.114-py3-none-macosx_11_0_arm64.whl", hash = "sha256:491cb420b060ac24bb25e1fc3ed64402f337e334ac8aaf1be03e14db387b75c7", size = 14718261, upload-time = "2026-11-30T02:40:03.693Z" },
-    { url = "https://files.pythonhosted.org/packages/9e/a2/b93d02e5490c51e5efdf408532365e822cf4c2888742c2558f9ed8f263b8/ty-0.0.114-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:8c114b675af4e5fbc5e3670448ffd934a289b020344335f964ea477e861d322a", size = 17523706, upload-time = "2026-11-30T02:40:16.908Z" },
-    { url = "https://files.pythonhosted.org/packages/6f/94/39f114f666f2bbd11eb61dc1ec1330b4a34559994983ee31d47f4e8223da/ty-0.0.114-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:45a1c6a1a3c554bc0867d284887ae8c90bf410c21da03c9dee679935ed1dbbc6", size = 16005121, upload-time = "2026-11-30T02:40:28.92Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/31/ad9ea55f8d274783745ace12f15a0bcf67860e4e27b30af4542245791751/ty-1.0.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:53a529fd694b58430d90c446015800a22da2b082b1ac8b4c9b11bfd789137155", size = 14727282, upload-time = "2026-12-01T16:46:55.919Z" },
+    { url = "https://files.pythonhosted.org/packages/e7/89/5d7c69266d9e4be567c60afdab8ce67ecdf2f72a5fc20facf6894a45ea5c/ty-1.0.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b6f6de937733b9f53d44d1bf38fd7c8c37eacb08df39c4ac74104d1369f3508e", size = 18056945, upload-time = "2026-12-01T16:47:11.228Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/b0/eb5a879ba3ede632975b790a15824b32b37b178e943eb74629a7fe9360e1/ty-1.0.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:142d4246148aa81993b126778176e95f2ab2d5c2a18e5e39ef85c46f7cdf4187", size = 16015617, upload-time = "2026-12-01T16:47:22.707Z" },
 ]
 
 [[package]]

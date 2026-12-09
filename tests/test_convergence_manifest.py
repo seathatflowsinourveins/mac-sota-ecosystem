@@ -400,11 +400,49 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
     drift_path = workflows_dir / "weekly-upstream-drift.yml"
     dependabot_path = REPO_ROOT / ".github" / "dependabot.yml"
 
+    from scripts import check_upstream_drift
+
+    upstream_md_text = (REPO_ROOT / "UPSTREAM.md").read_text(encoding="utf-8")
+    pinned_actions, table_errors = check_upstream_drift.parse_pinned_actions_table(upstream_md_text)
+    assert table_errors == [], table_errors
+    assert pinned_actions, "UPSTREAM.md Pinned GitHub Actions table must be non-empty"
+
+    upstream_pins = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))[
+        "pins"
+    ]
+    observed_workflows_by_action: dict[str, set[str]] = {}
+
     for wf_path in (ci_path, drift_path):
-        wf: dict[str, Any] = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        wf_text = wf_path.read_text(encoding="utf-8")
+        wf: dict[str, Any] = yaml.safe_load(wf_text)
         assert "permissions" in wf, f"{wf_path.name}: missing top-level permissions"
         assert wf["permissions"] in ({}, {"contents": "read"})
         assert "concurrency" in wf, f"{wf_path.name}: missing concurrency block"
+
+        _, uses_entries = check_upstream_drift.parse_workflow_steps(wf_text)
+        assert uses_entries, f"{wf_path.name}: expected SHA-pinned uses entries"
+        for lineno, job_label, target, comment in uses_entries:
+            assert SHA_PIN_RE.match(target), (
+                f"{wf_path.name}:{lineno} ({job_label}): `{target}` must be pinned to 40-char SHA"
+            )
+            action_repo, action_sha = target.split("@", 1)
+            assert action_repo in pinned_actions, (
+                f"{wf_path.name}:{lineno} ({job_label}): unregistered action `{action_repo}`"
+            )
+            reg_tag, reg_sha, reg_workflows = pinned_actions[action_repo]
+            assert wf_path.name in reg_workflows, (
+                f"{wf_path.name}:{lineno} ({job_label}): `{action_repo}` not registered for "
+                f"{wf_path.name} in UPSTREAM.md"
+            )
+            assert action_sha == reg_sha, (
+                f"{wf_path.name}:{lineno} ({job_label}): `{action_repo}` SHA {action_sha} "
+                f"!= UPSTREAM.md {reg_sha} ({reg_tag})"
+            )
+            assert (comment.split()[0] if comment else "") == reg_tag, (
+                f"{wf_path.name}:{lineno} ({job_label}): `{action_repo}` tag comment {comment!r} "
+                f"!= UPSTREAM.md {reg_tag!r}"
+            )
+            observed_workflows_by_action.setdefault(action_repo, set()).add(wf_path.name)
 
         jobs: dict[str, Any] = wf["jobs"]
         assert jobs, f"{wf_path.name}: empty jobs"
@@ -422,10 +460,32 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
                 assert SHA_PIN_RE.match(uses), (
                     f"{wf_path.name}:{job_name}: action `{uses}` must be pinned to 40-char SHA"
                 )
+                action_repo, action_sha = uses.split("@", 1)
+                assert action_repo in pinned_actions
+                assert action_sha == pinned_actions[action_repo][1]
                 if uses.startswith("actions/checkout@"):
                     assert step.get("with", {}).get("persist-credentials") is False, (
                         f"{wf_path.name}:{job_name}: checkout must set persist-credentials: false"
                     )
+                if wf_path.name == "ci.yml":
+                    if action_repo == "astral-sh/setup-uv":
+                        assert step.get("with", {}).get("version") == upstream_pins["uv"]["version"]
+                    elif action_repo == "jdx/mise-action":
+                        assert (
+                            step.get("with", {}).get("version") == upstream_pins["mise"]["version"]
+                        )
+                    elif action_repo == "aquasecurity/trivy-action":
+                        assert (
+                            step.get("with", {}).get("version")
+                            == f"v{upstream_pins['trivy']['version']}"
+                        )
+
+    for action_repo, (_reg_tag, _reg_sha, reg_workflows) in pinned_actions.items():
+        assert observed_workflows_by_action.get(action_repo) == reg_workflows, (
+            f"UPSTREAM.md Pinned GitHub Actions mismatch for {action_repo!r}: "
+            f"registered={sorted(reg_workflows)}, "
+            f"observed={sorted(observed_workflows_by_action.get(action_repo, set()))}"
+        )
 
     ci_data: dict[str, Any] = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
     assert ci_data["jobs"]["linux-gates"]["runs-on"] == "ubuntu-latest"
@@ -646,7 +706,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
     _clone_parity_tree(t_ver)
     up_md = t_ver / "UPSTREAM.md"
     up_md.write_text(
-        up_md.read_text(encoding="utf-8").replace("`2026.11.14`", "`2026.11.00`", 1),
+        up_md.read_text(encoding="utf-8").replace("`2026.12.0`", "`2026.11.00`", 1),
         encoding="utf-8",
     )
     errs, _ = check_upstream_drift.check_parity(t_ver)
@@ -972,7 +1032,7 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
         for valid_spec, target_spec in (
             ("ruff==0.17.6", '"ruff>=0.17.6"'),
             ("ruff>=0.17.6", '"ruff>=0.17.6"'),
-            ("ty~=0.0.114", '"ty>=0.0.114"'),
+            ("ty~=1.0.0", '"ty>=1.0.0"'),
             ("ruff [sample] == 0.17.6", '"ruff>=0.17.6"'),
             ("ruff (==0.17.6)", '"ruff>=0.17.6"'),
             ("ruff>=0.17.0, ==0.17.6", '"ruff>=0.17.6"'),
@@ -2612,7 +2672,7 @@ def test_layer_a_framework_pin_parity() -> None:
     }
 
     expected_pins = {
-        "ty": "0.0.114",
+        "ty": "1.0.0",
         "hypothesis": "6.170.24",
         "anthropic": "2.16.0",
         "pydantic-ai": "2.77.0",
@@ -2633,3 +2693,145 @@ def test_layer_a_framework_pin_parity() -> None:
     upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
     banned = {b.lower().replace("_", "-") for b in upstream_cfg["rules"]["banned_packages"]}
     assert not (banned & set(locked.keys()))
+
+
+def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
+    """Item 227: fail closed on one-job action SHA/tag or tool-version drift; pass on matching."""
+    from scripts import check_upstream_drift
+
+    def _clone_tree(dst: Path) -> None:
+        for rel in (
+            "UPSTREAM_MAP.toml",
+            "UPSTREAM.md",
+            "mise.toml",
+            "core/mise.config.toml",
+            "pyproject.toml",
+            "uv.lock",
+            "scripts/install-mac-foundation.sh",
+            ".github/workflows/ci.yml",
+            ".github/workflows/weekly-upstream-drift.yml",
+        ):
+            target = dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        for sh_file in (REPO_ROOT / "plugins").glob("*/bin/*.sh"):
+            rel_sh = sh_file.relative_to(REPO_ROOT)
+            target = dst / rel_sh
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def _replace_last(text: str, old: str, new: str) -> str:
+        idx = text.rfind(old)
+        assert idx != -1, f"Expected substring {old!r} not found"
+        return text[:idx] + new + text[idx + len(old) :]
+
+    # 1. Genuine matching-jobs passing control
+    t_ok = tmp_path / "matching_jobs_ok"
+    _clone_tree(t_ok)
+    errs_ok, _ = check_upstream_drift.check_parity(t_ok)
+    assert errs_ok == [], errs_ok
+    proc_ok = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "check_upstream_drift.py"),
+            "--check-parity",
+            "--repo-root",
+            str(t_ok),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0, proc_ok.stderr + proc_ok.stdout
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in proc_ok.stdout
+
+    # 2. Stale-one-job failing fixture: previous official mise-action v5.4.0 SHA on macos job
+    #    while linux-gates and UPSTREAM.md register v5.5.0 (7e2b3c3d...)
+    t_stale_job = tmp_path / "stale_one_job_mise_action"
+    _clone_tree(t_stale_job)
+    ci_stale = t_stale_job / ".github" / "workflows" / "ci.yml"
+    ci_base = ci_stale.read_text(encoding="utf-8")
+    current_mise_line = "uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0"
+    stale_mise_line = "uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0"
+    assert ci_base.count(current_mise_line) == 2
+    ci_stale.write_text(
+        _replace_last(ci_base, current_mise_line, stale_mise_line), encoding="utf-8"
+    )
+    errs_stale, _ = check_upstream_drift.check_parity(t_stale_job)
+    assert any(
+        "macos-arm64-native" in e and "jdx/mise-action" in e and "SHA" in e for e in errs_stale
+    ), errs_stale
+    assert any(
+        "macos-arm64-native" in e and "jdx/mise-action" in e and "release tag comment" in e
+        for e in errs_stale
+    ), errs_stale
+    proc_stale = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "check_upstream_drift.py"),
+            "--check-parity",
+            "--repo-root",
+            str(t_stale_job),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_stale.returncode != 0
+    assert "macos-arm64-native" in proc_stale.stderr
+    assert "jdx/mise-action" in proc_stale.stderr
+
+    # 3. Matching SHA but stale release-tag comment on one job fails closed
+    t_stale_tag = tmp_path / "stale_one_job_tag_comment"
+    _clone_tree(t_stale_tag)
+    ci_tag = t_stale_tag / ".github" / "workflows" / "ci.yml"
+    ci_tag.write_text(
+        _replace_last(
+            ci_base,
+            current_mise_line,
+            "uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.4.0",
+        ),
+        encoding="utf-8",
+    )
+    errs_tag, _ = check_upstream_drift.check_parity(t_stale_tag)
+    assert any(
+        "macos-arm64-native" in e and "jdx/mise-action" in e and "release tag comment" in e
+        for e in errs_tag
+    ), errs_tag
+
+    # 4. Stale second-job / second-step tool versions fail closed (no substring false green)
+    for case_name, old_ver, stale_ver, expected_job, expected_action in (
+        (
+            "stale_uv_job2",
+            'version: "0.13.11"',
+            'version: "0.13.10"',
+            "macos-arm64-native",
+            "astral-sh/setup-uv",
+        ),
+        (
+            "stale_mise_job2",
+            'version: "2026.12.0"',
+            'version: "2026.11.14"',
+            "macos-arm64-native",
+            "jdx/mise-action",
+        ),
+        (
+            "stale_trivy_step2",
+            'version: "v0.77.0"',
+            'version: "v0.76.2"',
+            "linux-gates",
+            "aquasecurity/trivy-action",
+        ),
+    ):
+        t_case = tmp_path / case_name
+        _clone_tree(t_case)
+        ci_case = t_case / ".github" / "workflows" / "ci.yml"
+        assert ci_base.count(old_ver) >= 2
+        ci_case.write_text(_replace_last(ci_base, old_ver, stale_ver), encoding="utf-8")
+        errs_case, _ = check_upstream_drift.check_parity(t_case)
+        assert any(expected_job in e and expected_action in e for e in errs_case), (
+            f"{case_name}: expected error naming {expected_job} and "
+            f"{expected_action}; got {errs_case}"
+        )

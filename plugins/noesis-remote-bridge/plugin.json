@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "disabled": true,
   "logo": "assets/logo.svg",
-  "description": "Off-repo macOS bridge to the Noesis WSL2 workstation over Tailscale: remote XERJ memory/RAG with 1.5s offline degradation, Orca v1.4.295 remote orchestration target, sleep-proof systemd/tmux dispatch, and loopback-safe portal federation.",
+  "description": "Off-repo macOS bridge to the Noesis WSL2 workstation over Tailscale: remote XERJ memory/RAG with 1.5s offline degradation, Orca Mac v1.4.297 / WSL v1.4.295 remote orchestration, sleep-proof systemd/tmux dispatch, and loopback-safe portal federation.",
   "homepage": "https://github.com/stablyai/orca",
   "repository": "https://github.com/seathatflowsinourveins/mac-sota-ecosystem",
   "suggestedPrompts": [

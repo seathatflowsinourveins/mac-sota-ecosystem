@@ -52,8 +52,14 @@ except ImportError:
 UPSTREAM_ROW_RE = re.compile(
     r"^\|\s*\*\*(M[0-7])\*\*\s*\|\s*`([^`]+)`\s*\|\s*\[[^\]]+\]\((https://github\.com/([^)]+))\)\s*\|\s*([^|]+?)\s*\|\s*`([^`]+)`\s*\|\s*(.+?)\s*\|$"
 )
+PINNED_ACTION_ROW_RE = re.compile(
+    r"^\|\s*`([^`]+)`\s*\|\s*`(v[0-9]+(?:\.[0-9]+)*)`\s*\|\s*`([0-9a-f]{40})`\s*\|\s*(.+?)\s*\|$"
+)
 USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)['\"]?(?:\s*#\s*(.+?))?\s*$")
 SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+SHA40_LOWER_RE = re.compile(r"^[0-9a-f]{40}$")
+_YAML_BLOCK_SCALAR_RE = re.compile(r"^[^#:\n]+:\s*[|>][+-]?\d*\s*(?:#.*)?$")
+_YAML_KV_RE = re.compile(r"^([A-Za-z0-9_.-]+):\s*(.*)$")
 PRERELEASE_RE = re.compile(r"(?:-rc|-alpha|-beta|\d+(?:a|b)\d+)", re.IGNORECASE)
 PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]+\])?\s*(==|~=|>=)\s*([^\s,;]+)")
 PEP508_HEAD_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$")
@@ -572,6 +578,214 @@ def _https_get_json(url: str, headers: dict[str, str] | None = None, timeout: fl
     return json.loads(raw)
 
 
+def parse_pinned_actions_table(
+    md_text: str,
+) -> tuple[dict[str, tuple[str, str, set[str]]], list[str]]:
+    """Parse `## Pinned GitHub Actions` table from UPSTREAM.md."""
+    errors: list[str] = []
+    registered: dict[str, tuple[str, str, set[str]]] = {}
+    in_section = False
+    section_found = False
+
+    for lineno, raw_line in enumerate(md_text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if stripped.startswith("## "):
+            if in_section:
+                break
+            if stripped == "## Pinned GitHub Actions":
+                in_section = True
+                section_found = True
+            continue
+        if not in_section or not stripped.startswith("|"):
+            continue
+        if stripped.startswith("| Action |") or stripped.startswith("| :---"):
+            continue
+        m = PINNED_ACTION_ROW_RE.match(stripped)
+        if not m:
+            errors.append(f"UPSTREAM.md:{lineno}: malformed Pinned GitHub Actions row")
+            continue
+        action_repo, tag, sha, wf_col = (part.strip() for part in m.groups())
+        wf_names = [w.strip() for w in re.findall(r"`([^`]+)`", wf_col) if w.strip()]
+        leftover = re.sub(r"`[^`]+`", "", wf_col).replace(",", "").strip()
+        if not wf_names or leftover or any(not w.endswith((".yml", ".yaml")) for w in wf_names):
+            errors.append(
+                f"UPSTREAM.md:{lineno}: malformed workflow list for {action_repo!r}: {wf_col!r}"
+            )
+            continue
+        if action_repo in registered:
+            errors.append(f"UPSTREAM.md:{lineno}: duplicate Pinned GitHub Action {action_repo!r}")
+            continue
+        registered[action_repo] = (tag, sha, set(wf_names))
+
+    if not section_found:
+        errors.append("UPSTREAM.md missing '## Pinned GitHub Actions' section")
+    elif not registered:
+        errors.append("UPSTREAM.md '## Pinned GitHub Actions' table has zero registered actions")
+    return registered, errors
+
+
+def _unquote_yaml_scalar(raw: str) -> str:
+    val = raw.strip()
+    if not val:
+        return ""
+    if val[0] in ("'", '"'):
+        q = val[0]
+        end = val.find(q, 1)
+        if end != -1:
+            return val[1:end]
+        return val.strip(q)
+    if " #" in val:
+        val = val.split(" #", 1)[0].rstrip()
+    return val
+
+
+def parse_workflow_steps(
+    wf_text: str,
+) -> tuple[list[dict[str, Any]], list[tuple[int, str, str, str]]]:
+    """Pure-stdlib GitHub Actions job/step parser for `uses:`, `with:`, and `env:`."""
+    steps: list[dict[str, Any]] = []
+    uses_entries: list[tuple[int, str, str, str]] = []
+
+    in_jobs = False
+    job_indent: int | None = None
+    current_job: str | None = None
+    in_steps = False
+    steps_indent: int | None = None
+    step_indent: int | None = None
+    current_step: dict[str, Any] | None = None
+    sub_block: str | None = None
+    sub_indent: int | None = None
+    block_scalar_indent: int | None = None
+
+    for lineno, raw_line in enumerate(wf_text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if block_scalar_indent is not None:
+            if indent > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+
+        if indent == 0:
+            if re.match(r"^jobs:\s*(?:#.*)?$", stripped):
+                in_jobs = True
+                job_indent = None
+                current_job = None
+                in_steps = False
+                steps_indent = None
+                step_indent = None
+                current_step = None
+                sub_block = None
+                sub_indent = None
+            elif re.match(r"^[A-Za-z0-9_.-]+:", stripped):
+                in_jobs = False
+                job_indent = None
+                current_job = None
+                in_steps = False
+                steps_indent = None
+                step_indent = None
+                current_step = None
+                sub_block = None
+                sub_indent = None
+            if _YAML_BLOCK_SCALAR_RE.match(stripped):
+                block_scalar_indent = indent
+            continue
+
+        if in_jobs:
+            if job_indent is None and re.match(r"^[A-Za-z0-9_-]+:\s*(?:#.*)?$", stripped):
+                job_indent = indent
+            if job_indent is not None and indent == job_indent:
+                jm = re.match(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$", stripped)
+                if jm:
+                    current_job = jm.group(1)
+                    in_steps = False
+                    steps_indent = None
+                    step_indent = None
+                    current_step = None
+                    sub_block = None
+                    sub_indent = None
+                    continue
+
+            if current_job is not None and job_indent is not None and indent > job_indent:
+                if not in_steps and re.match(r"^steps:\s*(?:#.*)?$", stripped):
+                    in_steps = True
+                    steps_indent = indent
+                    step_indent = None
+                    current_step = None
+                    sub_block = None
+                    sub_indent = None
+                    continue
+                if in_steps and steps_indent is not None and indent <= steps_indent:
+                    in_steps = False
+                    steps_indent = None
+                    step_indent = None
+                    current_step = None
+                    sub_block = None
+                    sub_indent = None
+
+        effective_indent = indent
+        effective_stripped = stripped
+        if (
+            in_steps
+            and (stripped.startswith("- ") or stripped == "-")
+            and (step_indent is None or indent == step_indent)
+        ):
+            step_indent = indent
+            current_step = {
+                "job": current_job or "<workflow>",
+                "lineno": lineno,
+                "uses_lineno": None,
+                "uses_target": None,
+                "uses_comment": "",
+                "with": {},
+                "env": {},
+            }
+            steps.append(current_step)
+            sub_block = None
+            sub_indent = None
+            effective_stripped = stripped[1:].strip()
+            effective_indent = indent + 2
+            if not effective_stripped:
+                continue
+
+        um = USES_RE.match(raw_line)
+        if um:
+            target = um.group(1).strip()
+            comment = (um.group(2) or "").strip()
+            uses_entries.append((lineno, current_job or "<workflow>", target, comment))
+            if current_step is not None:
+                current_step["uses_lineno"] = lineno
+                current_step["uses_target"] = target
+                current_step["uses_comment"] = comment
+            continue
+
+        if current_step is not None:
+            if sub_block is not None and sub_indent is not None:
+                if effective_indent <= sub_indent:
+                    sub_block = None
+                    sub_indent = None
+                else:
+                    kv = _YAML_KV_RE.match(effective_stripped)
+                    if kv:
+                        current_step[sub_block][kv.group(1)] = _unquote_yaml_scalar(kv.group(2))
+                    if _YAML_BLOCK_SCALAR_RE.match(effective_stripped):
+                        block_scalar_indent = effective_indent
+                    continue
+
+            sub_m = re.match(r"^(with|env):\s*(?:#.*)?$", effective_stripped)
+            if sub_m:
+                sub_block = sub_m.group(1)
+                sub_indent = effective_indent
+                continue
+
+        if _YAML_BLOCK_SCALAR_RE.match(effective_stripped):
+            block_scalar_indent = effective_indent
+
+    return steps, uses_entries
+
+
 def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]:
     errors: list[str] = []
     upstream_map_path = repo_root / "UPSTREAM_MAP.toml"
@@ -920,32 +1134,119 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
         elif tok not in sp.read_text(encoding="utf-8"):
             errors.append(f"{rel_script} missing expected pin token: {tok}")
 
-    # 5. .github/workflows/ci.yml tool pins & 40-char SHA pinning across all workflows
-    ci_text = ci_yml_path.read_text(encoding="utf-8")
-    expected_ci_tokens = (
-        f'version: "{pins["uv"]["version"]}"',
-        f'version: "{pins["mise"]["version"]}"',
-        f'GITLEAKS_VERSION: "{pins["gitleaks"]["version"]}"',
-        f'version: "{pins["zizmor"]["version"]}"',
-        f'version: "v{pins["trivy"]["version"]}"',
-    )
-    for tok in expected_ci_tokens:
-        if tok not in ci_text:
-            errors.append(f".github/workflows/ci.yml missing expected tool pin: {tok}")
+    # 5. .github/workflows/*.yml registered GitHub Action SHA + release tag parity
+    #    and per-job / per-step tool version parity across .github/workflows/ci.yml
+    upstream_md_text = upstream_md_path.read_text(encoding="utf-8")
+    pinned_actions, action_table_errors = parse_pinned_actions_table(upstream_md_text)
+    errors.extend(action_table_errors)
 
     wf_dir = repo_root / ".github" / "workflows"
-    for wf in sorted(wf_dir.glob("*.y*ml")):
-        for lineno, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), start=1):
-            um = USES_RE.match(line)
-            if not um:
-                continue
-            target = um.group(1).strip()
+    workflow_files = sorted(wf_dir.glob("*.y*ml"))
+    workflow_names = {wf.name for wf in workflow_files}
+    observed_action_workflows: dict[str, set[str]] = {}
+    ci_steps: list[dict[str, Any]] = []
+
+    for wf in workflow_files:
+        wf_steps, uses_entries = parse_workflow_steps(wf.read_text(encoding="utf-8"))
+        if wf.name == "ci.yml":
+            ci_steps = wf_steps
+        for lineno, job_label, target, raw_comment in uses_entries:
             if target.startswith("./") or target.startswith("docker://"):
                 continue
-            if "@" not in target or not SHA40_RE.fullmatch(target.split("@", 1)[1]):
+            if "@" not in target:
                 errors.append(
-                    f"{wf.name}:{lineno}: unpinned GitHub Action (40-char SHA required): {target!r}"
+                    f"{wf.name}:{lineno} (job {job_label}): unpinned GitHub Action "
+                    f"(40-char SHA required): {target!r}"
                 )
+                continue
+            action_repo, action_sha = target.split("@", 1)
+            if not SHA40_LOWER_RE.fullmatch(action_sha):
+                errors.append(
+                    f"{wf.name}:{lineno} (job {job_label}): unpinned GitHub Action "
+                    f"(40-char lowercase SHA required): {target!r}"
+                )
+                continue
+            if action_repo not in pinned_actions:
+                errors.append(
+                    f"{wf.name}:{lineno} (job {job_label}): unregistered GitHub Action "
+                    f"{action_repo!r} absent from UPSTREAM.md Pinned GitHub Actions table"
+                )
+                continue
+            reg_tag, reg_sha, reg_workflows = pinned_actions[action_repo]
+            observed_action_workflows.setdefault(action_repo, set()).add(wf.name)
+            if wf.name not in reg_workflows:
+                errors.append(
+                    f"{wf.name}:{lineno} (job {job_label}): GitHub Action {action_repo!r} "
+                    f"used in {wf.name} but UPSTREAM.md lists {sorted(reg_workflows)}"
+                )
+            if action_sha != reg_sha:
+                errors.append(
+                    f"{wf.name}:{lineno} (job {job_label}): GitHub Action {action_repo!r} "
+                    f"SHA {action_sha} != UPSTREAM.md {reg_sha} ({reg_tag})"
+                )
+            comment_tag = raw_comment.split()[0] if raw_comment else ""
+            if comment_tag != reg_tag:
+                errors.append(
+                    f"{wf.name}:{lineno} (job {job_label}): GitHub Action {action_repo!r} "
+                    f"release tag comment {raw_comment!r} != UPSTREAM.md {reg_tag!r}"
+                )
+
+    for action_repo, (_reg_tag, _reg_sha, reg_workflows) in sorted(pinned_actions.items()):
+        for wf_name in sorted(reg_workflows):
+            if wf_name not in workflow_names:
+                errors.append(
+                    f"UPSTREAM.md Pinned GitHub Actions lists missing workflow "
+                    f"{wf_name!r} for {action_repo!r}"
+                )
+            elif wf_name not in observed_action_workflows.get(action_repo, set()):
+                errors.append(
+                    f"UPSTREAM.md Pinned GitHub Actions lists {action_repo!r} for "
+                    f"{wf_name!r}, but {wf_name!r} does not use it"
+                )
+
+    # Validate EVERY job/step tool version pin in .github/workflows/ci.yml
+    # (prevents a stale second job or second step from passing via a single substring match).
+    ci_tool_expectations: dict[str, tuple[str, str, str, str]] = {
+        "astral-sh/setup-uv": ("with", "version", str(pins["uv"]["version"]), "uv"),
+        "jdx/mise-action": ("with", "version", str(pins["mise"]["version"]), "mise"),
+        "gitleaks/gitleaks-action": (
+            "env",
+            "GITLEAKS_VERSION",
+            str(pins["gitleaks"]["version"]),
+            "gitleaks",
+        ),
+        "zizmorcore/zizmor-action": ("with", "version", str(pins["zizmor"]["version"]), "zizmor"),
+        "aquasecurity/trivy-action": (
+            "with",
+            "version",
+            f"v{pins['trivy']['version']}",
+            "trivy",
+        ),
+    }
+    observed_ci_tool_counts: dict[str, int] = dict.fromkeys(ci_tool_expectations, 0)
+    for step in ci_steps:
+        uses_target = step.get("uses_target")
+        if not isinstance(uses_target, str) or "@" not in uses_target:
+            continue
+        action_repo = uses_target.split("@", 1)[0]
+        if action_repo not in ci_tool_expectations:
+            continue
+        observed_ci_tool_counts[action_repo] += 1
+        section, field, expected_val, pin_key = ci_tool_expectations[action_repo]
+        actual_val = step.get(section, {}).get(field)
+        if actual_val != expected_val:
+            errors.append(
+                f"ci.yml:{step['uses_lineno']} (job {step['job']}): {action_repo} "
+                f"{section}.{field}={actual_val!r} != UPSTREAM_MAP [pins.{pin_key}] "
+                f"expected {expected_val!r}"
+            )
+    for action_repo, count in sorted(observed_ci_tool_counts.items()):
+        if count == 0:
+            section, field, expected_val, _pin_key = ci_tool_expectations[action_repo]
+            errors.append(
+                f".github/workflows/ci.yml missing expected tool-pinning step for "
+                f"{action_repo} ({section}.{field}={expected_val!r})"
+            )
 
     return errors, pins
 

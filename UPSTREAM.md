@@ -1,6 +1,6 @@
 # Canonical Upstream Registry (M0–M7)
 
-As-of Date: `2026-12-02`
+As-of Date: `2026-12-08`
 Schema: `mac.upstream-map.v1`
 
 This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) and enforces 1:1 parity across `mise.toml`, `core/mise.config.toml`, `pyproject.toml`, `uv.lock`, `scripts/install-mac-foundation.sh`, `plugins/*/bin/*.sh`, and `.github/workflows/*.yml` via `scripts/check_upstream_drift.py --check-parity`.
@@ -9,8 +9,8 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 
 | Layer | Winner ID | Upstream | License (SPDX) | Pinned Version | Role |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **M0** | `mise` | [jdx/mise](https://github.com/jdx/mise) | MIT | `2026.11.14` | Deterministic CLI toolchain manager & shim runner |
-| **M0** | `uv` | [astral-sh/uv](https://github.com/astral-sh/uv) | Apache-2.0 | `0.13.10` | Python environment, lockfile & isolated tool manager |
+| **M0** | `mise` | [jdx/mise](https://github.com/jdx/mise) | MIT | `2026.12.0` | Deterministic CLI toolchain manager & shim runner |
+| **M0** | `uv` | [astral-sh/uv](https://github.com/astral-sh/uv) | Apache-2.0 | `0.13.11` | Python environment, lockfile & isolated tool manager |
 | **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
 | **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.50.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`) |
 | **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.3.2` | Modern file encryption backend for `fnox` |
@@ -37,7 +37,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M3** | `polars` | [pola-rs/polars](https://github.com/pola-rs/polars) | MIT | `2.2.0` | High-throughput Arrow DataFrame engine |
 | **M3** | `duckdb` | [duckdb/duckdb-python](https://github.com/duckdb/duckdb-python) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
 | **M3** | `pydantic` | [pydantic/pydantic](https://github.com/pydantic/pydantic) | MIT | `2.14.4` | Typed schema & data validation |
-| **M3** | `skillevaluator` | [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | Apache-2.0 | `1.2.1` | Skill quality/security/similarity evaluator |
+| **M3** | `skillevaluator` | [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | Apache-2.0 | `1.3.1` | Skill quality/security/similarity evaluator |
 | **M3** | `promptfoo` | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | `0.126.0` | Local/interactive adversarial prompt-injection red-teaming & agent eval CLI |
 | **M4** | `8beeeaaat/touchdesigner-mcp` | [8beeeaaat/touchdesigner-mcp](https://github.com/8beeeaaat/touchdesigner-mcp) | MIT | `2.3.0` | TouchDesigner loopback MCP bridge (`touchdesigner-mcp-server`) |
 | **M4** | `@bottobot/td-mcp` | [r-spring/touchdesigner-mcp-server](https://github.com/r-spring/touchdesigner-mcp-server) | MIT | `2.8.0` | TouchDesigner documentation & Python API MCP |
@@ -47,13 +47,13 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M4** | `ffmpeg-mcp-lite` | [kevinwatt/ffmpeg-mcp-lite](https://github.com/kevinwatt/ffmpeg-mcp-lite) | MIT | `0.2.2` | Lightweight FFmpeg media processing MCP |
 | **M4** | `mcp-for-blender` | [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) | MIT | `2.3.4` | Blender 3D MCP bridge (`DISABLE_TELEMETRY=true`) |
 | **M4** | `ableton-mcp` | [ahujasid/ableton-mcp](https://github.com/ahujasid/ableton-mcp) | MIT | `1.5.0` | Ableton Live MCP bridge (`DISABLE_TELEMETRY=true`) |
-| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.295` | Heterogeneous worktree, terminal, mail & automation orchestrator (2026-12-07 live-host reconciliation waiver aligning all three paired hosts on official `v1.4.295`) |
-| **M6** | `prek` | [j178/prek](https://github.com/j178/prek) | MIT | `0.5.12` | Fast Rust pre-commit hook runner |
+| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.297` | Heterogeneous worktree, terminal, mail & automation orchestrator (2026-12-08 Mac `darwin` split-pin `v1.4.297`; paired Win32 & WSL hosts remain on `1.4.295`) |
+| **M6** | `prek` | [j178/prek](https://github.com/j178/prek) | MIT | `0.6.0` | Fast Rust pre-commit hook runner |
 | **M6** | `ruff` | [astral-sh/ruff](https://github.com/astral-sh/ruff) | MIT | `0.17.6` | Fast Python linter & formatter |
-| **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `0.0.114` | Fast Rust Python static type checker |
+| **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `1.0.0` | Fast Rust Python static type checker |
 | **M6** | `ast-grep` | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep) | MIT | `0.51.3` | Structural AST rule scanner (`sgconfig.yml`) |
 | **M6** | `gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | MIT | `8.30.1` | Secret leak detector (working tree & git history) |
-| **M6** | `trivy` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | Apache-2.0 | `0.76.2` | Filesystem CVE, misconfig, secret & SPDX license scanner |
+| **M6** | `trivy` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | Apache-2.0 | `0.77.0` | Filesystem CVE, misconfig, secret & SPDX license scanner |
 | **M6** | `zizmor` | [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor) | MIT | `1.33.1` | GitHub Actions static security auditor (`--persona=pedantic`) |
 | **M6** | `osv-scanner` | [google/osv-scanner](https://github.com/google/osv-scanner) | Apache-2.0 | `2.7.1` | OSV lockfile vulnerability scanner (`uv.lock`) |
 | **M6** | `syft` | [anchore/syft](https://github.com/anchore/syft) | Apache-2.0 | `1.57.2` | CycloneDX SBOM generator |
@@ -68,7 +68,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | Name | Kind | Pinned Version | License Class | Boundary |
 | :--- | :--- | :--- | :--- | :--- |
 | **Antigravity** | `first-party-cli-and-app` | `App 2.37.0 / agy CLI 1.5.22` | First-Party Proprietary (SDK `google-antigravity` Apache-2.0) | Interactive macOS GUI & CLI host; ecosystem plugins live off-repo under `~/.gemini/config/plugins/` and never mutate `~/.gemini/config/config.json`. |
-| **Claude Code** | `first-party-cli` | `2.1.332` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`); zero global trading MCPs. |
+| **Claude Code** | `first-party-cli` | `2.1.334` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`); zero global trading MCPs. |
 | **TouchDesigner/TDMCP** | `vendor-scoped-optional-mcp` | `1.1.58 (TDMCPSkills 1.4.3)` | Derivative Shared Use License + TDMCP Tool ToU (`NOASSERTION` — Non-OSI) | Explicit owner opt-in variant only (`plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json`, loopback `127.0.0.1:13316`); default bundle uses strict MIT `8beeeaaat/touchdesigner-mcp` + `@bottobot/td-mcp`. |
 
 ## Pinned GitHub Actions
@@ -77,8 +77,8 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | :--- | :--- | :--- | :--- |
 | `step-security/harden-runner` | `v2.23.0` | `aebdcf6156ab6691adf63218240e476564a1ed4c` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `ci.yml`, `weekly-upstream-drift.yml` |
-| `astral-sh/setup-uv` | `v10.4.0` | `1db35dd8eee11c5894872e0b383ae6c406cf738d` | `ci.yml` |
-| `jdx/mise-action` | `v5.4.0` | `3277a0f272901982804abc53abd93520db809be4` | `ci.yml` |
+| `astral-sh/setup-uv` | `v10.4.1` | `2a39bcff78b189a5800d31cfcf0205c7a3e8381e` | `ci.yml` |
+| `jdx/mise-action` | `v5.5.0` | `7e2b3c3d1450331892809a84e22e30e3f52c1e92` | `ci.yml` |
 | `gitleaks/gitleaks-action` | `v3.0.0` | `e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e` | `ci.yml` |
 | `zizmorcore/zizmor-action` | `v0.9.2` | `1b4550e929643b8b26a62303c6bd64814271a4f1` | `ci.yml` |
 | `aquasecurity/trivy-action` | `v0.36.0` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` | `ci.yml` |
