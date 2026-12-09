@@ -298,8 +298,16 @@
       "sha256": "16b999b9618a790cb0e99aa4acf017ffe3d11981649adccb369afed3326b1e9d"
     },
     {
+      "path": "scripts/deadman_precheck.sh",
+      "sha256": "34d3f4cfe62e05432f629d62e8d2b6bc926f1c3cb086637f5107bd10f5f094a1"
+    },
+    {
       "path": "scripts/doctor-mac-foundation.sh",
       "sha256": "df9e7ff2e6873bbdb17f61c0112e202cc0f755c2ce3511091ea1a75df9e56649"
+    },
+    {
+      "path": "scripts/followups_precheck.sh",
+      "sha256": "e50ebccb41351ff510edcc8f1159884d6a20f284ce8e0d24d69d5fa0b32c4fb0"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -328,6 +336,10 @@
     {
       "path": "scripts/run_mac_convergence_loop.sh",
       "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
+    },
+    {
+      "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
+      "sha256": "b65b586ea46485184aa63266f383eb4cdd761540a8c3bc5fd2c5053cf8ddbb08"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -366,6 +378,9 @@
     "dev": [
       "hypothesis>=6.170.24",
       "jsonschema>=4.23.0",
+      "opentelemetry-api==1.45.2",
+      "opentelemetry-sdk==1.45.2",
+      "pydantic>=2.14.4",
       "pytest>=9.2.0",
       "pyyaml>=6.0.2",
       "ruff>=0.17.6",
@@ -375,6 +390,12 @@
     "eval": [
       "dspy>=3.5.0",
       "inspect-ai>=0.3.292"
+    ],
+    "genai-eval": [
+      "opentelemetry-api==1.45.2",
+      "opentelemetry-sdk==1.45.2",
+      "pydantic-ai-slim==2.77.0",
+      "pydantic>=2.14.4"
     ],
     "research": [
       "dspy>=3.5.0",
@@ -401,7 +422,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 75,
+  "tracked_input_count": 84,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -487,6 +508,21 @@
       "path": "docs/adr/ADR-0008.md",
       "bytes": 10360,
       "sha256": "11f27cd874ccbccaa61b489a347f36d5c6b73b957c07a22bbab0c97e59f99e69"
+    },
+    {
+      "path": "evals/mac_harness_eval.py",
+      "bytes": 14398,
+      "sha256": "b685a3c10086eb7c596e179742f55ddf7cbf2a1a0f7f4e3f7b2dcc5b6db85fde"
+    },
+    {
+      "path": "evals/promptfoo_mac_eval.yaml",
+      "bytes": 4879,
+      "sha256": "a77139c03fd9993874567aaffab2457621c9e00af50e8fa5cd7e89c1b6091533"
+    },
+    {
+      "path": "evals/sota_mac_genai_eval.py",
+      "bytes": 56887,
+      "sha256": "6e05d2a8e556e215087f0c909c9f6261ae407186949051d1b71226e57e1f9131"
     },
     {
       "path": "justfile",
@@ -665,8 +701,8 @@
     },
     {
       "path": "pyproject.toml",
-      "bytes": 1763,
-      "sha256": "75c99c44a6d1b2f93a4acbfc7b60b1064ce32133bb97a4c578e34178d84a7a13"
+      "bytes": 1992,
+      "sha256": "6ac02a6b61d5f1eef4cbb54442d2e56cb4c246a621532c14d38890a48183e6f5"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -679,9 +715,19 @@
       "sha256": "20b4202058e7e537a907060017fa57c8061dcd2b333626ce8dc9c764ff44747d"
     },
     {
+      "path": "scripts/deadman_precheck.sh",
+      "bytes": 6368,
+      "sha256": "34d3f4cfe62e05432f629d62e8d2b6bc926f1c3cb086637f5107bd10f5f094a1"
+    },
+    {
       "path": "scripts/doctor-mac-foundation.sh",
       "bytes": 66277,
       "sha256": "df9e7ff2e6873bbdb17f61c0112e202cc0f755c2ce3511091ea1a75df9e56649"
+    },
+    {
+      "path": "scripts/followups_precheck.sh",
+      "bytes": 3074,
+      "sha256": "e50ebccb41351ff510edcc8f1159884d6a20f284ce8e0d24d69d5fa0b32c4fb0"
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
@@ -697,6 +743,11 @@
       "path": "scripts/launch_bifrost.py",
       "bytes": 5674,
       "sha256": "95e1240a7cedc80318e2b0bdb346ba5d4a1581a3c786152f541f6a05c60dd2e2"
+    },
+    {
+      "path": "scripts/mac_account_rotation_precheck.py",
+      "bytes": 25440,
+      "sha256": "f4dbe9b01274a56636565b33ccc71f04c3584d923d191c72997d45753a6a9a5f"
     },
     {
       "path": "scripts/migrate_omniroute.py",
@@ -719,6 +770,11 @@
       "sha256": "7e02a57888bdb4b1b60c18d9b143c709d672b9950ea40740080ba8b43bf2c54a"
     },
     {
+      "path": "scripts/precheck_guard.py",
+      "bytes": 6930,
+      "sha256": "2a0d27c8c76b9cb69a7f6fd82843efe8e77af31be983a4a227033adadc35ac9f"
+    },
+    {
       "path": "scripts/research_portals.sh",
       "bytes": 13686,
       "sha256": "735f40da442d086e0a64c9d8ab1fe0267b4c73e75e6aa322d8189039800fa392"
@@ -729,14 +785,24 @@
       "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
     },
     {
+      "path": "scripts/sota_ecosystem_lead_manifest.py",
+      "bytes": 49012,
+      "sha256": "2f53febcb33cc2595aeabb78fb587f844e20da5b5029ebc210cdc9695036a0ec"
+    },
+    {
+      "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
+      "bytes": 31038,
+      "sha256": "b65b586ea46485184aa63266f383eb4cdd761540a8c3bc5fd2c5053cf8ddbb08"
+    },
+    {
       "path": "scripts/sync_and_doctor_launchd.sh",
       "bytes": 5342,
       "sha256": "5d4eeac12c00d9f36775300e7196564f1ccc64db954f884c05e050f7a00df7cc"
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 21941,
-      "sha256": "5e194d2aa62d2113cd81d5a90eb271485881196841fcb32a35c8b15b1f7c2c10"
+      "bytes": 22199,
+      "sha256": "6b4928a41d8324e546332f0674c3dda52b6642e15e78c9c91b075ed4c9e316ec"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -770,8 +836,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 234726,
-      "sha256": "086fa24589927bf633da0c1b5531c742958ad50e37f37704bd1fef30b41e0be5"
+      "bytes": 235394,
+      "sha256": "21bd394ee194941967820864e20f80a7c2f14da92a81412dbf38cc18369b145d"
     },
     {
       "path": "zensical.toml",
@@ -779,5 +845,5 @@
       "sha256": "504afe69ffaf3c44d9ff5396512203df1884446a7b732754c15349551ed35d30"
     }
   ],
-  "corpus_sha256": "27b61a2332346cfcbdccd905c4ebf4b0386e57ad85e535c777c452116bb742a3"
+  "corpus_sha256": "24082bbe46e6875ed6b4bb0255f1f296f39526074d864e6a85627f8ae62bc1a9"
 }

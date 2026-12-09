@@ -1,0 +1,114 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+# Mac SOTA Ecosystem — Layer-A Promptfoo v1 Evaluation Suite (Domain-Neutral)
+# - Zero-cost deterministic offline CI via locked uv exec provider (evals/sota_mac_genai_eval.py)
+# - Zero secrets, MAC_BROKER_PORTS=0, loopback-only, zero unlocked `uv run --with`
+
+description: "Mac Layer-A Typed Pydantic v2 + OTel gen_ai.* Foundation Artifact Regression Suite"
+
+prompts:
+  - "{{scenario_json}}"
+
+providers:
+  - id: "exec:uv run --locked --group genai-eval python evals/sota_mac_genai_eval.py --promptfoo-mode"
+    label: "mac-pydantic-otel-eval"
+
+defaultTest:
+  metadata:
+    plane: "Plane 2 (Mac Layer-A Domain-Neutral Foundation)"
+    domain_neutral_required: true
+    mac_broker_ports_required: 0
+  assert:
+    - type: is-json
+    - type: javascript
+      value: |
+        const d = JSON.parse(output);
+        const span = d.otel_gen_ai_span_summary || {};
+        const attrs = span.attributes || {};
+        const otlp = d.otlp_payload || {};
+        const hasOtlp = Array.isArray(otlp.resourceSpans) && otlp.resourceSpans.length === 1;
+        const hasGenAi = (
+          typeof attrs['gen_ai.system'] === 'string' &&
+          typeof attrs['gen_ai.operation.name'] === 'string' &&
+          Number.isInteger(attrs['gen_ai.usage.input_tokens']) &&
+          attrs['gen_ai.usage.input_tokens'] >= 0 &&
+          Number.isInteger(attrs['gen_ai.usage.output_tokens']) &&
+          attrs['gen_ai.usage.output_tokens'] >= 0
+        );
+        const zeroSecrets = !/(sk-ant-|sk-[A-Za-z0-9_-]{20,}|ghp_|github_pat_|AKIA[0-9A-Z]{16}|xox[baprs]-|bearer\s+[A-Za-z0-9._-]{20,})/i.test(output);
+        return (
+          d.schema_version === 'mac.sota-genai-eval.v1' &&
+          d.domain_neutral_enforced === true &&
+          d.assertions_total === 6 &&
+          hasOtlp &&
+          hasGenAi &&
+          zeroSecrets
+        );
+
+tests:
+  - description: "mac-eval-01-synthetic-clean-baseline: all 6 strict typed Layer-A assertions PASS with valid OTel gen_ai.* span"
+    vars:
+      scenario_json: '{"mode":"synthetic_clean"}'
+    assert:
+      - type: javascript
+        value: |
+          const d = JSON.parse(output);
+          return (
+            d.overall_verdict === 'PASS' &&
+            d.assertions_passed === 6 &&
+            Array.isArray(d.failed_assertion_ids) &&
+            d.failed_assertion_ids.length === 0 &&
+            d.mac_broker_ports === 0 &&
+            d.upstream_runtime_inventory.otel_sdk_span_recorded === true
+          );
+
+  - description: "mac-eval-02-negative-broker-bleed-falsegreen: MAC_BROKER_PORTS=1, domain bleed, unwired runtime, and false-green HEALTHY fail closed"
+    vars:
+      scenario_json: '{"mode":"synthetic_negative_broker_bleed_falsegreen"}'
+    assert:
+      - type: javascript
+        value: |
+          const d = JSON.parse(output);
+          const failed = new Set(d.failed_assertion_ids || []);
+          const attrs = (d.otel_gen_ai_span_summary || {}).attributes || {};
+          return (
+            d.overall_verdict === 'FAIL' &&
+            failed.has('mac_broker_ports_zero') &&
+            failed.has('layer_a_domain_neutrality') &&
+            failed.has('upstream_framework_wiring_honesty') &&
+            failed.has('anti_false_green_degraded_honesty') &&
+            failed.has('upstream_convergence_policy_always') &&
+            d.mac_broker_ports === 1 &&
+            attrs['mac_sota.mac_broker_ports'] === 1
+          );
+
+  - description: "mac-eval-03-negative-wildcard-and-retired: wildcard portal bind and retired harbor regression fail closed"
+    vars:
+      scenario_json: '{"mode":"synthetic_negative_wildcard_and_retired"}'
+    assert:
+      - type: javascript
+        value: |
+          const d = JSON.parse(output);
+          const failed = new Set(d.failed_assertion_ids || []);
+          return (
+            d.overall_verdict === 'FAIL' &&
+            failed.has('loopback_only_isolation') &&
+            failed.has('upstream_framework_wiring_honesty') &&
+            failed.has('upstream_convergence_policy_always')
+          );
+
+  - description: "mac-eval-04-strict-repo-policy-docs: strict_enforced verifies repo AGENTS.md and core/CHARTER.md policy invariants"
+    vars:
+      scenario_json: '{"mode":"synthetic_clean_strict_policy"}'
+    assert:
+      - type: javascript
+        value: |
+          const d = JSON.parse(output);
+          const byId = Object.fromEntries((d.assertions || []).map(a => [a.assertion_id, a]));
+          const g6Obs = byId.upstream_convergence_policy_always?.observed || {};
+          return (
+            d.overall_verdict === 'PASS' &&
+            d.assertions_passed === 6 &&
+            g6Obs.policy_docs_mode === 'strict_enforced' &&
+            g6Obs.policy_docs_verified?.['AGENTS.md'] === true &&
+            g6Obs.policy_docs_verified?.['core/CHARTER.md'] === true
+          );

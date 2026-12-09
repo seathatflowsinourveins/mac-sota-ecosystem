@@ -358,8 +358,14 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         "rules/zero_self_invention.yml",
         "scripts/check_upstream_drift.py",
         "scripts/launch_bifrost.py",
+        "scripts/mac_account_rotation_precheck.py",
         "scripts/migrate_omniroute.py",
+        "scripts/precheck_guard.py",
+        "scripts/sota_ecosystem_lead_manifest.py",
         "scripts/sync_mac_manifest.py",
+        "evals/mac_harness_eval.py",
+        "evals/promptfoo_mac_eval.yaml",
+        "evals/sota_mac_genai_eval.py",
     ):
         p = repo_root / fixed
         if p.is_file():
