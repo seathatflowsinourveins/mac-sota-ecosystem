@@ -326,7 +326,13 @@ def test_sync_mac_manifest_repo_check() -> None:
     assert "justfile" in tracked_paths
     assert "uv.lock" in tracked_paths
     assert "UPSTREAM.md" in tracked_paths
+    assert "SECURITY.md" in tracked_paths
     assert "scripts/check_upstream_drift.py" in tracked_paths
+
+    security_md = (REPO_ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert "GitHub Private Vulnerability Reporting" in security_md
+    assert "MAC_BROKER_PORTS=0" in security_md
+    assert "CodeQL" in security_md
 
 
 def test_ast_grep_ruleset_valid_and_enforces_bans(tmp_path: Path) -> None:

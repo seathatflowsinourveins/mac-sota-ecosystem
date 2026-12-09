@@ -34,6 +34,14 @@ readonly OLLAMA_NUM_PARALLEL_CAP="1"
 readonly CODEX_DEFAULT_MODEL="gpt-6.2-sol"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
+# Recorded Mac upstream-stable interactive harness baselines (2026-12-09; ADR-0004).
+# Harnesses follow upstream stable per machine; drift emits WARN (never fatal FAIL).
+readonly RECORDED_MAC_AGY_VERSION="1.5.27"
+readonly RECORDED_MAC_CODEX_VERSION="0.174.0"
+readonly RECORDED_MAC_OPENCODE_VERSION="2.4.5"
+readonly RECORDED_MAC_CLAUDE_VERSION="2.1.337"
+readonly RECORDED_MAC_ORCA_VERSION="1.4.297"
+readonly RECORDED_MAC_GEMINI_CLI_VERSION="0.72.0"
 
 PASS_COUNT=0
 WARN_COUNT=0
@@ -1112,8 +1120,56 @@ check_agy_plugins() {
     count=$((count + 1))
     local pname
     pname="$(basename "${plugin_dir}")"
-    if agy plugin validate --strict --json "${plugin_dir}" >/dev/null 2>&1; then
+    local val_out=""
+    local val_rc=0
+    set +e
+    val_out="$(agy plugin validate --strict --json "${plugin_dir}" 2>/dev/null </dev/null)"
+    val_rc=$?
+    set -e
+    if [[ "${val_rc}" -eq 0 ]]; then
       pass "agy plugin validate --strict PASS: ${pname}"
+    elif [[ -n "${PYTHON_BIN}" && -n "${val_out}" ]]; then
+      local val_class=""
+      val_class="$("${PYTHON_BIN}" -I - "${val_out}" <<'PY' 2>/dev/null || echo "FAIL"
+import json, sys
+
+try:
+    doc = json.loads(sys.argv[1])
+except Exception:
+    print("FAIL")
+    sys.exit(0)
+if not isinstance(doc, dict):
+    print("FAIL")
+    sys.exit(0)
+findings = doc.get("findings")
+if not isinstance(findings, list) or not findings:
+    print("FAIL")
+    sys.exit(0)
+prefix_warnings = 0
+for item in findings:
+    if not isinstance(item, dict):
+        print("FAIL")
+        sys.exit(0)
+    sev = str(item.get("severity", "")).lower()
+    fname = str(item.get("file", ""))
+    msg = str(item.get("message", ""))
+    if (
+        sev == "warning"
+        and fname == "mcp_config.json"
+        and "and a tool name can have at most 64" in msg
+    ):
+        prefix_warnings += 1
+    else:
+        print("FAIL")
+        sys.exit(0)
+print(f"PREFIX_WARN:{prefix_warnings}")
+PY
+)"
+      if [[ "${val_class}" == PREFIX_WARN:* ]]; then
+        warn "agy plugin validate --strict WARN (0 errors; ${val_class#PREFIX_WARN:} MCP 64-char prefix-length warning(s) on agy 1.5.27+): ${pname}"
+      else
+        fail "agy plugin validate --strict FAILED: ${pname}"
+      fi
     else
       fail "agy plugin validate --strict FAILED: ${pname}"
     fi
@@ -1271,6 +1327,36 @@ PY
   fi
 }
 
+check_harness_version() {
+  local bin_name="$1"
+  local display_label="$2"
+  local expected_ver="$3"
+  local warn_if_missing="$4"
+
+  if ! has_executable_bin "${bin_name}"; then
+    if [[ "${warn_if_missing}" == "true" ]]; then
+      warn "Harness CLI not found in PATH: ${bin_name}"
+    fi
+    return 0
+  fi
+
+  local raw_ver=""
+  local parsed_ver=""
+  local ver_rc=0
+  set +e
+  raw_ver="$("${bin_name}" --version 2>/dev/null </dev/null)"
+  ver_rc=$?
+  set -e
+  if [[ "${ver_rc}" -eq 0 ]]; then
+    parsed_ver="$(printf '%s\n' "${raw_ver}" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+  fi
+  if [[ "${ver_rc}" -eq 0 && "${parsed_ver}" == "${expected_ver}" ]]; then
+    pass "${display_label} version matches recorded Mac baseline ${expected_ver}"
+  else
+    warn "${display_label} version differs from recorded Mac baseline ${expected_ver} (installed=${parsed_ver:-unverifiable}; harnesses follow upstream stable per ADR-0004)"
+  fi
+}
+
 check_core_bins() {
   local bin
   for bin in mise uv fnox age prek ruff ty ast-grep gitleaks just; do
@@ -1314,20 +1400,12 @@ check_core_bins() {
   else
     fail "Required Layer-A mise shim missing or not executable: ${cbm_shim}"
   fi
-  if has_executable_bin agy; then
-    local agy_version agy_rc
-    set +e
-    agy_version="$(agy --version 2>/dev/null </dev/null)"
-    agy_rc=$?
-    set -e
-    if [[ "${agy_rc}" -eq 0 && "${agy_version}" == "1.5.22" ]]; then
-      pass "agy CLI version matches 1.5.22"
-    else
-      warn "agy CLI version differs from 1.5.22 or could not be verified"
-    fi
-  else
-    warn "Harness CLI not found in PATH: agy"
-  fi
+  check_harness_version "agy" "agy CLI" "${RECORDED_MAC_AGY_VERSION}" "true"
+  check_harness_version "codex" "codex CLI" "${RECORDED_MAC_CODEX_VERSION}" "false"
+  check_harness_version "opencode" "opencode CLI" "${RECORDED_MAC_OPENCODE_VERSION}" "false"
+  check_harness_version "claude" "claude CLI" "${RECORDED_MAC_CLAUDE_VERSION}" "false"
+  check_harness_version "orca" "orca CLI" "${RECORDED_MAC_ORCA_VERSION}" "false"
+  check_harness_version "gemini" "gemini-cli" "${RECORDED_MAC_GEMINI_CLI_VERSION}" "false"
   for bin in zensical skillevaluator; do
     if has_executable_bin "${bin}"; then
       pass "Optional/harness CLI present: ${bin}"

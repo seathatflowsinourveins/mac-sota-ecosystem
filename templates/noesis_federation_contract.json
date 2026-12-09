@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-08",
+  "as_of": "2026-12-09",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -46,6 +46,37 @@
         "runtime_modes": ["electron", "orcad"],
         "headless_ssh_command": "env ORCA_SERVE_RUNTIME=orcad orca serve --supervise --no-pairing --port 6768 --bind '<MAC_TAILSCALE_IP>' --pairing-address '<MAC_TAILSCALE_HOST>:6768' --refuse-public",
         "setup_helper": "scripts/orca_mac_remote_serve.sh"
+      },
+      "harness_version_policy": {
+        "rule": "lockfiles-7d-harnesses-upstream-stable-per-machine",
+        "adopted_date": "2026-12-09",
+        "never_restart_live_sessions": true,
+        "drift_diagnostic_level": "WARN",
+        "recorded_mac_harnesses": {
+          "orca": "1.4.297",
+          "agy": "1.5.27",
+          "claude": "2.1.337",
+          "codex": "0.174.0",
+          "opencode": "2.4.5",
+          "gemini-cli": "0.72.0"
+        },
+        "non_harness_host_waivers": {
+          "mise": {
+            "host_version": "2026.12.4",
+            "repo_pin": "2026.12.0",
+            "cooldown_clears_at_utc": "2026-12-13T11:05:00Z"
+          },
+          "uv": {
+            "host_version": "0.13.13",
+            "repo_pin": "0.13.11",
+            "cooldown_clears_at_utc": "2026-12-11T15:28:00Z"
+          },
+          "promptfoo": {
+            "host_version": "0.127.0",
+            "repo_pin": "0.126.0",
+            "cooldown_clears_at_utc": "2026-12-09T23:17:00Z"
+          }
+        }
       },
       "research_portals": {
         "bind_host": "127.0.0.1",

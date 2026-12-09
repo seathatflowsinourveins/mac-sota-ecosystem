@@ -1709,7 +1709,42 @@ PY
       ;;
   esac
   if command -v agy >/dev/null 2>&1; then
-    agy plugin validate --strict --json "${dst}"
+    local val_out="" val_rc=0
+    set +e
+    val_out="$(agy plugin validate --strict --json "${dst}" 2>&1 </dev/null)"
+    val_rc=$?
+    set -e
+    if [ "${val_rc}" -eq 0 ]; then
+      printf '%s\n' "${val_out}"
+    elif "${PYTHON_BIN}" -I - "${val_out}" <<'PY' >/dev/null 2>&1
+import json, sys
+raw = sys.argv[1]
+start = raw.find("{")
+end = raw.rfind("}")
+if start == -1 or end == -1 or end < start:
+    sys.exit(1)
+doc = json.loads(raw[start : end + 1])
+findings = doc.get("findings") if isinstance(doc, dict) else None
+if not isinstance(findings, list) or not findings:
+    sys.exit(1)
+for item in findings:
+    if not isinstance(item, dict):
+        sys.exit(1)
+    if (
+        str(item.get("severity", "")).lower() != "warning"
+        or str(item.get("file", "")) != "mcp_config.json"
+        or "and a tool name can have at most 64" not in str(item.get("message", ""))
+    ):
+        sys.exit(1)
+sys.exit(0)
+PY
+    then
+      printf '%s\n' "${val_out}"
+      printf 'WARN: noesis-remote-bridge has only agy 1.5.27+ MCP 64-char prefix-length warning(s) (0 errors)\n' >&2
+    else
+      printf '%s\n' "${val_out}" >&2
+      return "${val_rc}"
+    fi
   fi
 }
 

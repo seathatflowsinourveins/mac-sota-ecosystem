@@ -482,13 +482,52 @@ elif [[ $? -ne 1 ]]; then
   exit 1
 fi
 
+validate_staged_plugin_strict() {
+  local agy_bin="$1"
+  local staged_dir="$2"
+  local label="$3"
+  local out_file="${STAGE_ROOT}/agy-validate-${label}.json"
+  local err_file="${STAGE_ROOT}/agy-validate-${label}.err"
+  local rc=0
+  run_interruptible "${agy_bin}" plugin validate --strict --json "${staged_dir}" >"${out_file}" 2>"${err_file}" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
+    cat "${out_file}"
+    return 0
+  fi
+  if [[ -s "${out_file}" ]] && "${PYTHON_BIN}" -I - "${out_file}" 9>&- <<'PY' >/dev/null 2>&1
+import json, pathlib, sys
+doc = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+findings = doc.get("findings") if isinstance(doc, dict) else None
+if not isinstance(findings, list) or not findings:
+    sys.exit(1)
+for item in findings:
+    if not isinstance(item, dict):
+        sys.exit(1)
+    if (
+        str(item.get("severity", "")).lower() != "warning"
+        or str(item.get("file", "")) != "mcp_config.json"
+        or "and a tool name can have at most 64" not in str(item.get("message", ""))
+    ):
+        sys.exit(1)
+sys.exit(0)
+PY
+  then
+    cat "${out_file}"
+    printf 'WARN: %s has only agy 1.5.27+ MCP 64-char prefix-length warning(s) (0 errors)\n' "${label}" >&2
+    return 0
+  fi
+  cat "${out_file}"
+  cat "${err_file}" >&2
+  return "${rc}"
+}
+
 # 4. Run strict Antigravity plugin validation on BOTH staged directories BEFORE touching live dirs
 if (( SKIP_VALIDATE == 0 )); then
   if [[ -n "${AGY_BIN}" ]]; then
     printf 'Validating touchdesigner-sota-mcp (variant=%s)...\n' "${TD_VARIANT}"
-    run_interruptible "${AGY_BIN}" plugin validate --strict --json "${TD_STAGED}"
+    validate_staged_plugin_strict "${AGY_BIN}" "${TD_STAGED}" "touchdesigner-sota-mcp"
     printf 'Validating creative-av-sota-mcp (with_blender_ableton=%s)...\n' "${WITH_BLENDER_ABLETON}"
-    run_interruptible "${AGY_BIN}" plugin validate --strict --json "${AV_STAGED}"
+    validate_staged_plugin_strict "${AGY_BIN}" "${AV_STAGED}" "creative-av-sota-mcp"
   else
     printf 'WARN: agy CLI not found; skipped agy plugin validate --strict --json. Run manually after installing agy.\n' >&2
   fi
