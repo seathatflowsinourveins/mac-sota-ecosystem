@@ -39,6 +39,10 @@ SSH_PORT="${FOLLOWUPS_SSH_PORT:-2222}"
 SSH_BIN="${FOLLOWUPS_SSH_BIN:-ssh}"
 
 case "${SSH_PORT}" in ''|*[!0-9]*) printf 'ERROR: invalid FOLLOWUPS_SSH_PORT=%s\n' "${SSH_PORT}" >&2; exit 2 ;; esac
+if [[ "$((10#${SSH_PORT}))" -lt 1 || "$((10#${SSH_PORT}))" -gt 65535 ]]; then
+  printf 'ERROR: invalid FOLLOWUPS_SSH_PORT=%s\n' "${SSH_PORT}" >&2
+  exit 2
+fi
 
 if [[ -n "${SCHEDULE_DATES}" ]]; then
   today="$(TZ="${TZ_NAME}" date +%F)"
@@ -71,9 +75,16 @@ if [[ -z "${SSH_TARGET}" ]]; then
   printf 'ERROR: FOLLOWUPS_SSH_TARGET must be set (fail-closed; no hardcoded default host).\n' >&2
   exit 2
 fi
+# Reject option-looking targets (ssh option injection such as -oProxyCommand=...).
+case "${SSH_TARGET}" in
+  -*|*@-*|*[[:space:]]*)
+    printf 'ERROR: invalid FOLLOWUPS_SSH_TARGET (must not start with - or contain whitespace).\n' >&2
+    exit 2
+    ;;
+esac
 
 boot="$("${SSH_BIN}" -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none \
-  -p "${SSH_PORT}" "${SSH_TARGET}" 'uptime -s' 2>/dev/null </dev/null || true)"
+  -p "${SSH_PORT}" -- "${SSH_TARGET}" 'uptime -s' 2>/dev/null </dev/null || true)"
 if [[ -z "${boot}" ]]; then
   # Remote hub unreachable; the dead-man automation reports that separately.
   exit 1

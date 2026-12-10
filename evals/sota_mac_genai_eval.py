@@ -121,7 +121,34 @@ def _default_remote_ssh_host() -> str:
 
 def _default_remote_ssh_port() -> int:
     raw = (os.environ.get("ORCA_REMOTE_SSH_PORT") or os.environ.get("WSL_SSH_PORT") or "").strip()
-    return int(raw) if raw.isdigit() else DEFAULT_SSH_PORT
+    return int(raw) if raw.isdigit() and 1 <= int(raw) <= 65535 else DEFAULT_SSH_PORT
+
+
+def _ssh_target_ok(target: str, port: int) -> bool:
+    """Reject option-looking SSH targets (``-oProxyCommand=...``) and out-of-range ports."""
+    host = target.rpartition("@")[2]
+    return (
+        bool(target)
+        and not target.startswith("-")
+        and not host.startswith("-")
+        and not any(ch.isspace() for ch in target)
+        and 1 <= port <= 65535
+    )
+
+
+def _redacted_ssh_target(target: str, port: int) -> str:
+    """Receipt-safe SSH target: never emit raw ``user@host``."""
+    digest = hashlib.sha256(target.encode("utf-8")).hexdigest()[:12]
+    return f"ssh://sha256-{digest}:{port}"
+
+
+def _scrub_host(raw: bytes | None, target: str) -> str:
+    """Decode ssh stderr and drop raw ``user@host`` / host tokens before receipts."""
+    text = (raw or b"").decode("utf-8", "replace")
+    for token in (target, target.rpartition("@")[2], target.partition("@")[0]):
+        if token:
+            text = text.replace(token, "<redacted>")
+    return text
 
 
 class AssertionResult(BaseModel):
@@ -955,6 +982,15 @@ def export_otlp_payload(
                 exported_ok=False,
                 detail="remote_ssh_host_unconfigured",
             )
+        if not _ssh_target_ok(eff_host, remote_ssh_port):
+            return OtlpExportStatus(
+                attempted=False,
+                target=target_url,
+                http_status=None,
+                exported_ok=False,
+                detail="remote_ssh_target_invalid",
+            )
+        safe_target = f"{_redacted_ssh_target(eff_host, remote_ssh_port)}->{target_url}"
         remote_py = (
             "import sys, urllib.request, urllib.error\n"
             "url = sys.argv[1]\n"
@@ -979,6 +1015,7 @@ def export_otlp_payload(
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=6",
+            "--",
             eff_host,
             remote_cmd,
         ]
@@ -989,20 +1026,20 @@ def export_otlp_payload(
             ok = proc.returncode == 0 and http_code is not None and 200 <= http_code < 300
             return OtlpExportStatus(
                 attempted=True,
-                target=f"ssh://{eff_host}:{remote_ssh_port}->{target_url}",
+                target=safe_target,
                 http_status=http_code,
                 exported_ok=ok,
                 detail=f"HTTP {http_code}"
                 if ok
                 else (
                     f"rc={proc.returncode} status={code_txt!r} "
-                    f"err={(proc.stderr or b'').decode('utf-8', 'replace')[:120]}"
+                    f"err={_scrub_host(proc.stderr, eff_host)[:120]}"
                 ),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             return OtlpExportStatus(
                 attempted=True,
-                target=f"ssh://{eff_host}:{remote_ssh_port}->{target_url}",
+                target=safe_target,
                 http_status=None,
                 exported_ok=False,
                 detail=f"ssh_export_error:{exc}",

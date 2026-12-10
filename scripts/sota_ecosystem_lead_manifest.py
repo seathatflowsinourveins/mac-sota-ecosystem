@@ -168,7 +168,19 @@ def _default_remote_ssh_host() -> str:
 
 def _default_remote_ssh_port() -> int:
     raw = (os.environ.get("ORCA_REMOTE_SSH_PORT") or os.environ.get("WSL_SSH_PORT") or "").strip()
-    return int(raw) if raw.isdigit() else 2222
+    return int(raw) if raw.isdigit() and 1 <= int(raw) <= 65535 else 2222
+
+
+def _ssh_target_ok(target: str, port: int) -> bool:
+    """Reject option-looking SSH targets (``-oProxyCommand=...``) and out-of-range ports."""
+    host = target.rpartition("@")[2]
+    return (
+        bool(target)
+        and not target.startswith("-")
+        and not host.startswith("-")
+        and not any(ch.isspace() for ch in target)
+        and 1 <= port <= 65535
+    )
 
 
 def _utc_now_iso() -> str:
@@ -458,6 +470,9 @@ def probe_remote_readonly(
     """Run strictly read-only remote telemetry probe when SSH target is explicitly configured."""
     if not ssh_host.strip():
         return {"remote_reachable": False, "reason": "remote_ssh_target_unconfigured"}
+    if not _ssh_target_ok(ssh_host.strip(), ssh_port):
+        errors.append("remote_ssh_target_invalid")
+        return {"remote_reachable": False, "reason": "remote_ssh_target_invalid"}
     cmd = [
         "ssh",
         "-o",
@@ -468,7 +483,8 @@ def probe_remote_readonly(
         "ControlMaster=no",
         "-p",
         str(ssh_port),
-        ssh_host,
+        "--",
+        ssh_host.strip(),
         "python3",
         "-",
     ]

@@ -179,11 +179,15 @@ def main(argv: list[str]) -> int:
     elif rc != 0:
         last = [line.strip() for line in done.stderr.splitlines() if line.strip()]
         tail = last[-1] if last else ""
+        config_errors = [line for line in last if line.startswith("ERROR:")]
         # An unhandled exception prints a traceback; a syntax error prints only the error line.
         if "Traceback (most recent call last):" in done.stderr or tail.startswith(
             ("SyntaxError:", "IndentationError:", "TabError:")
         ):
             signature = (tail or "unhandled exception")[:300]
+        elif rc == 2 and config_errors:
+            # Fail-closed misconfiguration (exit 2 + "ERROR:") must not silently vanish.
+            signature = f"misconfigured (exit 2): {config_errors[0]}"[:300]
     if signature:
         _record_fault(name, signature, fault_dir=fault_dir)
         return 1

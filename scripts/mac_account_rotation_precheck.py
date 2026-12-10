@@ -61,9 +61,21 @@ def _default_remote_target() -> str:
 
 def _default_remote_port() -> int:
     raw = (os.environ.get("ORCA_REMOTE_SSH_PORT") or os.environ.get("WSL_SSH_PORT") or "").strip()
-    if raw.isdigit():
+    if raw.isdigit() and 1 <= int(raw) <= 65535:
         return int(raw)
     return DEFAULT_WSL_PORT
+
+
+def _ssh_target_ok(target: str, port: int) -> bool:
+    """Reject option-looking SSH targets (``-oProxyCommand=...``) and out-of-range ports."""
+    host = target.rpartition("@")[2]
+    return (
+        bool(target)
+        and not target.startswith("-")
+        and not host.startswith("-")
+        and not any(ch.isspace() for ch in target)
+        and 1 <= port <= 65535
+    )
 
 
 @dataclass
@@ -535,8 +547,8 @@ def _fetch_local_orca(timeout_secs: int) -> dict[str, Any]:
         check=False,
     )
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()[:200]
-        raise RuntimeError(f"local orca account list failed (rc={proc.returncode}): {err}")
+        # Never echo raw CLI stderr/stdout: it may carry account emails or tokens.
+        raise RuntimeError(f"local orca account list failed (rc={proc.returncode})")
     return json.loads(proc.stdout)
 
 
@@ -548,6 +560,8 @@ def _fetch_wsl_orca(
 ) -> tuple[dict[str, Any] | None, str | None]:
     if not target.strip():
         return (None, "remote_ssh_target_unconfigured")
+    if not _ssh_target_ok(target.strip(), port):
+        return (None, "remote_ssh_target_invalid")
     cmd = [
         "ssh",
         "-o",
@@ -558,7 +572,8 @@ def _fetch_wsl_orca(
         "ControlMaster=no",
         "-p",
         str(port),
-        target,
+        "--",
+        target.strip(),
         "orca account list --json",
     ]
     try:

@@ -59,27 +59,41 @@ SSH_BIN="${DEADMAN_SSH_BIN:-ssh}"
 CURL_BIN="${DEADMAN_CURL_BIN:-curl}"
 PYTHON_BIN="${DEADMAN_PYTHON_BIN:-python3}"
 
-case "${SSH_PORT}" in ''|*[!0-9]*) printf 'ERROR: invalid DEADMAN_SSH_PORT=%s\n' "${SSH_PORT}" >&2; exit 2 ;; esac
-case "${REMOTE_ORCA_PORT}" in ''|*[!0-9]*) printf 'ERROR: invalid DEADMAN_REMOTE_ORCA_PORT=%s\n' "${REMOTE_ORCA_PORT}" >&2; exit 2 ;; esac
-case "${VIEWER_ORCA_PORT}" in ''|*[!0-9]*) printf 'ERROR: invalid DEADMAN_VIEWER_ORCA_PORT=%s\n' "${VIEWER_ORCA_PORT}" >&2; exit 2 ;; esac
+# Reject option-looking or shell/URL-unsafe host and user values (ssh/curl option injection).
+case "${HOST}" in -*|*[!A-Za-z0-9._:%-]*) printf 'ERROR: invalid DEADMAN_HOST (must not start with - or contain unsafe characters).\n' >&2; exit 2 ;; esac
+case "${SSH_USER}" in -*|*[!A-Za-z0-9._-]*) printf 'ERROR: invalid DEADMAN_SSH_USER (must not start with - or contain unsafe characters).\n' >&2; exit 2 ;; esac
+
+valid_port() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [[ "$((10#$1))" -ge 1 && "$((10#$1))" -le 65535 ]]
+}
+valid_port "${SSH_PORT}" || { printf 'ERROR: invalid DEADMAN_SSH_PORT=%s\n' "${SSH_PORT}" >&2; exit 2; }
+valid_port "${REMOTE_ORCA_PORT}" || { printf 'ERROR: invalid DEADMAN_REMOTE_ORCA_PORT=%s\n' "${REMOTE_ORCA_PORT}" >&2; exit 2; }
+valid_port "${VIEWER_ORCA_PORT}" || { printf 'ERROR: invalid DEADMAN_VIEWER_ORCA_PORT=%s\n' "${VIEWER_ORCA_PORT}" >&2; exit 2; }
 case "${RETRY_SLEEP_SECS}" in ''|*[!0-9]*) printf 'ERROR: invalid DEADMAN_RETRY_SLEEP_SECS=%s\n' "${RETRY_SLEEP_SECS}" >&2; exit 2 ;; esac
 case "${ALERT_INTERVAL_SECS}" in ''|*[!0-9]*) printf 'ERROR: invalid DEADMAN_ALERT_INTERVAL_SECS=%s\n' "${ALERT_INTERVAL_SECS}" >&2; exit 2 ;; esac
 
+# A live HTTP plane answers 2xx, 3xx or a 4xx client/auth response. Connection failure
+# (000, or 000000 from a doubled fallback), empty output, and 5xx are all unhealthy.
+http_live() {
+  [[ "$1" =~ ^(2[0-9][0-9]|3[0-9][0-9]|4[0-9][0-9])$ ]]
+}
+
 probe() {
   local f=""
-  local remote_code="000"
-  local viewer_code="000"
+  local remote_code=""
+  local viewer_code=""
 
   if ! "${SSH_BIN}" -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none \
-    -p "${SSH_PORT}" "${SSH_USER}@${HOST}" true >/dev/null 2>&1; then
+    -p "${SSH_PORT}" -- "${SSH_USER}@${HOST}" true >/dev/null 2>&1; then
     f="${f} remote-ssh"
   fi
-  remote_code="$("${CURL_BIN}" -s -o /dev/null -w '%{http_code}' --max-time 6 "http://${HOST}:${REMOTE_ORCA_PORT}/" || printf '000')"
-  if [[ "${remote_code}" == "000" ]]; then
+  remote_code="$("${CURL_BIN}" -s -o /dev/null -w '%{http_code}' --max-time 6 "http://${HOST}:${REMOTE_ORCA_PORT}/" 2>/dev/null)" || true
+  if ! http_live "${remote_code}"; then
     f="${f} remote-orca"
   fi
-  viewer_code="$("${CURL_BIN}" -s -o /dev/null -w '%{http_code}' --max-time 6 "http://${HOST}:${VIEWER_ORCA_PORT}/" || printf '000')"
-  if [[ "${viewer_code}" == "000" ]]; then
+  viewer_code="$("${CURL_BIN}" -s -o /dev/null -w '%{http_code}' --max-time 6 "http://${HOST}:${VIEWER_ORCA_PORT}/" 2>/dev/null)" || true
+  if ! http_live "${viewer_code}"; then
     f="${f} viewer-orca"
   fi
   printf '%s\n' "${f}"

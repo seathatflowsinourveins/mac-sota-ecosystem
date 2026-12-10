@@ -16,7 +16,7 @@ JSON_OUTPUT=0
 MAC_ONLY=0
 POLICY_FILE="${PREFLIGHT_POLICY_FILE:-}"
 REMOTE_SSH_TARGET="${REMOTE_SSH_TARGET:-${ORCA_REMOTE_SSH_TARGET:-}}"
-REMOTE_SSH_PORT="${REMOTE_SSH_PORT:-${ORCA_REMOTE_SSH_PORT:-2222}}"
+REMOTE_SSH_PORT="${REMOTE_SSH_PORT:-${ORCA_REMOTE_SSH_PORT:-}}"
 REMOTE_ORCA_ENV="${REMOTE_ORCA_ENV:-}"
 VIEWER_ORCA_ENV="${VIEWER_ORCA_ENV:-}"
 MAINTENANCE_WINDOWS_UTC="${PREFLIGHT_BLACKOUT_WINDOWS_UTC:-}"
@@ -56,6 +56,9 @@ Environment variables (zero hardcoded private hosts or domain hooks):
   PREFLIGHT_REMOTE_SEALED_FILE_PATH           Optional remote path to verify SHA-256 over SSH
   PREFLIGHT_REMOTE_SEALED_FILE_SHA256         Expected 64-hex SHA-256 for PREFLIGHT_REMOTE_SEALED_FILE_PATH
   PREFLIGHT_POLICY_FILE                       Optional JSON policy file path
+  PREFLIGHT_TEST_MODE=1                       Hermetic tests only: honors PREFLIGHT_LSOF_FIXTURE,
+                                              PREFLIGHT_NOW_UTC, PREFLIGHT_DOW_UTC, PREFLIGHT_HHMM_UTC;
+                                              --strict-relaunch-gate then always HOLDs (FIXTURE_IN_USE)
 EOF
 }
 
@@ -134,7 +137,7 @@ PY
         if [[ -z "${REMOTE_SSH_TARGET}" && -n "${pv}" ]]; then REMOTE_SSH_TARGET="${pv}"; fi
         ;;
       REMOTE_SSH_PORT)
-        if [[ -n "${pv}" ]]; then REMOTE_SSH_PORT="${pv}"; fi
+        if [[ -z "${REMOTE_SSH_PORT}" && -n "${pv}" ]]; then REMOTE_SSH_PORT="${pv}"; fi
         ;;
       REMOTE_ORCA_ENV)
         if [[ -z "${REMOTE_ORCA_ENV}" && -n "${pv}" ]]; then REMOTE_ORCA_ENV="${pv}"; fi
@@ -154,6 +157,7 @@ PY
     esac
   done <<<"${POLICY_KV}"
 fi
+REMOTE_SSH_PORT="${REMOTE_SSH_PORT:-2222}"
 
 if [[ -n "${PREFLIGHT_ORCA_BIN:-}" ]]; then
   ORCA_BIN="${PREFLIGHT_ORCA_BIN}"
@@ -164,11 +168,6 @@ elif command -v orca >/dev/null 2>&1; then
 else
   ORCA_BIN=""
 fi
-
-NOW_UTC="${PREFLIGHT_NOW_UTC:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}"
-DOW_UTC="${PREFLIGHT_DOW_UTC:-$(date -u '+%u')}"
-HHMM_UTC="${PREFLIGHT_HHMM_UTC:-$(date -u '+%H%M')}"
-HHMM_NUM=$((10#${HHMM_UTC}))
 
 HARD_FAILURES=()
 HOLD_REASONS=()
@@ -181,15 +180,49 @@ add_hold_reason() {
   HOLD_REASONS+=("$1")
 }
 
+# Hermetic fixtures/clock overrides are honored ONLY under explicit PREFLIGHT_TEST_MODE=1,
+# and a strict GO/NO-GO gate never passes while fixtures are in use.
+TEST_MODE=0
+if [[ "${PREFLIGHT_TEST_MODE:-}" == "1" ]]; then
+  TEST_MODE=1
+  if [[ "${MODE}" == "strict" ]]; then
+    add_hold_reason "FIXTURE_IN_USE"
+  fi
+fi
+LSOF_FIXTURE=""
+NOW_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+DOW_UTC="$(date -u '+%u')"
+HHMM_UTC="$(date -u '+%H%M')"
+if [[ "${TEST_MODE}" -eq 1 ]]; then
+  LSOF_FIXTURE="${PREFLIGHT_LSOF_FIXTURE:-}"
+  NOW_UTC="${PREFLIGHT_NOW_UTC:-${NOW_UTC}}"
+  DOW_UTC="${PREFLIGHT_DOW_UTC:-${DOW_UTC}}"
+  HHMM_UTC="${PREFLIGHT_HHMM_UTC:-${HHMM_UTC}}"
+fi
+CLOCK_VALID=1
+HHMM_NUM=0
+if [[ "${HHMM_UTC}" =~ ^[0-9]{4}$ && "${DOW_UTC}" =~ ^[1-7]$ ]]; then
+  HHMM_NUM=$((10#${HHMM_UTC}))
+else
+  CLOCK_VALID=0
+fi
+
 # 1. Configurable UTC Maintenance Blackout Window Check (domain-neutral by default)
 WINDOW_STATUS="OPEN"
 WINDOW_DETAIL="No active UTC maintenance exclusion window configured"
-if [[ -n "${MAINTENANCE_WINDOWS_UTC}" ]]; then
+if [[ "${CLOCK_VALID}" -eq 0 ]]; then
+  WINDOW_STATUS="HOLD"
+  WINDOW_DETAIL="Malformed UTC clock (dow/hhmm); fail-closed"
+  add_hold_reason "MAINTENANCE_WINDOW_CLOCK_INVALID"
+elif [[ -n "${MAINTENANCE_WINDOWS_UTC}" ]]; then
   WINDOW_CHECK="$("${PYTHON_BIN}" - "${MAINTENANCE_WINDOWS_UTC}" "${DOW_UTC}" "${HHMM_NUM}" <<'PY'
-import sys
+import re, sys
 spec, dow_s, hhmm_s = sys.argv[1], sys.argv[2], sys.argv[3]
 dow = int(dow_s)
 hhmm = int(hhmm_s)
+scopes = {"daily", "mon-fri", "sat-sun"}
+span_re = re.compile(r"^([0-9]{4})-([0-9]{4})$")
+windows = []
 for raw in spec.split(","):
     tok = raw.strip().lower()
     if not tok:
@@ -198,10 +231,13 @@ for raw in spec.split(","):
     span = tok
     if ":" in tok:
         scope, span = tok.split(":", 1)
-    if "-" not in span:
-        continue
-    start_s, end_s = span.split("-", 1)
-    start_n, end_n = int(start_s), int(end_s)
+    m = span_re.match(span)
+    if scope not in scopes or m is None or int(m.group(1)) > 2400 or int(m.group(2)) > 2400:
+        safe = re.sub(r"[^a-z0-9:_-]", "?", tok)[:40]
+        print(f"HOLD|invalid window spec ({safe})|MAINTENANCE_WINDOW_SPEC_INVALID")
+        sys.exit(0)
+    windows.append((tok, scope, int(m.group(1)), int(m.group(2))))
+for tok, scope, start_n, end_n in windows:
     day_ok = (scope == "daily") or (scope == "mon-fri" and 1 <= dow <= 5) or (scope == "sat-sun" and dow >= 6)
     if not day_ok:
         continue
@@ -211,7 +247,7 @@ for raw in spec.split(","):
         sys.exit(0)
 print(f"OPEN|Outside configured UTC maintenance exclusion windows ({spec})|")
 PY
-)"
+)" || WINDOW_CHECK="HOLD|window evaluator failed (fail-closed)|MAINTENANCE_WINDOW_SPEC_INVALID"
   IFS='|' read -r WINDOW_STATUS WINDOW_DETAIL WINDOW_REASON <<<"${WINDOW_CHECK}"
   if [[ -n "${WINDOW_REASON:-}" ]]; then
     add_hold_reason "${WINDOW_REASON}"
@@ -225,8 +261,8 @@ MAC_NETSTAT_LISTEN_COUNT=0
 MAC_BROKER_DETAIL=""
 OS_NAME="$(uname -s)"
 
-if [[ -n "${PREFLIGHT_LSOF_FIXTURE:-}" && -f "${PREFLIGHT_LSOF_FIXTURE}" ]]; then
-  LSOF_OUT="$(cat "${PREFLIGHT_LSOF_FIXTURE}")"
+if [[ -n "${LSOF_FIXTURE}" && -f "${LSOF_FIXTURE}" ]]; then
+  LSOF_OUT="$(cat "${LSOF_FIXTURE}")"
   MAC_LSOF_LISTEN_COUNT="$(printf '%s\n' "${LSOF_OUT}" | awk 'NR > 1 { c++ } END { print c + 0 }')"
   LSOF_HITS="$(printf '%s\n' "${LSOF_OUT}" | awk -v re=":${FORBIDDEN_BROKER_PORTS_REGEX}$" '
     NR > 1 {
@@ -417,13 +453,13 @@ import json, sys
 try:
     d = json.loads(sys.argv[1])
     if not d.get("ok"):
-        print(0)
+        print(-1)
     else:
         workers = d.get("result", {}).get("workers", [])
         live = [w for w in workers if w.get("liveness") not in ("exited", "stopped", None) and w.get("state") not in ("succeeded", "failed", "stopped", "abandoned")]
         print(len(live))
 except Exception:
-    print(0)
+    print(-1)
 PY
 )"
     if [[ "${MAC_ACTIVE_CHATS}" -gt 0 || "${MAC_ACTIVE_WORKERS}" -gt 0 ]]; then
@@ -442,6 +478,9 @@ PY
     MAC_DRAIN_STATUS="UNREACHABLE"
     add_hold_reason "MAC_ORCA_RUNTIME_${MAC_RUNTIME_STATE}"
   fi
+else
+  MAC_DRAIN_STATUS="UNVERIFIED"
+  add_hold_reason "MAC_ORCA_CLI_MISSING"
 fi
 
 # 5. Optional Remote Headless Peer & Viewer Orca + SSH Readback
@@ -554,6 +593,8 @@ PY
 )"
       if [[ "${VIEWER_LOCAL_BOTS}" -gt 0 ]]; then
         add_hard_failure "VIEWER_LOCAL_BOTS_NONZERO=${VIEWER_LOCAL_BOTS}"
+      elif [[ "${VIEWER_LOCAL_BOTS}" -lt 0 ]]; then
+        add_hold_reason "VIEWER_BOTS_UNVERIFIED"
       fi
     elif [[ "${VIEWER_RUNTIME_STATE}" == "runtime_access_denied" ]]; then
       add_hold_reason "VIEWER_ORCA_RUNTIME_SANDBOX_BLOCKED"
@@ -562,9 +603,22 @@ PY
     fi
   fi
 
+  SSH_CONFIG_VALID=1
   if [[ -n "${REMOTE_SSH_TARGET}" ]]; then
+    # Reject option-looking targets (ssh option injection such as -oProxyCommand=...).
+    case "${REMOTE_SSH_TARGET}" in -*|*@-*|*[[:space:]]*) SSH_CONFIG_VALID=0 ;; esac
+    if [[ ! "${REMOTE_SSH_PORT}" =~ ^[0-9]+$ ]] || [[ "$((10#${REMOTE_SSH_PORT}))" -lt 1 || "$((10#${REMOTE_SSH_PORT}))" -gt 65535 ]]; then
+      SSH_CONFIG_VALID=0
+    fi
+  fi
+
+  if [[ -n "${REMOTE_SSH_TARGET}" && "${SSH_CONFIG_VALID}" -eq 0 ]]; then
+    REMOTE_SSH_STATUS="INVALID_CONFIG"
+    REMOTE_SEALED_STATUS="UNVERIFIED"
+    add_hard_failure "REMOTE_SSH_CONFIG_INVALID"
+  elif [[ -n "${REMOTE_SSH_TARGET}" ]]; then
     SSH_PROBE_OUT=""
-    if SSH_PROBE_OUT="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -p "${REMOTE_SSH_PORT}" "${REMOTE_SSH_TARGET}" \
+    if SSH_PROBE_OUT="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -p "${REMOTE_SSH_PORT}" -- "${REMOTE_SSH_TARGET}" \
       'export PATH="$HOME/.local/npm-global/bin:$HOME/.local/share/mise/shims:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 printf "ORCA_IDE=%s\n" "$(orca-ide --version 2>&1 | head -n 1 || echo NOT_FOUND)"
 printf "ORCAD_VER=%s\n" "$(cat "$HOME/.local/opt/orca-server/orcad/.version" 2>/dev/null || echo UNKNOWN)"
@@ -602,14 +656,27 @@ printf "PYTHON=%s\n" "$(python3 --version 2>&1 | head -n 1 || echo NOT_FOUND)"
       done <<<"${SSH_PROBE_OUT}"
 
       if [[ -n "${REMOTE_SEALED_FILE_PATH}" && -n "${REMOTE_SEALED_FILE_SHA256}" ]]; then
-        REMOTE_SEALED_SHA="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -p "${REMOTE_SSH_PORT}" "${REMOTE_SSH_TARGET}" \
-          python3 -c 'import hashlib, pathlib, sys; p = pathlib.Path(sys.argv[1]); print(hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "MISSING")' \
-          "${REMOTE_SEALED_FILE_PATH}" 2>/dev/null || printf 'ERROR')"
-        if [[ "${REMOTE_SEALED_SHA}" == "${REMOTE_SEALED_FILE_SHA256}" ]]; then
-          REMOTE_SEALED_STATUS="PASS"
-        else
+        if [[ ! "${REMOTE_SEALED_FILE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+          REMOTE_SEALED_SHA="INVALID_EXPECTED"
           REMOTE_SEALED_STATUS="FAIL"
-          add_hard_failure "REMOTE_SEALED_FILE_SHA256_MISMATCH"
+          add_hard_failure "REMOTE_SEALED_FILE_SHA256_INVALID"
+        else
+          # Quote the path for the remote shell and feed the script on stdin, so neither
+          # the Python source nor the path is re-split or executed by the remote shell.
+          printf -v remote_path_q '%q' "${REMOTE_SEALED_FILE_PATH}"
+          REMOTE_SEALED_SHA="$(ssh -o BatchMode=yes -o ConnectTimeout=5 -p "${REMOTE_SSH_PORT}" -- "${REMOTE_SSH_TARGET}" \
+            "python3 - ${remote_path_q}" 2>/dev/null <<'PY'
+import hashlib, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+print(hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "MISSING")
+PY
+)" || REMOTE_SEALED_SHA="ERROR"
+          if [[ "${REMOTE_SEALED_SHA}" == "${REMOTE_SEALED_FILE_SHA256}" ]]; then
+            REMOTE_SEALED_STATUS="PASS"
+          else
+            REMOTE_SEALED_STATUS="FAIL"
+            add_hard_failure "REMOTE_SEALED_FILE_SHA256_MISMATCH"
+          fi
         fi
       else
         REMOTE_SEALED_STATUS="NOT_CONFIGURED"

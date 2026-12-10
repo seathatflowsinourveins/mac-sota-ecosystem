@@ -397,7 +397,32 @@ def test_otlp_loopback_http_and_single_shlex_ssh_validation(
     )
     assert ok_ssh.attempted is True
     assert ok_ssh.exported_ok is True
+    assert captured_cmds[0][-3] == "--"
     assert captured_cmds[0][-2] == "operator@192.0.2.10"
+    # NB-3: receipts never carry raw user@host
+    receipt_target = ok_ssh.target or ""
+    assert "operator" not in receipt_target and "192.0.2.10" not in receipt_target
+    assert receipt_target.startswith("ssh://sha256-")
+    # P2-3: option-looking targets and invalid ports are rejected before any ssh spawn
+    for bad_host, bad_port in (("-oProxyCommand=touch /tmp/pwn", 2222), ("ops@-oX", 2222)):
+        rejected = mod.export_otlp_payload(
+            receipt.otlp_payload,
+            otlp_url="http://127.0.0.1:4318/v1/traces",
+            ssh_remote=True,
+            remote_ssh_host=bad_host,
+            remote_ssh_port=bad_port,
+        )
+        assert rejected.attempted is False
+        assert rejected.detail == "remote_ssh_target_invalid"
+    bad_port_exp = mod.export_otlp_payload(
+        receipt.otlp_payload,
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="operator@192.0.2.10",
+        remote_ssh_port=70000,
+    )
+    assert bad_port_exp.detail == "remote_ssh_target_invalid"
+    assert len(captured_cmds) == 1
     remote_arg = captured_cmds[0][-1]
     tokens = shlex.split(remote_arg)
     assert tokens[:2] == ["python3", "-c"]
