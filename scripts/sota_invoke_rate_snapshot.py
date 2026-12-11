@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -67,6 +68,32 @@ def _default_output_path() -> Path:
     xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
     base = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
     return base / "mac-sota" / "sota-invoke-rate-telemetry.json"
+
+
+def _default_ssh_port() -> int:
+    raw = os.environ.get("ORCA_REMOTE_SSH_PORT", "").strip()
+    if not raw:
+        return DEFAULT_SSH_PORT
+    try:
+        port = int(raw)
+    except ValueError:
+        return 0
+    return port if 1 <= port <= 65535 else 0
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so loopback-validated OTLP posts cannot escape the host."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
 
 
 def _ssh_target_ok(target: str, port: int) -> bool:
@@ -142,6 +169,7 @@ def _broken_symlinks_count(base: Path) -> int:
 def _scan_skills(base: Path) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     broken = 0
+    valid_count = 0
     max_desc = 0
     try:
         if not base.exists():
@@ -169,22 +197,31 @@ def _scan_skills(base: Path) -> dict[str, Any]:
             broken += 1
             items.append({"name": entry.name, "kind": "broken_symlink"})
             continue
-        if not entry.is_dir():
+        try:
+            if not entry.is_dir():
+                continue
+            skill_md = entry / "SKILL.md"
+            has_skill_md = skill_md.is_file()
+        except OSError:
             continue
-        skill_md = entry / "SKILL.md"
         desc_len: int | None = None
-        if skill_md.is_file():
-            txt = skill_md.read_text(encoding="utf-8", errors="replace")
-            fm = re.match(r"^---\s*\n(.*?)\n---", txt, re.DOTALL)
-            if fm:
-                dm = re.search(
-                    r"^description:\s*(.+?)(?=\n[a-zA-Z0-9_-]+:|\Z)",
-                    fm.group(1),
-                    re.MULTILINE | re.DOTALL,
-                )
-                if dm:
-                    desc_len = len(dm.group(1).strip())
-                    max_desc = max(max_desc, desc_len)
+        read_error: str | None = None
+        if has_skill_md:
+            try:
+                txt = skill_md.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                read_error = type(exc).__name__
+            else:
+                fm = re.match(r"^---\s*\n(.*?)\n---", txt, re.DOTALL)
+                if fm:
+                    dm = re.search(
+                        r"^description:\s*(.+?)(?=\n[a-zA-Z0-9_-]+:|\Z)",
+                        fm.group(1),
+                        re.MULTILINE | re.DOTALL,
+                    )
+                    if dm:
+                        desc_len = len(dm.group(1).strip())
+                        max_desc = max(max_desc, desc_len)
         pin_sha: str | None = None
         pin_file = entry / ".pin-receipt.json"
         if pin_file.is_file():
@@ -194,16 +231,20 @@ def _scan_skills(base: Path) -> dict[str, Any]:
                     pin_sha = str(pin_raw.get("commit_sha") or "")[:12] or None
             except (OSError, json.JSONDecodeError, ValueError):
                 pin_sha = None
-        items.append(
-            {
-                "name": entry.name,
-                "kind": "symlink" if is_sym else "pinned_dir",
-                "pin_sha12": pin_sha,
-                "desc_len": desc_len,
-            }
-        )
+        if has_skill_md:
+            valid_count += 1
+        item: dict[str, Any] = {
+            "name": entry.name,
+            "kind": "symlink" if is_sym else "pinned_dir",
+            "pin_sha12": pin_sha,
+            "desc_len": desc_len,
+            "has_skill_md": has_skill_md,
+        }
+        if read_error is not None:
+            item["read_error"] = read_error
+        items.append(item)
     return {
-        "count": len(items),
+        "count": valid_count,
         "broken_symlinks": broken,
         "max_desc_len": max_desc,
         "desc_budget_ok": max_desc <= MAX_SKILL_DESC_LEN,
@@ -371,8 +412,9 @@ def _emit_otel_metrics(payload: dict[str, Any], otel_url: str) -> dict[str, Any]
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=4.0) as resp:  # noqa: S310 - loopback validated
+        with opener.open(req, timeout=4.0) as resp:
             return {
                 "attempted": True,
                 "url": otel_url,
@@ -393,18 +435,35 @@ def _emit_otel_metrics(payload: dict[str, Any], otel_url: str) -> dict[str, Any]
 
 def _write_private_json(out_path: Path, payload: dict[str, Any]) -> str:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_name(f"{out_path.name}.{os.getpid()}.tmp")
-    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    encoded = (json.dumps(payload, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(out_path.parent),
+        prefix=f".{out_path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    closed = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, allow_nan=False)
-            fh.write("\n")
+        view = memoryview(encoded)
+        written = 0
+        while written < len(encoded):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write while persisting private JSON snapshot")
+            written += n
+        os.fsync(fd)
+        os.close(fd)
+        closed = True
+        os.chmod(tmp_path, 0o600)
         os.replace(tmp_path, out_path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp_path.unlink(missing_ok=True)
+    except BaseException:
+        if not closed:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(FileNotFoundError, OSError):
+            tmp_path.unlink()
         raise
-    return hashlib.sha256(out_path.read_bytes()).hexdigest()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def build_snapshot(
@@ -597,7 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--remote-ssh-port",
         type=int,
-        default=int(os.environ.get("ORCA_REMOTE_SSH_PORT", str(DEFAULT_SSH_PORT))),
+        default=_default_ssh_port(),
         help="Remote SSH port (1..65535)",
     )
     parser.add_argument(

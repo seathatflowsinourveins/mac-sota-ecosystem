@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 8491,
-      "sha256": "9b0605d05084da396aa242076f7a413782437f1a9968657188408815097131b5"
+      "bytes": 8806,
+      "sha256": "5e4138f8dba87d3fdc9a6ed5321bad67894eaab549532bb76412608e9d6e58de"
     },
     {
       "id": "ADR-0006",
@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "34915761ccccb81b9f9bec76c44fe9aefca84f2155e8ebbe89a6bf2cc9bf4a41"
+      "sha256": "6f263a872c2fcbd99b4fc4f8c81efda4c45693249458e27f4bb0f8dca7210fb7"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -431,8 +431,8 @@
     },
     {
       "path": ".github/osv-scanner.toml",
-      "bytes": 516,
-      "sha256": "7bf3925d5dc5ac91940cb755ef192ae45bc86b20a4bc9361d0ee06f6e71241d3"
+      "bytes": 1740,
+      "sha256": "b98973bda0e5a1ec7c81c442328465eecee99e4affbc943325672af8844b670d"
     },
     {
       "path": ".github/trivy-license-fs.yaml",
@@ -461,13 +461,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 14740,
-      "sha256": "ef470f8ee945b5027dd891d131599ef60a75cfba566cda8c229e8ef1eab5c53a"
+      "bytes": 15238,
+      "sha256": "df89073488c5ccc6c2f91318d4b55957c8f668b08072371ada2b0e7881654cb6"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 16281,
-      "sha256": "d5bf32a026ce272404085c35d4d5eb55e8e7229df30d07b16bcdbf7e43ad78bc"
+      "bytes": 16763,
+      "sha256": "49e1b9257fd622e6151cd47e454122b749876edd637181cf83f430d1a90d6577"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -491,8 +491,8 @@
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 8491,
-      "sha256": "9b0605d05084da396aa242076f7a413782437f1a9968657188408815097131b5"
+      "bytes": 8806,
+      "sha256": "5e4138f8dba87d3fdc9a6ed5321bad67894eaab549532bb76412608e9d6e58de"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -721,8 +721,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 66938,
-      "sha256": "34915761ccccb81b9f9bec76c44fe9aefca84f2155e8ebbe89a6bf2cc9bf4a41"
+      "bytes": 66978,
+      "sha256": "6f263a872c2fcbd99b4fc4f8c81efda4c45693249458e27f4bb0f8dca7210fb7"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -796,8 +796,8 @@
     },
     {
       "path": "scripts/sota_invoke_rate_snapshot.py",
-      "bytes": 23752,
-      "sha256": "b9395e5c4b500f7b31aa35d71f5ad233158957c5dc516faadcbc25d7af9b5e87"
+      "bytes": 25332,
+      "sha256": "b9f83e86c45242cd2e3c5ca39144509e61524280c9fc2e7fff315b15e826ca00"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
@@ -850,5 +850,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "ff852dc14b78e151b3f06336ad0a61726e37f18f14f15164ec40485f4ac3772d"
+  "corpus_sha256": "09fbf73ba52677e72aae020ec126f997099834562a2d29c17c1c397b9a49ed7b"
 }

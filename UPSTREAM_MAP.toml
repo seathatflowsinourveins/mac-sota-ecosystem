@@ -567,6 +567,7 @@ license = "Apache-2.0"
 desc_len = 591
 gitleaks_exit = 0
 pin_receipt_sha256 = "dd80f5bb8a275859b3579e089ab7994d94693ca78a604bd2f90af32d630c32c6"
+skillevaluator_tier1 = "2026-12-10: PII/License/Secrets/CodeRisk/Quality PASS; benign upstream Schema/Semver metadata gaps accepted because both skills are pinned by immutable commit SHA rather than semver (offline skillspector incomplete)"
 
 [pinned_skills.archify]
 layer = "M2"
@@ -577,6 +578,7 @@ license = "Apache-2.0"
 desc_len = 998
 gitleaks_exit = 0
 pin_receipt_sha256 = "620d9be012a78f02d534559afe33ccc4f067fd0b0ccd3eab46708b02889178e3"
+skillevaluator_tier1 = "2026-12-10: PII/License/Secrets/CodeRisk/Quality PASS; benign upstream Schema/Semver metadata gaps accepted because both skills are pinned by immutable commit SHA rather than semver (offline skillspector incomplete)"
 
 [pinned_skills.astral-agent-plugins]
 layer = "M2"

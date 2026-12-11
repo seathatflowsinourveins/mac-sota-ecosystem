@@ -77,8 +77,8 @@ Commit-pinned OSI Agent Skills tracked in [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.t
 
 | Skill ID | Upstream | License (SPDX) | Commit SHA | Details |
 | :--- | :--- | :--- | :--- | :--- |
-| `impeccable` | [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | Apache-2.0 | `bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382` | Frontend design/audit skill (`desc_len=591`, `gitleaks_exit=0`, receipt SHA-256 `dd80f5bb8a275859b3579e089ab7994d94693ca78a604bd2f90af32d630c32c6`) |
-| `archify` | [tt-a1i/archify](https://github.com/tt-a1i/archify) | Apache-2.0 | `528adc47b50aae0bc4bf04fe1e6c1c3c465b6e45` | Explorable architecture/diagram/explainer skill (`desc_len=998`, `gitleaks_exit=0`, receipt SHA-256 `620d9be012a78f02d534559afe33ccc4f067fd0b0ccd3eab46708b02889178e3`) |
+| `impeccable` | [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | Apache-2.0 | `bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382` | Frontend design/audit skill (`desc_len=591`, `gitleaks_exit=0`, receipt SHA-256 `dd80f5bb8a275859b3579e089ab7994d94693ca78a604bd2f90af32d630c32c6`; `SkillEvaluator` tier1 (`2026-12-10`): `PII/License/Secrets/CodeRisk/Quality PASS`; benign upstream `Schema/Semver` metadata gaps accepted because both skills are pinned by immutable commit SHA rather than semver; offline `skillspector` incomplete) |
+| `archify` | [tt-a1i/archify](https://github.com/tt-a1i/archify) | Apache-2.0 | `528adc47b50aae0bc4bf04fe1e6c1c3c465b6e45` | Explorable architecture/diagram/explainer skill (`desc_len=998`, `gitleaks_exit=0`, receipt SHA-256 `620d9be012a78f02d534559afe33ccc4f067fd0b0ccd3eab46708b02889178e3`; `SkillEvaluator` tier1 (`2026-12-10`): `PII/License/Secrets/CodeRisk/Quality PASS`; benign upstream `Schema/Semver` metadata gaps accepted because both skills are pinned by immutable commit SHA rather than semver; offline `skillspector` incomplete) |
 | `astral-agent-plugins` | [astral-sh/agent-plugins](https://github.com/astral-sh/agent-plugins) | Apache-2.0 | `5909ea5a409ca1c5cd089c5129fcd0c3467cf67f` | Official Astral skills (`ruff`, `ty`, `uv` under `plugins/astral/skills/{ruff,ty,uv}`, `gitleaks_exit=0`) |
 
 ## Pinned GitHub Actions

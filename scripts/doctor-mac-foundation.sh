@@ -1077,7 +1077,7 @@ PY
         fail "Global domain bleed detected in ~/.gemini/skills -> ~/.agents/skills: ${gemini_skill_check#BLEED:}"
         ;;
       SHADOW)
-        warn "${HOME}/.gemini/skills is non-empty and shadows ~/.agents/skills"
+        warn "${HOME}/.gemini/skills symlink is dangling or points outside canonical ~/.agents/skills (shadowing risk)"
         ;;
       *)
         fail "Failed to verify ~/.gemini/skills symlink parity (${gemini_skill_check})"
