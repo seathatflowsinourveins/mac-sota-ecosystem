@@ -194,6 +194,14 @@ def test_upstream_map_disjoint_and_complete() -> None:
                     f"UPSTREAM_MAP [pins.{winner}] != uv.lock"
                 )
 
+    pinned_skills = cfg.get("pinned_skills", {})
+    assert {"impeccable", "archify", "astral-agent-plugins"} <= set(pinned_skills.keys())
+    for sname in ("impeccable", "archify", "astral-agent-plugins"):
+        sentry = pinned_skills[sname]
+        assert sentry.get("license") == "Apache-2.0"
+        assert re.fullmatch(r"[0-9a-f]{40}", str(sentry.get("commit_sha", "")))
+        assert sentry.get("gitleaks_exit") == 0
+
 
 def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None:
     _create_valid_synthetic_repo(tmp_path)

@@ -1,9 +1,9 @@
 # Canonical Upstream Registry (M0–M7)
 
-As-of Date: `2026-12-09`
+As-of Date: `2026-12-10`
 Schema: `mac.upstream-map.v1`
 
-This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) and enforces 1:1 parity across `mise.toml`, `core/mise.config.toml`, `pyproject.toml`, `uv.lock`, `scripts/install-mac-foundation.sh`, `plugins/*/bin/*.sh`, and `.github/workflows/*.yml` via `scripts/check_upstream_drift.py --check-parity`. Under the `2026-12-09` cross-plane **Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine** rule ([ADR-0002](docs/adr/ADR-0002.md), [ADR-0004](docs/adr/ADR-0004.md)), project lockfiles, GitHub Actions SHAs, and non-harness `mise.toml` tools enforce the strict 7-day release cooldown, whereas interactive agent harnesses (`orca`, `agy`, `claude`, `codex`, `opencode`, `gemini-cli`) follow upstream stable and are recorded per machine at verified installed versions.
+This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) and enforces 1:1 parity across `mise.toml`, `core/mise.config.toml`, `pyproject.toml`, `uv.lock`, `scripts/install-mac-foundation.sh`, `plugins/*/bin/*.sh`, and `.github/workflows/*.yml` via `scripts/check_upstream_drift.py --check-parity`. Under the `2026-12-09` cross-plane **Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine** rule ([ADR-0002](docs/adr/ADR-0002.md), [ADR-0004](docs/adr/ADR-0004.md)), project lockfiles, GitHub Actions SHAs, and non-harness `mise.toml` tools enforce the strict 7-day release cooldown, whereas interactive agent harnesses (`orca`, `agy`, `claude`, `codex`, `opencode`, `pi`, `omp`, `hermes`, `gemini-cli`) follow upstream stable and are recorded per machine at verified installed versions.
 
 ## Disjoint OSI Upstream Layer Registry (`M0`–`M7`)
 
@@ -70,6 +70,16 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **Antigravity** | `first-party-cli-and-app` | `App 2.37.0 / agy CLI 1.5.27` | First-Party Proprietary (SDK `google-antigravity` Apache-2.0) | Interactive macOS GUI & CLI host governed under the `2026-12-09` Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule: verified Mac `agy 1.5.27` (installed under `~/.local/share/mise/installs/agy/1.5.25` via in-place auto-update; retained `1.5.22` preserved in `mise` `prune.exclude` for governed checks). Ecosystem plugins live off-repo under `~/.gemini/config/plugins/` and never mutate `~/.gemini/config/config.json`. Governed `mise.toml` / `core/mise.config.toml` export `AGY_CLI_DISABLE_AUTO_UPDATE=true` (Item 110; empirically honored by `agy` `1.5.22`/`1.5.25` while `agy update --help` exits `2` with zero flags). |
 | **Claude Code** | `first-party-cli` | `2.1.337` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`), recorded per machine at verified upstream-stable `2.1.337` (`2026-12-09`); zero global trading MCPs. |
 | **TouchDesigner/TDMCP** | `vendor-scoped-optional-mcp` | `1.1.58 (TDMCPSkills 1.4.3)` | Derivative Shared Use License + TDMCP Tool ToU (`NOASSERTION` — Non-OSI) | Explicit owner opt-in variant only (`plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json`, loopback `127.0.0.1:13316`); default bundle uses strict MIT `8beeeaaat/touchdesigner-mcp` + `@bottobot/td-mcp`. |
+
+## Declarative Pinned Agent Skills (`[pinned_skills]`)
+
+Commit-pinned OSI Agent Skills tracked in [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) (`[pinned_skills]`) and staged for `mise >= 2026.12.3` experimental `[skills]` once CI's cooled `mise 2026.12.0` pin clears cooldown:
+
+| Skill ID | Upstream | License (SPDX) | Commit SHA | Details |
+| :--- | :--- | :--- | :--- | :--- |
+| `impeccable` | [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | Apache-2.0 | `bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382` | Frontend design/audit skill (`desc_len=591`, `gitleaks_exit=0`, receipt SHA-256 `dd80f5bb8a275859b3579e089ab7994d94693ca78a604bd2f90af32d630c32c6`) |
+| `archify` | [tt-a1i/archify](https://github.com/tt-a1i/archify) | Apache-2.0 | `528adc47b50aae0bc4bf04fe1e6c1c3c465b6e45` | Explorable architecture/diagram/explainer skill (`desc_len=998`, `gitleaks_exit=0`, receipt SHA-256 `620d9be012a78f02d534559afe33ccc4f067fd0b0ccd3eab46708b02889178e3`) |
+| `astral-agent-plugins` | [astral-sh/agent-plugins](https://github.com/astral-sh/agent-plugins) | Apache-2.0 | `5909ea5a409ca1c5cd089c5129fcd0c3467cf67f` | Official Astral skills (`ruff`, `ty`, `uv` under `plugins/astral/skills/{ruff,ty,uv}`, `gitleaks_exit=0`) |
 
 ## Pinned GitHub Actions
 

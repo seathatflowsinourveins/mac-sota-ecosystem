@@ -34,13 +34,15 @@ readonly OLLAMA_NUM_PARALLEL_CAP="1"
 readonly CODEX_DEFAULT_MODEL="gpt-6.2-sol"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
-# Recorded Mac upstream-stable interactive harness baselines (2026-12-09; ADR-0004).
+# Recorded Mac upstream-stable interactive harness baselines (2026-12-10; 7-kept-runtime parity, ADR-0004).
 # Harnesses follow upstream stable per machine; drift emits WARN (never fatal FAIL).
 readonly RECORDED_MAC_AGY_VERSION="1.5.27"
 readonly RECORDED_MAC_CODEX_VERSION="0.174.0"
 readonly RECORDED_MAC_OPENCODE_VERSION="2.4.5"
 readonly RECORDED_MAC_CLAUDE_VERSION="2.1.337"
 readonly RECORDED_MAC_ORCA_VERSION="1.4.297"
+readonly RECORDED_MAC_OMP_VERSION="19.4.10"
+readonly RECORDED_MAC_HERMES_VERSION="1.0.0"
 readonly RECORDED_MAC_GEMINI_CLI_VERSION="0.72.0"
 
 PASS_COUNT=0
@@ -1037,13 +1039,56 @@ PY
     fi
   fi
 
-  if [[ -d "${HOME}/.gemini/skills" ]] && [[ -n "$(ls -A "${HOME}/.gemini/skills" 2>/dev/null || true)" ]]; then
+  local canonical_skills="${HOME}/.agents/skills"
+  if [[ -L "${HOME}/.gemini/skills" && -d "${canonical_skills}" && -n "${PYTHON_BIN}" ]]; then
+    local gemini_skill_check=""
+    gemini_skill_check="$("${PYTHON_BIN}" -I - "${HOME}/.gemini/skills" "${canonical_skills}" <<'PY' || echo "ERR:python_failed"
+import os, re, sys
+
+gemini_dir, canonical = sys.argv[1], sys.argv[2]
+bleed_re = re.compile(
+    r"nautilus|edgartools|alpaca|ibkr|tradingview|tv-official-mcp|quant-research|quantstats|mlfinlab|tier0|sota_data_root",
+    re.I,
+)
+if os.path.realpath(gemini_dir) != os.path.realpath(canonical):
+    print("SHADOW")
+    sys.exit(0)
+bad = []
+try:
+    for entry in sorted(os.listdir(canonical)):
+        if entry.startswith("."):
+            continue
+        if bleed_re.search(entry):
+            bad.append(entry)
+except OSError:
+    print("ERR:unreadable")
+    sys.exit(0)
+if bad:
+    print("BLEED:" + ",".join(bad))
+else:
+    print("OK")
+PY
+    )"
+    case "${gemini_skill_check}" in
+      OK)
+        pass "${HOME}/.gemini/skills symlinked directly to canonical ~/.agents/skills (domain-neutral Layer-A skills)"
+        ;;
+      BLEED:*)
+        fail "Global domain bleed detected in ~/.gemini/skills -> ~/.agents/skills: ${gemini_skill_check#BLEED:}"
+        ;;
+      SHADOW)
+        warn "${HOME}/.gemini/skills is non-empty and shadows ~/.agents/skills"
+        ;;
+      *)
+        fail "Failed to verify ~/.gemini/skills symlink parity (${gemini_skill_check})"
+        ;;
+    esac
+  elif [[ -d "${HOME}/.gemini/skills" ]] && [[ -n "$(ls -A "${HOME}/.gemini/skills" 2>/dev/null || true)" ]]; then
     warn "${HOME}/.gemini/skills is non-empty and shadows ~/.agents/skills"
   else
     pass "Zero ~/.gemini/skills shadowing of canonical ~/.agents/skills"
   fi
 
-  local canonical_skills="${HOME}/.agents/skills"
   if [[ ! -d "${canonical_skills}" ]]; then
     fail "Canonical skill root missing: ${canonical_skills}"
   elif [[ -z "${PYTHON_BIN}" ]]; then
@@ -1182,10 +1227,7 @@ PY
 # 5. Core CLI pins
 check_retired_shims_and_excluded_harnesses() {
   if [[ -z "${PYTHON_BIN}" ]]; then
-    fail "Python 3 interpreter missing; cannot verify retired shims and excluded harnesses"
-    if has_executable_bin omp; then
-      fail "Excluded standalone peer harness present (see ADR-0004): omp"
-    fi
+    fail "Python 3 interpreter missing; cannot verify retired shims"
     return 0
   fi
 
@@ -1197,18 +1239,17 @@ check_retired_shims_and_excluded_harnesses() {
     elif [[ "${rec}" == FAIL:* ]]; then
       fail "${rec#FAIL:}"
     fi
-  done < <("${PYTHON_BIN}" -I - "${HOME}" "${PATH}" 2>/dev/null <<'PY' || true
+  done < <("${PYTHON_BIN}" -I - "${HOME}" 2>/dev/null <<'PY' || true
 import os, pathlib, stat, sys
 
 home = pathlib.Path(sys.argv[1])
-path_env = sys.argv[2]
 
 # Retired global shims matching upstream agy-sota-convergence scripts/audit_ecosystem_hygiene.py
 # (RETIRED_SHIM_NAMES, including rtk parity from Manifest v3.4.4).
-# ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-0007.
+# ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-0007,
+# while retaining omp 19.4.10 among the 7 kept runtimes (2026-12-10 amendment).
 retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk", "omniroute")
 retired_names = frozenset(retired_order)
-excluded_names = frozenset(("omp",))
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
 forbidden_filenames = frozenset((
     "config.json",
@@ -1222,12 +1263,12 @@ forbidden_filenames = frozenset((
 ))
 forbidden_path_parts = frozenset(("upstream", ".ssh", ".aws", ".docker", ".kube", ".gnupg"))
 
-# Matches agy-sota-convergence scripts/audit_ecosystem_hygiene.py plus ~/.bun/bin for omp.
+# Matches agy-sota-convergence scripts/audit_ecosystem_hygiene.py scan roots.
 scan_specs = (
-    (".local/share/mise/shims", True, True),
-    (".local/bin", True, True),
-    (".local/npm-global/bin", True, True),
-    (".bun/bin", False, True),
+    (".local/share/mise/shims", True),
+    (".local/bin", True),
+    (".local/npm-global/bin", True),
+    (".bun/bin", False),
 )
 
 retired_found = set()
@@ -1254,29 +1295,7 @@ def is_eligible_dir(path):
         return False
 
 
-omp_found = False
-for raw_dir in path_env.split(os.pathsep):
-    pdir = pathlib.Path(raw_dir or ".")
-    if matches_forbidden(pdir):
-        continue
-    try:
-        if matches_forbidden(pdir.resolve(strict=False)):
-            continue
-    except (OSError, RuntimeError):
-        continue
-    cand_omp = pdir / "omp"
-    if os.path.isfile(cand_omp) and os.access(cand_omp, os.X_OK):
-        if not matches_forbidden(cand_omp):
-            try:
-                if not matches_forbidden(cand_omp.resolve(strict=False)):
-                    omp_found = True
-                    break
-            except (OSError, RuntimeError):
-                omp_found = True
-                break
-
-
-for rel_dir, check_retired, check_excluded in scan_specs:
+for rel_dir, check_retired in scan_specs:
     sdir = home / rel_dir
     if not is_eligible_dir(sdir):
         continue
@@ -1307,8 +1326,6 @@ for rel_dir, check_retired, check_excluded in scan_specs:
         cand = p.stem.casefold() if p.suffix.casefold() in exec_suffixes else ""
         if check_retired and cand in retired_names:
             retired_found.add(cand)
-        elif check_excluded and cand in excluded_names:
-            omp_found = True
 
 for bad_dir, err in unreadable:
     sys.stdout.write(
@@ -1317,8 +1334,6 @@ for bad_dir, err in unreadable:
 for shim in retired_order:
     if shim in retired_found:
         sys.stdout.write(f"FAIL:Retired global shim present: {shim}\0")
-if omp_found:
-    sys.stdout.write("FAIL:Excluded standalone peer harness present (see ADR-0004): omp\0")
 sys.stdout.write("OK\0")
 PY
   )
@@ -1405,6 +1420,8 @@ check_core_bins() {
   check_harness_version "opencode" "opencode CLI" "${RECORDED_MAC_OPENCODE_VERSION}" "false"
   check_harness_version "claude" "claude CLI" "${RECORDED_MAC_CLAUDE_VERSION}" "false"
   check_harness_version "orca" "orca CLI" "${RECORDED_MAC_ORCA_VERSION}" "false"
+  check_harness_version "omp" "omp CLI" "${RECORDED_MAC_OMP_VERSION}" "false"
+  check_harness_version "hermes" "hermes CLI" "${RECORDED_MAC_HERMES_VERSION}" "false"
   check_harness_version "gemini" "gemini-cli" "${RECORDED_MAC_GEMINI_CLI_VERSION}" "false"
   for bin in zensical skillevaluator; do
     if has_executable_bin "${bin}"; then

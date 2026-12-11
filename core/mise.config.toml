@@ -30,3 +30,13 @@ XERJ_DISABLE_FEEDBACK = "true"
 PROMPTFOO_DISABLE_TELEMETRY = "1"
 PROMPTFOO_DISABLE_UPDATE = "1"
 PROMPTFOO_DISABLE_REMOTE_GENERATION = "1"
+
+# Declarative Agent Skill Pins (SSOT: UPSTREAM_MAP.toml [pinned_skills], 2026-12-10).
+# Kept commented while CI pins cooled mise 2026.12.0; native experimental `[skills]`
+# activates once mise promotes to >= 2026.12.3 after the 7-day cooldown clears:
+# [skills]
+# impeccable = { source = "github:pbakaus/impeccable", ref = "bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382" }
+# archify = { source = "github:tt-a1i/archify", ref = "528adc47b50aae0bc4bf04fe1e6c1c3c465b6e45" }
+# ruff = { source = "github:astral-sh/agent-plugins", path = "plugins/astral/skills/ruff", ref = "5909ea5a409ca1c5cd089c5129fcd0c3467cf67f" }
+# ty = { source = "github:astral-sh/agent-plugins", path = "plugins/astral/skills/ty", ref = "5909ea5a409ca1c5cd089c5129fcd0c3467cf67f" }
+# uv = { source = "github:astral-sh/agent-plugins", path = "plugins/astral/skills/uv", ref = "5909ea5a409ca1c5cd089c5129fcd0c3467cf67f" }

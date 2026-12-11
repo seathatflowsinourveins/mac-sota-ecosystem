@@ -362,6 +362,7 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         "scripts/migrate_omniroute.py",
         "scripts/precheck_guard.py",
         "scripts/sota_ecosystem_lead_manifest.py",
+        "scripts/sota_invoke_rate_snapshot.py",
         "scripts/sync_mac_manifest.py",
         "evals/mac_harness_eval.py",
         "evals/promptfoo_mac_eval.yaml",

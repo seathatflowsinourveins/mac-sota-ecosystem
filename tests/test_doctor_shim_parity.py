@@ -20,7 +20,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCTOR_SCRIPT = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
-EXPECTED_OMP_FAILURE = "Excluded standalone peer harness present (see ADR-0004): omp"
 UPSTREAM_RETIRED_SHIMS = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
 MAC_EXTENSION_RETIRED_SHIMS = ("omniroute",)
 ALL_RETIRED_SHIMS = (*UPSTREAM_RETIRED_SHIMS, *MAC_EXTENSION_RETIRED_SHIMS)
@@ -210,24 +209,63 @@ def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path)
     assert any("Retired OmniRoute LaunchAgent present" in msg for msg in data_link["failures"])
 
 
-def test_doctor_flags_regular_file_npm_global_omp(tmp_path: Path) -> None:
+def test_doctor_accepts_kept_omp_and_hermes_baselines(tmp_path: Path) -> None:
     fake_home, mock_bin = _make_clean_home(tmp_path)
-    target = fake_home / ".local" / "npm-global" / "bin" / "omp"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (mock_bin / "omp").write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.4.10"; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    (mock_bin / "omp").chmod(0o755)
+    (mock_bin / "hermes").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "${1:-}" = --version ]; then echo "Hermes Agent v1.0.0 (2026.9.24)"; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "hermes").chmod(0o755)
 
     rc, data = _run_doctor_json(fake_home, mock_bin)
-    assert rc != 0
-    assert data["verdict"] == "FAIL"
-    assert EXPECTED_OMP_FAILURE in data["failures"]
+    assert rc == 0, f"Kept 7-runtime binaries omp/hermes failed doctor: {data}"
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["warn_count"] == 0
+
+
+def test_doctor_handles_gemini_skills_symlink_parity_and_domain_bleed(tmp_path: Path) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    # 1. Domain-neutral skill in ~/.agents/skills + ~/.gemini/skills symlink -> PASS with 0 warnings
+    (fake_home / ".agents" / "skills" / "impeccable").mkdir(parents=True)
+    gemini_skills = fake_home / ".gemini" / "skills"
+    gemini_skills.symlink_to(fake_home / ".agents" / "skills")
+    rc_ok, data_ok = _run_doctor_json(fake_home, mock_bin)
+    assert rc_ok == 0, f"Canonical ~/.gemini/skills symlink failed: {data_ok}"
+    assert data_ok["verdict"] == "PASS"
+    assert data_ok["fail_count"] == 0
+    assert data_ok["warn_count"] == 0
+
+    # 2. Domain bleed skill under ~/.agents/skills fails closed
+    bleed_dir = fake_home / ".agents" / "skills" / "alpaca-trader"
+    bleed_dir.mkdir()
+    rc_bleed, data_bleed = _run_doctor_json(fake_home, mock_bin)
+    assert rc_bleed != 0
+    assert data_bleed["verdict"] == "FAIL"
+    assert any(
+        "Global domain bleed detected in ~/.gemini/skills" in f for f in data_bleed["failures"]
+    )
+    bleed_dir.rmdir()
+
+    # 3. Non-symlink non-empty ~/.gemini/skills shadowing directory still emits WARN
+    gemini_skills.unlink()
+    (gemini_skills / "shadow-skill").mkdir(parents=True)
+    rc_warn, data_warn = _run_doctor_json(fake_home, mock_bin)
+    assert rc_warn == 0
+    assert data_warn["verdict"] == "PASS"
+    assert any("shadows ~/.agents/skills" in w for w in data_warn["warnings"])
 
 
 @pytest.mark.parametrize(
     ("rel_path", "expected_failure"),
     [
-        (".local/bin/omp.sh", EXPECTED_OMP_FAILURE),
-        (".local/npm-global/bin/omp", EXPECTED_OMP_FAILURE),
-        (".local/npm-global/bin/omp.CMD", EXPECTED_OMP_FAILURE),
         (".local/bin/qmd.sh", "Retired global shim present: qmd"),
         (".local/npm-global/bin/omc.ps1", "Retired global shim present: omc"),
         (".local/share/mise/shims/OMX.BAT", "Retired global shim present: omx"),
@@ -380,7 +418,6 @@ def test_doctor_still_flags_scan_dir_symlink_outside_forbidden_boundaries(tmp_pa
     assert rc != 0
     assert data["verdict"] == "FAIL"
     assert "Retired global shim present: qmd" in data["failures"]
-    assert EXPECTED_OMP_FAILURE in data["failures"]
 
 
 def test_doctor_fails_closed_on_symlink_loop_scan_dir(tmp_path: Path) -> None:
@@ -397,29 +434,6 @@ def test_doctor_fails_closed_on_symlink_loop_scan_dir(tmp_path: Path) -> None:
     assert any(
         "Unreadable shim scan directory" in msg and str(loop_a) in msg for msg in data["failures"]
     ), f"Missing symlink-loop unreadable failure in {data['failures']}"
-
-
-@pytest.mark.parametrize("path_prefix", [":", ""])
-def test_doctor_empty_path_component_resolves_cwd_for_omp(tmp_path: Path, path_prefix: str) -> None:
-    fake_home, mock_bin = _make_clean_home(tmp_path)
-    cwd_dir = tmp_path / "cwd_with_omp"
-    cwd_dir.mkdir()
-    omp_bin = cwd_dir / "omp"
-    omp_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    omp_bin.chmod(0o755)
-    path_val = f":{mock_bin}:/usr/bin:/bin" if path_prefix == ":" else f"{mock_bin}::/usr/bin:/bin"
-    proc = subprocess.run(
-        [BASH_BIN, str(DOCTOR_SCRIPT), "--json"],
-        cwd=cwd_dir,
-        env={"HOME": str(fake_home), "PATH": path_val},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    data: dict[str, Any] = json.loads(proc.stdout)
-    assert proc.returncode != 0
-    assert data["verdict"] == "FAIL"
-    assert EXPECTED_OMP_FAILURE in data["failures"]
 
 
 def test_doctor_rtk_retired_shim_upstream_parity_and_non_exec_handling(tmp_path: Path) -> None:

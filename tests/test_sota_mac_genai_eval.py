@@ -441,3 +441,20 @@ def test_otlp_loopback_http_and_single_shlex_ssh_validation(
         check=True,
     )
     assert json.loads(bash_check.stdout) == [tokens[2], url_with_query]
+
+    # NB-1: ssh_export_error exception text must scrub raw user@host before receipts
+    def _fake_run_timeout(cmd: list[str], **_kwargs: Any) -> _FakeProc:
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=12)
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run_timeout)
+    err_ssh = mod.export_otlp_payload(
+        receipt.otlp_payload,
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="operator@192.0.2.10",
+    )
+    assert err_ssh.attempted is True
+    assert err_ssh.exported_ok is False
+    assert err_ssh.detail.startswith("ssh_export_error:")
+    assert "operator" not in err_ssh.detail
+    assert "192.0.2.10" not in err_ssh.detail
