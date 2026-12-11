@@ -6,3 +6,23 @@
 id = "GHSA-w8v5-vhqr-4h9v"
 effectiveUntil = 2027-02-28
 reason = "Mandatory transitive dependency diskcache==5.6.3 via dspy==3.5.0 (CVSS v4 5.2 Medium, local cache-write code-execution scope mitigated by dspy default restrict_pickle=True; no upstream patched version on PyPI as of 2026-12-01)."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+effectiveUntil = 2027-01-15
+reason = "Mandatory transitive dependency orjson==3.13.0 via optional research group dspy==3.5.0 (CVE-2026-111182 / GHSA-8w9h-qcf8-jg86; no upstream patched version on PyPI as of 2026-12-10; not exposed to untrusted remote JSON input)."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+effectiveUntil = 2027-01-15
+reason = "Mandatory transitive dependency orjson==3.13.0 via optional research group dspy==3.5.0 (CVE-2026-111186 / GHSA-gxwc-9pfr-x84p; no upstream patched version on PyPI as of 2026-12-10; not exposed to untrusted remote JSON input)."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+effectiveUntil = 2027-01-15
+reason = "Mandatory transitive dependency orjson==3.13.0 via optional research group dspy==3.5.0 (CVE-2026-111189 / GHSA-xx49-6mph-j9xm; no upstream patched version on PyPI as of 2026-12-10; not exposed to untrusted remote JSON input)."
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+effectiveUntil = 2027-01-15
+reason = "Mandatory transitive dependency orjson==3.13.0 via optional research group dspy==3.5.0 (CVE-2026-120506 / GHSA-x24x-6cph-g679; no upstream patched version on PyPI as of 2026-12-10; not exposed to untrusted remote JSON input)."

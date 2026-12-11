@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-12-09"
+verified_date = "2026-12-10"
 
 [rules]
 platform_target = "darwin-arm64"
@@ -72,7 +72,7 @@ name = "Claude Code"
 kind = "first-party-cli"
 version = "2.1.337"
 license_class = "First-Party Proprietary"
-boundary = "Optional native OAuth CLI participant in 6-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), recorded per machine at verified upstream-stable 2.1.337 (2026-12-09, ADR-0004); zero global trading MCPs."
+boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), recorded per machine at verified upstream-stable 2.1.337 (2026-12-09; held under 7d cooldown in repo pins, ADR-0004); zero global trading MCPs."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "TouchDesigner/TDMCP"
@@ -106,8 +106,16 @@ rejected_overlaps = ["retired-qmd-daemon", "unpinned-cloud-rag-wrappers", "docke
 [layers.M2]
 name = "Multi-Runtime Agent Harness & Local Loopback Model Routing"
 winners = ["ollama", "mlx-lm", "codex", "opencode", "pi", "gemini-cli", "bifrost"]
+kept_interactive_runtimes = [
+  "antigravity",
+  "claude-code",
+  "codex",
+  "opencode",
+  "pi",
+  "omp",
+  "hermes",
+]
 rejected_overlaps = [
-  "excluded-oh-my-pi-peer-harness",
   "legacy-omx-omc-stop-hooks",
   "retired-omniroute-oauth-proxy",
   "cliproxyapi-oauth-proxy",
@@ -543,3 +551,45 @@ repo = "zensical/zensical"
 pypi_package = "zensical"
 version = "0.1.4"
 license = "MIT"
+
+# ---------------------------------------------------------------------------
+# Declarative Commit-Pinned Agent Skills (Apache-2.0 / MIT; ~/.agents/skills)
+# Staged here cleanly while CI mise stays on cooled 2026.12.0; maps 1:1 to
+# mise >= 2026.12.3 experimental `[skills]` once mise cooldown clears.
+# ---------------------------------------------------------------------------
+
+[pinned_skills.impeccable]
+layer = "M2"
+repo = "pbakaus/impeccable"
+source = "github:pbakaus/impeccable"
+commit_sha = "bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382"
+license = "Apache-2.0"
+desc_len = 591
+gitleaks_exit = 0
+pin_receipt_sha256 = "dd80f5bb8a275859b3579e089ab7994d94693ca78a604bd2f90af32d630c32c6"
+skillevaluator_tier1 = "2026-12-10: PII/License/Secrets/CodeRisk/Quality PASS; benign upstream Schema/Semver metadata gaps accepted because both skills are pinned by immutable commit SHA rather than semver (offline skillspector incomplete)"
+
+[pinned_skills.archify]
+layer = "M2"
+repo = "tt-a1i/archify"
+source = "github:tt-a1i/archify"
+commit_sha = "528adc47b50aae0bc4bf04fe1e6c1c3c465b6e45"
+license = "Apache-2.0"
+desc_len = 998
+gitleaks_exit = 0
+pin_receipt_sha256 = "620d9be012a78f02d534559afe33ccc4f067fd0b0ccd3eab46708b02889178e3"
+skillevaluator_tier1 = "2026-12-10: PII/License/Secrets/CodeRisk/Quality PASS; benign upstream Schema/Semver metadata gaps accepted because both skills are pinned by immutable commit SHA rather than semver (offline skillspector incomplete)"
+
+[pinned_skills.astral-agent-plugins]
+layer = "M2"
+repo = "astral-sh/agent-plugins"
+source = "github:astral-sh/agent-plugins"
+commit_sha = "5909ea5a409ca1c5cd089c5129fcd0c3467cf67f"
+license = "Apache-2.0"
+skills = ["ruff", "ty", "uv"]
+paths = [
+  "plugins/astral/skills/ruff",
+  "plugins/astral/skills/ty",
+  "plugins/astral/skills/uv",
+]
+gitleaks_exit = 0

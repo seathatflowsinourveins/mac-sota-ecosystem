@@ -142,9 +142,14 @@ def _redacted_ssh_target(target: str, port: int) -> str:
     return f"ssh://sha256-{digest}:{port}"
 
 
-def _scrub_host(raw: bytes | None, target: str) -> str:
-    """Decode ssh stderr and drop raw ``user@host`` / host tokens before receipts."""
-    text = (raw or b"").decode("utf-8", "replace")
+def _scrub_host(raw: bytes | str | None, target: str) -> str:
+    """Decode ssh stderr/errors and drop raw ``user@host`` / host tokens before receipts."""
+    if raw is None:
+        text = ""
+    elif isinstance(raw, bytes):
+        text = raw.decode("utf-8", "replace")
+    else:
+        text = raw
     for token in (target, target.rpartition("@")[2], target.partition("@")[0]):
         if token:
             text = text.replace(token, "<redacted>")
@@ -1042,7 +1047,7 @@ def export_otlp_payload(
                 target=safe_target,
                 http_status=None,
                 exported_ok=False,
-                detail=f"ssh_export_error:{exc}",
+                detail=f"ssh_export_error:{_scrub_host(str(exc), eff_host)[:120]}",
             )
 
     req = urllib.request.Request(  # noqa: S310 - scheme and loopback host validated above

@@ -81,7 +81,10 @@ def test_all_eight_adrs_exist_and_conform_to_mac_adr_v1() -> None:
         assert fm["schema"] == "mac.adr.v1", f"{adr_id}: unexpected schema {fm['schema']}"
         assert fm["id"] == adr_id, f"{adr_id}: id mismatch {fm['id']}"
         assert fm["status"] == "accepted", f"{adr_id}: expected accepted status"
-        assert str(fm["date"]) == "2026-11-28", f"{adr_id}: unexpected date {fm['date']}"
+        expected_date = (
+            "2026-12-10" if adr_id in {"ADR-0004", "ADR-0005", "ADR-0008"} else "2026-11-28"
+        )
+        assert str(fm["date"]) == expected_date, f"{adr_id}: unexpected date {fm['date']}"
         assert isinstance(fm["title"], str) and len(fm["title"]) >= 10
         assert isinstance(fm["deciders"], list) and "owner" in fm["deciders"]
         assert isinstance(fm["supersedes"], list)
@@ -148,6 +151,12 @@ def test_adr_0004_independent_omp_and_pi_rationale_parity() -> None:
         "SHA256SUMS",
         "aqua:earendil-works/pi@1.7.0",
         "top-10 contributor snapshot",
+        "7-Runtime Harness Parity",
+        "19.4.10",
+        "Hermes",
+        "bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382",
+        "528adc47b50aae0bc4bf04fe1e6c1c3c465b6e45",
+        "5909ea5a409ca1c5cd089c5129fcd0c3467cf67f",
     ):
         assert required_token in adr0004, (
             f"ADR-0004.md missing verified rationale token: {required_token}"
@@ -156,7 +165,11 @@ def test_adr_0004_independent_omp_and_pi_rationale_parity() -> None:
     upstream_map = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
     m2_rejected = upstream_map["layers"]["M2"]["rejected_overlaps"]
     assert "retired-oh-my-pi-wrapper" not in m2_rejected
-    assert "excluded-oh-my-pi-peer-harness" in m2_rejected
+    assert "excluded-oh-my-pi-peer-harness" not in m2_rejected
+    m2_kept = upstream_map["layers"]["M2"]["kept_interactive_runtimes"]
+    assert {"antigravity", "claude-code", "codex", "opencode", "pi", "omp", "hermes"} == set(
+        m2_kept
+    )
 
 
 def test_adr_0004_durable_normal_speed_and_routine_native_defaults() -> None:

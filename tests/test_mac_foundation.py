@@ -593,9 +593,6 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     retired_shim = fake_home / ".local" / "bin" / "qmd"
     retired_shim.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     retired_shim.chmod(0o755)
-    excluded_harness = fake_home / ".local" / "bin" / "omp"
-    excluded_harness.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    excluded_harness.chmod(0o755)
     (fake_home / "Library" / "LaunchAgents").mkdir(parents=True, exist_ok=True)
     (fake_home / "Library" / "LaunchAgents" / "com.mac-sota.qmd-daemon.plist").write_text(
         "<plist/>", encoding="utf-8"
@@ -634,7 +631,6 @@ def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_pat
     assert "Global domain/host bleed detected" in failures_joined
     assert ".codex/config.toml" in failures_joined
     assert "Retired global shim present: qmd" in failures_joined
-    assert "Excluded standalone peer harness present (see ADR-0004): omp" in failures_joined
     assert "Retired custom LaunchAgent present" in failures_joined
 
     # Empty-output lsof exit code 2 MUST fail closed rather than silently passing.
@@ -1204,46 +1200,45 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
     return fake_home, mock_bin
 
 
-def test_doctor_detects_excluded_omp_across_install_paths(tmp_path: Path) -> None:
+def test_doctor_accepts_kept_omp_and_warns_on_version_drift(tmp_path: Path) -> None:
     doctor_script = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
-    expected_failure = "Excluded standalone peer harness present (see ADR-0004): omp"
+    fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
+    omp_path = mock_bin / "omp"
+    omp_path.write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.4.10"; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    omp_path.chmod(0o755)
 
-    cases = ("npm_global", "bun_global", "path_homebrew", "mise_shim")
-    for case in cases:
-        case_root = tmp_path / case
-        fake_home, mock_bin = _make_clean_doctor_fixture(case_root, curl_code="200")
-        extra_path_entries: list[str] = []
+    proc = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"omp 19.4.10 baseline failed: {proc.stdout}"
+    data = json.loads(proc.stdout)
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["warn_count"] == 0
 
-        if case == "npm_global":
-            omp_path = fake_home / ".local" / "npm-global" / "bin" / "omp"
-        elif case == "bun_global":
-            omp_path = fake_home / ".bun" / "bin" / "omp"
-        elif case == "path_homebrew":
-            brew_bin = case_root / "custom_brew_bin"
-            omp_path = brew_bin / "omp"
-            extra_path_entries.append(str(brew_bin))
-        else:
-            omp_path = fake_home / ".local" / "share" / "mise" / "shims" / "omp"
-
-        omp_path.parent.mkdir(parents=True, exist_ok=True)
-        omp_path.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-        omp_path.chmod(0o755)
-
-        path_parts = [*extra_path_entries, str(mock_bin), "/usr/bin", "/bin"]
-        proc = subprocess.run(
-            [BASH_BIN, str(doctor_script), "--json"],
-            env={
-                "HOME": str(fake_home),
-                "PATH": ":".join(path_parts),
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert proc.returncode != 0, f"case={case} unexpectedly passed: {proc.stdout}"
-        data = json.loads(proc.stdout)
-        assert data["verdict"] == "FAIL", f"case={case} data={data}"
-        assert expected_failure in data["failures"], f"case={case} failures={data['failures']}"
+    # Upstream-stable newer omp version emits WARN, never FAIL.
+    omp_path.write_text(
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.5.0"; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    proc_drift = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env={"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_drift.returncode == 0
+    data_drift = json.loads(proc_drift.stdout)
+    assert data_drift["verdict"] == "PASS"
+    assert any("omp CLI" in msg and "19.4.10" in msg for msg in data_drift["warnings"])
 
 
 def test_doctor_without_launchd_vs_live_xerj_health(tmp_path: Path) -> None:
