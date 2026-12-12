@@ -178,6 +178,14 @@ _IMPLICIT_USER_STOPWORDS: frozenset[str] = frozenset(
 
 _SSH_DIAGNOSTIC_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
+        re.compile(r"(?i)\b(permanently\s+added)\s+(['\"])(?!<redacted>\2)[^'\"\r\n]+\2"),
+        r"\1 \2<redacted>\2",
+    ),
+    (
+        re.compile(r"(?i)\b(authenticity\s+of\s+host)\s+(['\"])(?!<redacted>\2)[^'\"\r\n]+\2"),
+        r"\1 \2<redacted>\2",
+    ),
+    (
         re.compile(
             r"(?i)\b(connect to host|resolve hostname|for host)\s+"
             r"(?!<redacted>)(?:\[[0-9A-Fa-f:%]+\]|[^\s:;,()'\"\]]+)"

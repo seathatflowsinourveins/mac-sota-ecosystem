@@ -815,3 +815,123 @@ def test_ssh_g_timeout_and_nonzero_fallback_scrubs_hosts_and_standalone_users(
     assert "<redacted>" in exp_both_to.detail
     assert "mixed-acct" not in exp_both_to.detail.lower()
     assert "upper-peer.example.org" not in exp_both_to.detail.lower()
+
+
+@pytest.mark.parametrize(
+    ("case_id", "stderr_line", "expected_fragment", "forbidden_tokens"),
+    [
+        (
+            "permanently_added_host_and_ipv4",
+            "Warning: Permanently added 'peer-dns.example.org,203.0.113.42' "
+            "(ED25519) to the list of known hosts.",
+            "Warning: Permanently added '<redacted>' (ED25519)",
+            ("peer-dns.example.org", "203.0.113.42"),
+        ),
+        (
+            "permanently_added_bracketed_port_ipv4",
+            "Warning: Permanently added '[peer-dns.example.org]:2222,[198.51.100.88]:2222' "
+            "(ED25519) to the list of known hosts.",
+            "Warning: Permanently added '<redacted>' (ED25519)",
+            ("peer-dns.example.org", "198.51.100.88"),
+        ),
+        (
+            "permanently_added_bracketed_port_ipv6",
+            "Warning: Permanently added '[peer-dns.example.org]:2222,[2001:db8::42]:2222' "
+            "(ECDSA) to the list of known hosts.",
+            "Warning: Permanently added '<redacted>' (ECDSA)",
+            ("peer-dns.example.org", "2001:db8::42"),
+        ),
+        (
+            "authenticity_host_and_ipv4",
+            "The authenticity of host 'peer-dns.example.org (192.0.2.77)' can't be established.",
+            "The authenticity of host '<redacted>' can't be established.",
+            ("peer-dns.example.org", "192.0.2.77"),
+        ),
+        (
+            "authenticity_bracketed_port_ipv4",
+            "The authenticity of host '[peer-dns.example.org]:2222 (192.0.2.77)' "
+            "can't be established.",
+            "The authenticity of host '<redacted>' can't be established.",
+            ("peer-dns.example.org", "192.0.2.77"),
+        ),
+        (
+            "authenticity_bracketed_port_ipv6",
+            "The authenticity of host '[peer-dns.example.org]:2222 (2001:db8::77)' "
+            "can't be established.",
+            "The authenticity of host '<redacted>' can't be established.",
+            ("peer-dns.example.org", "2001:db8::77"),
+        ),
+    ],
+)
+def test_ssh_quoted_diagnostics_scrub_permanently_added_and_authenticity_without_ssh_g_ip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    stderr_line: str,
+    expected_fragment: str,
+    forbidden_tokens: tuple[str, ...],
+) -> None:
+    """PR #66 follow-up: OpenSSH quoted diagnostics redact DNS-resolved IPs absent from ssh -G."""
+    # 1. Direct _scrub_host checks both un-scrubbed and partially-scrubbed (hostname known, IP not).
+    direct = mod._scrub_host(
+        stderr_line,
+        "peer-dns.example.org",
+        scrub_ssh_diagnostics=True,
+    )
+    assert expected_fragment in direct, f"{case_id}: unexpected direct scrub output {direct!r}"
+    for tok in forbidden_tokens:
+        assert tok not in direct.lower(), f"{case_id}: leaked {tok!r} in direct scrub {direct!r}"
+
+    # Idempotence: already-redacted quoted token remains unchanged.
+    assert mod._scrub_host(direct, "peer-dns.example.org", scrub_ssh_diagnostics=True) == direct
+
+    # 2. End-to-end export_otlp_payload where ssh -G knows ONLY the hostname (zero IP in ssh -G).
+    class _SshGHostnameOnlyProc:
+        returncode = 0
+        stdout = b"host peer-alias\nuser synth-ops\nhostname peer-dns.example.org\n"
+        stderr = b""
+
+    class _QuotedDiagFailProc:
+        returncode = 255
+        stdout = b""
+        stderr = (stderr_line + "\n").encode("utf-8")
+
+    def _run_hostname_only(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            return _SshGHostnameOnlyProc()
+        return _QuotedDiagFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_hostname_only)
+    reports = tmp_path / case_id
+    _write_clean_artifacts(reports)
+    receipt = mod.evaluate_reports_dir(
+        reports,
+        export_otlp_ssh_remote=True,
+        remote_ssh_host="peer-alias",
+    )
+    assert receipt.otlp_export.attempted is True
+    assert receipt.otlp_export.exported_ok is False
+    assert expected_fragment in receipt.otlp_export.detail
+    serialized_lower = receipt.model_dump_json().lower()
+    for tok in (*forbidden_tokens, "peer-alias", "synth-ops"):
+        assert tok not in receipt.otlp_export.detail.lower()
+        assert tok not in serialized_lower
+
+    # 3. Same stderr when ssh -G itself times out (neither hostname nor DNS IP known to ssh -G).
+    def _run_ssh_g_timeout(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=3)
+        return _QuotedDiagFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_ssh_g_timeout)
+    exp_timeout = mod.export_otlp_payload(
+        {"resourceSpans": []},
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="peer-alias",
+    )
+    assert exp_timeout.attempted is True
+    assert exp_timeout.exported_ok is False
+    assert expected_fragment in exp_timeout.detail
+    for tok in (*forbidden_tokens, "peer-alias"):
+        assert tok not in exp_timeout.detail.lower()

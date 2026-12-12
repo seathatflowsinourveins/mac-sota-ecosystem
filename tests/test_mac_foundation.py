@@ -977,8 +977,10 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         json.dumps(
             {
                 "mcpServers": {
-                    "codebase-memory-mcp": {"command": str(cbm_shim)},
-                    "xerj": {"command": str(mock_bin / "xerj")},
+                    "codebase-memory-mcp": {
+                        "command": "~/.local/share/mise/shims/codebase-memory-mcp"
+                    },
+                    "xerj": {"command": "xerj"},
                 }
             }
         )
@@ -1175,8 +1177,10 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         json.dumps(
             {
                 "mcpServers": {
-                    "codebase-memory-mcp": {"command": str(cbm_shim)},
-                    "xerj": {"command": str(mock_bin / "xerj")},
+                    "codebase-memory-mcp": {
+                        "command": "~/.local/share/mise/shims/codebase-memory-mcp"
+                    },
+                    "xerj": {"command": "xerj"},
                 }
             }
         )

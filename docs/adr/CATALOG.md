@@ -1,8 +1,8 @@
 # Architecture Decision Record Catalog (`mac.adr.v1`)
 
-The Mac SOTA Ecosystem (`M0`–`M7`) follows [MADR 4.0.0](https://github.com/adr/madr/releases/tag/4.0.0) with a local `mac.adr.v1` profile that defines the YAML frontmatter and fitness checks. Each ADR lists its verification steps under `fitness-checks`.
+The Mac SOTA Ecosystem (`M0`–`M7`) separates the **Upstream MADR 4.0.0 Template Format** ([adr/madr 4.0.0 template](https://github.com/adr/madr/tree/4.0.0/template)) from **Local Governance Policy Thresholds** (`mac.adr.v1` YAML frontmatter, bounded `8/8` ADR ceiling with `0` `ADR-0009`, `MAC_BROKER_PORTS=0`, and mechanized `fitness-checks`). Aligned to reconciled blueprint `ARCH-REPLACE-2026-12-12` (SHA-256 `4a757ca17a0975231610c1bd33421d7c22bc349f47f24373ac7e873bb519f55e`) and signed AGY PR `#80` (`d367e1ca` / `b3d6dba6`), bounded in-place `2026-12-12` amendments strictly separate **Actual Current State (Observed)** from **Planned Target (Unshipped)** and carry `Date`, `Evidence`, `Consequence`, and `Revisit condition`.
 
-**Summary:** `8/8` Accepted · `0` Superseded · Schema: `mac.adr.v1`
+**Summary:** `8/8` Accepted · `0` Superseded · `0` `ADR-0009` · Schema: `mac.adr.v1`
 
 | ID | Title | Layer | Status | Date | Supersedes | Superseded By |
 |---|---|---|---|---|---|---|
@@ -17,6 +17,6 @@ The Mac SOTA Ecosystem (`M0`–`M7`) follows [MADR 4.0.0](https://github.com/adr
 
 ## Lifecycle Policy
 
-1. **Amendments and supersession.** Evaluate upstream replacements on technical quality and capability under Decision D3 in [ADR-0002](ADR-0002.md). Record the evidence for a change. When a new ADR replaces an existing one, set the earlier record’s `status` to `superseded` and link the two records through `superseded-by` and `supersedes`. Update this catalog, the Zensical navigation, and the accepted-record checks in the contract tests, clean-install verifier, and manifest generator before resealing the manifest.
+1. **Bounded In-Place Amendments & Supersession (`8/8` Ceiling, `0` `ADR-0009`):** Evaluate upstream replacements on technical quality and capability under Decision D3 in [ADR-0002](ADR-0002.md) and the 5-Question Zero-Self-Invention Gate (`agy-sota-convergence` `ADR-0001`). Revise owning layer records (`ADR-0001`–`ADR-0008`) in place with dated `Date` / `Evidence` / `Consequence` / `Revisit condition` blocks rather than spawning `ADR-0009`, relying on Git history for prior snapshots. Keep **Actual Current State (Observed)** strictly separated from **Planned Target (Unshipped)**, and update this catalog, Zensical navigation, contract tests, clean-install verifier, and manifest seal together.
 2. **Domain Neutrality:** Every ADR in this repository stays strictly domain-neutral and portable across general software, research, and creative workflows (`MAC_BROKER_PORTS=0`).
 3. **Mechanized Verification:** `tests/test_creative_plugins_and_adrs.py` validates YAML frontmatter, catalog completeness, `zensical.toml` navigation parity, and zero broken internal links on every commit.
