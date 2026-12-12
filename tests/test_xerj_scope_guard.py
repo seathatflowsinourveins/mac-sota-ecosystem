@@ -258,7 +258,7 @@ def test_cli_invocation_validation_and_dry_run_throwaway_state_dir(tmp_path: Pat
 def test_repo_xerj_consumers_audit_passes_and_catches_regressions(tmp_path: Path) -> None:
     assert guard.audit_repo_xerj_consumers(REPO_ROOT) == []
 
-    # Verify CLI entrypoint passes on real repo and fails closed on unscoped/ax* prefixes.
+    # Verify CLI entrypoint passes on real repo.
     proc_ok = subprocess.run(
         [sys.executable, str(GUARD_SCRIPT), "--check-repo"],
         capture_output=True,
@@ -267,30 +267,6 @@ def test_repo_xerj_consumers_audit_passes_and_catches_regressions(tmp_path: Path
     )
     assert proc_ok.returncode == 0, proc_ok.stdout + proc_ok.stderr
     assert "XERJ_SCOPE_GUARD_OK=1" in proc_ok.stdout
-
-    proc_valid = subprocess.run(
-        [
-            sys.executable,
-            str(GUARD_SCRIPT),
-            "--validate-prefix",
-            "v1-mac-sota-ecosystem",
-            "--repo",
-            "mac-sota-ecosystem",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_valid.returncode == 0, proc_valid.stderr
-
-    proc_bad = subprocess.run(
-        [sys.executable, str(GUARD_SCRIPT), "--validate-prefix", "ax-docs"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_bad.returncode != 0
-    assert "unscoped_default_ax_rejected" in proc_bad.stderr
 
     # Negative regression check on synthetic repo copy with unscoped CLI command in SKILL.md.
     fake_repo = tmp_path / "repo"
@@ -316,6 +292,15 @@ def test_repo_xerj_consumers_audit_passes_and_catches_regressions(tmp_path: Path
     )
     errs_unscoped = guard.audit_repo_xerj_consumers(fake_repo)
     assert any("unscoped_cli_missing_prefix" in err for err in errs_unscoped), errs_unscoped
+
+    proc_fail = subprocess.run(
+        [sys.executable, str(GUARD_SCRIPT), "--check-repo", "--repo-root", str(fake_repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    assert "unscoped_cli_missing_prefix" in proc_fail.stderr
 
     # Replace with dry-run using default ~/.xerj state dir -> must fail closed.
     shutil.copy2(

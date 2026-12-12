@@ -494,7 +494,7 @@ def audit_repo_xerj_consumers(repo_root: Path = REPO_ROOT) -> list[str]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Validate explicit v1 XERJ consumer scopes and audit repository consumers."
+        description="Audit repository docs, skills, and rules for pinned v1 XERJ consumer scopes."
     )
     parser.add_argument(
         "--check-repo",
@@ -507,41 +507,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=REPO_ROOT,
         help="Repository root directory (defaults to parent of scripts/).",
     )
-    parser.add_argument(
-        "--validate-prefix",
-        default=None,
-        help="Validate a single explicit XERJ consumer scope prefix.",
-    )
-    parser.add_argument(
-        "--repo",
-        default=None,
-        help="Optional repo key (agy-sota-convergence | mac-sota-ecosystem) for --validate-prefix.",
-    )
     args = parser.parse_args(argv)
 
-    if args.validate_prefix is not None:
-        ok, reason = validate_xerj_scope(args.validate_prefix, repo=args.repo)
-        if not ok:
-            print(
-                f"[FAIL] XERJ scope rejected ({reason}): {args.validate_prefix!r}", file=sys.stderr
-            )
-            return 1
-        print(f"XERJ_SCOPE_VALID=1 prefix={args.validate_prefix}")
-        return 0
-
-    if args.check_repo or args.validate_prefix is None:
-        errors = audit_repo_xerj_consumers(args.repo_root.resolve())
-        if errors:
-            for err in errors:
-                print(f"[FAIL] {err}", file=sys.stderr)
-            return 1
-        print(
-            "XERJ_SCOPE_GUARD_OK=1 "
-            f"pinned={','.join(sorted(VALID_V1_PREFIXES))} "
-            f"legacy_preserved={','.join(sorted(LEGACY_PRESERVED_PREFIXES))}"
-        )
-        return 0
-
+    errors = audit_repo_xerj_consumers(args.repo_root.resolve())
+    if errors:
+        for err in errors:
+            print(f"[FAIL] {err}", file=sys.stderr)
+        return 1
+    print(
+        "XERJ_SCOPE_GUARD_OK=1 "
+        f"pinned={','.join(sorted(VALID_V1_PREFIXES))} "
+        f"legacy_preserved={','.join(sorted(LEGACY_PRESERVED_PREFIXES))}"
+    )
     return 0
 
 

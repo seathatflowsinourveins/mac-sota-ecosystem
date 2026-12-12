@@ -2027,6 +2027,11 @@ sys.exit(0)
 
 _SYNTH_LINUX_OTHER_HOME = "/" + "home" + "/otheruser/"
 _SYNTH_MACOS_OTHER_HOME = "/" + "Users" + "/otheruser/"
+_SYNTH_LINUX_BARE_HOME = "/" + "home" + "/otheruser"
+_SYNTH_MACOS_BARE_HOME = "/" + "Users" + "/otheruser"
+_SYNTH_LINUX_UNICODE_HOME = "/" + "home" + "/josé"
+_SYNTH_MACOS_UNICODE_HOME = "/" + "Users" + "/müller"
+_SYNTH_LINUX_CJK_HOME = "/" + "home" + "/用户"
 
 
 @pytest.mark.parametrize(
@@ -2036,6 +2041,7 @@ _SYNTH_MACOS_OTHER_HOME = "/" + "Users" + "/otheruser/"
         ("linux_home_alice", ("sim", "home", "alice", "work")),
         ("linux_home_workstation_user", ("sim", "home", "so" + "ta", "work")),
         ("macos_users_alice", ("sim", "Users", "alice", "work")),
+        ("linux_home_unicode_user", ("sim", "home", "josé", "work")),
     ],
 )
 def test_creative_installer_portable_across_neutral_and_home_matching_outer_paths(
@@ -2153,6 +2159,76 @@ sys.exit(0)
             r"\u002f" + "Users" + r"\u002fotheruser\u002fbin",
             ["--td-variant=official"],
         ),
+        (
+            "bare_linux_otheruser_in_td_readme",
+            "plugins/touchdesigner-sota-mcp/README.md",
+            "append",
+            f"\nHOME={_SYNTH_LINUX_BARE_HOME}\n",
+            [],
+        ),
+        (
+            "bare_macos_otheruser_quoted_in_av_launcher",
+            "plugins/creative-av-sota-mcp/bin/launch_ffmpeg_mcp.sh",
+            "append",
+            f'\n# export HOME="{_SYNTH_MACOS_BARE_HOME}"\n',
+            [],
+        ),
+        (
+            "non_ascii_linux_bare_in_td_readme",
+            "plugins/touchdesigner-sota-mcp/README.md",
+            "append",
+            f"\nHOME={_SYNTH_LINUX_UNICODE_HOME}\n",
+            [],
+        ),
+        (
+            "non_ascii_macos_slash_in_av_launcher",
+            "plugins/creative-av-sota-mcp/bin/launch_ffmpeg_mcp.sh",
+            "append",
+            f"\n# {_SYNTH_MACOS_UNICODE_HOME}/tools\n",
+            [],
+        ),
+        (
+            "cjk_linux_bare_in_td_readme",
+            "plugins/touchdesigner-sota-mcp/README.md",
+            "append",
+            f"\nHOME={_SYNTH_LINUX_CJK_HOME}\n",
+            [],
+        ),
+        (
+            "json_unicode_escaped_bare_linux_otheruser",
+            "plugins/touchdesigner-sota-mcp/mcp_config.json.template",
+            "raw_json_env",
+            r"\u002f" + "home" + r"\u002fotheruser",
+            [],
+        ),
+        (
+            "json_unicode_escaped_bare_macos_otheruser",
+            "plugins/creative-av-sota-mcp/mcp_config.json.template",
+            "raw_json_env",
+            r"\u002f" + "Users" + r"\u002fotheruser",
+            [],
+        ),
+        (
+            "json_unicode_escaped_non_ascii_linux_bare",
+            "plugins/touchdesigner-sota-mcp/mcp_config.json.template",
+            "raw_json_env",
+            r"\u002f" + "home" + r"\u002fjos\u00e9",
+            [],
+        ),
+        (
+            "json_unicode_escaped_non_ascii_macos_slash",
+            "plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json",
+            "raw_json_env",
+            r"\u002f" + "Users" + r"\u002fm\u00fcller\u002fbin",
+            ["--td-variant=official"],
+        ),
+        (
+            "json_bare_non_ascii_linux_value",
+            "plugins/creative-av-sota-mcp/mcp_config.json.template",
+            "json_env",
+            _SYNTH_LINUX_UNICODE_HOME,
+            [],
+        ),
     ],
 )
 def test_creative_installer_fails_closed_on_hardcoded_user_home_leaks(
@@ -2215,6 +2291,56 @@ def test_creative_installer_fails_closed_on_hardcoded_user_home_leaks(
     assert not (offline_target / "touchdesigner-sota-mcp").exists()
     assert not (offline_target / "creative-av-sota-mcp").exists()
     assert not list(offline_target.glob(".creative-plugins-stage.*"))
+
+
+def test_creative_installer_allows_non_leak_urls_and_placeholders(tmp_path: Path) -> None:
+    """Positive control: harmless URLs, Homebrew paths, and placeholders do not false-fail."""
+    repo_copy = tmp_path / "repo_non_leak"
+    (repo_copy / "scripts").mkdir(parents=True)
+    installer_copy = repo_copy / "scripts" / "install-mac-creative-plugins.sh"
+    shutil.copy2(CREATIVE_INSTALLER, installer_copy)
+    installer_copy.chmod(0o755)
+    shutil.copytree(TD_PLUGIN, repo_copy / "plugins" / "touchdesigner-sota-mcp")
+    shutil.copytree(AV_PLUGIN, repo_copy / "plugins" / "creative-av-sota-mcp")
+
+    readme = repo_copy / "plugins" / "touchdesigner-sota-mcp" / "README.md"
+    readme.write_text(
+        readme.read_text(encoding="utf-8")
+        + "\nDocs: https://example.com/users/octocat https://example.com/home/about "
+        + "/opt/homebrew/bin/node /home/<user> /Users/<name> /home/$USER /home/${USER} /home/..\n",
+        encoding="utf-8",
+    )
+    tpl = repo_copy / "plugins" / "touchdesigner-sota-mcp" / "mcp_config.json.template"
+    doc = json.loads(tpl.read_text(encoding="utf-8"))
+    first_srv = next(iter(doc["mcpServers"].values()))
+    first_srv.setdefault("env", {}).update(
+        {
+            "DOC_URL": "https://example.com/users/octocat",
+            "HOME_PLACEHOLDER": "/home/<user>",
+            "HOME_ENV_TEMPLATE": "/home/$USER",
+            "BREW_BIN": "/opt/homebrew/bin/node",
+        }
+    )
+    tpl.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+    fake_home = tmp_path / "home_non_leak"
+    fake_home.mkdir()
+    offline_target = tmp_path / "target_non_leak"
+    res = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer_copy),
+            f"--target-dir={offline_target}",
+            "--skip-validate",
+        ],
+        env=_isolated_installer_env(fake_home),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Non-leak fixture falsely failed:\n{res.stdout}\n{res.stderr}"
+    assert (offline_target / "touchdesigner-sota-mcp" / "mcp_config.json").is_file()
+    assert (offline_target / "creative-av-sota-mcp" / "mcp_config.json").is_file()
 
 
 def _extract_markdown_headings(markdown_text: str) -> list[str]:

@@ -118,9 +118,10 @@ validate_json_file() {
 import json, pathlib, re, sys
 
 HOME_LEAK_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9_.-])(?:/home|/Users)/[A-Za-z0-9._-]+/"
-    r"|/home/" + "sota" + r"(?:[^A-Za-z0-9._-]|$)",
-    re.I | re.ASCII,
+    r"""(?:^|[^\w.-])(?:/home|/Users)/"""
+    r"""[^\s\x00-\x1f\x7f/"'`\\<>()\[\]{},;:$=?*|&#%!~.-]"""
+    r"""[^\s\x00-\x1f\x7f/"'`\\<>()\[\]{},;:$=?*|&#%!~]*""",
+    re.IGNORECASE,
 )
 
 
@@ -492,11 +493,12 @@ AV_BACKUP="${BACKUP_DIR}/creative-av-sota-mcp"
 stage_plugin_tree "touchdesigner-sota-mcp" "${STAGE_ROOT}"
 stage_plugin_tree "creative-av-sota-mcp" "${STAGE_ROOT}"
 
-# 2. Verify zero hardcoded user-home leaks (/home/<name>/ or /Users/<name>/) in staged plugins
-# BEFORE substituting __PLUGIN_DIR__ with the caller's target destination path so legitimate
-# /home/<user>/ or /Users/<user>/ destinations never trigger false positives.
-linux_home_leak="/home/""sota"
-home_leak_regex="(^|[^A-Za-z0-9_.-])(/home|/Users)/[A-Za-z0-9._-]+/|${linux_home_leak}([^A-Za-z0-9._-]|$)"
+# 2. Verify zero hardcoded user-home leaks (/home/<name> or /Users/<name>, bare or nested,
+# ASCII or non-ASCII) in staged plugins BEFORE substituting __PLUGIN_DIR__ with the caller's
+# target destination path so legitimate /home/<user> or /Users/<user> destinations never false-fail.
+home_user_first='[^][:space:][:cntrl:]/"'\''`\<>()[{},;:$=?*|&#%!~.-]'
+home_user_rest='[^][:space:][:cntrl:]/"'\''`\<>()[{},;:$=?*|&#%!~]'
+home_leak_regex="(^|[^A-Za-z0-9_.-])(/home|/Users)/${home_user_first}${home_user_rest}*"
 scan_rc=0
 LC_ALL=C grep -rn -i -E "${home_leak_regex}" "${TD_STAGED}" "${AV_STAGED}" 9>&- >/dev/null 2>&1 || scan_rc=$?
 if [[ "${scan_rc}" -eq 0 ]]; then
