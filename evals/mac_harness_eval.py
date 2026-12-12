@@ -10,6 +10,7 @@ multi-model candidate responses when run via `inspect eval evals/mac_harness_eva
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
@@ -282,18 +283,26 @@ scorer: Any
 accuracy: Any
 
 try:
-    from inspect_ai import Task, task  # ty: ignore[import-not-found]
-    from inspect_ai.dataset import MemoryDataset, Sample  # ty: ignore[import-not-found]
-    from inspect_ai.model import ModelOutput  # ty: ignore[import-not-found]
-    from inspect_ai.scorer import (  # ty: ignore[import-not-found]
-        CORRECT,
-        INCORRECT,
-        Score,
-        Target,
-        accuracy,
-        scorer,
-    )
-    from inspect_ai.solver import Generate, TaskState, solver  # ty: ignore[import-not-found]
+    _inspect_ai = importlib.import_module("inspect_ai")
+    _inspect_dataset = importlib.import_module("inspect_ai.dataset")
+    _inspect_model = importlib.import_module("inspect_ai.model")
+    _inspect_scorer = importlib.import_module("inspect_ai.scorer")
+    _inspect_solver = importlib.import_module("inspect_ai.solver")
+
+    Task = _inspect_ai.Task
+    task = _inspect_ai.task
+    MemoryDataset = _inspect_dataset.MemoryDataset
+    Sample = _inspect_dataset.Sample
+    ModelOutput = _inspect_model.ModelOutput
+    CORRECT = _inspect_scorer.CORRECT
+    INCORRECT = _inspect_scorer.INCORRECT
+    Score = _inspect_scorer.Score
+    Target = _inspect_scorer.Target
+    accuracy = _inspect_scorer.accuracy
+    scorer = _inspect_scorer.scorer
+    Generate = _inspect_solver.Generate
+    TaskState = _inspect_solver.TaskState
+    solver = _inspect_solver.solver
 
     INSPECT_AI_AVAILABLE = True
 except ImportError:  # pragma: no cover - dev-only environments without optional research group

@@ -309,7 +309,18 @@ for tpl in plists:
                     f"M6: {tpl.name} must stay Disabled=true, RunAtLoad=false, KeepAlive=false for pinned v2.7.0 until upstream adds a Codex relay disablement control"
                 )
 
-# 6. M5/M7: Cross-layer forbidden broker port parity across contract, scripts & evals + 8 ADRs
+# 6. M5/M7: Cross-layer forbidden broker port parity across contract, scripts & evals + 8 ADRs + M1 v1 XERJ scopes
+xerj_guard_proc = subprocess.run(
+    [sys.executable, str(repo_root / "scripts" / "xerj_scope_guard.py"), "--check-repo", "--repo-root", str(repo_root)],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+if xerj_guard_proc.returncode != 0:
+    errors.append(
+        f"M1: scripts/xerj_scope_guard.py --check-repo failed: "
+        f"{(xerj_guard_proc.stderr or xerj_guard_proc.stdout).strip()}"
+    )
 contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))
 contract_ports = sorted(contract["peers"]["mac"]["invariants"]["forbidden_broker_ports"])
 map_ports = sorted(upstream_cfg["rules"]["forbidden_broker_ports"])

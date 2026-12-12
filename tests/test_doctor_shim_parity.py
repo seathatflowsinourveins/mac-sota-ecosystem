@@ -8,10 +8,14 @@ ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-000
 
 from __future__ import annotations
 
+import functools
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1003,6 +1007,246 @@ def test_doctor_portable_across_neutral_and_unix_home_matching_outer_paths(
     ), data_mcp_bleed["failures"]
 
 
+_PREFERRED_UTF8_LOCALES: tuple[str, ...] = (
+    "C.UTF-8",
+    "C.utf8",
+    "en_US.UTF-8",
+    "en_US.utf8",
+    "UTF-8",
+)
+_UTF8_LOCALE_RE = re.compile(r"(?:^|\.)utf-?8(?:@.*)?$", re.IGNORECASE)
+
+
+def _list_available_locales() -> list[str]:
+    """Return locale names reported by `locale -a`, or [] if unavailable."""
+    locale_bin = shutil.which("locale")
+    if not locale_bin:
+        return []
+    proc = subprocess.run(
+        [locale_bin, "-a"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _probe_utf8_locale(candidate: str) -> bool:
+    """Return True iff both BASH_BIN and Python accept `candidate` as a clean UTF-8 locale."""
+    probe_env = {
+        "LC_ALL": candidate,
+        "LANG": candidate,
+        "PATH": "/usr/bin:/bin",
+    }
+    bash_proc = subprocess.run(
+        [BASH_BIN, "-c", "exit 0"],
+        env=probe_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if bash_proc.returncode != 0 or bash_proc.stderr.strip():
+        return False
+
+    py_proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import locale, re, sys; "
+                "locale.setlocale(locale.LC_ALL, sys.argv[1]); "
+                "cs = locale.nl_langinfo(locale.CODESET) if hasattr(locale, 'nl_langinfo') "
+                "else locale.getpreferredencoding(False); "
+                "norm = re.sub(r'[^a-z0-9]', '', cs.lower()); "
+                "sys.exit(0 if norm == 'utf8' else 1)"
+            ),
+            candidate,
+        ],
+        env=probe_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return py_proc.returncode == 0 and not py_proc.stderr.strip()
+
+
+def _select_utf8_locale(
+    *,
+    available_locales: Sequence[str] | None = None,
+    probe_fn: Callable[[str], bool] | None = None,
+) -> str | None:
+    """Select a working UTF-8 locale on the executing host, or None if none exist."""
+    avail = (
+        list(_list_available_locales()) if available_locales is None else list(available_locales)
+    )
+    probe = _probe_utf8_locale if probe_fn is None else probe_fn
+
+    by_lower: dict[str, str] = {}
+    for entry in avail:
+        stripped = entry.strip()
+        if stripped and stripped.lower() not in by_lower:
+            by_lower[stripped.lower()] = stripped
+
+    candidates: list[str] = []
+    seen_lower: set[str] = set()
+
+    def _enqueue(name: str) -> None:
+        key = name.lower()
+        if key not in seen_lower:
+            seen_lower.add(key)
+            candidates.append(name)
+
+    for pref in _PREFERRED_UTF8_LOCALES:
+        if pref.lower() in by_lower:
+            _enqueue(by_lower[pref.lower()])
+
+    for entry in avail:
+        stripped = entry.strip()
+        if stripped and _UTF8_LOCALE_RE.search(stripped):
+            _enqueue(stripped)
+
+    if not avail:
+        for pref in _PREFERRED_UTF8_LOCALES:
+            _enqueue(pref)
+
+    for cand in candidates:
+        if probe(cand):
+            return cand
+    return None
+
+
+@functools.lru_cache(maxsize=1)
+def _detect_host_utf8_locale() -> str | None:
+    return _select_utf8_locale()
+
+
+def test_select_utf8_locale_hermetic_matrix() -> None:
+    """Locale selector handles C.UTF-8-only Linux containers, full hosts, and zero-UTF-8 hosts."""
+    # Minimal Linux container with only C.UTF-8 (no en_US.UTF-8)
+    assert (
+        _select_utf8_locale(
+            available_locales=["C", "POSIX", "C.UTF-8"],
+            probe_fn=lambda loc: loc == "C.UTF-8",
+        )
+        == "C.UTF-8"
+    )
+    # Minimal Ubuntu/Debian container reporting lowercase C.utf8
+    assert (
+        _select_utf8_locale(
+            available_locales=["C", "C.utf8", "POSIX"],
+            probe_fn=lambda loc: loc == "C.utf8",
+        )
+        == "C.utf8"
+    )
+    # Host without C.UTF-8 falls back to en_US.UTF-8
+    assert (
+        _select_utf8_locale(
+            available_locales=["C", "en_US.UTF-8", "de_DE.UTF-8"],
+            probe_fn=lambda loc: loc in {"en_US.UTF-8", "de_DE.UTF-8"},
+        )
+        == "en_US.UTF-8"
+    )
+    # Host with only a non-preferred UTF-8 locale still exercises the real UTF-8 test
+    assert (
+        _select_utf8_locale(
+            available_locales=["C", "POSIX", "de_DE.UTF-8"],
+            probe_fn=lambda loc: loc == "de_DE.UTF-8",
+        )
+        == "de_DE.UTF-8"
+    )
+    # Broken preferred locale is skipped in favor of next working UTF-8 locale
+    assert (
+        _select_utf8_locale(
+            available_locales=["C", "C.UTF-8", "en_US.UTF-8"],
+            probe_fn=lambda loc: loc == "en_US.UTF-8",
+        )
+        == "en_US.UTF-8"
+    )
+    # Minimal container without `locale` binary probes preferred candidates directly
+    assert (
+        _select_utf8_locale(
+            available_locales=[],
+            probe_fn=lambda loc: loc == "C.UTF-8",
+        )
+        == "C.UTF-8"
+    )
+    # Host providing zero UTF-8 locales returns None (triggers diagnostic skip)
+    assert (
+        _select_utf8_locale(
+            available_locales=["C", "POSIX", "en_US.ISO8859-1"],
+            probe_fn=lambda _: True,
+        )
+        is None
+    )
+    assert (
+        _select_utf8_locale(
+            available_locales=["C", "C.UTF-8"],
+            probe_fn=lambda _: False,
+        )
+        is None
+    )
+
+
+def test_doctor_listener_fixture_clean_independent_of_locale(tmp_path: Path) -> None:
+    """Verify the lsof listener fixture behaves cleanly independent of locale, and document
+    that stderr warnings on exit-1 (e.g. Bash setlocale on missing locale) fail closed."""
+    fake_home, mock_bin = _make_clean_home(tmp_path / "clean")
+    locales_to_check: list[str] = ["C"]
+    host_utf8 = _detect_host_utf8_locale()
+    if host_utf8 is not None:
+        locales_to_check.append(host_utf8)
+
+    for loc in locales_to_check:
+        loc_env = {"LC_ALL": loc, "LANG": loc}
+        lsof_proc = subprocess.run(
+            [str(mock_bin / "lsof"), "-nP", "-iTCP", "-sTCP:LISTEN"],
+            env={"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin", **loc_env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert lsof_proc.returncode == 1, f"{loc}: unexpected lsof rc={lsof_proc.returncode}"
+        assert lsof_proc.stdout == "", f"{loc}: unexpected lsof stdout={lsof_proc.stdout!r}"
+        assert lsof_proc.stderr == "", f"{loc}: unexpected lsof stderr={lsof_proc.stderr!r}"
+
+        rc, data = _run_doctor_json(fake_home, mock_bin, extra_env=loc_env)
+        assert rc == 0, f"{loc}: clean listener fixture failed doctor: {data}"
+        assert data["verdict"] == "PASS"
+        assert data["fail_count"] == 0
+        assert data["warn_count"] == 0
+        assert not any("Listener probe failed" in m for m in data["failures"])
+
+    # Controlled negative check: simulated GNU Bash setlocale stderr warning on exit-1 lsof
+    # triggers doctor's fail-closed `probe_rc==1 && -n raw_listeners` guard.
+    warn_home, warn_bin = _make_clean_home(tmp_path / "setlocale_warn")
+    (warn_bin / "lsof").write_text(
+        "#!/usr/bin/env bash\n"
+        "printf 'bash: warning: setlocale: LC_ALL: cannot change locale (en_US.UTF-8)\\n' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    (warn_bin / "lsof").chmod(0o755)
+    rc_warn, data_warn = _run_doctor_json(
+        warn_home, warn_bin, extra_env={"LC_ALL": "C", "LANG": "C"}
+    )
+    assert rc_warn != 0
+    assert data_warn["verdict"] == "FAIL"
+    assert any("Listener probe failed (lsof exit=1)" in m for m in data_warn["failures"])
+
+
+def test_doctor_utf8_parity_skips_only_when_host_has_zero_utf8_locales(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify UTF-8 parity test skips with a clear diagnostic ONLY when zero UTF-8 locales exist."""
+    monkeypatch.setattr(sys.modules[__name__], "_detect_host_utf8_locale", lambda: None)
+    with pytest.raises(pytest.skip.Exception, match="No working UTF-8 locale"):
+        test_doctor_utf8_non_ascii_prefix_parity_between_bash_and_python(
+            tmp_path, "non_ascii_latin_acute_prefix", "\u00e9", True
+        )
+
+
 @pytest.mark.parametrize(
     ("case_id", "prefix", "expect_bleed"),
     [
@@ -1015,7 +1259,13 @@ def test_doctor_utf8_non_ascii_prefix_parity_between_bash_and_python(
     tmp_path: Path, case_id: str, prefix: str, expect_bleed: bool
 ) -> None:
     """PR #66 follow-up: Bash LC_ALL=C grep and Python ASCII regex agree on UTF-8 prefixes."""
-    utf8_env = {"LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8"}
+    utf8_locale = _detect_host_utf8_locale()
+    if utf8_locale is None:
+        pytest.skip(
+            "No working UTF-8 locale available on executing host "
+            "(probed locale -a and preferred UTF-8 candidates)"
+        )
+    utf8_env = {"LC_ALL": utf8_locale, "LANG": utf8_locale}
     token = f"{prefix}{_SYNTH_UNIX_HOME_PREFIX}data"
 
     # 1. Bash grep path via non-Claude Layer-A config (~/.codex/config.toml).
@@ -1031,6 +1281,7 @@ def test_doctor_utf8_non_ascii_prefix_parity_between_bash_and_python(
         encoding="utf-8",
     )
     rc_bash, data_bash = _run_doctor_json(bash_home, bash_bin, extra_env=utf8_env)
+    assert not any("Listener probe failed" in m for m in data_bash["failures"]), data_bash
     bash_has_bleed = any(
         "Global domain/host bleed detected in" in msg and str(codex_cfg) in msg
         for msg in data_bash["failures"]
@@ -1059,6 +1310,7 @@ def test_doctor_utf8_non_ascii_prefix_parity_between_bash_and_python(
         encoding="utf-8",
     )
     rc_py, data_py = _run_doctor_json(py_home, py_bin, extra_env=utf8_env)
+    assert not any("Listener probe failed" in m for m in data_py["failures"]), data_py
     py_has_bleed = any(
         "Global domain/host bleed detected in" in msg
         and str(claude_cfg) in msg

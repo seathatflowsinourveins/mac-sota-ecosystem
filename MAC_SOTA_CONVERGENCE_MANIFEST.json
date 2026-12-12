@@ -132,8 +132,8 @@
       "status": "accepted",
       "layer": "M1",
       "path": "docs/adr/ADR-0003.md",
-      "bytes": 4545,
-      "sha256": "5460aff694e417627e9fc5379a23d9c592538e0eb8d7fe2de637a446e7026beb"
+      "bytes": 7826,
+      "sha256": "63b5512087ab10606e312c0e18a420d278ec09fd43c41c3852a8b77558abc045"
     },
     {
       "id": "ADR-0004",
@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 48730,
-      "sha256": "91bc55a2a07526c45519f60bc82724276c977aad2b6b0abb8f3c454f57f375e5"
+      "bytes": 48746,
+      "sha256": "b67288304b13cc6072b9d3cf5c2e0aa828b3f7f5f36e5f71f86bc357170cce05"
     },
     {
       "id": "ADR-0005",
@@ -155,7 +155,7 @@
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
       "bytes": 17990,
-      "sha256": "319c2e4dedfaa2fcd8dbb0a32bd129b6cc96d2cf61d11df8d004bf022ed655c2"
+      "sha256": "fd675e5ed71ab959fc8e61f42be8a93774ccd290f5c2e7d8b39e8ef64d935cb9"
     },
     {
       "id": "ADR-0006",
@@ -188,7 +188,7 @@
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
       "bytes": 21874,
-      "sha256": "96698502894737f02ecf2ba289ac0c92448a6d54c9758cd37a196bcd8f981087"
+      "sha256": "2f192d74c68339dbcce66d8fddab659c8f9de0411489d996a672bdc7b4facb3b"
     }
   ],
   "plugins": [
@@ -311,7 +311,7 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "sha256": "56880f1a4db1c16a2faa0acedab464be401fa515df9737481d603302b60b7200"
+      "sha256": "89143c1b618450ae080216b7f2c632a59231e3c8699e0814d3f44cd6a949f9cf"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -347,7 +347,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "ad1ef38770fbf9fec68727d6675bea047962b08c03ab9c3f7d06fd1fed941526"
+      "sha256": "87ce8f00f1611cc37fd85e39050ec2895c4f287c92bea29984000c03e45da84b"
     }
   ],
   "mise_tools": {
@@ -422,7 +422,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 85,
+  "tracked_input_count": 86,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -481,18 +481,18 @@
     },
     {
       "path": "docs/adr/ADR-0003.md",
-      "bytes": 4545,
-      "sha256": "5460aff694e417627e9fc5379a23d9c592538e0eb8d7fe2de637a446e7026beb"
+      "bytes": 7826,
+      "sha256": "63b5512087ab10606e312c0e18a420d278ec09fd43c41c3852a8b77558abc045"
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 48730,
-      "sha256": "91bc55a2a07526c45519f60bc82724276c977aad2b6b0abb8f3c454f57f375e5"
+      "bytes": 48746,
+      "sha256": "b67288304b13cc6072b9d3cf5c2e0aa828b3f7f5f36e5f71f86bc357170cce05"
     },
     {
       "path": "docs/adr/ADR-0005.md",
       "bytes": 17990,
-      "sha256": "319c2e4dedfaa2fcd8dbb0a32bd129b6cc96d2cf61d11df8d004bf022ed655c2"
+      "sha256": "fd675e5ed71ab959fc8e61f42be8a93774ccd290f5c2e7d8b39e8ef64d935cb9"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -507,12 +507,12 @@
     {
       "path": "docs/adr/ADR-0008.md",
       "bytes": 21874,
-      "sha256": "96698502894737f02ecf2ba289ac0c92448a6d54c9758cd37a196bcd8f981087"
+      "sha256": "2f192d74c68339dbcce66d8fddab659c8f9de0411489d996a672bdc7b4facb3b"
     },
     {
       "path": "evals/mac_harness_eval.py",
-      "bytes": 14398,
-      "sha256": "b685a3c10086eb7c596e179742f55ddf7cbf2a1a0f7f4e3f7b2dcc5b6db85fde"
+      "bytes": 14768,
+      "sha256": "13655bf81bf2348f557729da50545403fd003cf82c6a982226eadead42296f8c"
     },
     {
       "path": "evals/promptfoo_mac_eval.yaml",
@@ -621,13 +621,13 @@
     },
     {
       "path": "plugins/general-research-rag/rules/AGENTS.md",
-      "bytes": 1104,
-      "sha256": "8e03938e31316e40ff5d9a09e01ff81a79c69587c6de8cd4860a30a39764d39f"
+      "bytes": 1516,
+      "sha256": "c31abe982c78faac28b35fcfabf58e357ebc8414312b1d7529eff6d08a6f0b14"
     },
     {
       "path": "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md",
-      "bytes": 5777,
-      "sha256": "20abbdce0998072c6cc148cb24a5fafa4d9ff09e84f28620027d220b8d2e6e89"
+      "bytes": 7410,
+      "sha256": "4c955ac0a2c5ceb8108caef3ba9d7918be80473b32a516fd29d07c715f5db5d8"
     },
     {
       "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
@@ -731,8 +731,8 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "bytes": 21107,
-      "sha256": "56880f1a4db1c16a2faa0acedab464be401fa515df9737481d603302b60b7200"
+      "bytes": 21671,
+      "sha256": "89143c1b618450ae080216b7f2c632a59231e3c8699e0814d3f44cd6a949f9cf"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -806,13 +806,18 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 22247,
-      "sha256": "d10edd91febb45b420fba4e47b2ea910e5c9dc65a05d6ea3f7f1f5cf324b17b1"
+      "bytes": 22286,
+      "sha256": "b4979bed6cf34849089bae8fc26831a5e245f25ca98ff02409f959e43731b8a3"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 16321,
-      "sha256": "ad1ef38770fbf9fec68727d6675bea047962b08c03ab9c3f7d06fd1fed941526"
+      "bytes": 16753,
+      "sha256": "87ce8f00f1611cc37fd85e39050ec2895c4f287c92bea29984000c03e45da84b"
+    },
+    {
+      "path": "scripts/xerj_scope_guard.py",
+      "bytes": 21510,
+      "sha256": "af57b109876aa9ab2f17ac487c5e3a534fa697bfceb3fd069b5b602eadb51aa4"
     },
     {
       "path": "sgconfig.yml",
@@ -821,8 +826,8 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 15184,
-      "sha256": "b5de7bef140d98b7d8bf9579c368bc45bc261f8f922ac601194096ca8d124194"
+      "bytes": 15465,
+      "sha256": "3469b4dac4c0bc84895ed6fbbac962b4f14332be9aaf9043032816961b4f37ee"
     },
     {
       "path": "templates/noesis_federation_contract.json",
@@ -850,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "8a871ff3f5b4fce7d7ca9e4d4832112fd10227ae843f9fc7da6964ab07724409"
+  "corpus_sha256": "539b48e8e314955204f342898366d40f3b1ab388d5012056b6e324208024febf"
 }
