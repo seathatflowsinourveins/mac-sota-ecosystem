@@ -132,8 +132,8 @@
       "status": "accepted",
       "layer": "M1",
       "path": "docs/adr/ADR-0003.md",
-      "bytes": 7826,
-      "sha256": "63b5512087ab10606e312c0e18a420d278ec09fd43c41c3852a8b77558abc045"
+      "bytes": 7910,
+      "sha256": "6d6163d9c459ae20e62fda88a855e1e3e1c3db254df3d27cd8ee19a9a298243c"
     },
     {
       "id": "ADR-0004",
@@ -311,7 +311,7 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "sha256": "89143c1b618450ae080216b7f2c632a59231e3c8699e0814d3f44cd6a949f9cf"
+      "sha256": "0cc0bdec29956c72a5d37ce9039273437db8fa0cdd120855c36088477f571204"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -481,8 +481,8 @@
     },
     {
       "path": "docs/adr/ADR-0003.md",
-      "bytes": 7826,
-      "sha256": "63b5512087ab10606e312c0e18a420d278ec09fd43c41c3852a8b77558abc045"
+      "bytes": 7910,
+      "sha256": "6d6163d9c459ae20e62fda88a855e1e3e1c3db254df3d27cd8ee19a9a298243c"
     },
     {
       "path": "docs/adr/ADR-0004.md",
@@ -731,8 +731,8 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "bytes": 21671,
-      "sha256": "89143c1b618450ae080216b7f2c632a59231e3c8699e0814d3f44cd6a949f9cf"
+      "bytes": 22817,
+      "sha256": "0cc0bdec29956c72a5d37ce9039273437db8fa0cdd120855c36088477f571204"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -816,8 +816,8 @@
     },
     {
       "path": "scripts/xerj_scope_guard.py",
-      "bytes": 21510,
-      "sha256": "af57b109876aa9ab2f17ac487c5e3a534fa697bfceb3fd069b5b602eadb51aa4"
+      "bytes": 19484,
+      "sha256": "ca64bf2da7d6e9427081a69e99e34ff65741ee54f6ede2f126e83751224ce718"
     },
     {
       "path": "sgconfig.yml",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "539b48e8e314955204f342898366d40f3b1ab388d5012056b6e324208024febf"
+  "corpus_sha256": "136f2433525493d59cf19b67afd1195dfccd3030036bd9a4b0f7df0628dd275c"
 }

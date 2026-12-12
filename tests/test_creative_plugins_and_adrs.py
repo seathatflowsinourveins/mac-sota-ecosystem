@@ -2025,6 +2025,198 @@ sys.exit(0)
     assert (offline_target / "creative-av-sota-mcp" / "mcp_config.json").is_file()
 
 
+_SYNTH_LINUX_OTHER_HOME = "/" + "home" + "/otheruser/"
+_SYNTH_MACOS_OTHER_HOME = "/" + "Users" + "/otheruser/"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "outer_rel"),
+    [
+        ("neutral_synthetic_home", ("neutral-root", "work")),
+        ("linux_home_alice", ("sim", "home", "alice", "work")),
+        ("linux_home_workstation_user", ("sim", "home", "so" + "ta", "work")),
+        ("macos_users_alice", ("sim", "Users", "alice", "work")),
+    ],
+)
+def test_creative_installer_portable_across_neutral_and_home_matching_outer_paths(
+    tmp_path: Path, case_id: str, outer_rel: tuple[str, ...]
+) -> None:
+    """PR #68 P2 #1: creative installer passes under /home/<user> and /Users/<user> roots."""
+    fake_home = tmp_path.joinpath(*outer_rel, "fake-home")
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    plugins_dir = fake_home / ".gemini" / "config" / "plugins"
+    state_file = tmp_path / f"agy_state_{case_id}.json"
+
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, pathlib, sys
+state_p = pathlib.Path({str(state_file)!r})
+args = sys.argv[1:]
+state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+if args == ["--version"]:
+    print("1.5.28")
+    sys.exit(0)
+if args[:2] == ["plugin", "validate"]:
+    print(json.dumps({{"valid": True, "findings": []}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "disable"] and len(args) == 3:
+    state[args[2]] = False
+    state_p.write_text(json.dumps(state), encoding="utf-8")
+    sys.exit(0)
+if args[:3] == ["plugin", "list", "--json"]:
+    print(json.dumps([
+        {{"name": n, "enabled": state.get(n, True)}}
+        for n in ("creative-av-sota-mcp", "touchdesigner-sota-mcp")
+    ]))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    res = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=_isolated_installer_env(fake_home),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"{case_id} install failed:\n{res.stdout}\n{res.stderr}"
+    assert not list(plugins_dir.glob(".creative-plugins-stage.*"))
+
+    td_mcp = json.loads(
+        (plugins_dir / "touchdesigner-sota-mcp" / "mcp_config.json").read_text(encoding="utf-8")
+    )
+    assert td_mcp["mcpServers"]["bridge"]["command"] == str(
+        plugins_dir / "touchdesigner-sota-mcp" / "bin" / "launch_td_bridge.sh"
+    )
+    av_mcp = json.loads(
+        (plugins_dir / "creative-av-sota-mcp" / "mcp_config.json").read_text(encoding="utf-8")
+    )
+    assert av_mcp["mcpServers"]["supercollider"]["command"] == str(
+        plugins_dir / "creative-av-sota-mcp" / "bin" / "launch_supercollider_mcp.sh"
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_id", "rel_file", "mode", "payload", "extra_args"),
+    [
+        (
+            "linux_otheruser_in_td_readme",
+            "plugins/touchdesigner-sota-mcp/README.md",
+            "append",
+            f"\nLeaked path: {_SYNTH_LINUX_OTHER_HOME}workspace\n",
+            [],
+        ),
+        (
+            "macos_otheruser_in_av_launcher",
+            "plugins/creative-av-sota-mcp/bin/launch_ffmpeg_mcp.sh",
+            "append",
+            f"\n# leaked: {_SYNTH_MACOS_OTHER_HOME}tools\n",
+            [],
+        ),
+        (
+            "linux_otheruser_in_td_template",
+            "plugins/touchdesigner-sota-mcp/mcp_config.json.template",
+            "json_env",
+            _SYNTH_LINUX_OTHER_HOME + "bin",
+            [],
+        ),
+        (
+            "macos_otheruser_in_av_template",
+            "plugins/creative-av-sota-mcp/mcp_config.json.template",
+            "json_env",
+            _SYNTH_MACOS_OTHER_HOME + "bin",
+            [],
+        ),
+        (
+            "workstation_user_no_trailing_slash",
+            "plugins/touchdesigner-sota-mcp/README.md",
+            "append",
+            f"\nHOME={LINUX_HOME_LEAK}\n",
+            [],
+        ),
+        (
+            "json_unicode_escaped_linux_home_in_template",
+            "plugins/touchdesigner-sota-mcp/mcp_config.json.template",
+            "raw_json_env",
+            r"\u002f" + "home" + r"\u002fotheruser\u002fbin",
+            [],
+        ),
+        (
+            "json_unicode_escaped_macos_users_in_official_variant",
+            "plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json",
+            "raw_json_env",
+            r"\u002f" + "Users" + r"\u002fotheruser\u002fbin",
+            ["--td-variant=official"],
+        ),
+    ],
+)
+def test_creative_installer_fails_closed_on_hardcoded_user_home_leaks(
+    tmp_path: Path,
+    case_id: str,
+    rel_file: str,
+    mode: str,
+    payload: str,
+    extra_args: list[str],
+) -> None:
+    """Negative control: fail closed on unredacted /home/<user>/ or /Users/<user>/ leaks."""
+    repo_copy = tmp_path / f"repo_{case_id}"
+    (repo_copy / "scripts").mkdir(parents=True)
+    installer_copy = repo_copy / "scripts" / "install-mac-creative-plugins.sh"
+    shutil.copy2(CREATIVE_INSTALLER, installer_copy)
+    installer_copy.chmod(0o755)
+    shutil.copytree(TD_PLUGIN, repo_copy / "plugins" / "touchdesigner-sota-mcp")
+    shutil.copytree(AV_PLUGIN, repo_copy / "plugins" / "creative-av-sota-mcp")
+
+    leaked_file = repo_copy / rel_file
+    if mode == "append":
+        leaked_file.write_text(leaked_file.read_text(encoding="utf-8") + payload, encoding="utf-8")
+    elif mode == "json_env":
+        doc = json.loads(leaked_file.read_text(encoding="utf-8"))
+        first_srv = next(iter(doc["mcpServers"].values()))
+        first_srv.setdefault("env", {})["LEAKED_PATH"] = payload
+        leaked_file.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    elif mode == "raw_json_env":
+        text = leaked_file.read_text(encoding="utf-8")
+        needle = '"mcpServers": {'
+        assert needle in text
+        injected = f'{needle}\n    "leak_probe": {{"command": "{payload}"}},'
+        leaked_file.write_text(text.replace(needle, injected, 1), encoding="utf-8")
+    else:
+        raise AssertionError(f"Unsupported mode: {mode}")
+
+    fake_home = tmp_path / f"home_{case_id}"
+    fake_home.mkdir()
+    offline_target = tmp_path / f"target_{case_id}"
+    res = subprocess.run(
+        [
+            BASH_BIN,
+            str(installer_copy),
+            f"--target-dir={offline_target}",
+            "--skip-validate",
+            *extra_args,
+        ],
+        env=_isolated_installer_env(fake_home),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0, (
+        f"{case_id}: installer unexpectedly succeeded with leaked home path:\n"
+        f"{res.stdout}\n{res.stderr}"
+    )
+    assert "home path detected" in res.stderr.lower(), (
+        f"{case_id}: expected home-leak error message, got stderr={res.stderr!r}"
+    )
+    assert not (offline_target / "touchdesigner-sota-mcp").exists()
+    assert not (offline_target / "creative-av-sota-mcp").exists()
+    assert not list(offline_target.glob(".creative-plugins-stage.*"))
+
+
 def _extract_markdown_headings(markdown_text: str) -> list[str]:
     """Extract level-2 and level-3 headings outside fenced code blocks in document order."""
     stripped = re.sub(r"```.*?```", "", markdown_text, flags=re.DOTALL)
