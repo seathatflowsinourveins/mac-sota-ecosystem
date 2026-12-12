@@ -311,7 +311,7 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "sha256": "0cc0bdec29956c72a5d37ce9039273437db8fa0cdd120855c36088477f571204"
+      "sha256": "fe5e18f2b4c98bf439a66e691185ea95a7ece6889deeef7e7a1c358cc3441d77"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -731,8 +731,8 @@
     },
     {
       "path": "scripts/install-mac-creative-plugins.sh",
-      "bytes": 22817,
-      "sha256": "0cc0bdec29956c72a5d37ce9039273437db8fa0cdd120855c36088477f571204"
+      "bytes": 22974,
+      "sha256": "fe5e18f2b4c98bf439a66e691185ea95a7ece6889deeef7e7a1c358cc3441d77"
     },
     {
       "path": "scripts/install-mac-foundation.sh",
@@ -816,8 +816,8 @@
     },
     {
       "path": "scripts/xerj_scope_guard.py",
-      "bytes": 19484,
-      "sha256": "ca64bf2da7d6e9427081a69e99e34ff65741ee54f6ede2f126e83751224ce718"
+      "bytes": 18670,
+      "sha256": "845d8b375fa41cf962ba77ca0d2a4763e31899f36615177ce9beec48acd06410"
     },
     {
       "path": "sgconfig.yml",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "136f2433525493d59cf19b67afd1195dfccd3030036bd9a4b0f7df0628dd275c"
+  "corpus_sha256": "b4b82374b6d9f17594d6ed684525ccf1438f58e59c2ab9ede5c51caa44c3ef04"
 }
