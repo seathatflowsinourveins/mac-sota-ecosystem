@@ -20,6 +20,8 @@ readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
+# Settled AGY governance main: 6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad (PR #82, root tree e64a9a5dcfe39303836e93d8475248e532cb7b98).
+# Unchanged agy-sota-practice v3.4.0 plugin payload stamp & tree (preserved unchanged per AGY PR #81/#82 provenance rule; 0 diff lines under plugins/agy-sota-practice/):
 readonly AGY_PRACTICE_VERSION="3.4.0"
 readonly AGY_PRACTICE_COMMIT_SHA="d367e1cab8f90563957e62be1bf633452fe106b0"
 readonly AGY_PRACTICE_TREE_SHA="b3d6dba6674475d5fa7c2eb76b84b71da52c269e"
@@ -164,9 +166,16 @@ render_template() {
     return 0
   fi
 
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    printf '[mac-foundation] WARN: Python 3 interpreter unavailable to render template %s\n' "${src}" >&2
+    return 1
+  fi
+
   local tmp
   tmp="$(mktemp)"
-  python3 - "${src}" "${tmp}" "${HOME}" "${ROOT_DIR}" "${age_recipient}" "${dst}" <<'PY'
+  if ! "${py_bin}" -I - "${src}" "${tmp}" "${HOME}" "${ROOT_DIR}" "${age_recipient}" "${dst}" <<'PY'
 import pathlib, sys
 from xml.sax.saxutils import escape
 
@@ -181,6 +190,10 @@ if recipient:
     text = text.replace("__AGE_RECIPIENT__", recipient)
 pathlib.Path(tmp_dst).write_text(text, encoding="utf-8")
 PY
+  then
+    rm -f "${tmp}"
+    return 1
+  fi
   mkdir -p "$(dirname "${dst}")"
   backup_if_diff "${tmp}" "${dst}"
   mv "${tmp}" "${dst}"
@@ -1870,18 +1883,19 @@ install_bifrost_transport() (
 # v2.7.0 needs a local pricing datasheet even to start offline. Cache both upstream
 # data files during provisioning; the service only reads their file:// locations.
 install_bifrost_catalog() (
-  local name="$1" url="$2" staged
+  local name="$1" url="$2" staged py_bin
   local dest="${BIFROST_DIR}/${name}.json"
   if [[ "${DRY_RUN}" == true ]]; then
     printf '[dry-run] cache Bifrost catalog %s -> %s\n' "${url}" "${dest}"
     return
   fi
+  py_bin="$(resolve_python_bin)" || return 1
   local validate='import json, sys; d = json.load(open(sys.argv[1])); sys.exit(not isinstance(d, dict) or not d)'
-  if [[ -s "${dest}" ]] && python3 -I -c "${validate}" "${dest}" >/dev/null 2>&1; then return; fi
+  if [[ -s "${dest}" ]] && "${py_bin}" -I -c "${validate}" "${dest}" >/dev/null 2>&1; then return; fi
   staged="$(mktemp "${BIFROST_DIR}/.catalog.XXXXXX")" || return 1
   trap 'rm -f "${staged}"' EXIT
   curl -fsSL -o "${staged}" "${url}" || return 1
-  python3 -I -c "${validate}" "${staged}" || return 1
+  "${py_bin}" -I -c "${validate}" "${staged}" || return 1
   mv -f "${staged}" "${dest}"
 )
 
@@ -1906,8 +1920,14 @@ install_launchagent() {
     warn "Failed to render LaunchAgent plist ${plist_dst}"
     return 1
   fi
+  local py_bin=""
+  py_bin="$(resolve_python_bin || true)"
+  if [[ -z "${py_bin}" ]]; then
+    warn "Python 3 interpreter unavailable to inspect LaunchAgent ${label} (${plist_dst})"
+    return 1
+  fi
   local is_disabled="false"
-  if python3 -I - "${tpl}" <<'PY' >/dev/null 2>&1
+  if "${py_bin}" -I - "${tpl}" <<'PY' >/dev/null 2>&1
 import plistlib, sys
 with open(sys.argv[1], "rb") as fh:
     doc = plistlib.load(fh)
@@ -1940,7 +1960,7 @@ PY
     return 0
   fi
   local prog_bin
-  prog_bin="$(python3 - "${plist_dst}" <<'PY'
+  prog_bin="$("${py_bin}" -I - "${plist_dst}" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as fh:
     doc = plistlib.load(fh)

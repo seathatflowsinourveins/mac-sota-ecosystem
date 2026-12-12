@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import copy
 import fcntl
 import json
 import os
@@ -15,9 +17,11 @@ import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
+from scripts import xerj_scope_guard
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
@@ -1844,10 +1848,21 @@ def test_skill_scalar_metadata_and_agent_tool_allowlist_contract(tmp_path: Path)
 
 def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
+    upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    agy_gov = upstream_cfg["agy_governance"]
+    installer_text = (REPO_ROOT / "scripts" / "install-mac-foundation.sh").read_text(
+        encoding="utf-8"
+    )
+    sha_match = re.search(r'AGY_PRACTICE_COMMIT_SHA="([0-9a-f]{40})"', installer_text)
+    tree_match = re.search(r'AGY_PRACTICE_TREE_SHA="([0-9a-f]{40})"', installer_text)
+    assert sha_match is not None and tree_match is not None
+    assert sha_match.group(1) == agy_gov["practice_plugin_commit_sha"]
+    assert tree_match.group(1) == agy_gov["practice_plugin_tree_sha"]
+
     practice_pin = next(line for line in adr0004.splitlines() if "pins `agy-sota-practice`" in line)
     for token in (
-        "d367e1cab8f90563957e62be1bf633452fe106b0",
-        "b3d6dba6674475d5fa7c2eb76b84b71da52c269e",
+        agy_gov["practice_plugin_commit_sha"],
+        agy_gov["practice_plugin_tree_sha"],
         "25 tracked files",
         "236,494 bytes",
     ):
@@ -2438,7 +2453,233 @@ def _validate_madr4_adr_structure(markdown_text: str, *, adr_label: str) -> list
     return errors
 
 
+def _creative_shell_script_count(manifest: Mapping[str, Any]) -> int:
+    """Count creative Layer-M4 shell scripts recorded in MAC_SOTA_CONVERGENCE_MANIFEST.json."""
+    creative_prefixes = (
+        "plugins/touchdesigner-sota-mcp/bin/",
+        "plugins/creative-av-sota-mcp/bin/",
+    )
+    return sum(
+        1
+        for entry in manifest.get("shell_scripts", [])
+        if isinstance(entry, Mapping)
+        and (
+            str(entry.get("path", "")) == "scripts/install-mac-creative-plugins.sh"
+            or str(entry.get("path", "")).startswith(creative_prefixes)
+        )
+    )
+
+
+def _collected_creative_installer_test_names(test_source: str) -> set[str]:
+    """Extract creative-installer test function names from this module's AST."""
+    tree = ast.parse(test_source)
+    return {
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("test_creative_installer_")
+    }
+
+
+def _validate_adr_semantic_pin_and_count_parity(
+    *,
+    adr_texts: Mapping[str, str],
+    catalog_text: str,
+    upstream_cfg: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    creative_installer_text: str,
+    xerj_scopes: Mapping[str, str],
+    creative_test_names: set[str],
+) -> list[str]:
+    """Derive ADR pins, counts, scopes, ports, and LC_ALL=C invariants from governing sources."""
+    errors: list[str] = []
+
+    pins = upstream_cfg.get("pins", {})
+    rules = upstream_cfg.get("rules", {})
+    agy_gov = upstream_cfg.get("agy_governance", {})
+
+    gov_repo = str(agy_gov.get("repo", ""))
+    gov_commit = str(agy_gov.get("governance_commit_sha", ""))
+    gov_short = str(agy_gov.get("governance_short_sha", ""))
+    gov_root_tree = str(agy_gov.get("governance_root_tree_sha", ""))
+    gov_manifest_sha = str(agy_gov.get("manifest_file_sha256", ""))
+    gov_root_seal = str(agy_gov.get("canonical_root_seal_sha256", ""))
+    plugin_commit = str(agy_gov.get("practice_plugin_commit_sha", ""))
+    plugin_tree = str(agy_gov.get("practice_plugin_tree_sha", ""))
+    gov_commit_url = f"https://github.com/{gov_repo}/commit/{gov_commit}"
+
+    # 1. Manifest-derived ADR counts in CATALOG.md
+    adr_total = int(manifest.get("adr_count", 0))
+    adr_accepted = int(manifest.get("accepted_adr_count", 0))
+    expected_catalog_count = f"`{adr_accepted}/{adr_total}` Accepted"
+    if expected_catalog_count not in catalog_text:
+        errors.append(f"CATALOG.md missing derived accepted ADR count {expected_catalog_count!r}")
+    for token in (gov_short, gov_root_tree[:8], gov_manifest_sha, gov_root_seal, plugin_tree[:8]):
+        if token not in catalog_text:
+            errors.append(f"CATALOG.md missing derived AGY governance token {token!r}")
+
+    # 2. ADR-0001: derived broker-port invariant, XERJ scope, AGY pin, and host-receipt separation
+    adr1 = adr_texts["ADR-0001.md"]
+    mac_broker_ports = int(rules.get("mac_broker_ports", -1))
+    if f"MAC_BROKER_PORTS={mac_broker_ports}" not in adr1:
+        errors.append(f"ADR-0001.md missing derived MAC_BROKER_PORTS={mac_broker_ports}")
+    for port in rules.get("forbidden_broker_ports", []):
+        if str(port) not in adr1:
+            errors.append(f"ADR-0001.md missing derived forbidden broker port {port}")
+    mac_scope = xerj_scopes["mac-sota-ecosystem"]
+    for tok in (
+        "4-Part Rule Traceability Invariant",
+        "Delete-to-Add Replacement & Rollback Proof",
+        "Dated Local Mac Host Receipt",
+        "verified outside portable CI",
+        mac_scope,
+        gov_short,
+        gov_manifest_sha,
+        gov_root_seal,
+    ):
+        if tok not in adr1:
+            errors.append(f"ADR-0001.md missing derived semantic token {tok!r}")
+
+    # 3. ADR-0002: derived UPSTREAM_MAP pin count, upstream repos/versions, and AGY commit
+    adr2 = adr_texts["ADR-0002.md"]
+    pin_count = len(pins)
+    for count_tok in (f"`{pin_count}` pins", f"`{pin_count}`-pin parity"):
+        if count_tok not in adr2:
+            errors.append(f"ADR-0002.md missing derived UPSTREAM_MAP pin count token {count_tok!r}")
+    for pin_key in ("mise", "uv", "osv-scanner", "trivy", "zizmor", "zensical"):
+        pin = pins[pin_key]
+        repo_url = f"https://github.com/{pin['repo']}"
+        ver = str(pin["version"])
+        if repo_url not in adr2:
+            errors.append(f"ADR-0002.md missing derived upstream URL {repo_url!r} for {pin_key}")
+        if f"`{ver}`" not in adr2:
+            errors.append(f"ADR-0002.md missing derived version `{ver}` for {pin_key}")
+    for tok in (
+        "4-Part Rule Traceability Proof Path",
+        gov_commit_url,
+        gov_root_tree,
+        gov_manifest_sha,
+        gov_root_seal,
+        plugin_commit,
+        plugin_tree,
+        "Repeatable Counterexample Test",
+        "Native Passing Check",
+        "Tested / Reproducible Rollback Path",
+        "interactive `Gemini CLI`",
+        "headless `Hermes`",
+        "**`Orca`**",
+    ):
+        if tok not in adr2:
+            errors.append(f"ADR-0002.md missing derived semantic token {tok!r}")
+
+    # 4. ADR-0003: derived XERJ repo scopes from scripts/xerj_scope_guard.py
+    adr3 = adr_texts["ADR-0003.md"]
+    for scope_val in xerj_scopes.values():
+        if scope_val not in adr3:
+            errors.append(f"ADR-0003.md missing derived XERJ scope {scope_val!r}")
+    for tok in (
+        "--validate-prefix",
+        "Delete-to-Add",
+        "scripts/xerj_scope_guard.py --check-repo",
+        "--no-graph",
+        "read-only",
+    ):
+        if tok not in adr3:
+            errors.append(f"ADR-0003.md missing required semantic token {tok!r}")
+
+    # 5. ADR-0006: derived creative script count, M4 pins, collected tests, and LC_ALL=C guard
+    adr6 = adr_texts["ADR-0006.md"]
+    creative_scripts = _creative_shell_script_count(manifest)
+    expected_script_tok = f"all `{creative_scripts}` creative shell scripts"
+    if expected_script_tok not in adr6:
+        errors.append(
+            f"ADR-0006.md missing derived creative shell script count {expected_script_tok!r}"
+        )
+    for m4_pin in (
+        "8beeeaaat/touchdesigner-mcp",
+        "@bottobot/td-mcp",
+        "supercollider-mcp",
+        "threejs-devtools-mcp",
+        "ffmpeg-mcp-lite",
+        "mcp-for-blender",
+        "ableton-mcp",
+    ):
+        ver = str(pins[m4_pin]["version"])
+        if ver not in adr6:
+            errors.append(f"ADR-0006.md missing derived M4 pin version {ver!r} for {m4_pin}")
+    lc_all_guard = "LC_ALL=C grep -rn -i -E"
+    if lc_all_guard not in creative_installer_text:
+        errors.append(
+            f"scripts/install-mac-creative-plugins.sh missing forced locale guard {lc_all_guard!r}"
+        )
+    if lc_all_guard not in adr6:
+        errors.append(f"ADR-0006.md missing forced locale guard documentation {lc_all_guard!r}")
+    required_creative_tests = {
+        "test_creative_installer_portable_across_neutral_and_home_matching_outer_paths",
+        "test_creative_installer_fails_closed_on_hardcoded_user_home_leaks",
+        "test_creative_installer_allows_non_leak_urls_and_placeholders",
+    }
+    missing_creative_tests = sorted(required_creative_tests - creative_test_names)
+    if missing_creative_tests:
+        errors.append(
+            f"tests/test_creative_plugins_and_adrs.py missing creative controls: "
+            f"{missing_creative_tests}"
+        )
+    for tok in (
+        "scripts/install-mac-creative-plugins.sh",
+        "/home/<user>",
+        "/Users/<user>",
+        "basetemp",
+        "non-ASCII",
+        "JSON-escaped",
+    ):
+        if tok not in adr6:
+            errors.append(f"ADR-0006.md missing required semantic token {tok!r}")
+
+    # 6. ADR-0007: derived Orca/XERJ pins, forbidden broker ports, and AGY governance commit
+    adr7 = adr_texts["ADR-0007.md"]
+    for pin_key in ("orca", "xerj"):
+        pin = pins[pin_key]
+        repo_url = f"https://github.com/{pin['repo']}"
+        ver = str(pin["version"])
+        if repo_url not in adr7:
+            errors.append(f"ADR-0007.md missing derived upstream URL {repo_url!r} for {pin_key}")
+        if ver not in adr7:
+            errors.append(f"ADR-0007.md missing derived version {ver!r} for {pin_key}")
+    for port in rules.get("forbidden_broker_ports", []):
+        if str(port) not in adr7:
+            errors.append(f"ADR-0007.md missing derived forbidden broker port {port}")
+    for tok in (
+        "4-Part Rule Traceability Proof Path",
+        "https://github.com/stablyai/orca/releases/tag/v1.4.295",
+        "https://github.com/tailscale/tailscale",
+        gov_commit_url,
+        "Repeatable Counterexample Test",
+        "Native Passing Check",
+        "Tested / Reproducible Rollback Path",
+        "interactive `Gemini CLI`",
+        "headless `Hermes`",
+        "**`Orca`**",
+    ):
+        if tok not in adr7:
+            errors.append(f"ADR-0007.md missing derived semantic token {tok!r}")
+
+    return errors
+
+
 def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
+    upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    manifest = json.loads(
+        (REPO_ROOT / "MAC_SOTA_CONVERGENCE_MANIFEST.json").read_text(encoding="utf-8")
+    )
+    agy_gov = upstream_cfg["agy_governance"]
+    gov_commit = agy_gov["governance_commit_sha"]
+    gov_short = agy_gov["governance_short_sha"]
+    gov_root_tree = agy_gov["governance_root_tree_sha"]
+    gov_manifest_sha = agy_gov["manifest_file_sha256"]
+    gov_root_seal = agy_gov["canonical_root_seal_sha256"]
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
+    plugin_tree = agy_gov["practice_plugin_tree_sha"]
+
     for adr_name, specific_tokens in (
         (
             "ADR-0004.md",
@@ -2448,8 +2689,12 @@ def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
                 "OTEL_METRICS_EXPORTER=none",
                 "WINDOWS_HOST_VERSION",
                 "5-Question Zero-Self-Invention Gate",
-                "d367e1cab8f90563957e62be1bf633452fe106b0",
-                "b3d6dba6674475d5fa7c2eb76b84b71da52c269e",
+                gov_commit,
+                gov_root_tree,
+                gov_manifest_sha,
+                gov_root_seal,
+                plugin_commit,
+                plugin_tree,
             ),
         ),
         (
@@ -2461,7 +2706,9 @@ def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
                 "<= 3",
                 "Permanently added",
                 "authenticity of host",
-                "d367e1ca",
+                gov_short,
+                gov_root_tree[:8],
+                plugin_tree[:8],
             ),
         ),
         (
@@ -2471,38 +2718,47 @@ def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
                 "precheck_guard",
                 "deadman",
                 "Zero Unversioned Bot-Home Code Monoliths",
-                "49/5/0",
-                "48/6/0",
-                "d367e1cab8f90563957e62be1bf633452fe106b0",
-                "b3d6dba6674475d5fa7c2eb76b84b71da52c269e",
+                gov_commit,
+                gov_root_tree,
+                gov_manifest_sha,
+                gov_root_seal,
+                plugin_commit,
+                plugin_tree,
             ),
         ),
     ):
         text = (ADR_DIR / adr_name).read_text(encoding="utf-8")
         assert _validate_madr4_adr_structure(text, adr_label=adr_name) == []
         for tok in specific_tokens:
-            assert tok in text, f"{adr_name} missing required Item 420 token: {tok}"
+            assert tok in text, f"{adr_name} missing required Item 420/437 token: {tok}"
 
     catalog_text = CATALOG_MD.read_text(encoding="utf-8")
+    adr_total = int(manifest["adr_count"])
+    adr_accepted = int(manifest["accepted_adr_count"])
     for token in (
         "https://github.com/adr/madr/tree/4.0.0/template",
         "ARCH-REPLACE-2026-12-12",
         BLUEPRINT_ARCH_REPLACE_SHA256,
-        "`8/8` Accepted",
-        "`8/8` Full MADR 4.0.0 (`0` Legacy Format)",
+        f"`{adr_accepted}/{adr_total}` Accepted",
+        f"`{adr_total}/{adr_total}` Full MADR 4.0.0 (`0` Legacy Format)",
         "`0` `ADR-0009`",
         "Actual Current State (Observed)",
         "Planned Target (Unshipped)",
+        gov_short,
+        gov_manifest_sha,
+        gov_root_seal,
     ):
         assert token in catalog_text, f"CATALOG.md missing expected token: {token}"
 
 
 def test_item432_all_eight_adrs_full_madr4_and_semantic_parity() -> None:
-    """Assert 8/8 Mac ADRs satisfy full MADR 4.0.0, format-vs-semantic separation & parity."""
+    """Assert 8/8 Mac ADRs satisfy full MADR 4.0.0 & derived UPSTREAM_MAP/manifest parity."""
     catalog_text = CATALOG_MD.read_text(encoding="utf-8")
+    adr_texts: dict[str, str] = {}
     for adr_id in EXPECTED_ADR_IDS:
         adr_path = ADR_DIR / f"{adr_id}.md"
         text = adr_path.read_text(encoding="utf-8")
+        adr_texts[adr_path.name] = text
         errors = _validate_madr4_adr_structure(text, adr_label=adr_path.name)
         assert errors == [], f"{adr_path.name} failed MADR 4.0.0 contract: {errors}"
         assert "\n## Decision\n" not in text, f"{adr_path.name} retains legacy '## Decision'"
@@ -2516,81 +2772,227 @@ def test_item432_all_eight_adrs_full_madr4_and_semantic_parity() -> None:
 
     # All 5 converted legacy ADRs explicitly separate format conversion from semantic amendments.
     for converted_id in ("ADR-0001", "ADR-0002", "ADR-0003", "ADR-0006", "ADR-0007"):
-        converted_text = (ADR_DIR / f"{converted_id}.md").read_text(encoding="utf-8")
+        converted_text = adr_texts[f"{converted_id}.md"]
         assert "Format Conversion Note (`2026-12-12`" in converted_text, (
             f"{converted_id}.md missing explicit Format Conversion Note"
         )
 
-    # Distinct semantic amendments & traceability proofs: ADR-0001 (M0), ADR-0002 (M0/M7),
-    # ADR-0003 (M1), ADR-0006 (M4), ADR-0007 (M5).
-    semantic_tokens_by_adr: dict[str, tuple[str, ...]] = {
-        "ADR-0001.md": (
-            "4-Part Rule Traceability Invariant",
-            "Delete-to-Add Replacement & Rollback Proof",
-            "1761fed2",
-            "just doctor FAIL=0",
-            "MAC_BROKER_PORTS=0",
-            "v1-mac-sota-ecosystem",
-            "gen-4",
-        ),
-        "ADR-0002.md": (
-            "4-Part Rule Traceability Proof Path",
-            "https://github.com/jdx/mise",
-            "https://github.com/astral-sh/uv",
-            "https://github.com/google/osv-scanner",
-            "https://github.com/aquasecurity/trivy",
-            "https://github.com/seathatflowsinourveins/agy-sota-convergence/"
-            "commit/d367e1cab8f90563957e62be1bf633452fe106b0",
-            "Repeatable Counterexample Test",
-            "Native Passing Check",
-            "Tested / Reproducible Rollback Path",
-            "interactive `Gemini CLI`",
-            "headless `Hermes`",
-            "**`Orca`**",
-        ),
-        "ADR-0003.md": (
-            "1761fed2",
-            "--validate-prefix",
-            "Delete-to-Add",
-            "scripts/xerj_scope_guard.py --check-repo",
-            "v1-mac-sota-ecosystem",
-            "v1-agy-sota-convergence",
-            "--no-graph",
-            "read-only",
-        ),
-        "ADR-0006.md": (
-            "PR `#68`",
-            "PR `#69`",
-            "PR `#70`",
-            "1761fed2",
-            "scripts/install-mac-creative-plugins.sh",
-            "/home/<user>",
-            "/Users/<user>",
-            "basetemp",
-            "non-ASCII",
-            "JSON-escaped",
-            "66/66",
-        ),
-        "ADR-0007.md": (
-            "4-Part Rule Traceability Proof Path",
-            "https://github.com/stablyai/orca",
-            "https://github.com/stablyai/orca/releases/tag/v1.4.295",
-            "https://github.com/xerj-org/xerj",
-            "https://github.com/tailscale/tailscale",
-            "https://github.com/seathatflowsinourveins/agy-sota-convergence/"
-            "commit/d367e1cab8f90563957e62be1bf633452fe106b0",
-            "Repeatable Counterexample Test",
-            "Native Passing Check",
-            "Tested / Reproducible Rollback Path",
-            "interactive `Gemini CLI`",
-            "headless `Hermes`",
-            "**`Orca`**",
-        ),
+    upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    manifest = json.loads(
+        (REPO_ROOT / "MAC_SOTA_CONVERGENCE_MANIFEST.json").read_text(encoding="utf-8")
+    )
+    creative_installer_text = CREATIVE_INSTALLER.read_text(encoding="utf-8")
+    creative_test_names = _collected_creative_installer_test_names(
+        Path(__file__).read_text(encoding="utf-8")
+    )
+    parity_errors = _validate_adr_semantic_pin_and_count_parity(
+        adr_texts=adr_texts,
+        catalog_text=catalog_text,
+        upstream_cfg=upstream_cfg,
+        manifest=manifest,
+        creative_installer_text=creative_installer_text,
+        xerj_scopes=xerj_scope_guard.PINNED_REPO_SCOPES,
+        creative_test_names=creative_test_names,
+    )
+    assert parity_errors == [], f"Derived ADR semantic parity failed: {parity_errors}"
+
+
+def _mutate_upstream_pin_version(
+    upstream_cfg: dict[str, Any], pin_key: str, new_version: str
+) -> None:
+    upstream_cfg["pins"][pin_key]["version"] = new_version
+
+
+def _mutate_add_synthetic_pin(upstream_cfg: dict[str, Any]) -> None:
+    upstream_cfg["pins"]["synthetic-extra-pin"] = {
+        "layer": "M0",
+        "repo": "example/synthetic-extra-pin",
+        "version": "1.0.0",
+        "license": "MIT",
     }
-    for adr_name, tokens in semantic_tokens_by_adr.items():
-        text = (ADR_DIR / adr_name).read_text(encoding="utf-8")
-        for tok in tokens:
-            assert tok in text, f"{adr_name} missing required Item 432 semantic token: {tok!r}"
+
+
+def _mutate_add_forbidden_port(upstream_cfg: dict[str, Any]) -> None:
+    upstream_cfg["rules"]["forbidden_broker_ports"] = [
+        *upstream_cfg["rules"]["forbidden_broker_ports"],
+        9999,
+    ]
+
+
+def _mutate_agy_gov_commit(upstream_cfg: dict[str, Any]) -> None:
+    upstream_cfg["agy_governance"]["governance_commit_sha"] = "f" * 40
+    upstream_cfg["agy_governance"]["governance_short_sha"] = "ffffffff"
+
+
+def _mutate_add_creative_script(manifest: dict[str, Any]) -> None:
+    manifest["shell_scripts"] = [
+        *manifest["shell_scripts"],
+        {"path": "plugins/creative-av-sota-mcp/bin/launch_synthetic.sh", "sha256": "0" * 64},
+    ]
+
+
+def _mutate_accepted_adr_count(manifest: dict[str, Any]) -> None:
+    manifest["accepted_adr_count"] = int(manifest["accepted_adr_count"]) - 1
+
+
+@pytest.mark.parametrize(
+    ("case_id", "target", "mutator", "expected_fragment"),
+    [
+        (
+            "upstream_mise_version_drift",
+            "upstream",
+            lambda cfg: _mutate_upstream_pin_version(cfg, "mise", "2026.12.99"),
+            "ADR-0002.md missing derived version `2026.12.99` for mise",
+        ),
+        (
+            "upstream_orca_version_drift",
+            "upstream",
+            lambda cfg: _mutate_upstream_pin_version(cfg, "orca", "1.4.999"),
+            "ADR-0007.md missing derived version '1.4.999' for orca",
+        ),
+        (
+            "upstream_pin_count_drift",
+            "upstream",
+            _mutate_add_synthetic_pin,
+            "ADR-0002.md missing derived UPSTREAM_MAP pin count token",
+        ),
+        (
+            "forbidden_broker_ports_drift",
+            "upstream",
+            _mutate_add_forbidden_port,
+            "missing derived forbidden broker port 9999",
+        ),
+        (
+            "agy_governance_commit_drift",
+            "upstream",
+            _mutate_agy_gov_commit,
+            "ADR-0002.md missing derived semantic token",
+        ),
+        (
+            "manifest_creative_shell_script_count_drift",
+            "manifest",
+            _mutate_add_creative_script,
+            "ADR-0006.md missing derived creative shell script count",
+        ),
+        (
+            "manifest_accepted_adr_count_drift",
+            "manifest",
+            _mutate_accepted_adr_count,
+            "CATALOG.md missing derived accepted ADR count",
+        ),
+        (
+            "creative_installer_lc_all_c_removed",
+            "installer",
+            lambda txt: txt.replace("LC_ALL=C grep -rn -i -E", "grep -rn -i -E"),
+            "missing forced locale guard 'LC_ALL=C grep -rn -i -E'",
+        ),
+    ],
+)
+def test_item437_adr_semantic_pin_and_count_drift_counterexamples(
+    case_id: str,
+    target: str,
+    mutator: Callable[[Any], Any],
+    expected_fragment: str,
+) -> None:
+    """PR #71 P2 negative control: mutating any governing count/pin/locale guard fails closed."""
+    adr_texts = {
+        f"{adr_id}.md": (ADR_DIR / f"{adr_id}.md").read_text(encoding="utf-8")
+        for adr_id in EXPECTED_ADR_IDS
+    }
+    catalog_text = CATALOG_MD.read_text(encoding="utf-8")
+    upstream_cfg = copy.deepcopy(
+        tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    )
+    manifest = copy.deepcopy(
+        json.loads((REPO_ROOT / "MAC_SOTA_CONVERGENCE_MANIFEST.json").read_text(encoding="utf-8"))
+    )
+    installer_text = CREATIVE_INSTALLER.read_text(encoding="utf-8")
+    creative_tests = _collected_creative_installer_test_names(
+        Path(__file__).read_text(encoding="utf-8")
+    )
+
+    assert (
+        _validate_adr_semantic_pin_and_count_parity(
+            adr_texts=adr_texts,
+            catalog_text=catalog_text,
+            upstream_cfg=upstream_cfg,
+            manifest=manifest,
+            creative_installer_text=installer_text,
+            xerj_scopes=xerj_scope_guard.PINNED_REPO_SCOPES,
+            creative_test_names=creative_tests,
+        )
+        == []
+    )
+
+    if target == "upstream":
+        mutator(upstream_cfg)
+    elif target == "manifest":
+        mutator(manifest)
+    elif target == "installer":
+        mutated_installer = mutator(installer_text)
+        assert mutated_installer != installer_text, f"{case_id}: mutation was a no-op"
+        installer_text = mutated_installer
+    else:
+        raise AssertionError(f"Unsupported mutation target: {target}")
+
+    errors = _validate_adr_semantic_pin_and_count_parity(
+        adr_texts=adr_texts,
+        catalog_text=catalog_text,
+        upstream_cfg=upstream_cfg,
+        manifest=manifest,
+        creative_installer_text=installer_text,
+        xerj_scopes=xerj_scope_guard.PINNED_REPO_SCOPES,
+        creative_test_names=creative_tests,
+    )
+    assert errors, f"{case_id}: derived parity validator failed to reject drift"
+    assert any(expected_fragment in err for err in errors), (
+        f"{case_id}: expected {expected_fragment!r} in errors, got {errors}"
+    )
+
+
+def test_creative_installer_preserves_forced_lc_all_c_non_ascii_rejection(tmp_path: Path) -> None:
+    """PR #71 review 6314193542: forced LC_ALL=C keeps non-ASCII home-leak rejection intact."""
+    installer_src = CREATIVE_INSTALLER.read_text(encoding="utf-8")
+    assert "LC_ALL=C grep -rn -i -E" in installer_src
+
+    repo_copy = tmp_path / "repo_lc_all_c"
+    (repo_copy / "scripts").mkdir(parents=True)
+    installer_copy = repo_copy / "scripts" / "install-mac-creative-plugins.sh"
+    shutil.copy2(CREATIVE_INSTALLER, installer_copy)
+    installer_copy.chmod(0o755)
+    shutil.copytree(TD_PLUGIN, repo_copy / "plugins" / "touchdesigner-sota-mcp")
+    shutil.copytree(AV_PLUGIN, repo_copy / "plugins" / "creative-av-sota-mcp")
+
+    readme = repo_copy / "plugins" / "touchdesigner-sota-mcp" / "README.md"
+    readme.write_text(
+        readme.read_text(encoding="utf-8") + f"\nHOME={_SYNTH_LINUX_UNICODE_HOME}\n",
+        encoding="utf-8",
+    )
+
+    fake_home = tmp_path / "home_lc_all_c"
+    fake_home.mkdir()
+    offline_target = tmp_path / "target_lc_all_c"
+
+    for outer_locale in ("C", "en_US.UTF-8"):
+        env = _isolated_installer_env(fake_home)
+        env["LC_ALL"] = outer_locale
+        env["LANG"] = outer_locale
+        res = subprocess.run(
+            [
+                BASH_BIN,
+                str(installer_copy),
+                f"--target-dir={offline_target}",
+                "--skip-validate",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0, (
+            f"outer LC_ALL={outer_locale}: installer failed to reject non-ASCII home leak"
+        )
+        assert "home path detected" in res.stderr.lower()
 
 
 @pytest.mark.parametrize(
