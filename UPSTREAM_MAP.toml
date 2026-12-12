@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-12-11"
+verified_date = "2026-12-12"
 
 [rules]
 platform_target = "darwin-arm64"
@@ -72,7 +72,7 @@ name = "Claude Code"
 kind = "first-party-cli"
 version = "2.1.337 (Mac live 2.1.341)"
 license_class = "First-Party Proprietary"
-boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching AGY PR #78 with verified live Mac 2.1.341 (2026-12-11); zero global trading MCPs."
+boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching AGY PR #79 with verified live Mac 2.1.341 (2026-12-11); zero global trading MCPs."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "TouchDesigner/TDMCP"
@@ -195,14 +195,14 @@ layer = "M0"
 repo = "jdx/mise"
 version = "2026.12.3"
 license = "MIT"
-host_waiver_note = "Wave 4 cooled repo pin promoted to 2026.12.3 (matching AGY PR #78); dated 2026-12-09 non-harness host early-adoption waiver records Mac host running mise 2026.12.4 (released 2026-12-06; clears 7d cooldown 2026-12-13T11:05:00Z)."
+host_waiver_note = "Wave 4 cooled repo pin promoted to 2026.12.3 (matching AGY PR #79); dated 2026-12-09 non-harness host early-adoption waiver records Mac host running mise 2026.12.4 (released 2026-12-06; clears 7d cooldown 2026-12-13T11:05:00Z)."
 
 [pins.uv]
 layer = "M0"
 repo = "astral-sh/uv"
 version = "0.13.12"
 license = "Apache-2.0"
-host_waiver_note = "Wave 4 cooled repo pin promoted to 0.13.12 (strictly paired with astral-sh/setup-uv v10.4.2, matching AGY PR #78); uv 0.13.13 strictly HELD in repo pins while dated host waiver records Mac host uv 0.13.13."
+host_waiver_note = "Wave 4 cooled repo pin promoted to 0.13.12 (strictly paired with astral-sh/setup-uv v10.4.2, matching AGY PR #79); uv 0.13.13 cooldown elapsed 2026-12-11T15:28:00Z and is reclassified as a setup-uv v10.4.2 checksum-pairing hold (review by 2026-12-26) rather than an active cooldown while Mac host runs uv 0.13.13."
 
 [pins.just]
 layer = "M0"
@@ -328,6 +328,7 @@ repo = "stanfordnlp/dspy"
 pypi_package = "dspy"
 version = "3.5.0"
 license = "MIT"
+osv_exceptions_note = "Time-bounded .github/osv-scanner.toml transitive exceptions: diskcache==5.6.3 (CVE-2025-69872 / GHSA-w8v5-vhqr-4h9v, effectiveUntil 2027-02-28; mitigated by restrict_pickle=True) and orjson==3.13.0 (PYSEC-2026-4403..4406, effectiveUntil 2027-01-15; no untrusted remote JSON input)."
 
 [pins.gepa]
 layer = "M3"
@@ -398,7 +399,7 @@ repo = "promptfoo/promptfoo"
 npm_package = "promptfoo"
 version = "0.127.0"
 license = "MIT"
-note = "Wave 4 cleared 7-day cooldown (cleared 2026-12-09T23:17:00Z, matching AGY PR #78); backs the live automated 5/5 regression suite paired with strict-enforced evals/sota_mac_genai_eval.py (0.126.0 retained in mise prune.exclude for study-harness)."
+note = "Promoted in Wave 4 (matching AGY PR #79; prior host early-adoption waiver retired); backs the 4/4 hermetic repo regression suite (evals/promptfoo_mac_eval.yaml: mac-eval-01..04; distinct from the 5/5 live host suite) paired with strict-enforced evals/sota_mac_genai_eval.py (0.126.0 retained in mise prune.exclude for study-harness)."
 
 [pins."8beeeaaat/touchdesigner-mcp"]
 layer = "M4"
@@ -463,7 +464,7 @@ repo = "stablyai/orca"
 version = "1.4.304"
 license = "MIT"
 version_policy = "interactive-harness-upstream-stable-per-machine"
-cross_plane_waiver_note = "Governed as an upstream-stable per-machine interactive harness under the Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): Mac darwin is qualified at verified upstream-stable 1.4.304 (4bc25c26, CODESIGN_OK, Notarized Developer ID, matching AGY PR #78 dispatch_route.py) with no downgrade while paired Win32 and WSL hosts keep compat pin 1.4.295 (live observation 1.4.302 on 2026-12-11); doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
+cross_plane_waiver_note = "Governed as an upstream-stable per-machine interactive harness under the Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): Mac darwin is qualified at verified upstream-stable 1.4.304 (4bc25c26, CODESIGN_OK, Notarized Developer ID, matching AGY PR #79 dispatch_route.py) with no downgrade while paired Win32 and WSL hosts keep compat pin 1.4.295 (live observation 1.4.302 on 2026-12-11; cross-plane waiver review-by 2026-12-26); doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
 
 [pins.prek]
 layer = "M6"
@@ -514,6 +515,7 @@ layer = "M6"
 repo = "google/osv-scanner"
 version = "2.7.1"
 license = "Apache-2.0"
+config_exceptions_note = ".github/osv-scanner.toml records time-bounded transitive exceptions for diskcache==5.6.3 (CVE-2025-69872 / GHSA-w8v5-vhqr-4h9v, expiry 2027-02-28) and orjson==3.13.0 (PYSEC-2026-4403..4406, expiry 2027-01-15)."
 
 [pins.syft]
 layer = "M6"
@@ -556,8 +558,8 @@ license = "MIT"
 
 # ---------------------------------------------------------------------------
 # Declarative Commit-Pinned Agent Skills (Apache-2.0 / MIT; ~/.agents/skills)
-# Staged here cleanly as Wave 4 promotes CI mise to 2026.12.3; maps 1:1 to
-# opt-in mise >= 2026.12.3 experimental `[skills]`.
+# Staged here cleanly as Wave 4 promotes CI mise to 2026.12.3; maps 1:1 to the
+# opt-in mise >= 2026.12.3 experimental `[skills]` pilot (review-by: 2026-12-26).
 # ---------------------------------------------------------------------------
 
 [pinned_skills.impeccable]

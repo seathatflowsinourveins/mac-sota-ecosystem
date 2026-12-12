@@ -142,32 +142,89 @@ def _redacted_ssh_target(target: str, port: int) -> str:
     return f"ssh://sha256-{digest}:{port}"
 
 
-def _resolve_ssh_scrub_tokens(target: str, port: int) -> tuple[str, ...]:
-    """Best-effort ``ssh -G`` lookup for resolved ``hostname``/``host``/``user@host`` tokens."""
-    if not _ssh_target_ok(target, port):
-        return ()
-    probe_cmd = ["ssh", "-G", "-p", str(port), "--", target]
-    try:
-        proc = subprocess.run(
-            probe_cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=3,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ()
-    if proc.returncode != 0 or not proc.stdout:
-        return ()
+_SSH_ENV_TARGET_VARS: tuple[str, ...] = (
+    "ORCA_REMOTE_SSH_TARGET",
+    "WSL_SSH_TARGET",
+    "NOESIS_TAILSCALE_HOST",
+)
 
+# Generic SSH/receipt words excluded only from implicit USER/LOGNAME env fallback
+# (never excluded when supplied explicitly via user@host or ssh -G user).
+_IMPLICIT_USER_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "after",
+        "command",
+        "connect",
+        "denied",
+        "err",
+        "error",
+        "failed",
+        "host",
+        "http",
+        "ok",
+        "operation",
+        "out",
+        "permission",
+        "port",
+        "rc",
+        "seconds",
+        "ssh",
+        "status",
+        "timed",
+        "timeout",
+        "user",
+    }
+)
+
+_SSH_DIAGNOSTIC_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"(?i)\b(connect to host|resolve hostname|for host)\s+"
+            r"(?!<redacted>)(?:\[[0-9A-Fa-f:%]+\]|[^\s:;,()'\"\]]+)"
+        ),
+        r"\1 <redacted>",
+    ),
+    (
+        re.compile(
+            r"(?i)\b((?:invalid|unknown|illegal)\s+user|for\s+user)\s+(?!<redacted>)([A-Za-z0-9._-]+)"
+        ),
+        r"\1 <redacted>",
+    ),
+    (
+        re.compile(
+            r"(?i)(?<![A-Za-z0-9._-])(?!<redacted>)[A-Za-z0-9._-]+@(?!<redacted>)(?:\[[0-9A-Fa-f:%]+\]|[A-Za-z0-9.-]+)"
+        ),
+        "<redacted>",
+    ),
+)
+
+
+def _extract_target_parts(spec: str) -> tuple[list[str], list[str]]:
+    """Split an SSH target or host spec into host/target tokens and explicit user tokens."""
+    hosts: list[str] = []
+    users: list[str] = []
+    clean = spec.strip()
+    if not clean:
+        return hosts, users
+    hosts.append(clean)
+    if "@" in clean:
+        raw_user, _, raw_host = clean.rpartition("@")
+        if raw_host.strip():
+            hosts.append(raw_host.strip())
+        if raw_user.strip():
+            users.append(raw_user.strip())
+    return hosts, users
+
+
+def _parse_ssh_g_output(stdout_raw: bytes | str | None) -> tuple[list[str], list[str]]:
+    """Parse complete or partial ``ssh -G`` output into resolved host and user tokens."""
+    if not stdout_raw:
+        return [], []
     stdout_txt = (
-        proc.stdout.decode("utf-8", "replace")
-        if isinstance(proc.stdout, bytes)
-        else str(proc.stdout)
+        stdout_raw.decode("utf-8", "replace") if isinstance(stdout_raw, bytes) else str(stdout_raw)
     )
-    resolved_hostname = ""
-    resolved_host = ""
-    resolved_user = ""
+    resolved_hosts: list[str] = []
+    resolved_users: list[str] = []
     for line in stdout_txt.splitlines():
         parts = line.strip().split(None, 1)
         if len(parts) != 2:
@@ -175,26 +232,102 @@ def _resolve_ssh_scrub_tokens(target: str, port: int) -> tuple[str, ...]:
         key, val = parts[0].lower(), parts[1].strip()
         if not val:
             continue
-        if key == "hostname" and not resolved_hostname:
-            resolved_hostname = val
-        elif key == "host" and not resolved_host:
-            resolved_host = val
-        elif key == "user" and not resolved_user:
-            resolved_user = val
+        if key in {"hostname", "host"} or (key == "hostkeyalias" and val.lower() != "none"):
+            resolved_hosts.append(val)
+        elif key == "user":
+            resolved_users.append(val)
+        elif key == "proxyjump" and val.lower() != "none":
+            for hop in val.split(","):
+                hop_clean = hop.strip()
+                if not hop_clean:
+                    continue
+                hop_base = re.sub(r":\d+$", "", hop_clean)
+                hop_hosts, hop_users = _extract_target_parts(hop_base)
+                resolved_hosts.extend(hop_hosts)
+                resolved_users.extend(hop_users)
+    return resolved_hosts, resolved_users
 
-    tokens: list[str] = []
-    raw_host = target.rpartition("@")[2].strip()
-    if resolved_user and resolved_hostname:
-        tokens.append(f"{resolved_user}@{resolved_hostname}")
-    if resolved_user and resolved_host:
-        tokens.append(f"{resolved_user}@{resolved_host}")
-    if resolved_user and raw_host:
-        tokens.append(f"{resolved_user}@{raw_host}")
-    if resolved_hostname:
-        tokens.append(resolved_hostname)
-    if resolved_host:
-        tokens.append(resolved_host)
-    return tuple(tokens)
+
+def _dedupe_ci(values: list[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for val in values:
+        stripped = val.strip()
+        if not stripped:
+            continue
+        low = stripped.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(stripped)
+    return tuple(out)
+
+
+def _resolve_ssh_scrub_details(target: str, port: int) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Resolve host/compound tokens and standalone user tokens (timeout/partial-output safe)."""
+    host_tokens: list[str] = []
+    user_tokens: list[str] = []
+
+    in_hosts, in_users = _extract_target_parts(target)
+    host_tokens.extend(in_hosts)
+    user_tokens.extend(in_users)
+
+    for env_name in _SSH_ENV_TARGET_VARS:
+        env_val = os.environ.get(env_name, "").strip()
+        if env_val:
+            env_hosts, env_users = _extract_target_parts(env_val)
+            host_tokens.extend(env_hosts)
+            user_tokens.extend(env_users)
+
+    stdout_raw: bytes | str | None = None
+    if _ssh_target_ok(target, port):
+        probe_cmd = ["ssh", "-G", "-p", str(port), "--", target]
+        try:
+            proc = subprocess.run(
+                probe_cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            stdout_raw = proc.stdout
+        except subprocess.TimeoutExpired as exc:
+            stdout_raw = exc.stdout if exc.stdout is not None else exc.output
+        except (OSError, subprocess.SubprocessError):
+            stdout_raw = None
+
+    resolved_hosts, resolved_users = _parse_ssh_g_output(stdout_raw)
+    host_tokens.extend(resolved_hosts)
+    user_tokens.extend(resolved_users)
+
+    for env_user_key in ("USER", "LOGNAME"):
+        local_user = os.environ.get(env_user_key, "").strip()
+        if local_user and local_user.lower() not in _IMPLICIT_USER_STOPWORDS:
+            user_tokens.append(local_user)
+
+    unique_users = _dedupe_ci(user_tokens)
+    base_hosts = _dedupe_ci(host_tokens)
+    combined_hosts: list[str] = []
+    for u in unique_users:
+        for h in base_hosts:
+            if "@" not in h:
+                combined_hosts.append(f"{u}@{h}")
+    combined_hosts.extend(base_hosts)
+    return _dedupe_ci(combined_hosts), unique_users
+
+
+def _resolve_ssh_scrub_tokens(target: str, port: int) -> tuple[str, ...]:
+    """Best-effort ``ssh -G`` lookup for resolved host, ``user@host``, and user tokens."""
+    host_tokens, user_tokens = _resolve_ssh_scrub_details(target, port)
+    return _dedupe_ci([*host_tokens, *user_tokens])
+
+
+def _scrub_ssh_diagnostic_patterns(text: str) -> str:
+    """Defense-in-depth scrubbing for OpenSSH host/user diagnostic messages."""
+    out = text
+    for pattern, repl in _SSH_DIAGNOSTIC_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
 
 
 def _scrub_host(
@@ -202,8 +335,10 @@ def _scrub_host(
     target: str,
     *,
     extra_tokens: tuple[str, ...] = (),
+    user_tokens: tuple[str, ...] = (),
+    scrub_ssh_diagnostics: bool = False,
 ) -> str:
-    """Decode ssh stderr/errors and drop raw/resolved host tokens case-insensitively."""
+    """Decode ssh stderr/errors and drop host/user tokens case-insensitively and boundary-safely."""
     if raw is None:
         text = ""
     elif isinstance(raw, bytes):
@@ -213,42 +348,67 @@ def _scrub_host(
     if not text:
         return text
 
-    candidates: list[str] = []
-    clean_target = target.strip()
-    if clean_target:
-        candidates.append(clean_target)
-        if "@" in clean_target:
-            raw_user, _, raw_host = clean_target.rpartition("@")
-            if raw_host.strip():
-                candidates.append(raw_host.strip())
-            if raw_user.strip():
-                candidates.append(raw_user.strip())
+    # Track whether each token requires strict word/delimiter boundaries.
+    # Standalone usernames and single-label/short tokens always require boundary guards
+    # so unrelated dictionary words or snake_case/kebab-case receipt keys are never corrupted.
+    token_boundary_map: dict[str, tuple[str, bool]] = {}
+
+    def _register(tok: str, *, boundary_guarded: bool) -> None:
+        stripped = tok.strip()
+        if not stripped:
+            return
+        low = stripped.lower()
+        existing = token_boundary_map.get(low)
+        if existing is None:
+            token_boundary_map[low] = (stripped, boundary_guarded)
+        elif boundary_guarded and not existing[1]:
+            token_boundary_map[low] = (existing[0], True)
+
+    def _is_single_label_or_short(tok: str) -> bool:
+        return len(tok) < 3 or not any(ch in tok for ch in ("@", ".", ":"))
+
+    in_hosts, in_users = _extract_target_parts(target)
+    for tok in in_hosts:
+        _register(tok, boundary_guarded=_is_single_label_or_short(tok))
+    for tok in in_users:
+        _register(tok, boundary_guarded=True)
+
     for tok in extra_tokens:
         stripped = tok.strip()
-        if stripped:
-            candidates.append(stripped)
-
-    seen_lower: set[str] = set()
-    unique_tokens: list[str] = []
-    for tok in sorted(candidates, key=len, reverse=True):
-        low = tok.lower()
-        if low in seen_lower:
+        if not stripped:
             continue
-        seen_lower.add(low)
-        unique_tokens.append(tok)
-
-    if not unique_tokens:
-        return text
-
-    pattern_parts: list[str] = []
-    for tok in unique_tokens:
-        escaped = re.escape(tok)
-        if len(tok) < 3:
-            pattern_parts.append(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])")
+        if "@" in stripped:
+            _register(stripped, boundary_guarded=False)
+            ex_hosts, ex_users = _extract_target_parts(stripped)
+            for h in ex_hosts:
+                _register(h, boundary_guarded=_is_single_label_or_short(h))
+            for u in ex_users:
+                _register(u, boundary_guarded=True)
         else:
-            pattern_parts.append(escaped)
-    combined = re.compile("|".join(pattern_parts), re.IGNORECASE)
-    return combined.sub("<redacted>", text)
+            _register(stripped, boundary_guarded=_is_single_label_or_short(stripped))
+
+    for tok in user_tokens:
+        _register(tok, boundary_guarded=True)
+
+    if token_boundary_map:
+        ordered = sorted(
+            token_boundary_map.values(),
+            key=lambda item: len(item[0]),
+            reverse=True,
+        )
+        pattern_parts: list[str] = []
+        for tok, guarded in ordered:
+            escaped = re.escape(tok)
+            if guarded:
+                pattern_parts.append(rf"(?<![A-Za-z0-9_-]){escaped}(?![A-Za-z0-9_-])")
+            else:
+                pattern_parts.append(escaped)
+        combined = re.compile("|".join(pattern_parts), re.IGNORECASE)
+        text = combined.sub("<redacted>", text)
+
+    if scrub_ssh_diagnostics:
+        text = _scrub_ssh_diagnostic_patterns(text)
+    return text
 
 
 class AssertionResult(BaseModel):
@@ -1124,12 +1284,24 @@ def export_otlp_payload(
             code_txt = (proc.stdout or b"").decode("utf-8", "replace").strip()
             http_code = _safe_int(code_txt)
             ok = proc.returncode == 0 and http_code is not None and 200 <= http_code < 300
-            extra_tokens = () if ok else _resolve_ssh_scrub_tokens(eff_host, remote_ssh_port)
             if ok:
                 detail = f"HTTP {http_code}"
             else:
-                scrubbed_status = _scrub_host(code_txt, eff_host, extra_tokens=extra_tokens)[:60]
-                scrubbed_err = _scrub_host(proc.stderr, eff_host, extra_tokens=extra_tokens)[:120]
+                host_tokens, user_tokens = _resolve_ssh_scrub_details(eff_host, remote_ssh_port)
+                scrubbed_status = _scrub_host(
+                    code_txt,
+                    eff_host,
+                    extra_tokens=host_tokens,
+                    user_tokens=user_tokens,
+                    scrub_ssh_diagnostics=True,
+                )[:60]
+                scrubbed_err = _scrub_host(
+                    proc.stderr,
+                    eff_host,
+                    extra_tokens=host_tokens,
+                    user_tokens=user_tokens,
+                    scrub_ssh_diagnostics=True,
+                )[:120]
                 detail = f"rc={proc.returncode} status={scrubbed_status!r} err={scrubbed_err}"
             return OtlpExportStatus(
                 attempted=True,
@@ -1139,8 +1311,14 @@ def export_otlp_payload(
                 detail=detail,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            extra_tokens = _resolve_ssh_scrub_tokens(eff_host, remote_ssh_port)
-            scrubbed_exc = _scrub_host(str(exc), eff_host, extra_tokens=extra_tokens)[:120]
+            host_tokens, user_tokens = _resolve_ssh_scrub_details(eff_host, remote_ssh_port)
+            scrubbed_exc = _scrub_host(
+                str(exc),
+                eff_host,
+                extra_tokens=host_tokens,
+                user_tokens=user_tokens,
+                scrub_ssh_diagnostics=True,
+            )[:120]
             return OtlpExportStatus(
                 attempted=True,
                 target=safe_target,

@@ -2777,7 +2777,10 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert waiver["paired_win32_wsl_version"] == "1.4.295"
     assert waiver["paired_win32_wsl_observed_live"] == "1.4.302"
     assert waiver["downgrade_policy"] == "no-downgrade-on-mac"
-    assert waiver["convergence_target"] == "next-release-clearing-7d-cooldown"
+    assert waiver["convergence_policy"] == "upstream-stable-per-machine-reconciled-on-review"
+    assert waiver["review_by"] == "2026-12-26"
+    assert "convergence_target" not in waiver
+    assert "next-release-clearing-7d-cooldown" not in contract_text
     assert waiver["desktop_update_controls"]["automaticUpdateMode"] == ["off", "notify", "auto"]
     assert waiver["desktop_update_controls"]["updateDelayDays_range"] == [0, 90]
     assert waiver["live_receipt_verified_at"] == "2026-12-11"
@@ -2786,6 +2789,12 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert harness_policy["rule"] == "lockfiles-7d-harnesses-upstream-stable-per-machine"
     assert harness_policy["drift_diagnostic_level"] == "WARN"
     assert harness_policy["never_restart_live_sessions"] is True
+    assert "promptfoo" not in harness_policy["non_harness_host_waivers"]
+    assert (
+        harness_policy["non_harness_host_waivers"]["uv"]["classification"]
+        == "setup-uv-v10.4.2-checksum-pairing-hold"
+    )
+    assert harness_policy["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
     assert harness_policy["recorded_mac_harnesses"] == {
         "orca": "1.4.304",
         "agy": "1.5.28",
@@ -2833,7 +2842,12 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     }
     assert mac_machine["non_harness_host_waivers"]["mise"]["repo_pin"] == "2026.12.3"
     assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.12"
-    assert mac_machine["non_harness_host_waivers"]["promptfoo"]["repo_pin"] == "0.127.0"
+    assert (
+        mac_machine["non_harness_host_waivers"]["uv"]["classification"]
+        == "setup-uv-v10.4.2-checksum-pairing-hold"
+    )
+    assert mac_machine["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
+    assert "promptfoo" not in mac_machine["non_harness_host_waivers"]
     remote_host = next(h for h in registry_doc["hosts"] if h["id"] == "noesis-sota")
     remote_orca = next(s for s in remote_host["services"] if s["name"] == "orca-serve")
     assert remote_orca["target_version"] == contract["transport"]["orca_server"]["version_pin"]

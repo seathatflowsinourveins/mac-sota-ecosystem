@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-11",
+  "as_of": "2026-12-12",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -25,7 +25,8 @@
           "paired_win32_wsl_version": "1.4.295",
           "paired_win32_wsl_observed_live": "1.4.302",
           "downgrade_policy": "no-downgrade-on-mac",
-          "convergence_target": "next-release-clearing-7d-cooldown",
+          "convergence_policy": "upstream-stable-per-machine-reconciled-on-review",
+          "review_by": "2026-12-26",
           "updater_mechanism": "Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys; no macOS defaults plist switch or CLI env var)",
           "desktop_update_controls": {
             "automaticUpdateMode": ["off", "notify", "auto"],
@@ -65,19 +66,16 @@
           "mise": {
             "host_version": "2026.12.4",
             "repo_pin": "2026.12.3",
+            "classification": "active-7d-cooldown",
             "cooldown_clears_at_utc": "2026-12-13T11:05:00Z"
           },
           "uv": {
             "host_version": "0.13.13",
             "repo_pin": "0.13.12",
-            "cooldown_clears_at_utc": "2026-12-11T15:28:00Z",
-            "note": "Strictly paired with astral-sh/setup-uv v10.4.2 on uv 0.13.12 (0.13.13 held in repo pins)"
-          },
-          "promptfoo": {
-            "host_version": "0.127.0",
-            "repo_pin": "0.127.0",
-            "cooldown_clears_at_utc": "2026-12-09T23:17:00Z",
-            "status": "cleared_promoted_wave4"
+            "classification": "setup-uv-v10.4.2-checksum-pairing-hold",
+            "cooldown_elapsed_at_utc": "2026-12-11T15:28:00Z",
+            "review_by": "2026-12-26",
+            "note": "Cooldown elapsed 2026-12-11T15:28:00Z; held solely for astral-sh/setup-uv v10.4.2 checksum pairing on uv 0.13.12 rather than an active cooldown"
           }
         }
       },

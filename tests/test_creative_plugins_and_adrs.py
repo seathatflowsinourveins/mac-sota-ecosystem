@@ -82,7 +82,7 @@ def test_all_eight_adrs_exist_and_conform_to_mac_adr_v1() -> None:
         assert fm["id"] == adr_id, f"{adr_id}: id mismatch {fm['id']}"
         assert fm["status"] == "accepted", f"{adr_id}: expected accepted status"
         expected_date = (
-            "2026-12-11"
+            "2026-12-12"
             if adr_id in {"ADR-0002", "ADR-0004", "ADR-0005", "ADR-0007", "ADR-0008"}
             else "2026-11-28"
         )
@@ -1801,10 +1801,10 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
     practice_pin = next(line for line in adr0004.splitlines() if "pins `agy-sota-practice`" in line)
     for token in (
-        "842e961fea7d2dcb97b1e608e450380eed174ff3",
-        "3186fd2eaf26c92808d7d7e85be1c2601850d5e6",
+        "1b1c88fc90fb3af69f8089ca76a41b8546f3839f",
+        "d1b1335a4f79b0cebdfdb550d59c5566dd9d1bcf",
         "25 tracked files",
-        "222,586 bytes",
+        "233,121 bytes",
     ):
         assert token in practice_pin
     for token in (

@@ -599,12 +599,102 @@ PY
     grep -qiE "${bleed_regex}" "${cfg}" 2>/dev/null
     bleed_rc=$?
     set -e
-    if [[ "${bleed_rc}" -eq 0 ]]; then
-      fail "Global domain/host bleed detected in ${cfg}"
-      bleed_hits=$((bleed_hits + 1))
-    elif [[ "${bleed_rc}" -ge 2 ]]; then
+    if [[ "${bleed_rc}" -ge 2 ]]; then
       fail "Unable to scan ${cfg} for domain/host bleed (grep exit=${bleed_rc}; unreadable or error)"
       bleed_errors=$((bleed_errors + 1))
+    elif [[ "${cfg}" == "${HOME}/.claude/settings.json" ]]; then
+      if [[ ! -r "${cfg}" ]]; then
+        fail "Unable to scan ${cfg} for domain/host bleed (permission denied)"
+        bleed_errors=$((bleed_errors + 1))
+      elif [[ -z "${PYTHON_BIN}" ]]; then
+        fail "Unable to scan ${cfg} for domain/host bleed (Python 3 interpreter unavailable)"
+        bleed_errors=$((bleed_errors + 1))
+      else
+        local claude_bleed_check=""
+        local claude_bleed_py_rc=0
+        set +e
+        claude_bleed_check="$("${PYTHON_BIN}" -I - "${cfg}" <<'PY'
+import json, re, sys
+
+bleed_re = re.compile(
+    r"nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|(?:^|[^A-Za-z0-9_.-])/home/[A-Za-z0-9._-]+/",
+    re.I,
+)
+
+def _no_dup_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate_key")
+        out[k] = v
+    return out
+
+def _scan(node, path, hits, *, is_root=False):
+    if isinstance(node, dict):
+        for raw_k, val in node.items():
+            key = str(raw_k)
+            kpath = f"{path}.{key}" if path else key
+            if bleed_re.search(key):
+                hits.append(f"key:{kpath}")
+            if is_root and key == "permissions" and isinstance(val, dict):
+                for raw_pk, pval in val.items():
+                    pkey = str(raw_pk)
+                    ppath = f"{kpath}.{pkey}"
+                    if bleed_re.search(pkey):
+                        hits.append(f"key:{ppath}")
+                    if pkey == "deny" and isinstance(pval, list):
+                        for idx, item in enumerate(pval):
+                            if isinstance(item, str):
+                                continue
+                            _scan(item, f"{ppath}[{idx}]", hits)
+                    else:
+                        _scan(pval, ppath, hits)
+            else:
+                _scan(val, kpath, hits)
+    elif isinstance(node, list):
+        for idx, item in enumerate(node):
+            _scan(item, f"{path}[{idx}]", hits)
+    elif isinstance(node, str):
+        if bleed_re.search(node):
+            hits.append(path or "<root>")
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh, object_pairs_hook=_no_dup_pairs)
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+
+if not isinstance(doc, dict):
+    print("ERR:invalid_root_type")
+    sys.exit(0)
+
+hits = []
+_scan(doc, "", hits, is_root=True)
+if hits:
+    print("BLEED:" + ",".join(sorted(set(hits))[:8]))
+else:
+    print("OK")
+PY
+)"
+        claude_bleed_py_rc=$?
+        set -e
+        if [[ "${claude_bleed_py_rc}" -ne 0 || -z "${claude_bleed_check}" ]]; then
+          fail "Unable to scan ${cfg} for domain/host bleed (python exit=${claude_bleed_py_rc})"
+          bleed_errors=$((bleed_errors + 1))
+        elif [[ "${claude_bleed_check}" == "OK" ]]; then
+          :
+        elif [[ "${claude_bleed_check}" == BLEED:* ]]; then
+          fail "Global domain/host bleed detected in ${cfg} (${claude_bleed_check#BLEED:})"
+          bleed_hits=$((bleed_hits + 1))
+        else
+          fail "Unable to scan ${cfg} for domain/host bleed (${claude_bleed_check})"
+          bleed_errors=$((bleed_errors + 1))
+        fi
+      fi
+    elif [[ "${bleed_rc}" -eq 0 ]]; then
+      fail "Global domain/host bleed detected in ${cfg}"
+      bleed_hits=$((bleed_hits + 1))
     fi
 
     local sunset_rc=0
