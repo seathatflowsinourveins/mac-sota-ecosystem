@@ -451,7 +451,7 @@ check_charter_and_hygiene() {
     fi
   fi
 
-  local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|(^|[^[:alnum:]_.-])/home/[a-zA-Z0-9._-]+/'
+  local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|(^|[^A-Za-z0-9_.-])/home/[A-Za-z0-9._-]+/'
   local sunset_regex='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
 
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
@@ -596,7 +596,7 @@ PY
     fi
     local bleed_rc=0
     set +e
-    grep -qiE "${bleed_regex}" "${cfg}" 2>/dev/null
+    LC_ALL=C grep -qiE "${bleed_regex}" "${cfg}" 2>/dev/null
     bleed_rc=$?
     set -e
     if [[ "${bleed_rc}" -ge 2 ]]; then
@@ -618,7 +618,7 @@ import json, re, sys
 
 bleed_re = re.compile(
     r"nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|(?:^|[^A-Za-z0-9_.-])/home/[A-Za-z0-9._-]+/",
-    re.I,
+    re.I | re.ASCII,
 )
 
 def _no_dup_pairs(pairs):

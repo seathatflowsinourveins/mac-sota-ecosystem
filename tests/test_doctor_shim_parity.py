@@ -103,8 +103,10 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         json.dumps(
             {
                 "mcpServers": {
-                    "codebase-memory-mcp": {"command": str(cbm_shim)},
-                    "xerj": {"command": str(mock_bin / "xerj")},
+                    "codebase-memory-mcp": {
+                        "command": "~/.local/share/mise/shims/codebase-memory-mcp"
+                    },
+                    "xerj": {"command": "xerj"},
                 }
             }
         )
@@ -131,13 +133,21 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
     return fake_home, mock_bin
 
 
-def _run_doctor_json(fake_home: Path, mock_bin: Path) -> tuple[int, dict[str, Any]]:
+def _run_doctor_json(
+    fake_home: Path,
+    mock_bin: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/usr/bin:/bin",
+    }
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         [BASH_BIN, str(DOCTOR_SCRIPT), "--json"],
-        env={
-            "HOME": str(fake_home),
-            "PATH": f"{mock_bin}:/usr/bin:/bin",
-        },
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -468,7 +478,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
     version = "3.4.0"
-    sha = "1b1c88fc90fb3af69f8089ca76a41b8546f3839f"
+    sha = "d367e1cab8f90563957e62be1bf633452fe106b0"
     manifest.write_text(json.dumps({"version": version}))
     for old in (
         None,
@@ -491,6 +501,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
         "3f22f5af97b69112441ba1f5a3ddaa40bcdba561\n",
         "6a785bfd982eaf61a1908ca0a19ec1de7149415b\n",
         "842e961fea7d2dcb97b1e608e450380eed174ff3\n",
+        "1b1c88fc90fb3af69f8089ca76a41b8546f3839f\n",
         sha + "\nextra\n",
     ):
         if old is not None:
@@ -901,3 +912,182 @@ def test_doctor_claude_settings_fails_closed_on_malformed_or_invalid_json(
     )
     assert proc_txt.returncode != 0
     assert "[PASS] Zero global trading/WSL2 bleed across Layer-A configs" not in proc_txt.stdout
+
+
+@pytest.mark.parametrize(
+    ("case_id", "outer_rel"),
+    [
+        ("neutral_synthetic_home", ("neutral-root", "work")),
+        ("pattern_matching_unix_home", ("sim+", "home", "linux-ci-user")),
+    ],
+)
+def test_doctor_portable_across_neutral_and_unix_home_matching_outer_paths(
+    tmp_path: Path, case_id: str, outer_rel: tuple[str, ...]
+) -> None:
+    """PR #66 follow-up P2: doctor tests pass portably regardless of outer pytest temp root
+    while preserving strict fail-closed /home/<name>/ bleed detection and permissions.deny."""
+    root = tmp_path.joinpath(*outer_rel)
+    root.mkdir(parents=True)
+    fake_home, mock_bin = _make_clean_home(root)
+
+    # 1. Clean home passes cleanly even when outer temp root matches /home/<name>/.
+    rc_clean, data_clean = _run_doctor_json(fake_home, mock_bin)
+    assert rc_clean == 0, f"{case_id} clean home failed: {data_clean}"
+    assert data_clean["verdict"] == "PASS"
+    assert data_clean["fail_count"] == 0
+    assert data_clean["warn_count"] == 0
+
+    # 2. Protective permissions.deny rule referencing /home/<name>/ passes in both roots.
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-fable-5-2",
+                "permissions": {"deny": [f"Read({_SYNTH_UNIX_HOME_PREFIX}**)"]},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rc_deny, data_deny = _run_doctor_json(fake_home, mock_bin)
+    assert rc_deny == 0, f"{case_id} protective permissions.deny failed: {data_deny}"
+    assert data_deny["verdict"] == "PASS"
+    assert data_deny["fail_count"] == 0
+
+    # 3. Real /home/<name>/ bleed outside permissions.deny still fails closed.
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-fable-5-2",
+                "env": {"REMOTE_DATA_DIR": f"{_SYNTH_UNIX_HOME_PREFIX}data"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rc_claude_bleed, data_claude_bleed = _run_doctor_json(fake_home, mock_bin)
+    assert rc_claude_bleed != 0, f"{case_id} claude env bleed unexpectedly passed"
+    assert any(
+        "Global domain/host bleed detected in" in msg and "env.REMOTE_DATA_DIR" in msg
+        for msg in data_claude_bleed["failures"]
+    ), data_claude_bleed["failures"]
+
+    # Restore clean claude settings and verify raw /home/<name>/ in mcp_config.json fails closed.
+    claude_cfg.write_text(
+        json.dumps({"fastMode": False, "model": "claude-fable-5-2"}) + "\n",
+        encoding="utf-8",
+    )
+    mcp_cfg = fake_home / ".gemini" / "config" / "mcp_config.json"
+    mcp_cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "codebase-memory-mcp": {
+                        "command": "~/.local/share/mise/shims/codebase-memory-mcp",
+                        "args": [f"{_SYNTH_UNIX_HOME_PREFIX}workspace"],
+                    },
+                    "xerj": {"command": "xerj"},
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rc_mcp_bleed, data_mcp_bleed = _run_doctor_json(fake_home, mock_bin)
+    assert rc_mcp_bleed != 0, f"{case_id} mcp_config bleed unexpectedly passed"
+    assert any(
+        "Global domain/host bleed detected in" in msg and str(mcp_cfg) in msg
+        for msg in data_mcp_bleed["failures"]
+    ), data_mcp_bleed["failures"]
+
+
+@pytest.mark.parametrize(
+    ("case_id", "prefix", "expect_bleed"),
+    [
+        ("non_ascii_latin_acute_prefix", "\u00e9", True),
+        ("non_ascii_greek_alpha_prefix", "\u03b1", True),
+        ("ascii_alnum_prefix", "a", False),
+    ],
+)
+def test_doctor_utf8_non_ascii_prefix_parity_between_bash_and_python(
+    tmp_path: Path, case_id: str, prefix: str, expect_bleed: bool
+) -> None:
+    """PR #66 follow-up: Bash LC_ALL=C grep and Python ASCII regex agree on UTF-8 prefixes."""
+    utf8_env = {"LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8"}
+    token = f"{prefix}{_SYNTH_UNIX_HOME_PREFIX}data"
+
+    # 1. Bash grep path via non-Claude Layer-A config (~/.codex/config.toml).
+    bash_home, bash_bin = _make_clean_home(tmp_path / f"{case_id}_bash")
+    codex_cfg = bash_home / ".codex" / "config.toml"
+    codex_cfg.write_text(
+        'model = "gpt-6.3-astra"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        f'note = "{token}"\n'
+        "[features]\n"
+        "fast_mode = false\n",
+        encoding="utf-8",
+    )
+    rc_bash, data_bash = _run_doctor_json(bash_home, bash_bin, extra_env=utf8_env)
+    bash_has_bleed = any(
+        "Global domain/host bleed detected in" in msg and str(codex_cfg) in msg
+        for msg in data_bash["failures"]
+    )
+    assert bash_has_bleed is expect_bleed, (
+        f"{case_id} Bash grep bleed={bash_has_bleed}, expected={expect_bleed}: {data_bash}"
+    )
+    if expect_bleed:
+        assert rc_bash != 0
+    else:
+        assert rc_bash == 0, data_bash
+
+    # 2. Python JSON-aware path via ~/.claude/settings.json (must match Bash parity 1:1).
+    py_home, py_bin = _make_clean_home(tmp_path / f"{case_id}_py")
+    claude_cfg = py_home / ".claude" / "settings.json"
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-fable-5-2",
+                "env": {"UTF8_PATH": token},
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rc_py, data_py = _run_doctor_json(py_home, py_bin, extra_env=utf8_env)
+    py_has_bleed = any(
+        "Global domain/host bleed detected in" in msg
+        and str(claude_cfg) in msg
+        and "env.UTF8_PATH" in msg
+        for msg in data_py["failures"]
+    )
+    assert py_has_bleed is expect_bleed, (
+        f"{case_id} Python bleed={py_has_bleed}, expected={expect_bleed}: {data_py}"
+    )
+    assert bash_has_bleed == py_has_bleed
+    if expect_bleed:
+        assert rc_py != 0
+    else:
+        assert rc_py == 0, data_py
+
+    # 3. Same non-ASCII token inside protective permissions.deny must still PASS.
+    if expect_bleed:
+        claude_cfg.write_text(
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "model": "claude-fable-5-2",
+                    "permissions": {"deny": [f"Read({token})"]},
+                },
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        rc_deny, data_deny = _run_doctor_json(py_home, py_bin, extra_env=utf8_env)
+        assert rc_deny == 0, f"{case_id} protective permissions.deny failed: {data_deny}"
+        assert data_deny["verdict"] == "PASS"

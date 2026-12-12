@@ -282,8 +282,10 @@ def _make_doctor_home(tmp_path: Path) -> tuple[Path, Path, Path]:
         json.dumps(
             {
                 "mcpServers": {
-                    "codebase-memory-mcp": {"command": str(cbm_shim)},
-                    "xerj": {"command": str(mock_bin / "xerj")},
+                    "codebase-memory-mcp": {
+                        "command": "~/.local/share/mise/shims/codebase-memory-mcp"
+                    },
+                    "xerj": {"command": "xerj"},
                 }
             }
         )

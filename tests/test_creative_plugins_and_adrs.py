@@ -1801,14 +1801,17 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
     practice_pin = next(line for line in adr0004.splitlines() if "pins `agy-sota-practice`" in line)
     for token in (
-        "1b1c88fc90fb3af69f8089ca76a41b8546f3839f",
-        "d1b1335a4f79b0cebdfdb550d59c5566dd9d1bcf",
+        "d367e1cab8f90563957e62be1bf633452fe106b0",
+        "b3d6dba6674475d5fa7c2eb76b84b71da52c269e",
         "25 tracked files",
-        "233,121 bytes",
+        "236,494 bytes",
     ):
         assert token in practice_pin
     for token in (
         "`v3.4.0`",
+        "1b1c88fc90fb3af69f8089ca76a41b8546f3839f",
+        "d1b1335a4f79b0cebdfdb550d59c5566dd9d1bcf",
+        "233,121 bytes",
         "6a785bfd982eaf61a1908ca0a19ec1de7149415b",
         "35cc79ab62788ffaa558fd1a2b477c72a44b9fb5",
         "215,206 bytes",
@@ -1880,3 +1883,77 @@ def test_creative_installer_refuses_incomplete_home_leak_scan(tmp_path: Path) ->
     assert proc.returncode != 0
     assert "scan failed" in proc.stderr
     assert not (target / "touchdesigner-sota-mcp").exists()
+
+
+def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
+    blueprint_sha = "4a757ca17a0975231610c1bd33421d7c22bc349f47f24373ac7e873bb519f55e"
+    for adr_name, specific_tokens in (
+        (
+            "ADR-0004.md",
+            (
+                "ASTRA-SOTA-ORCHESTRATOR",
+                "9 Mac + 12 WSL",
+                "OTEL_METRICS_EXPORTER=none",
+                "WINDOWS_HOST_VERSION",
+                "5-Question Zero-Self-Invention Gate",
+                "d367e1cab8f90563957e62be1bf633452fe106b0",
+                "b3d6dba6674475d5fa7c2eb76b84b71da52c269e",
+            ),
+        ),
+        (
+            "ADR-0005.md",
+            (
+                "Harbor == RETIRED_REMOVED",
+                "evals/sota_mac_genai_eval.py",
+                "64-character MCP prefix",
+                "<= 3",
+                "Permanently added",
+                "authenticity of host",
+                "d367e1ca",
+            ),
+        ),
+        (
+            "ADR-0008.md",
+            (
+                "127.0.0.1:2719",
+                "precheck_guard",
+                "deadman",
+                "Zero Unversioned Bot-Home Code Monoliths",
+                "49/5/0",
+                "48/6/0",
+                "d367e1cab8f90563957e62be1bf633452fe106b0",
+                "b3d6dba6674475d5fa7c2eb76b84b71da52c269e",
+            ),
+        ),
+    ):
+        text = (ADR_DIR / adr_name).read_text(encoding="utf-8")
+        for common in (
+            "## Decision Drivers",
+            "## Decision Outcome",
+            "### Confirmation",
+            "## More Information",
+            "https://github.com/adr/madr/tree/4.0.0/template",
+            "ARCH-REPLACE-2026-12-12",
+            blueprint_sha,
+            "Actual Current State (Observed)",
+            "Planned Target (Unshipped)",
+            "**Date:** `2026-12-12`",
+            "**Evidence:**",
+            "**Consequence:**",
+            "**Revisit condition:**",
+        ):
+            assert common in text, f"{adr_name} missing required MADR 4.0.0 marker: {common}"
+        for tok in specific_tokens:
+            assert tok in text, f"{adr_name} missing required Item 420 token: {tok}"
+
+    catalog_text = CATALOG_MD.read_text(encoding="utf-8")
+    for token in (
+        "https://github.com/adr/madr/tree/4.0.0/template",
+        "ARCH-REPLACE-2026-12-12",
+        blueprint_sha,
+        "`8/8` Accepted",
+        "`0` `ADR-0009`",
+        "Actual Current State (Observed)",
+        "Planned Target (Unshipped)",
+    ):
+        assert token in catalog_text, f"CATALOG.md missing expected token: {token}"

@@ -49,7 +49,7 @@
           "Signed Orca 1.4.287, supervised Mac listener and released native task (2026-12-03)",
           "Live Mac Orca 1.4.297 app/CLI & com.stablyai.orca.serve LaunchAgent verification receipt + dated cross-plane waiver (2026-12-08)",
           "Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine verified Mac harness inventory & dated host-tool waivers (2026-12-09)",
-          "Wave 4 Layer-A pins, AGY PR #79 parity, Mac Orca 1.4.304 qualification & Codex 0.177.3 / gpt-6.3-astra alignment (2026-12-12)"
+          "Wave 4 Layer-A pins, signed AGY PR #80 parity (d367e1ca / b3d6dba6), Mac Orca 1.4.304 qualification & Codex 0.177.3 / gpt-6.3-astra alignment (2026-12-12)"
         ],
         "date": "2026-12-12"
       },
@@ -222,7 +222,7 @@
           "verification_status": "verified-live-2026-12-11-upstream-stable-per-machine",
           "bind": "<MAC_TAILSCALE_IP>:6768",
           "manager": "Native LaunchAgent `com.stablyai.orca.serve` via `orca serve service install --port 6768 --bind '<MAC_TAILSCALE_IP>' --pairing-address '<MAC_TAILSCALE_HOST>:6768' --refuse-public` (internally adds `--supervise --no-pairing`)",
-          "notes": "Qualified live at official notarized Orca 1.4.304 on 2026-12-11 (commit 4bc25c26, CODESIGN_OK, Notarized Developer ID, matching AGY PR #79 dispatch_route.py; supersedes earlier 1.4.287, 1.4.288, and 1.4.297 observations; Never restart on live sessions). Governed under Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine (no downgrade on Mac while paired Win32/WSL preserve compat pin 1.4.295 with 1.4.302 observed live on 2026-12-11; cross-plane waiver review-by 2026-12-26; Electron + Squirrel.framework + electron-updater desktop settings `automaticUpdateMode` `'off'|'notify'|'auto'` and `updateDelayDays` `0..90`). Provisioning order: `orca serve service install ...` first, then `orca host name --environment local --name Mac-SOTA`; `--grant-desktop-control` OFF by default; GUI login domain via `com.stablyai.orca.serve` or foreground `env ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH. Local foundation/research/creative ports stay strictly loopback-only (zero wildcard binds), while Orca Desktop interactive listeners coordinate failover with persistent Tailscale-bound `com.stablyai.orca.serve` (:6768, `--refuse-public`)."
+          "notes": "Qualified live at official notarized Orca 1.4.304 on 2026-12-11 (commit 4bc25c26, CODESIGN_OK, Notarized Developer ID, matching signed AGY PR #80 dispatch_route.py; supersedes earlier 1.4.287, 1.4.288, and 1.4.297 observations; Never restart on live sessions). Governed under Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine (no downgrade on Mac while paired Win32/WSL preserve compat pin 1.4.295 with 1.4.302 observed live on 2026-12-11; cross-plane waiver review-by 2026-12-26; Electron + Squirrel.framework + electron-updater desktop settings `automaticUpdateMode` `'off'|'notify'|'auto'` and `updateDelayDays` `0..90`). Provisioning order: `orca serve service install ...` first, then `orca host name --environment local --name Mac-SOTA`; `--grant-desktop-control` OFF by default; GUI login domain via `com.stablyai.orca.serve` or foreground `env ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH. Local foundation/research/creative ports stay strictly loopback-only (zero wildcard binds), while Orca Desktop interactive listeners coordinate failover with persistent Tailscale-bound `com.stablyai.orca.serve` (:6768, `--refuse-public`)."
         }
       ],
       "checkouts": [],
