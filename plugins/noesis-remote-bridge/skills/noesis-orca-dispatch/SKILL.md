@@ -3,7 +3,7 @@ name: noesis-orca-dispatch
 description: >-
   Pair, dispatch, monitor, and coordinate heavy multi-runtime workflows (sim, backtest,
   ML, Optuna, Codex, Claude, Pi) from macOS onto the Noesis WSL2 workstation over
-  Tailscale using Orca (Mac v1.4.297 / paired WSL v1.4.295) remote orchestration, sleep-proof systemd-run/tmux jobs,
+  Tailscale using Orca (Mac v1.4.304 / paired WSL v1.4.295) remote orchestration, sleep-proof systemd-run/tmux jobs,
   Tailscale Serve HTTPS portals, SSH loopback tunnels, and offline queue fallback.
 ---
 
@@ -22,9 +22,9 @@ scripts/noesis_dispatch.sh probe
 
 - If `online: false`: do **not** retry in a loop. Continue local Mac work, or record the intent with `scripts/noesis_dispatch.sh queue-add ...` for later operator-confirmed replay. Cached manifests in `~/.cache/noesis-offline-mirror/` are history, not a current publication: `mirror_receipt.json` then reports `online: false` with every cached member under `key_manifests_stale`. `last_verified_publication` names the producer generation and time of the last verified sync from this same source, if any. A sync from another source never inherits it.
 
-## 2. Orca (`v1.4.297` Mac / `v1.4.295` Paired WSL) Bidirectional Remote Pairing, Bots & Phone Portable Control
+## 2. Orca (`v1.4.304` Mac / `v1.4.295` Paired WSL) Bidirectional Remote Pairing, Bots & Phone Portable Control
 
-Orca (Mac `darwin` split-pin `v1.4.297`, paired Win32/WSL `1.4.295`; `Mac-SOTA` observed live at `1.4.288` with its graph ready on `2026-12-04`; WSL headless cutover awaits owner verification as of `2026-12-04`) provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
+Orca (Mac `darwin` upstream-stable `v1.4.304`, paired Win32/WSL compat pin `1.4.295` with `1.4.302` observed live `2026-12-11`; `Mac-SOTA` observed live at `1.4.288` with its graph ready on `2026-12-04`; WSL headless cutover awaits owner verification as of `2026-12-04`) provides native E2EE v2 bidirectional control across **Mac**, **Noesis WSL2**, and **Phone** with zero custom proxies or tunnel wrappers.
 
 ### Distinct Host Naming Hygiene (Required Before Pairing)
 
@@ -167,7 +167,7 @@ Enable Mac's native, hardened `launchd` Orca server so `Noesis-WSL-SOTA` or `MAS
 
 Keep mobile access resilient anywhere (cellular, away-from-home Wi-Fi, and across Phase B retirement of Windows `:6770`):
 
-- **Primary Path — Orca Cloud Mobile Relay (`mobile.desktop-relay.v1`, E2EE v2):** Sign each desktop/server into Orca Cloud (`orca auth status --json` -> `"state": "signed-in"`; note that Orca `1.4.297` rejects `--environment` on `orca auth status` because auth status is always local-host) and pair interactively with `orca pair --mobile --relay`. This unlocks `bots.mobile.v1` (`MASTER` / `FABLE` / `SENTINEL-REVIEW` chats & items) and `notifications.remote-push.v1` push alerts even when mobile Tailscale is off.
+- **Primary Path — Orca Cloud Mobile Relay (`mobile.desktop-relay.v1`, E2EE v2):** Sign each desktop/server into Orca Cloud (`orca auth status --json` -> `"state": "signed-in"`; note that Orca `1.4.304` rejects `--environment` on `orca auth status` because auth status is always local-host) and pair interactively with `orca pair --mobile --relay`. This unlocks `bots.mobile.v1` (`MASTER` / `FABLE` / `SENTINEL-REVIEW` chats & items) and `notifications.remote-push.v1` push alerts even when mobile Tailscale is off.
 - **Delegated Multi-Host Control (`pairing.delegated-mobile-devices.v1`):** Pairing the phone to `Noesis-WSL-GUI` (which already holds saved environments `Noesis-WSL-SOTA` and `Mac-SOTA`) automatically delegates mobile control across all paired servers from one phone session without exposing public ports.
 - **Optional Tailscale Direct Fallback:** Enabling Tailscale on iOS/Android allows direct WireGuard fallback to `<TAILSCALE_HOST>:6768` per `templates/tailnet_acl_snippet.hujson` (`tag:owner-mobile` -> `:6768` only; zero broker ports, zero Funnel).
 

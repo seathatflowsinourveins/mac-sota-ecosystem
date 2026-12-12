@@ -15,7 +15,7 @@ Provide a deterministic, domain-neutral workflow on Apple Silicon macOS for inde
 ## Prerequisites
 
 - `general-research-rag` plugin enabled in Antigravity (`customization://general-research-rag`).
-- Pinned upstream runtimes installed via `mise` (`uv==0.13.11`, `node==24`, `python==3.13`) and native `xerj` (`v1.0.0-rc.105` via upstream native `org.xerj.node` / `xerj service install` on `127.0.0.1:9200`).
+- Pinned upstream runtimes installed via `mise` (`uv==0.13.12`, `node==24`, `python==3.13`) and native `xerj` (`v1.0.0-rc.105` via upstream native `org.xerj.node` / `xerj service install` on `127.0.0.1:9200`).
 - Local directories to index must exclude `.env*`, `~/.ssh`, `~/.config/fnox`, and `~/.local/share/xerj/data`.
 
 ## Instructions

@@ -1037,7 +1037,7 @@ def export_otlp_payload(
                 detail=f"HTTP {http_code}"
                 if ok
                 else (
-                    f"rc={proc.returncode} status={code_txt!r} "
+                    f"rc={proc.returncode} status={_scrub_host(code_txt, eff_host)[:60]!r} "
                     f"err={_scrub_host(proc.stderr, eff_host)[:120]}"
                 ),
             )

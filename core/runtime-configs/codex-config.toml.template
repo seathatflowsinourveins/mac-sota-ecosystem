@@ -1,7 +1,8 @@
 # ~/.codex/config.toml — Domain-Neutral macOS Apple Silicon Codex CLI Config
-# Strictly post-Nov-30 frontier model, normal speed by default, Orca hooks unset, 2 global stdio MCPs only.
+# Strictly post-Nov-30 frontier model (gpt-6.3-astra Standard service; gpt-6.3-astra-fast rejected,
+# 24h Persistent Mode disabled), normal speed by default, Orca hooks unset, 2 global stdio MCPs only.
 
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 service_tier = "default"
 approval_policy = "never"
@@ -13,6 +14,9 @@ fast_mode = false
 multi_agent_v2 = true
 memories = true
 goals = true
+
+[agents]
+default_subagent_model = "gpt-6.3-astra"
 
 [mcp_servers.codebase-memory]
 command = "__HOME__/.local/share/mise/shims/codebase-memory-mcp"

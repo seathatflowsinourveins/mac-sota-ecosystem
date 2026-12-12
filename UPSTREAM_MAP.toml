@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-12-10"
+verified_date = "2026-12-11"
 
 [rules]
 platform_target = "darwin-arm64"
@@ -63,16 +63,16 @@ note = "First-party interactive CLIs and vendor-scoped tools are explicitly outs
 [[non_osi_opt_in_boundaries.entries]]
 name = "Antigravity"
 kind = "first-party-cli-and-app"
-version = "App 2.37.0 / agy CLI 1.5.27"
+version = "App 2.37.0 / agy CLI 1.5.28"
 license_class = "First-Party Proprietary (SDK google-antigravity Apache-2.0)"
-boundary = "Interactive macOS GUI & CLI host governed under the 2026-12-09 Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004): verified Mac agy 1.5.27 (installed under ~/.local/share/mise/installs/agy/1.5.25 via in-place auto-update; retained 1.5.22 preserved in mise prune.exclude for governed checks). All ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json. Governed shells export AGY_CLI_DISABLE_AUTO_UPDATE=true (Item 110; empirically honored by agy 1.5.22/1.5.25 while `agy update --help` exits 2 with zero flags) so pinned agy installs do not silently overwrite themselves in place."
+boundary = "Interactive macOS GUI & CLI host governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): verified live Mac agy 1.5.28 (2026-12-11; retained 1.5.22 preserved in mise prune.exclude for governed checks). All ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json. Governed shells export AGY_CLI_DISABLE_AUTO_UPDATE=true (Item 110; empirically honored by agy 1.5.22/1.5.25 while `agy update --help` exits 2 with zero flags) so pinned agy installs do not silently overwrite themselves in place."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "Claude Code"
 kind = "first-party-cli"
-version = "2.1.337"
+version = "2.1.337 (Mac live 2.1.341)"
 license_class = "First-Party Proprietary"
-boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), recorded per machine at verified upstream-stable 2.1.337 (2026-12-09; held under 7d cooldown in repo pins, ADR-0004); zero global trading MCPs."
+boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching AGY PR #78 with verified live Mac 2.1.341 (2026-12-11); zero global trading MCPs."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "TouchDesigner/TDMCP"
@@ -193,16 +193,16 @@ rejected_overlaps = ["mkdocs", "mkdocs-material"]
 [pins.mise]
 layer = "M0"
 repo = "jdx/mise"
-version = "2026.12.0"
+version = "2026.12.3"
 license = "MIT"
-host_waiver_note = "Dated 2026-12-09 non-harness host early-adoption waiver: Mac host runs mise 2026.12.4 (released 2026-12-06; clears 7d cooldown 2026-12-13T11:05:00Z); repo mise.toml/CI pin stays on cooled 2026.12.0."
+host_waiver_note = "Wave 4 cooled repo pin promoted to 2026.12.3 (matching AGY PR #78); dated 2026-12-09 non-harness host early-adoption waiver records Mac host running mise 2026.12.4 (released 2026-12-06; clears 7d cooldown 2026-12-13T11:05:00Z)."
 
 [pins.uv]
 layer = "M0"
 repo = "astral-sh/uv"
-version = "0.13.11"
+version = "0.13.12"
 license = "Apache-2.0"
-host_waiver_note = "Dated 2026-12-09 non-harness host early-adoption waiver: Mac host runs uv 0.13.13 (clears 7d cooldown 2026-12-11T15:28:00Z); repo mise.toml/CI pin stays on cooled 0.13.11."
+host_waiver_note = "Wave 4 cooled repo pin promoted to 0.13.12 (strictly paired with astral-sh/setup-uv v10.4.2, matching AGY PR #78); uv 0.13.13 strictly HELD in repo pins while dated host waiver records Mac host uv 0.13.13."
 
 [pins.just]
 layer = "M0"
@@ -280,14 +280,15 @@ license = "MIT"
 [pins.codex]
 layer = "M2"
 repo = "openai/codex"
-version = "0.174.0"
+version = "0.177.3"
 license = "Apache-2.0"
 version_policy = "interactive-harness-upstream-stable-per-machine"
+harness_policy_note = "Upstream-stable per-machine interactive harness per ADR-0004 / agy-sota-convergence ADR-0006 (NOT a 7-day lockfile promotion): live Mac openai/codex rust-v0.177.3 with default model gpt-6.3-astra Standard service (model_reasoning_effort=high, service_tier=default, fast_mode=false, 24h Persistent Mode disabled, gpt-6.3-astra-fast explicitly rejected) per Owner 2026-12-11 22:57 EST directive authorizing balanced dual-family Mac orchestration alongside Antigravity."
 
 [pins.opencode]
 layer = "M2"
 repo = "anomalyco/opencode"
-version = "2.4.5"
+version = "2.5.1"
 license = "MIT"
 version_policy = "interactive-harness-upstream-stable-per-machine"
 
@@ -296,6 +297,7 @@ layer = "M2"
 repo = "earendil-works/pi"
 version = "1.7.0"
 license = "MIT"
+fleet_observed_note = "Conditional secondary peer repo pin remains 1.7.0 (v1.7.0 / fb0fe823); live Mac 7-kept-runtime Orca fleet observed at 1.9.0 (2026-12-11)."
 
 [pins.gemini-cli]
 layer = "M2"
@@ -359,7 +361,7 @@ license = "MIT"
 layer = "M3"
 repo = "marimo-team/marimo"
 pypi_package = "marimo"
-version = "0.26.0"
+version = "0.26.1"
 license = "Apache-2.0"
 
 [pins.polars]
@@ -394,9 +396,9 @@ license = "Apache-2.0"
 layer = "M3"
 repo = "promptfoo/promptfoo"
 npm_package = "promptfoo"
-version = "0.126.0"
+version = "0.127.0"
 license = "MIT"
-host_waiver_note = "Dated 2026-12-09 non-harness host early-adoption waiver: Mac host runs promptfoo 0.127.0 (clears 7d cooldown 2026-12-09T23:17:00Z); repo pin stays on cooled 0.126.0 with 0.126.0 retained in mise prune.exclude for study-harness."
+note = "Wave 4 cleared 7-day cooldown (cleared 2026-12-09T23:17:00Z, matching AGY PR #78); backs the live automated 5/5 regression suite paired with strict-enforced evals/sota_mac_genai_eval.py (0.126.0 retained in mise prune.exclude for study-harness)."
 
 [pins."8beeeaaat/touchdesigner-mcp"]
 layer = "M4"
@@ -458,10 +460,10 @@ telemetry = "DISABLE_TELEMETRY=true"
 [pins.orca]
 layer = "M5"
 repo = "stablyai/orca"
-version = "1.4.297"
+version = "1.4.304"
 license = "MIT"
 version_policy = "interactive-harness-upstream-stable-per-machine"
-cross_plane_waiver_note = "Governed under the 2026-12-09 cross-plane Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (superseding temporary 2026-12-08 waiver framing): Mac darwin is recorded at verified upstream-stable 1.4.297 with no downgrade while paired Win32 and WSL hosts remain on 1.4.295; doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
+cross_plane_waiver_note = "Governed as an upstream-stable per-machine interactive harness under the Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): Mac darwin is qualified at verified upstream-stable 1.4.304 (4bc25c26, CODESIGN_OK, Notarized Developer ID, matching AGY PR #78 dispatch_route.py) with no downgrade while paired Win32 and WSL hosts keep compat pin 1.4.295 (live observation 1.4.302 on 2026-12-11); doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
 
 [pins.prek]
 layer = "M6"
@@ -480,7 +482,7 @@ license = "MIT"
 layer = "M6"
 repo = "astral-sh/ty"
 pypi_package = "ty"
-version = "1.0.0"
+version = "1.1.0"
 license = "MIT"
 
 [pins.ast-grep]
@@ -522,7 +524,7 @@ license = "Apache-2.0"
 [pins.shellcheck]
 layer = "M6"
 repo = "koalaman/shellcheck"
-version = "0.11.0"
+version = "0.12.0"
 license = "GPL-3.0-or-later"
 
 [pins.actionlint]
@@ -549,13 +551,13 @@ license = "MPL-2.0"
 layer = "M7"
 repo = "zensical/zensical"
 pypi_package = "zensical"
-version = "0.1.4"
+version = "0.1.5"
 license = "MIT"
 
 # ---------------------------------------------------------------------------
 # Declarative Commit-Pinned Agent Skills (Apache-2.0 / MIT; ~/.agents/skills)
-# Staged here cleanly while CI mise stays on cooled 2026.12.0; maps 1:1 to
-# mise >= 2026.12.3 experimental `[skills]` once mise cooldown clears.
+# Staged here cleanly as Wave 4 promotes CI mise to 2026.12.3; maps 1:1 to
+# opt-in mise >= 2026.12.3 experimental `[skills]`.
 # ---------------------------------------------------------------------------
 
 [pinned_skills.impeccable]

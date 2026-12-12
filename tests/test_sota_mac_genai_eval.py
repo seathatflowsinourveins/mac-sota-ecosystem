@@ -458,3 +458,53 @@ def test_otlp_loopback_http_and_single_shlex_ssh_validation(
     assert err_ssh.detail.startswith("ssh_export_error:")
     assert "operator" not in err_ssh.detail
     assert "192.0.2.10" not in err_ssh.detail
+
+
+def test_ssh_timeout_expired_scrubs_raw_host_from_receipt_and_error_detail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #63 R2 NB-1: TimeoutExpired / non-zero SSH outputs never leak raw hosts into receipts."""
+    reports = tmp_path / "reports"
+    _write_clean_artifacts(reports)
+
+    def _raise_timeout(cmd: list[str], **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=12)
+
+    monkeypatch.setattr(mod.subprocess, "run", _raise_timeout)
+
+    for raw_host, forbidden_tokens in (
+        ("ops-user@198.51.100.42", ("ops-user", "198.51.100.42")),
+        ("noesis-peer.example.ts.net", ("noesis-peer.example.ts.net",)),
+    ):
+        receipt = mod.evaluate_reports_dir(
+            reports,
+            export_otlp_ssh_remote=True,
+            remote_ssh_host=raw_host,
+        )
+        assert receipt.otlp_export.attempted is True
+        assert receipt.otlp_export.exported_ok is False
+        assert receipt.otlp_export.detail.startswith("ssh_export_error:")
+        assert "<redacted>" in receipt.otlp_export.detail
+        serialized = receipt.model_dump_json()
+        for tok in forbidden_tokens:
+            assert tok not in receipt.otlp_export.detail
+            assert tok not in (receipt.otlp_export.target or "")
+            assert tok not in serialized
+
+    class _LeakProc:
+        returncode = 255
+        stdout = b"banner from ops-user@198.51.100.42\n"
+        stderr = b"ssh: connect to host 198.51.100.42 port 2222: Operation timed out\n"
+
+    monkeypatch.setattr(mod.subprocess, "run", lambda _cmd, **_kw: _LeakProc())
+    fail_exp = mod.export_otlp_payload(
+        {"resourceSpans": []},
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="ops-user@198.51.100.42",
+    )
+    assert fail_exp.attempted is True
+    assert fail_exp.exported_ok is False
+    assert "ops-user" not in fail_exp.detail
+    assert "198.51.100.42" not in fail_exp.detail
+    assert "<redacted>" in fail_exp.detail

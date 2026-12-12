@@ -33,7 +33,7 @@ resolve_bin() {
   return 1
 }
 
-UVX_BIN="$(resolve_bin uvx)" || fail_closed "uvx not found (install uv==0.13.11 via mise)"
+UVX_BIN="$(resolve_bin uvx)" || fail_closed "uvx not found (install uv==0.13.12 via mise)"
 export PYTHONDONTWRITEBYTECODE="1"
 
 exec "${UVX_BIN}" --python 3.13 --from "markitdown-mcp==${MARKITDOWN_MCP_VERSION}" markitdown-mcp "$@"

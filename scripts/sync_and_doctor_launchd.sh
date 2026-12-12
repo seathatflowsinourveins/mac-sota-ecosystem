@@ -69,7 +69,7 @@ doctor_rc=0
 if [[ "${DRY_RUN}" != true ]]; then
   if [[ -x "${SCRIPT_DIR}/doctor-mac-foundation.sh" ]]; then
     doctor_out="$("${SCRIPT_DIR}/doctor-mac-foundation.sh" --json 2>/dev/null || true)"
-    if printf '%s' "${doctor_out}" | grep -q '"passed": true'; then
+    if grep -q '"passed": true' <<< "${doctor_out}"; then
       doctor_verdict="PASS"
       doctor_rc=0
     else

@@ -686,7 +686,7 @@ PY
         add_hold_reason "REMOTE_BIND_16768=${REMOTE_BIND_16768}"
       fi
     else
-      if printf '%s' "${SSH_PROBE_OUT}" | grep -qi "Operation not permitted"; then
+      if grep -qi "Operation not permitted" <<< "${SSH_PROBE_OUT}"; then
         REMOTE_SSH_STATUS="SANDBOX_BLOCKED"
         add_hold_reason "REMOTE_SSH_SANDBOX_BLOCKED"
       else

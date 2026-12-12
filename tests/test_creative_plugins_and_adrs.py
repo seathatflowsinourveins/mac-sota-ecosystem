@@ -82,7 +82,9 @@ def test_all_eight_adrs_exist_and_conform_to_mac_adr_v1() -> None:
         assert fm["id"] == adr_id, f"{adr_id}: id mismatch {fm['id']}"
         assert fm["status"] == "accepted", f"{adr_id}: expected accepted status"
         expected_date = (
-            "2026-12-10" if adr_id in {"ADR-0004", "ADR-0005", "ADR-0008"} else "2026-11-28"
+            "2026-12-11"
+            if adr_id in {"ADR-0002", "ADR-0004", "ADR-0005", "ADR-0007", "ADR-0008"}
+            else "2026-11-28"
         )
         assert str(fm["date"]) == expected_date, f"{adr_id}: unexpected date {fm['date']}"
         assert isinstance(fm["title"], str) and len(fm["title"]) >= 10
@@ -175,7 +177,9 @@ def test_adr_0004_independent_omp_and_pi_rationale_parity() -> None:
 def test_adr_0004_durable_normal_speed_and_routine_native_defaults() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
     for required_token in (
-        'model = "gpt-6.2-sol"',
+        'model = "gpt-6.3-astra"',
+        'default_subagent_model = "gpt-6.3-astra"',
+        "gpt-6.3-astra-fast",
         'model_reasoning_effort = "high"',
         'service_tier = "default"',
         "fast_mode = false",
@@ -1797,14 +1801,17 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
     adr0004 = (ADR_DIR / "ADR-0004.md").read_text(encoding="utf-8")
     practice_pin = next(line for line in adr0004.splitlines() if "pins `agy-sota-practice`" in line)
     for token in (
-        "6a785bfd982eaf61a1908ca0a19ec1de7149415b",
-        "35cc79ab62788ffaa558fd1a2b477c72a44b9fb5",
+        "842e961fea7d2dcb97b1e608e450380eed174ff3",
+        "3186fd2eaf26c92808d7d7e85be1c2601850d5e6",
         "25 tracked files",
-        "215,206 bytes",
+        "222,586 bytes",
     ):
         assert token in practice_pin
     for token in (
         "`v3.4.0`",
+        "6a785bfd982eaf61a1908ca0a19ec1de7149415b",
+        "35cc79ab62788ffaa558fd1a2b477c72a44b9fb5",
+        "215,206 bytes",
         "3f22f5af97b69112441ba1f5a3ddaa40bcdba561",
         "b93f98268a55fb26132c5e830dc8a94d7d567e37",
         "213,749 bytes",

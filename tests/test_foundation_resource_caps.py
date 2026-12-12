@@ -294,7 +294,7 @@ def _make_doctor_home(tmp_path: Path) -> tuple[Path, Path, Path]:
     codex_cfg = fake_home / ".codex" / "config.toml"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
     codex_cfg.write_text(
-        'model = "gpt-6.2-sol"\n'
+        'model = "gpt-6.3-astra"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
         "[features]\n"

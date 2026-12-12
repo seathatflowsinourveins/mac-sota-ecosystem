@@ -2770,27 +2770,28 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     contract_text = (TEMPLATES_DIR / "noesis_federation_contract.json").read_text(encoding="utf-8")
     contract = json.loads(contract_text)
     mac_orca = contract["peers"]["mac"]["orca_server"]
-    assert mac_orca["version_pin"] == "1.4.297"
+    assert mac_orca["version_pin"] == "1.4.304"
     waiver = mac_orca["cross_plane_waiver"]
-    assert waiver["date"] == "2026-12-08"
-    assert waiver["mac_version"] == "1.4.297"
+    assert waiver["date"] == "2026-12-11"
+    assert waiver["mac_version"] == "1.4.304"
     assert waiver["paired_win32_wsl_version"] == "1.4.295"
+    assert waiver["paired_win32_wsl_observed_live"] == "1.4.302"
     assert waiver["downgrade_policy"] == "no-downgrade-on-mac"
     assert waiver["convergence_target"] == "next-release-clearing-7d-cooldown"
     assert waiver["desktop_update_controls"]["automaticUpdateMode"] == ["off", "notify", "auto"]
     assert waiver["desktop_update_controls"]["updateDelayDays_range"] == [0, 90]
-    assert waiver["live_receipt_verified_at"] == "2026-12-08"
+    assert waiver["live_receipt_verified_at"] == "2026-12-11"
     assert contract["transport"]["orca_server"]["version_pin"] == "1.4.295"
     harness_policy = contract["peers"]["mac"]["harness_version_policy"]
     assert harness_policy["rule"] == "lockfiles-7d-harnesses-upstream-stable-per-machine"
     assert harness_policy["drift_diagnostic_level"] == "WARN"
     assert harness_policy["never_restart_live_sessions"] is True
     assert harness_policy["recorded_mac_harnesses"] == {
-        "orca": "1.4.297",
-        "agy": "1.5.27",
-        "claude": "2.1.337",
-        "codex": "0.174.0",
-        "opencode": "2.4.5",
+        "orca": "1.4.304",
+        "agy": "1.5.28",
+        "claude": "2.1.341",
+        "codex": "0.177.3",
+        "opencode": "2.5.1",
         "gemini-cli": "0.72.0",
     }
     assert mac_orca["host_name"] == "Mac-SOTA"
@@ -2817,22 +2818,22 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     mac_host = next(h for h in registry_doc["hosts"] if h["id"] == "mac-portable")
     assert mac_host["status"] == "active"
     mac_orca_svc = next(s for s in mac_host["services"] if s["name"] == "orca-serve-mac")
-    assert mac_orca_svc["target_version"] == mac_orca["version_pin"] == "1.4.297"
-    assert mac_orca_svc["version"] == mac_orca["version_pin"] == "1.4.297"
-    assert mac_orca_svc["observed_version"] == "1.4.297"
-    assert mac_orca_svc["verified_at"] == "2026-12-08"
+    assert mac_orca_svc["target_version"] == mac_orca["version_pin"] == "1.4.304"
+    assert mac_orca_svc["version"] == mac_orca["version_pin"] == "1.4.304"
+    assert mac_orca_svc["observed_version"] == "1.4.304"
+    assert mac_orca_svc["verified_at"] == "2026-12-11"
     mac_machine = registry_doc["machines"]["mac-portable"]
     assert mac_machine["recorded_harnesses"]["versions"] == {
-        "orca": "1.4.297",
-        "agy": "1.5.27",
-        "claude": "2.1.337",
-        "codex": "0.174.0",
-        "opencode": "2.4.5",
+        "orca": "1.4.304",
+        "agy": "1.5.28",
+        "claude": "2.1.341",
+        "codex": "0.177.3",
+        "opencode": "2.5.1",
         "gemini-cli": "0.72.0",
     }
-    assert mac_machine["non_harness_host_waivers"]["mise"]["repo_pin"] == "2026.12.0"
-    assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.11"
-    assert mac_machine["non_harness_host_waivers"]["promptfoo"]["repo_pin"] == "0.126.0"
+    assert mac_machine["non_harness_host_waivers"]["mise"]["repo_pin"] == "2026.12.3"
+    assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.12"
+    assert mac_machine["non_harness_host_waivers"]["promptfoo"]["repo_pin"] == "0.127.0"
     remote_host = next(h for h in registry_doc["hosts"] if h["id"] == "noesis-sota")
     remote_orca = next(s for s in remote_host["services"] if s["name"] == "orca-serve")
     assert remote_orca["target_version"] == contract["transport"]["orca_server"]["version_pin"]
@@ -3815,7 +3816,10 @@ def test_convergence_loop_codex_native_vs_ollama_and_claude_normal_speed_argv(
 
     codex_argv = json.loads(codex_argv_log.read_text(encoding="utf-8"))
     assert codex_argv[:5] == ["exec", "--sandbox", "read-only", "--ephemeral", "-C"]
-    assert codex_argv[codex_argv.index("-m") : codex_argv.index("-m") + 2] == ["-m", "gpt-6.2-sol"]
+    assert codex_argv[codex_argv.index("-m") : codex_argv.index("-m") + 2] == [
+        "-m",
+        "gpt-6.3-astra",
+    ]
     assert 'service_tier="default"' in codex_argv
     assert "features.fast_mode=false" in codex_argv
     assert 'model_reasoning_effort="high"' in codex_argv
@@ -4221,7 +4225,7 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
     assert p_claude.returncode == 0, f"claude parallel failed: stdout={out_cl}\nstderr={err_cl}"
     c_rec = json.loads(codex_log.read_text(encoding="utf-8").splitlines()[-1])
     assert "--sandbox" in c_rec["argv"] and "workspace-write" in c_rec["argv"]
-    assert c_rec["argv"][c_rec["argv"].index("-m") + 1] == "gpt-6.2-sol"
+    assert c_rec["argv"][c_rec["argv"].index("-m") + 1] == "gpt-6.3-astra"
     assert 'service_tier="default"' in c_rec["argv"]
     assert "features.fast_mode=false" in c_rec["argv"]
     assert 'model_reasoning_effort="high"' in c_rec["argv"]

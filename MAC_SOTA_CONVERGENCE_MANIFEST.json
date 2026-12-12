@@ -121,8 +121,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 9491,
-      "sha256": "4fea4f6d0d8177bdbf830f72b9acc06e79e159b514a49f5c368a4dc1d4d40d2b"
+      "bytes": 11527,
+      "sha256": "4c9e3765ae8960fe100ad5a5b85bb7fd87834a400b11121ab8f5f25325643ad4"
     },
     {
       "id": "ADR-0003",
@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 39844,
-      "sha256": "0c120ec7d0af013a03efa1bb26972eff5dfc9cfe88197bd496fd154b2f234a94"
+      "bytes": 43477,
+      "sha256": "650d768514334ba115ee60ab1ff5622f9e64f2ce4aa8a31d8d9f215fd272f9e0"
     },
     {
       "id": "ADR-0005",
@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 8806,
-      "sha256": "5e4138f8dba87d3fdc9a6ed5321bad67894eaab549532bb76412608e9d6e58de"
+      "bytes": 9544,
+      "sha256": "3a330df347a278dea71e89b4bce61f2684b16f6a56bd9f1256f5cedd1a8940fb"
     },
     {
       "id": "ADR-0006",
@@ -176,8 +176,8 @@
       "status": "accepted",
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 14541,
-      "sha256": "9c2debdfe605dce36a4a3fe438dcb3a60ea5c6e7576be3cb367f073e2583ab5b"
+      "bytes": 14886,
+      "sha256": "fdd3ecc46cd885f7dc5f1676536d68da6ef509d0ccc4fd6d2e11e4c2aef4dd83"
     },
     {
       "id": "ADR-0008",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 12123,
-      "sha256": "526229b7eebf19f4191ff8f8b4a277f0c57c3995f0ef9478c9b854b868e8b45b"
+      "bytes": 16729,
+      "sha256": "be8d58cdfa71637e51798636e57001050d517b6c5b55df6afb73f54ecddc079a"
     }
   ],
   "plugins": [
@@ -223,7 +223,7 @@
       "disabled": true,
       "path": "plugins/noesis-remote-bridge/plugin.json",
       "bytes": 983,
-      "sha256": "3fb59ad0e37c5e29e5432d38c72fd33c151950ae232906ed984d7fb3ac630703"
+      "sha256": "40756589f9904fdd5c95209e8f1f822244b685b6f28416ac70fe8de9a9bfd036"
     },
     {
       "dir": "touchdesigner-sota-mcp",
@@ -275,15 +275,15 @@
     },
     {
       "path": "plugins/general-research-rag/bin/launch_docling.sh",
-      "sha256": "01062656ff2f2e631fd097d2ba6cdf6c57b1f0d78ac9afef6c47a87b4e2dbf50"
+      "sha256": "59bfee56b8d183d4a249dd9b2101656bfeb54822718cfe414acfa5fe03928171"
     },
     {
       "path": "plugins/general-research-rag/bin/launch_fetch.sh",
-      "sha256": "fb7995d0b65e9da34b03baeb82feed98be865cd8b443e47464e58aa638c1ce27"
+      "sha256": "54ff890a784859482b868cdaad6abbb036ee734066838ac9e6b8dbe63e7cb93b"
     },
     {
       "path": "plugins/general-research-rag/bin/launch_markitdown.sh",
-      "sha256": "6d8e58709d1fd0ac4392daea3f8f7d3bf4dd33fb4d59a2d327cb63d2fe1ba873"
+      "sha256": "eb9be05c3598aecf45935c03e133f3c364d829cd543772a637e0fafe5cdda4d3"
     },
     {
       "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "6f263a872c2fcbd99b4fc4f8c81efda4c45693249458e27f4bb0f8dca7210fb7"
+      "sha256": "40a43db066d2d8e969da9448dca75528228b574ab9ac0f49b707e7ee5482d7d7"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -315,7 +315,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "085e23a887caeaca103e9fdb7f3081e26580d6ef93e86304eb2e2b36fc7db9fb"
+      "sha256": "9dbcab50907c6381d4d113dc125eba166a5418a645a8b2c6828fe6c64b8a2908"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -327,23 +327,23 @@
     },
     {
       "path": "scripts/orca_mac_remote_serve.sh",
-      "sha256": "7e02a57888bdb4b1b60c18d9b143c709d672b9950ea40740080ba8b43bf2c54a"
+      "sha256": "3b05a2e4bea39d044b34c15dea3c114bb31f8798ba4fe7fba8ec792d2a1a2b11"
     },
     {
       "path": "scripts/research_portals.sh",
-      "sha256": "735f40da442d086e0a64c9d8ab1fe0267b4c73e75e6aa322d8189039800fa392"
+      "sha256": "0d4da837f2be1e2a85080fa5b6f528899978dde083e8c08e750b38eae518f9da"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
+      "sha256": "ffe1220ddcaaf2dc7ea07fc1c4e0fd303b2db23c52ed82cc8654ea5aede19a76"
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
-      "sha256": "7604fcbdf2f860cb42818842f75733f81727978cfb65f4d4a49ddb2221537569"
+      "sha256": "26e58ef05144b0c7c3b4b7c0d448c2b5b3fac1be2003b4396236796ff4364852"
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
-      "sha256": "5d4eeac12c00d9f36775300e7196564f1ccc64db954f884c05e050f7a00df7cc"
+      "sha256": "47ea945d38eb9ec5986010417643499117f7a71b57f047f7ed25400920e2d7ea"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -363,17 +363,17 @@
     "prek": "0.6.0",
     "python": "3.13",
     "ruff": "0.17.6",
-    "shellcheck": "0.11.0",
+    "shellcheck": "0.12.0",
     "syft": "1.57.2",
     "trivy": "0.77.0",
-    "ty": "1.0.0",
-    "uv": "0.13.11",
+    "ty": "1.1.0",
+    "uv": "0.13.12",
     "zizmor": "1.33.1"
   },
   "pyproject_groups": {
     "cloud": [
       "dbos==3.7.0",
-      "pydantic-ai==2.77.0"
+      "pydantic-ai==2.78.0"
     ],
     "dev": [
       "hypothesis>=6.170.24",
@@ -384,8 +384,8 @@
       "pytest>=9.2.0",
       "pyyaml>=6.0.2",
       "ruff>=0.17.6",
-      "ty>=1.0.0",
-      "zensical>=0.1.4"
+      "ty>=1.1.0",
+      "zensical>=0.1.5"
     ],
     "eval": [
       "dspy>=3.5.0",
@@ -394,7 +394,7 @@
     "genai-eval": [
       "opentelemetry-api==1.45.2",
       "opentelemetry-sdk==1.45.2",
-      "pydantic-ai-slim==2.77.0",
+      "pydantic-ai-slim==2.78.0",
       "pydantic>=2.14.4"
     ],
     "research": [
@@ -402,7 +402,7 @@
       "duckdb>=2.0.1",
       "gepa>=0.1.4",
       "inspect-ai>=0.3.292",
-      "marimo>=0.26.0",
+      "marimo>=0.26.1",
       "mlflow>=3.18.0",
       "optuna-dashboard>=0.21.0",
       "optuna>=5.1.0",
@@ -442,12 +442,12 @@
     {
       "path": ".github/workflows/ci.yml",
       "bytes": 10054,
-      "sha256": "5f93224612672cb4b79fabe4770de769f996b77ce5ebf8b471439f7adff4cbd0"
+      "sha256": "52ecf8dd9c45c71d882bfe83f033a6e52e389cbd6089ffe73e806b93ebf0530d"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
       "bytes": 2080,
-      "sha256": "3826ce3371cf3749ef96651ec04b713859a238bd529fc7a396c6d96a9944000b"
+      "sha256": "ee72da5d6eb87889e931d0b405da148b23198fce6baa36334a3d1fa6396de3e1"
     },
     {
       "path": ".gitleaks.toml",
@@ -461,13 +461,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 15238,
-      "sha256": "df89073488c5ccc6c2f91318d4b55957c8f668b08072371ada2b0e7881654cb6"
+      "bytes": 16312,
+      "sha256": "8d8b0a83cbf7512259fed01139d883cb0cb04ed63a268ffa67ace238189b0747"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 16763,
-      "sha256": "49e1b9257fd622e6151cd47e454122b749876edd637181cf83f430d1a90d6577"
+      "bytes": 17765,
+      "sha256": "2c920ae901db330b8ccff3f4d8c826a6f9d13523b974b902501a4ba21d235802"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -476,8 +476,8 @@
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 9491,
-      "sha256": "4fea4f6d0d8177bdbf830f72b9acc06e79e159b514a49f5c368a4dc1d4d40d2b"
+      "bytes": 11527,
+      "sha256": "4c9e3765ae8960fe100ad5a5b85bb7fd87834a400b11121ab8f5f25325643ad4"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -486,13 +486,13 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 39844,
-      "sha256": "0c120ec7d0af013a03efa1bb26972eff5dfc9cfe88197bd496fd154b2f234a94"
+      "bytes": 43477,
+      "sha256": "650d768514334ba115ee60ab1ff5622f9e64f2ce4aa8a31d8d9f215fd272f9e0"
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 8806,
-      "sha256": "5e4138f8dba87d3fdc9a6ed5321bad67894eaab549532bb76412608e9d6e58de"
+      "bytes": 9544,
+      "sha256": "3a330df347a278dea71e89b4bce61f2684b16f6a56bd9f1256f5cedd1a8940fb"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -501,13 +501,13 @@
     },
     {
       "path": "docs/adr/ADR-0007.md",
-      "bytes": 14541,
-      "sha256": "9c2debdfe605dce36a4a3fe438dcb3a60ea5c6e7576be3cb367f073e2583ab5b"
+      "bytes": 14886,
+      "sha256": "fdd3ecc46cd885f7dc5f1676536d68da6ef509d0ccc4fd6d2e11e4c2aef4dd83"
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 12123,
-      "sha256": "526229b7eebf19f4191ff8f8b4a277f0c57c3995f0ef9478c9b854b868e8b45b"
+      "bytes": 16729,
+      "sha256": "be8d58cdfa71637e51798636e57001050d517b6c5b55df6afb73f54ecddc079a"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -521,8 +521,8 @@
     },
     {
       "path": "evals/sota_mac_genai_eval.py",
-      "bytes": 58348,
-      "sha256": "1fe73a7f794309aad0c7d877cd7abd6613a660ce790df01af02300905454ca1e"
+      "bytes": 58376,
+      "sha256": "639c3f41229965721bbf6d05591dab5e6c390bb25b830072f6835be51e64952f"
     },
     {
       "path": "justfile",
@@ -541,8 +541,8 @@
     },
     {
       "path": "mise.toml",
-      "bytes": 1750,
-      "sha256": "38ef6d59c393758c2413ef8ad84b19b298e524913ba911098335d9b195d112fb"
+      "bytes": 1714,
+      "sha256": "dd18b9b925d48c95a5efee649adbd3234d0a7f862f688664cc6f78ff14619def"
     },
     {
       "path": "plugins/creative-av-sota-mcp/bin/launch_ableton_mcp.sh",
@@ -597,17 +597,17 @@
     {
       "path": "plugins/general-research-rag/bin/launch_docling.sh",
       "bytes": 2453,
-      "sha256": "01062656ff2f2e631fd097d2ba6cdf6c57b1f0d78ac9afef6c47a87b4e2dbf50"
+      "sha256": "59bfee56b8d183d4a249dd9b2101656bfeb54822718cfe414acfa5fe03928171"
     },
     {
       "path": "plugins/general-research-rag/bin/launch_fetch.sh",
       "bytes": 1150,
-      "sha256": "fb7995d0b65e9da34b03baeb82feed98be865cd8b443e47464e58aa638c1ce27"
+      "sha256": "54ff890a784859482b868cdaad6abbb036ee734066838ac9e6b8dbe63e7cb93b"
     },
     {
       "path": "plugins/general-research-rag/bin/launch_markitdown.sh",
       "bytes": 1069,
-      "sha256": "6d8e58709d1fd0ac4392daea3f8f7d3bf4dd33fb4d59a2d327cb63d2fe1ba873"
+      "sha256": "eb9be05c3598aecf45935c03e133f3c364d829cd543772a637e0fafe5cdda4d3"
     },
     {
       "path": "plugins/general-research-rag/mcp_config.json",
@@ -627,7 +627,7 @@
     {
       "path": "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md",
       "bytes": 5777,
-      "sha256": "fd2d2f32102884e7bda7442465d4530f828483a24dbbbce75a832c58f650746f"
+      "sha256": "20abbdce0998072c6cc148cb24a5fafa4d9ff09e84f28620027d220b8d2e6e89"
     },
     {
       "path": "plugins/noesis-remote-bridge/bin/launch_noesis_xerj.sh",
@@ -642,7 +642,7 @@
     {
       "path": "plugins/noesis-remote-bridge/plugin.json",
       "bytes": 983,
-      "sha256": "3fb59ad0e37c5e29e5432d38c72fd33c151950ae232906ed984d7fb3ac630703"
+      "sha256": "40756589f9904fdd5c95209e8f1f822244b685b6f28416ac70fe8de9a9bfd036"
     },
     {
       "path": "plugins/noesis-remote-bridge/rules/AGENTS.md",
@@ -651,8 +651,8 @@
     },
     {
       "path": "plugins/noesis-remote-bridge/skills/noesis-orca-dispatch/SKILL.md",
-      "bytes": 19601,
-      "sha256": "8312c2849b0ed13cece13a9b9d8a91b56938694b82a96836feb4fab05422531b"
+      "bytes": 19660,
+      "sha256": "bb27fb79088bd34ed58ac4e9e9c88a4a4784b2cab0cf41cab6b58355f650ce61"
     },
     {
       "path": "plugins/touchdesigner-sota-mcp/bin/launch_td_bridge.sh",
@@ -702,7 +702,7 @@
     {
       "path": "pyproject.toml",
       "bytes": 1992,
-      "sha256": "6ac02a6b61d5f1eef4cbb54442d2e56cb4c246a621532c14d38890a48183e6f5"
+      "sha256": "97c010cd81c5540cbdc8403380571f8855d3681227c4460bec443313d2d35342"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -721,8 +721,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 66978,
-      "sha256": "6f263a872c2fcbd99b4fc4f8c81efda4c45693249458e27f4bb0f8dca7210fb7"
+      "bytes": 66988,
+      "sha256": "40a43db066d2d8e969da9448dca75528228b574ab9ac0f49b707e7ee5482d7d7"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -736,8 +736,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 158339,
-      "sha256": "085e23a887caeaca103e9fdb7f3081e26580d6ef93e86304eb2e2b36fc7db9fb"
+      "bytes": 158646,
+      "sha256": "9dbcab50907c6381d4d113dc125eba166a5418a645a8b2c6828fe6c64b8a2908"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -767,7 +767,7 @@
     {
       "path": "scripts/orca_mac_remote_serve.sh",
       "bytes": 29494,
-      "sha256": "7e02a57888bdb4b1b60c18d9b143c709d672b9950ea40740080ba8b43bf2c54a"
+      "sha256": "3b05a2e4bea39d044b34c15dea3c114bb31f8798ba4fe7fba8ec792d2a1a2b11"
     },
     {
       "path": "scripts/precheck_guard.py",
@@ -776,13 +776,13 @@
     },
     {
       "path": "scripts/research_portals.sh",
-      "bytes": 13686,
-      "sha256": "735f40da442d086e0a64c9d8ab1fe0267b4c73e75e6aa322d8189039800fa392"
+      "bytes": 13636,
+      "sha256": "0d4da837f2be1e2a85080fa5b6f528899978dde083e8c08e750b38eae518f9da"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 36704,
-      "sha256": "cd8ba1029a9464dd4da85917e79a6dee93e4a083bfd9aa0791a33dc336a4fd57"
+      "bytes": 36944,
+      "sha256": "ffe1220ddcaaf2dc7ea07fc1c4e0fd303b2db23c52ed82cc8654ea5aede19a76"
     },
     {
       "path": "scripts/sota_ecosystem_lead_manifest.py",
@@ -791,8 +791,8 @@
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
-      "bytes": 33934,
-      "sha256": "7604fcbdf2f860cb42818842f75733f81727978cfb65f4d4a49ddb2221537569"
+      "bytes": 33924,
+      "sha256": "26e58ef05144b0c7c3b4b7c0d448c2b5b3fac1be2003b4396236796ff4364852"
     },
     {
       "path": "scripts/sota_invoke_rate_snapshot.py",
@@ -801,8 +801,8 @@
     },
     {
       "path": "scripts/sync_and_doctor_launchd.sh",
-      "bytes": 5342,
-      "sha256": "5d4eeac12c00d9f36775300e7196564f1ccc64db954f884c05e050f7a00df7cc"
+      "bytes": 5332,
+      "sha256": "47ea945d38eb9ec5986010417643499117f7a71b57f047f7ed25400920e2d7ea"
     },
     {
       "path": "scripts/sync_mac_manifest.py",
@@ -821,13 +821,13 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 14828,
-      "sha256": "daaf6f05b212217cefb5fef61384d5cec7ca56ee6819e314382568c678051c02"
+      "bytes": 15096,
+      "sha256": "d7209939c079c189cac75af67b7209fa393ff52ccffcc0eb84ce742cd219f197"
     },
     {
       "path": "templates/noesis_federation_contract.json",
-      "bytes": 10402,
-      "sha256": "e11da3dd7681da1e4b90157bf87a11898c75c2b348683eb3022aacf875250834"
+      "bytes": 10618,
+      "sha256": "23a5b07aa8b8c39d7818d0559bcf47d02410ce704bf63b2c1e583df0b8d7cd49"
     },
     {
       "path": "templates/ssh_config.noesis",
@@ -841,8 +841,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 235394,
-      "sha256": "21bd394ee194941967820864e20f80a7c2f14da92a81412dbf38cc18369b145d"
+      "bytes": 236968,
+      "sha256": "874f112ec6a4a98196263d8c39d673bd20c365f058bae2a2a89d5fd25a766fd2"
     },
     {
       "path": "zensical.toml",
@@ -850,5 +850,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "09fbf73ba52677e72aae020ec126f997099834562a2d29c17c1c397b9a49ed7b"
+  "corpus_sha256": "7b9db5bd88967834415a47651e8f69d6f6d66cbebef404d69097260b8ebe40c7"
 }
