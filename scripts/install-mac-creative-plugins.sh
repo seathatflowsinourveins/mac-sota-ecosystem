@@ -214,7 +214,28 @@ stage_plugin_tree() {
   fi
 }
 
-PYTHON_BIN="$(resolve_bin python3)" || {
+resolve_python() {
+  local cand=""
+  local cmd_py=""
+  cmd_py="$(command -v python3 2>/dev/null || true)"
+  for cand in \
+    "${PYTHON_BIN:-}" \
+    "${FOUNDATION_DIR}/.venv/bin/python3" \
+    "${HOME}/.local/share/mise/shims/python3" \
+    "${HOME}/.local/bin/python3" \
+    "/opt/homebrew/bin/python3" \
+    "/usr/local/bin/python3" \
+    "${cmd_py}" \
+    "/usr/bin/python3"; do
+    if [[ -n "${cand}" && -f "${cand}" && -x "${cand}" ]] && "${cand}" -I -c '' >/dev/null 2>&1 </dev/null; then
+      printf '%s\n' "${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+PYTHON_BIN="$(resolve_python)" || {
   printf 'ERROR: python3 required for JSON rendering and validation\n' >&2
   exit 1
 }

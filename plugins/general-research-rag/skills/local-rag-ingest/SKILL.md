@@ -28,11 +28,17 @@ Provide a deterministic, domain-neutral workflow on Apple Silicon macOS for inde
    - **Versioned software library / SDK docs** -> `rag-context7` (`resolve-library-id` -> `query-docs`).
    - **Public web reference articles** -> `rag-fetch` (`fetch(url)` with default SSRF guard).
 
-2. **Index and verify a curated domain-neutral corpus in global `xerj` (`127.0.0.1:9200`):**
+2. **Index and verify a curated domain-neutral repo corpus in global `xerj` (`127.0.0.1:9200`) with explicit `v1` consumer scopes (`v1-mac-sota-ecosystem` / `v1-agy-sota-convergence`):**
    ```bash
-   xerj autoindex ~/corpus/domain-neutral-docs --url http://127.0.0.1:9200 --prefix general-docs
-   xerj status --url http://127.0.0.1:9200 --prefix general-docs --json
+   xerj autoindex ~/mac-sota-ecosystem --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem --no-graph --state-dir ~/.xerj/autoindex-v1/v1-mac-sota-ecosystem --disable-feedback
+   xerj status --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem --json
+   xerj status --url http://127.0.0.1:9200 --prefix v1-agy-sota-convergence --json
    ```
+   - For any read-only `xerj autoindex --dry-run` probe, **always** pass a throwaway `--state-dir` (because `xerj v1.0.0-rc.105` opens the default state directory on dry-run):
+     ```bash
+     xerj autoindex ~/mac-sota-ecosystem --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem --no-graph --state-dir /tmp/xerj-dryrun-state --disable-feedback --dry-run
+     ```
+   - For MCP queries (`xerj_search`), always pass an explicit `prefix` (`v1-mac-sota-ecosystem` or `v1-agy-sota-convergence`) or matching `index`; never accept omitted scope or bare `ax` / `ax-*` as single-project evidence. Preserve legacy `ax`, `agy-convergence`, `mac-sota-ecosystem`, journals, and prior graphs untouched.
 
 3. **Convert raw documents into an appropriately scoped Markdown staging folder:**
    - Call `rag-docling` for layout-heavy PDFs or `rag-markitdown` for Office files.
@@ -44,8 +50,9 @@ Provide a deterministic, domain-neutral workflow on Apple Silicon macOS for inde
 
 ## Examples
 
-- **Index and search curated domain-neutral docs (global `:9200`):** `xerj autoindex ~/corpus/domain-neutral-docs --url http://127.0.0.1:9200 --prefix general-docs && xerj search --url http://127.0.0.1:9200 --prefix general-docs "mcp stateless protocol architecture"`
-- **Route a domain collection to a project-scoped index/port (never global `:9200`):** `xerj autoindex ./docs --url http://127.0.0.1:<project-port> --prefix <project-slug>`
+- **Index and search curated domain-neutral repo docs (global `:9200`):** `xerj autoindex ~/mac-sota-ecosystem --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem --no-graph --state-dir ~/.xerj/autoindex-v1/v1-mac-sota-ecosystem --disable-feedback && xerj search --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem "mcp stateless protocol architecture"`
+- **Read-only dry-run probe with throwaway state dir:** `xerj autoindex ~/agy-sota-convergence --url http://127.0.0.1:9200 --prefix v1-agy-sota-convergence --no-graph --state-dir /tmp/xerj-dryrun-state --disable-feedback --dry-run`
+- **Route a domain collection to a project-scoped index/port (never global `:9200`):** `xerj autoindex ./docs --url http://127.0.0.1:<project-port> --prefix v1-<project-slug> --no-graph --state-dir ~/.xerj/autoindex-v1/v1-<project-slug> --disable-feedback`
 - **Convert dense PDF paper:** Call `rag-docling` on a local PDF URI (for example `file://./papers/paper.pdf`) and save output to `./ingested/paper.md` (project-scoped) or `~/corpus/domain-neutral-docs/ingested/paper.md` (if strictly domain-neutral).
 - **Fetch versioned library docs:** Call `rag-context7` `resolve-library-id("polars", "lazy groupby rolling")` then `query-docs` with the returned library ID.
 
@@ -65,4 +72,5 @@ Provide a deterministic, domain-neutral workflow on Apple Silicon macOS for inde
 - Never index secret directories, private keys, or raw database storage (`~/.local/share/xerj/data`, `~/.config/fnox`, `.env*`).
 - Never index broad personal vaults, creative/AV collections, or domain-specific project repositories into global `127.0.0.1:9200`; isolate them into dedicated project-scoped indices/ports (`ADR-0002` + `ADR-0009`).
 - Never bind `markitdown-mcp` to `0.0.0.0` or pass `--allow-private-ips` to `rag-fetch`.
+- Never accept unscoped `xerj` CLI/MCP calls (omitted `--prefix`/`prefix`/`index`, or bare default `ax` / `ax-*`) as single-project evidence, and preserve legacy `ax`, `agy-convergence`, `mac-sota-ecosystem`, journals, and prior graphs untouched.
 - Keep source-code symbol tracing in `codebase-memory` and curated domain-neutral reference search in global `xerj` (`127.0.0.1:9200`).

@@ -9,9 +9,11 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 import tomllib
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -83,7 +85,7 @@ def test_all_eight_adrs_exist_and_conform_to_mac_adr_v1() -> None:
         assert fm["status"] == "accepted", f"{adr_id}: expected accepted status"
         expected_date = (
             "2026-12-12"
-            if adr_id in {"ADR-0002", "ADR-0004", "ADR-0005", "ADR-0007", "ADR-0008"}
+            if adr_id in {"ADR-0002", "ADR-0003", "ADR-0004", "ADR-0005", "ADR-0007", "ADR-0008"}
             else "2026-11-28"
         )
         assert str(fm["date"]) == expected_date, f"{adr_id}: unexpected date {fm['date']}"
@@ -349,6 +351,63 @@ def test_creative_launchers_fail_closed_with_exit_78(
     assert "REFUSED" in proc.stderr
 
 
+def _is_mise_shims_entry(entry: str) -> bool:
+    norm = entry.rstrip("/").replace("\\", "/")
+    return norm.endswith("/mise/shims") or norm == "mise/shims"
+
+
+def _path_without_mise_shims(raw_path: str | None = None) -> str:
+    """Strip host mise/shims directories from PATH so isolated HOME tests stay hermetic."""
+    source = os.environ.get("PATH", "") if raw_path is None else raw_path
+    cleaned = [p for p in source.split(os.pathsep) if p and not _is_mise_shims_entry(p)]
+    return os.pathsep.join(cleaned) if cleaned else "/usr/bin:/bin"
+
+
+def _isolated_installer_env(
+    fake_home: Path,
+    *,
+    prepend_paths: Sequence[Path | str] = (),
+    extra_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build a hermetic subprocess env isolated from host mise trust/config and shims."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("MISE_")
+        and k not in {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+    }
+    py_dirs: list[str] = []
+    for candidate_dir in (
+        str(Path(sys.executable).parent),
+        str(Path(sys.executable).resolve().parent),
+    ):
+        if candidate_dir not in py_dirs and not _is_mise_shims_entry(candidate_dir):
+            py_dirs.append(candidate_dir)
+    path_parts = [str(p) for p in prepend_paths] + py_dirs
+    base_path = _path_without_mise_shims(os.environ.get("PATH", ""))
+    if base_path:
+        path_parts.append(base_path)
+    env.update(
+        {
+            "HOME": str(fake_home),
+            "PATH": os.pathsep.join(path_parts),
+            "XDG_CONFIG_HOME": str(fake_home / ".config"),
+            "XDG_DATA_HOME": str(fake_home / ".local" / "share"),
+            "XDG_STATE_HOME": str(fake_home / ".local" / "state"),
+            "XDG_CACHE_HOME": str(fake_home / ".cache"),
+            "MISE_CONFIG_DIR": str(fake_home / ".config" / "mise"),
+            "MISE_DATA_DIR": str(fake_home / ".local" / "share" / "mise"),
+            "MISE_STATE_DIR": str(fake_home / ".local" / "state" / "mise"),
+            "MISE_CACHE_DIR": str(fake_home / ".cache" / "mise"),
+            "MISE_GLOBAL_CONFIG_FILE": str(fake_home / ".config" / "mise" / "config.toml"),
+            "MISE_IGNORED_CONFIG_PATHS": str(REPO_ROOT),
+        }
+    )
+    if extra_env:
+        env.update(extra_env)
+    return env
+
+
 def test_creative_installer_staged_quoted_paths_and_agy_disable_lifecycle(
     tmp_path: Path,
 ) -> None:
@@ -397,7 +456,7 @@ sys.exit(0)
     )
     stub_agy.chmod(0o755)
 
-    env = {**os.environ, "HOME": str(fake_home)}
+    env = _isolated_installer_env(fake_home)
 
     # 1. Fresh install into path containing a literal double quote
     r1 = subprocess.run(
@@ -466,15 +525,30 @@ sys.exit(0)
 
 
 def _resolve_real_cli(name: str) -> str | None:
-    """Resolve an installed CLI binary, unwrapping mise shims for isolated HOME tests."""
+    """Resolve an installed CLI binary without triggering untrusted-repo mise shims."""
+    non_shim_found = shutil.which(name, path=_path_without_mise_shims())
+    if non_shim_found and os.access(non_shim_found, os.X_OK):
+        return non_shim_found
     mise_bin = shutil.which("mise")
     if mise_bin:
-        res = subprocess.run([mise_bin, "which", name], capture_output=True, text=True, check=False)
+        mise_env = {**os.environ, "MISE_IGNORED_CONFIG_PATHS": str(REPO_ROOT)}
+        res = subprocess.run(
+            [mise_bin, "which", name],
+            env=mise_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         cand = res.stdout.strip().splitlines()[0] if res.stdout.strip() else ""
-        if res.returncode == 0 and cand and os.access(cand, os.X_OK):
+        if (
+            res.returncode == 0
+            and cand
+            and os.access(cand, os.X_OK)
+            and not _is_mise_shims_entry(str(Path(cand).parent))
+        ):
             return cand
     found = shutil.which(name)
-    if found and os.access(found, os.X_OK):
+    if found and os.access(found, os.X_OK) and not _is_mise_shims_entry(str(Path(found).parent)):
         return found
     return None
 
@@ -492,12 +566,8 @@ def test_creative_installer_real_agy_cli_disables_on_install_and_reinstall(
 
     fake_home = tmp_path / "real-agy-home"
     fake_home.mkdir()
-    # Keep real agy directory ahead on PATH without inheriting user HOME plugin state.
-    env = {
-        **os.environ,
-        "HOME": str(fake_home),
-        "PATH": f"{Path(agy_bin).parent}:{os.environ.get('PATH', '')}",
-    }
+    # Keep real agy directory ahead on PATH without inheriting user HOME plugin state or mise shims.
+    env = _isolated_installer_env(fake_home, prepend_paths=[Path(agy_bin).parent])
 
     for phase in ("first-install", "reinstall"):
         if phase == "reinstall":
@@ -575,7 +645,7 @@ def test_creative_installer_fails_closed_when_agy_absent_fresh_and_reinstall(
         if probe.returncode == 0:
             listed = subprocess.run(
                 [real_agy, "plugin", "list", "--json"],
-                env={**os.environ, "HOME": str(fake_home)},
+                env=_isolated_installer_env(fake_home),
                 capture_output=True,
                 text=True,
                 check=True,
@@ -628,7 +698,7 @@ def test_creative_installer_rolls_back_when_agy_disable_fails(tmp_path: Path) ->
     stub_agy.chmod(0o755)
 
     live_plugins = fake_home / ".gemini" / "config" / "plugins"
-    env = {**os.environ, "HOME": str(fake_home)}
+    env = _isolated_installer_env(fake_home)
 
     # 1. Fresh install: rollback leaves zero published creative plugins.
     r_fresh = subprocess.run(
@@ -692,7 +762,7 @@ def test_creative_installer_sigterm_during_agy_disable_rolls_back_fresh_install(
     stub_agy.chmod(0o755)
 
     live_plugins = fake_home / ".gemini" / "config" / "plugins"
-    env = {**os.environ, "HOME": str(fake_home)}
+    env = _isolated_installer_env(fake_home)
 
     proc = subprocess.Popen(
         [BASH_BIN, str(CREATIVE_INSTALLER)],
@@ -727,7 +797,7 @@ def test_creative_installer_sigterm_during_agy_disable_rolls_back_fresh_install(
         if probe.returncode == 0:
             listed = subprocess.run(
                 [real_agy, "plugin", "list", "--json"],
-                env={**os.environ, "HOME": str(fake_home)},
+                env=_isolated_installer_env(fake_home),
                 capture_output=True,
                 text=True,
                 check=True,
@@ -774,7 +844,7 @@ def test_creative_installer_0555_av_reinstall_failure_preserves_prior_td_plugin(
     (td_dir / ".sentinel").write_text("prior-td\n", encoding="utf-8")
     (av_dir / ".sentinel").write_text("prior-av\n", encoding="utf-8")
 
-    env = {**os.environ, "HOME": str(fake_home)}
+    env = _isolated_installer_env(fake_home)
     av_dir.chmod(0o555)
     try:
         res = subprocess.run(
@@ -800,7 +870,7 @@ def test_creative_installer_0555_av_reinstall_failure_preserves_prior_td_plugin(
         if probe.returncode == 0:
             listed = subprocess.run(
                 [real_agy, "plugin", "list", "--json"],
-                env={**os.environ, "HOME": str(fake_home)},
+                env=_isolated_installer_env(fake_home),
                 capture_output=True,
                 text=True,
                 check=True,
@@ -844,7 +914,7 @@ def test_creative_installer_strict_validate_exit_75_preserves_prior_live_trees(
 
     res = subprocess.run(
         [BASH_BIN, str(CREATIVE_INSTALLER)],
-        env={**os.environ, "HOME": str(fake_home)},
+        env=_isolated_installer_env(fake_home),
         capture_output=True,
         text=True,
         check=False,
@@ -877,7 +947,7 @@ def _assert_no_enabled_creative_in_real_agy(fake_home: Path, context: str) -> No
         return
     listed = subprocess.run(
         [real_agy, "plugin", "list", "--json"],
-        env={**os.environ, "HOME": str(fake_home)},
+        env=_isolated_installer_env(fake_home),
         capture_output=True,
         text=True,
         check=True,
@@ -931,7 +1001,7 @@ sys.exit(0)
 
     res = subprocess.run(
         [BASH_BIN, str(CREATIVE_INSTALLER)],
-        env={**os.environ, "HOME": str(fake_home)},
+        env=_isolated_installer_env(fake_home),
         capture_output=True,
         text=True,
         check=False,
@@ -951,7 +1021,7 @@ sys.exit(0)
         if probe.returncode == 0:
             listed = subprocess.run(
                 [real_agy, "plugin", "list", "--json"],
-                env={**os.environ, "HOME": str(fake_home)},
+                env=_isolated_installer_env(fake_home),
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1023,7 +1093,7 @@ sys.exit(0)
     )
     stub_agy.chmod(0o755)
 
-    env = {**os.environ, "HOME": str(fake_home)}
+    env = _isolated_installer_env(fake_home)
 
     # 1. Start a holder, wait until it holds flock inside validate, then SIGKILL it.
     holder = subprocess.Popen(
@@ -1152,11 +1222,7 @@ def test_creative_installer_sigterm_at_mv_ownership_boundaries(
         (td_dir / ".sentinel").write_text("prior-td\n", encoding="utf-8")
         (av_dir / ".sentinel").write_text("prior-av\n", encoding="utf-8")
 
-    env = {
-        **os.environ,
-        "HOME": str(fake_home),
-        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
-    }
+    env = _isolated_installer_env(fake_home, prepend_paths=[shim_dir])
     res = subprocess.run(
         [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
         env=env,
@@ -1211,7 +1277,7 @@ def test_creative_installer_sigint_with_sigign_child_rolls_back_bounded(
     stub_agy.chmod(0o755)
 
     live_plugins = fake_home / ".gemini" / "config" / "plugins"
-    env = {**os.environ, "HOME": str(fake_home)}
+    env = _isolated_installer_env(fake_home)
 
     proc = subprocess.Popen(
         [BASH_BIN, str(CREATIVE_INSTALLER)],
@@ -1294,7 +1360,7 @@ def test_creative_installer_mixed_signals_in_grace_period_kill_descendant_pgid(
     stub_agy.chmod(0o755)
 
     live_plugins = fake_home / ".gemini" / "config" / "plugins"
-    env = {**os.environ, "HOME": str(fake_home)}
+    env = _isolated_installer_env(fake_home)
 
     proc = subprocess.Popen(
         [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
@@ -1377,11 +1443,7 @@ def test_creative_installer_sigterm_during_rollback_completes_teardown(
     )
     mv_shim.chmod(0o755)
 
-    env = {
-        **os.environ,
-        "HOME": str(fake_home),
-        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
-    }
+    env = _isolated_installer_env(fake_home, prepend_paths=[shim_dir])
     proc = subprocess.Popen(
         [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
         env=env,
@@ -1493,16 +1555,8 @@ sys.exit(0)
     )
     mv_shim.chmod(0o755)
 
-    env1 = {
-        **os.environ,
-        "HOME": str(fake_home),
-        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
-    }
-    env2 = {
-        **os.environ,
-        "HOME": str(fake_home),
-        "TEST_IS_SUCCESSOR": "1",
-    }
+    env1 = _isolated_installer_env(fake_home, prepend_paths=[shim_dir])
+    env2 = _isolated_installer_env(fake_home, extra_env={"TEST_IS_SUCCESSOR": "1"})
 
     p1 = subprocess.Popen(
         [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
@@ -1627,16 +1681,12 @@ sys.exit(0)
     )
     rm_shim.chmod(0o755)
 
-    env1 = {
-        **os.environ,
-        "HOME": str(fake_home),
-        "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
-        "TEST_FAIL_DISABLE": "1",
-    }
-    env2 = {
-        **os.environ,
-        "HOME": str(fake_home),
-    }
+    env1 = _isolated_installer_env(
+        fake_home,
+        prepend_paths=[shim_dir],
+        extra_env={"TEST_FAIL_DISABLE": "1"},
+    )
+    env2 = _isolated_installer_env(fake_home)
 
     p1 = subprocess.Popen(
         [BASH_BIN, str(CREATIVE_INSTALLER), "--td-variant=official"],
@@ -1885,8 +1935,113 @@ def test_creative_installer_refuses_incomplete_home_leak_scan(tmp_path: Path) ->
     assert not (target / "touchdesigner-sota-mcp").exists()
 
 
+def test_creative_installer_hermetic_against_untrusted_mise_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Installer tests stay hermetic when host PATH leads with an untrusted mise shim."""
+    hostile_shims = tmp_path / "host" / ".local" / "share" / "mise" / "shims"
+    hostile_shims.mkdir(parents=True)
+    hostile_py = hostile_shims / "python3"
+    hostile_py.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf 'mise ERROR Config files in %s/mise.toml are not trusted.\\n' "
+        f"'{REPO_ROOT}' >&2\n"
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    hostile_py.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{hostile_shims}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("MISE_TRUSTED_CONFIG_PATHS", "/should/not/be/inherited")
+
+    fake_home = tmp_path / "isolated-home"
+    stub_bin_dir = fake_home / ".local" / "bin"
+    stub_bin_dir.mkdir(parents=True)
+    state_file = tmp_path / "agy_state.json"
+    stub_agy = stub_bin_dir / "agy"
+    stub_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, pathlib, sys
+state_p = pathlib.Path({str(state_file)!r})
+args = sys.argv[1:]
+state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
+if args == ["--version"]:
+    print("1.5.20")
+    sys.exit(0)
+if args[:2] == ["plugin", "validate"]:
+    print(json.dumps({{"valid": True, "findings": []}}))
+    sys.exit(0)
+if args[:2] == ["plugin", "disable"] and len(args) == 3:
+    state[args[2]] = False
+    state_p.write_text(json.dumps(state), encoding="utf-8")
+    sys.exit(0)
+if args[:3] == ["plugin", "list", "--json"]:
+    print(json.dumps([
+        {{"name": n, "enabled": state.get(n, True)}}
+        for n in ("creative-av-sota-mcp", "touchdesigner-sota-mcp")
+    ]))
+    sys.exit(0)
+sys.exit(0)
+""",
+        encoding="utf-8",
+    )
+    stub_agy.chmod(0o755)
+
+    # 1. Helper isolates MISE_*/XDG_*, drops inherited MISE_TRUSTED_CONFIG_PATHS, strips mise/shims.
+    iso_env = _isolated_installer_env(fake_home)
+    assert "MISE_TRUSTED_CONFIG_PATHS" not in iso_env
+    assert iso_env["MISE_CONFIG_DIR"] == str(fake_home / ".config" / "mise")
+    assert iso_env["MISE_DATA_DIR"] == str(fake_home / ".local" / "share" / "mise")
+    assert iso_env["XDG_CONFIG_HOME"] == str(fake_home / ".config")
+    assert iso_env["MISE_IGNORED_CONFIG_PATHS"] == str(REPO_ROOT)
+    assert str(hostile_shims) not in iso_env["PATH"].split(os.pathsep)
+
+    res = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER)],
+        env=iso_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Isolated install failed:\n{res.stdout}\n{res.stderr}"
+
+    # 2. Direct installer invocation with hostile mise/shims python3 still skips the broken shim.
+    offline_target = tmp_path / "offline-untrusted"
+    res_direct = subprocess.run(
+        [BASH_BIN, str(CREATIVE_INSTALLER), f"--target-dir={offline_target}", "--skip-validate"],
+        env={
+            "HOME": str(tmp_path / "untrusted-direct-home"),
+            "PATH": f"{hostile_shims}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_direct.returncode == 0, (
+        f"Direct installer failed to skip untrusted mise python3 shim:\n"
+        f"{res_direct.stdout}\n{res_direct.stderr}"
+    )
+    assert (offline_target / "touchdesigner-sota-mcp" / "mcp_config.json").is_file()
+    assert (offline_target / "creative-av-sota-mcp" / "mcp_config.json").is_file()
+
+
+def _extract_markdown_headings(markdown_text: str) -> list[str]:
+    """Extract level-2 and level-3 headings outside fenced code blocks in document order."""
+    stripped = re.sub(r"```.*?```", "", markdown_text, flags=re.DOTALL)
+    return [line.strip() for line in stripped.splitlines() if line.startswith(("## ", "### "))]
+
+
 def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
     blueprint_sha = "4a757ca17a0975231610c1bd33421d7c22bc349f47f24373ac7e873bb519f55e"
+    expected_madr4_order = [
+        "## Context and Problem Statement",
+        "## Decision Drivers",
+        "## Considered Options",
+        "## Decision Outcome",
+        "### Consequences",
+        "### Confirmation",
+        "## More Information",
+    ]
     for adr_name, specific_tokens in (
         (
             "ADR-0004.md",
@@ -1927,9 +2082,16 @@ def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
         ),
     ):
         text = (ADR_DIR / adr_name).read_text(encoding="utf-8")
+        headings = _extract_markdown_headings(text)
+        assert headings == expected_madr4_order, (
+            f"{adr_name} MADR 4.0.0 heading order mismatch: "
+            f"got {headings}, expected {expected_madr4_order}"
+        )
         for common in (
             "## Decision Drivers",
+            "## Considered Options",
             "## Decision Outcome",
+            "### Consequences",
             "### Confirmation",
             "## More Information",
             "https://github.com/adr/madr/tree/4.0.0/template",
@@ -1945,6 +2107,22 @@ def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
             assert common in text, f"{adr_name} missing required MADR 4.0.0 marker: {common}"
         for tok in specific_tokens:
             assert tok in text, f"{adr_name} missing required Item 420 token: {tok}"
+
+    # Verify remaining bounded ADRs (ADR-0001..0003, ADR-0006..0007) keep clean heading structure
+    # with zero orphaned level-3 headings under Considered Options.
+    for adr_id in EXPECTED_ADR_IDS:
+        adr_path = ADR_DIR / f"{adr_id}.md"
+        text = adr_path.read_text(encoding="utf-8")
+        headings = _extract_markdown_headings(text)
+        assert headings[0] == "## Context and Problem Statement", (
+            f"{adr_id}: first section must be Context and Problem Statement, got {headings}"
+        )
+        assert "## Considered Options" in headings, f"{adr_id}: missing Considered Options"
+        co_idx = headings.index("## Considered Options")
+        if co_idx + 1 < len(headings):
+            assert not headings[co_idx + 1].startswith("### "), (
+                f"{adr_id}: orphaned subheading {headings[co_idx + 1]!r} under Considered Options"
+            )
 
     catalog_text = CATALOG_MD.read_text(encoding="utf-8")
     for token in (
