@@ -631,3 +631,187 @@ def test_ssh_scrub_host_case_insensitive_and_ssh_g_resolved_hostname(
     assert "noesis-alias" not in detail_lower
     assert "resolved-peer.example.org" not in detail_lower
     assert "secret-ops@resolved-peer.example.org" not in detail_lower
+
+
+def test_ssh_g_timeout_and_nonzero_fallback_scrubs_hosts_and_standalone_users(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Item 414 P2: ssh -G timeouts/non-zero partial outputs and standalone usernames never leak."""
+    # 1. Direct boundary-safe standalone username scrubbing:
+    #    - scrubs case-insensitive standalone usernames across delimiters
+    #    - preserves unrelated dictionary words and snake_case / kebab-case receipt keys
+    assert (
+        mod._scrub_host(
+            "tim@MiXeD.example.org timed out for TIM (tim_bucket ok; mac-sota verdict=PASS)",
+            "tim@MiXeD.example.org",
+        )
+        == "<redacted> timed out for <redacted> (tim_bucket ok; mac-sota verdict=PASS)"
+    )
+    assert (
+        mod._scrub_host(
+            "red@mixed.example.org: Credentials expired for RED; ssh_export_error preserved",
+            "red@MiXeD.example.org",
+            user_tokens=("export",),
+        )
+        == "<redacted>: Credentials expired for <redacted>; ssh_export_error preserved"
+    )
+    assert (
+        mod._scrub_host(
+            "stops working for ops (no-ops mode, user=OPS, /opt/ops/.ssh)",
+            "ops@mixed.example.org",
+        )
+        == "stops working for <redacted> (no-ops mode, user=<redacted>, /opt/<redacted>/.ssh)"
+    )
+
+    reports = tmp_path / "reports"
+    _write_clean_artifacts(reports)
+
+    # 2. ssh -G TimeoutExpired WITH empty stdout:
+    #    - mixed-case input user@host + configured env hostname + local USER still scrubbed
+    #    - OpenSSH stderr resolved hostname is scrubbed even without ssh -G output
+    monkeypatch.setenv("NOESIS_TAILSCALE_HOST", "Configured-Peer.Example.Ts.Net")
+    monkeypatch.setenv("USER", "local-operator")
+
+    class _TimeoutFallbackFailProc:
+        returncode = 255
+        stdout = b"banner for OpS-User on configured-peer.example.ts.net\n"
+        stderr = (
+            b"ssh: connect to host Unresolved-Alias-Target.Example.Org port 2222: "
+            b"Operation timed out for LOCAL-OPERATOR (user ops-user)\n"
+        )
+
+    def _run_ssh_g_timeout_empty(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=3)
+        return _TimeoutFallbackFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_ssh_g_timeout_empty)
+    rec_timeout_empty = mod.evaluate_reports_dir(
+        reports,
+        export_otlp_ssh_remote=True,
+        remote_ssh_host="OpS-User@MiXeD-Host.Example.Org",
+    )
+    assert rec_timeout_empty.otlp_export.attempted is True
+    assert rec_timeout_empty.otlp_export.exported_ok is False
+    detail_lower = rec_timeout_empty.otlp_export.detail.lower()
+    serialized_lower = rec_timeout_empty.model_dump_json().lower()
+    for leaked in (
+        "ops-user",
+        "mixed-host.example.org",
+        "configured-peer.example.ts.net",
+        "unresolved-alias-target.example.org",
+        "local-operator",
+    ):
+        assert leaked not in detail_lower
+        assert leaked not in serialized_lower
+    assert "operation timed out" in detail_lower
+    assert rec_timeout_empty.overall_verdict == "PASS"
+    assert rec_timeout_empty.mac_broker_ports == 0
+
+    # 3. ssh -G TimeoutExpired WITH partial stdout still extracts resolved hostname & user
+    monkeypatch.delenv("NOESIS_TAILSCALE_HOST", raising=False)
+
+    class _PartialAliasFailProc:
+        returncode = 255
+        stdout = b"alias Peer-Box\n"
+        stderr = b"Permission denied for partial-acct on PARTIAL-RESOLVED.EXAMPLE.ORG\n"
+
+    def _run_ssh_g_timeout_partial(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            raise subprocess.TimeoutExpired(
+                cmd=cmd,
+                timeout=3,
+                output=b"host Peer-Box\nuser partial-acct\nhostname partial-resolved.example.org\n",
+            )
+        return _PartialAliasFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_ssh_g_timeout_partial)
+    exp_partial = mod.export_otlp_payload(
+        {"resourceSpans": []},
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="Peer-Box",
+    )
+    assert exp_partial.attempted is True
+    assert exp_partial.exported_ok is False
+    partial_detail_lower = exp_partial.detail.lower()
+    assert "peer-box" not in partial_detail_lower
+    assert "partial-acct" not in partial_detail_lower
+    assert "partial-resolved.example.org" not in partial_detail_lower
+    assert "permission denied for <redacted> on <redacted>" in partial_detail_lower
+
+    # 4. ssh -G non-zero exit WITH partial stdout still extracts resolved hostname & standalone user
+    class _SshGNonZeroPartialProc:
+        returncode = 255
+        stdout = b"host Peer-Box\nuser nz-acct\nhostname nz-resolved.example.org\n"
+        stderr = b"warning: bad option\n"
+
+    class _NzFailProc:
+        returncode = 255
+        stdout = b"banner from NZ-ACCT\n"
+        stderr = b"Host NZ-RESOLVED.EXAMPLE.ORG rejected login for nz-acct (timed out)\n"
+
+    def _run_ssh_g_nonzero(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            return _SshGNonZeroPartialProc()
+        return _NzFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_ssh_g_nonzero)
+    exp_nz = mod.export_otlp_payload(
+        {"resourceSpans": []},
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="Peer-Box",
+    )
+    assert exp_nz.attempted is True
+    assert exp_nz.exported_ok is False
+    nz_detail_lower = exp_nz.detail.lower()
+    assert "nz-acct" not in nz_detail_lower
+    assert "nz-resolved.example.org" not in nz_detail_lower
+    assert "timed out" in nz_detail_lower
+
+    # 5. ssh -G succeeds with standalone resolved user (no @host in stderr) -> scrubbed cleanly
+    class _SshGStandaloneUserProc:
+        returncode = 0
+        stdout = b"host Peer-Box\nuser tim\nhostname peer-fqdn.example.org\n"
+        stderr = b""
+
+    class _StandaloneUserFailProc:
+        returncode = 255
+        stdout = b"status ok\n"
+        stderr = b"Operation timed out: auth rejected for user TIM on peer-fqdn.example.org\n"
+
+    def _run_ssh_g_standalone_user(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            return _SshGStandaloneUserProc()
+        return _StandaloneUserFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_ssh_g_standalone_user)
+    exp_user = mod.export_otlp_payload(
+        {"resourceSpans": []},
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="Peer-Box",
+    )
+    assert exp_user.attempted is True
+    assert exp_user.exported_ok is False
+    assert "Operation timed out: auth rejected for user <redacted> on <redacted>" in exp_user.detail
+    assert "peer-fqdn.example.org" not in exp_user.detail.lower()
+
+    # 6. Both primary ssh AND ssh -G raise TimeoutExpired with mixed-case user@host
+    def _run_both_timeout(cmd: list[str], **_kwargs: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=12)
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_both_timeout)
+    exp_both_to = mod.export_otlp_payload(
+        {"resourceSpans": []},
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="Mixed-Acct@Upper-Peer.Example.Org",
+    )
+    assert exp_both_to.attempted is True
+    assert exp_both_to.exported_ok is False
+    assert exp_both_to.detail.startswith("ssh_export_error:")
+    assert "<redacted>" in exp_both_to.detail
+    assert "mixed-acct" not in exp_both_to.detail.lower()
+    assert "upper-peer.example.org" not in exp_both_to.detail.lower()

@@ -31,9 +31,9 @@ PROMPTFOO_DISABLE_TELEMETRY = "1"
 PROMPTFOO_DISABLE_UPDATE = "1"
 PROMPTFOO_DISABLE_REMOTE_GENERATION = "1"
 
-# Declarative Agent Skill Pins (SSOT: UPSTREAM_MAP.toml [pinned_skills], 2026-12-11).
-# Wave 4 promotes CI mise to 2026.12.3; kept commented until opt-in experimental `[skills]`
-# is enabled on CI and workstations:
+# Declarative Agent Skill Pins (SSOT: UPSTREAM_MAP.toml [pinned_skills], 2026-12-12).
+# Wave 4 promotes CI mise to 2026.12.3; kept commented for the opt-in experimental `[skills]`
+# pilot (explicit review-by / expiry date: 2026-12-26):
 # [skills]
 # impeccable = { source = "github:pbakaus/impeccable", ref = "bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382" }
 # archify = { source = "github:tt-a1i/archify", ref = "528adc47b50aae0bc4bf04fe1e6c1c3c465b6e45" }

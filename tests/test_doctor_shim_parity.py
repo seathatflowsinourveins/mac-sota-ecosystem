@@ -468,7 +468,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
     version = "3.4.0"
-    sha = "842e961fea7d2dcb97b1e608e450380eed174ff3"
+    sha = "1b1c88fc90fb3af69f8089ca76a41b8546f3839f"
     manifest.write_text(json.dumps({"version": version}))
     for old in (
         None,
@@ -490,6 +490,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
         "ae9b69a58ef6e3f80e87558934684551986d4885\n",
         "3f22f5af97b69112441ba1f5a3ddaa40bcdba561\n",
         "6a785bfd982eaf61a1908ca0a19ec1de7149415b\n",
+        "842e961fea7d2dcb97b1e608e450380eed174ff3\n",
         sha + "\nextra\n",
     ):
         if old is not None:
@@ -651,3 +652,252 @@ def test_doctor_agy_plugin_validate_prefix_warning_warns_while_errors_fail_close
     assert any(
         "agy plugin validate --strict FAILED: sample-plugin" in m for m in data_err["failures"]
     )
+
+
+_SYNTH_UNIX_HOME_PREFIX = "/" + "home" + "/peer-host/"
+
+
+def test_doctor_claude_settings_exempts_protective_permissions_deny_only(tmp_path: Path) -> None:
+    """Item 414: bleed-regex entries strictly inside top-level permissions.deny PASS."""
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-fable-5-2",
+                "permissions": {
+                    "defaultMode": "auto",
+                    "allow": ["Read(README.md)", "Bash(just check)"],
+                    "deny": [
+                        "Read(/mnt/z/**)",
+                        "Edit(/mnt/z/**)",
+                        f"Read({_SYNTH_UNIX_HOME_PREFIX}**)",
+                        "Bash(*sota_data_root*)",
+                        "Bash(*tier0_guard*)",
+                    ],
+                },
+                "hooks": {"PreToolUse": [{"matcher": "Bash", "command": "true"}]},
+                "enabledPlugins": {"domain-neutral@local": True},
+                "env": {"MAC_SOTA_SAFE": "1"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc == 0, f"Protective permissions.deny entries falsely failed doctor: {data}"
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["warn_count"] == 0
+    assert data["failures"] == []
+
+
+@pytest.mark.parametrize(
+    ("case_id", "raw_json", "expected_fragment"),
+    [
+        (
+            "permissions_allow",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "permissions": {
+                        "deny": ["Read(/mnt/z/**)"],
+                        "allow": ["Read(/mnt/z/data.json)"],
+                    },
+                }
+            ),
+            "permissions.allow[0]",
+        ),
+        (
+            "hooks_section",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "hooks": {"PreToolUse": [{"command": f"cat {_SYNTH_UNIX_HOME_PREFIX}config"}]},
+                }
+            ),
+            "hooks.PreToolUse[0].command",
+        ),
+        (
+            "enabled_plugins_key",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "enabledPlugins": {"tier0_helper@local": True},
+                }
+            ),
+            "key:enabledPlugins.tier0_helper@local",
+        ),
+        (
+            "enabled_plugins_value",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "enabledPlugins": {"helper@local": "/mnt/z/plugin"},
+                }
+            ),
+            "enabledPlugins.helper@local",
+        ),
+        (
+            "env_value",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "env": {"REMOTE_DATA_DIR": f"{_SYNTH_UNIX_HOME_PREFIX}data"},
+                }
+            ),
+            "env.REMOTE_DATA_DIR",
+        ),
+        (
+            "env_key",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "env": {"SOTA_DATA_ROOT": "/opt/clean-fixture"},
+                }
+            ),
+            "key:env.SOTA_DATA_ROOT",
+        ),
+        (
+            "unknown_top_level_section",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "customSection": {"path": "/mnt/z/archive"},
+                }
+            ),
+            "customSection.path",
+        ),
+        (
+            "nested_non_root_permissions_deny",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "nested": {"permissions": {"deny": ["Read(/mnt/z/**)"]}},
+                }
+            ),
+            "nested.permissions.deny[0]",
+        ),
+        (
+            "non_list_permissions_deny",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "permissions": {"deny": "Read(/mnt/z/**)"},
+                }
+            ),
+            "permissions.deny",
+        ),
+        (
+            "non_string_item_in_permissions_deny",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "permissions": {"deny": [{"pattern": "/mnt/z/**"}]},
+                }
+            ),
+            "permissions.deny[0].pattern",
+        ),
+        (
+            "top_level_object_key",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "tier0_custom": {"enabled": False},
+                }
+            ),
+            "key:tier0_custom",
+        ),
+        (
+            "permissions_object_key",
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "permissions": {"sota_data_root": ["clean"]},
+                }
+            ),
+            "key:permissions.sota_data_root",
+        ),
+        (
+            "json_unicode_escaped_bleed_in_env",
+            '{"fastMode": false, "env": {"DIR": "\\u002fmnt\\u002fz\\u002fdata"}}',
+            "env.DIR",
+        ),
+    ],
+)
+def test_doctor_claude_settings_fails_closed_on_bleed_outside_permissions_deny(
+    tmp_path: Path, case_id: str, raw_json: str, expected_fragment: str
+) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path / case_id)
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(raw_json + "\n", encoding="utf-8")
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0, f"Case {case_id} unexpectedly passed: {data}"
+    assert data["verdict"] == "FAIL"
+    assert any(
+        "Global domain/host bleed detected in" in msg
+        and str(claude_cfg) in msg
+        and expected_fragment in msg
+        for msg in data["failures"]
+    ), f"Case {case_id} missing expected bleed failure ({expected_fragment}): {data['failures']}"
+
+    proc_txt = subprocess.run(
+        [BASH_BIN, str(DOCTOR_SCRIPT)],
+        env={"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_txt.returncode != 0
+    assert "[PASS] Zero global trading/WSL2 bleed across Layer-A configs" not in proc_txt.stdout
+
+
+@pytest.mark.parametrize(
+    ("case_id", "raw_payload", "expected_err"),
+    [
+        ("malformed_json_no_bleed", "{not valid json", "ERR:JSONDecodeError"),
+        (
+            "malformed_json_with_bleed",
+            '{"permissions": {"deny": ["/mnt/z/**"]',
+            "ERR:JSONDecodeError",
+        ),
+        ("non_dict_list_clean", '["clean"]', "ERR:invalid_root_type"),
+        ("non_dict_list_bleed", '["/mnt/z/foo"]', "ERR:invalid_root_type"),
+        ("non_dict_string", '"clean"', "ERR:invalid_root_type"),
+        (
+            "duplicate_keys_smuggling",
+            '{"fastMode": false, "env": {"DIR": "/mnt/z/foo"}, "env": {"DIR": "clean"}}',
+            "ERR:ValueError",
+        ),
+    ],
+)
+def test_doctor_claude_settings_fails_closed_on_malformed_or_invalid_json(
+    tmp_path: Path, case_id: str, raw_payload: str, expected_err: str
+) -> None:
+    fake_home, mock_bin = _make_clean_home(tmp_path / case_id)
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(raw_payload + "\n", encoding="utf-8")
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0, f"Malformed case {case_id} unexpectedly passed: {data}"
+    assert data["verdict"] == "FAIL"
+    assert any(
+        "Unable to scan" in msg
+        and str(claude_cfg) in msg
+        and "domain/host bleed" in msg
+        and expected_err in msg
+        for msg in data["failures"]
+    ), f"Malformed case {case_id} missing expected error ({expected_err}): {data['failures']}"
+
+    proc_txt = subprocess.run(
+        [BASH_BIN, str(DOCTOR_SCRIPT)],
+        env={"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_txt.returncode != 0
+    assert "[PASS] Zero global trading/WSL2 bleed across Layer-A configs" not in proc_txt.stdout

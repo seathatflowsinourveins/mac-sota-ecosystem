@@ -1,6 +1,6 @@
 # Canonical Upstream Registry (M0–M7)
 
-As-of Date: `2026-12-11`
+As-of Date: `2026-12-12`
 Schema: `mac.upstream-map.v1`
 
 This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) and enforces 1:1 parity across `mise.toml`, `core/mise.config.toml`, `pyproject.toml`, `uv.lock`, `scripts/install-mac-foundation.sh`, `plugins/*/bin/*.sh`, and `.github/workflows/*.yml` via `scripts/check_upstream_drift.py --check-parity`. Under the `2026-12-09` cross-plane **Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine** rule ([ADR-0002](docs/adr/ADR-0002.md), [ADR-0004](docs/adr/ADR-0004.md)), project lockfiles, GitHub Actions SHAs, and non-harness `mise.toml` tools enforce the strict 7-day release cooldown, whereas interactive agent harnesses (`orca`, `agy`, `claude`, `codex`, `opencode`, `pi`, `omp`, `hermes`, `gemini-cli`) follow upstream stable and are recorded per machine at verified installed versions.
@@ -9,8 +9,8 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 
 | Layer | Winner ID | Upstream | License (SPDX) | Pinned Version | Role |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **M0** | `mise` | [jdx/mise](https://github.com/jdx/mise) | MIT | `2026.12.3` | Deterministic CLI toolchain manager & shim runner (Wave 4 cooled repo pin `2026.12.3` matching AGY PR `#78`; dated host waiver `2026.12.4` released `2026-12-06`, clears 7d cooldown `2026-12-13T11:05:00Z`) |
-| **M0** | `uv` | [astral-sh/uv](https://github.com/astral-sh/uv) | Apache-2.0 | `0.13.12` | Python environment, lockfile & isolated tool manager (Wave 4 cooled repo pin `0.13.12` strictly paired with `astral-sh/setup-uv@v10.4.2` matching AGY PR `#78`; `0.13.13` strictly held in repo pins while dated host waiver records Mac `0.13.13`) |
+| **M0** | `mise` | [jdx/mise](https://github.com/jdx/mise) | MIT | `2026.12.3` | Deterministic CLI toolchain manager & shim runner (Wave 4 cooled repo pin `2026.12.3` matching AGY PR `#79`; dated host waiver `2026.12.4` released `2026-12-06`, clears 7d cooldown `2026-12-13T11:05:00Z`) |
+| **M0** | `uv` | [astral-sh/uv](https://github.com/astral-sh/uv) | Apache-2.0 | `0.13.12` | Python environment, lockfile & isolated tool manager (Wave 4 cooled repo pin `0.13.12` strictly paired with `astral-sh/setup-uv@v10.4.2` matching AGY PR `#79`; `0.13.13` cooldown elapsed `2026-12-11T15:28:00Z` and is reclassified as a `setup-uv v10.4.2` checksum-pairing hold, review-by `2026-12-26`, while Mac host runs `0.13.13`) |
 | **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
 | **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.50.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`) |
 | **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.4.0` | Modern file encryption backend for `fnox` |
@@ -33,12 +33,12 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M3** | `mlflow` | [mlflow/mlflow](https://github.com/mlflow/mlflow) | Apache-2.0 | `3.18.0` | Local experiment & eval trace portal (`127.0.0.1:5250`) |
 | **M3** | `optuna` | [optuna/optuna](https://github.com/optuna/optuna) | MIT | `5.1.0` | Hyperparameter & convergence search optimizer |
 | **M3** | `optuna-dashboard` | [optuna/optuna-dashboard](https://github.com/optuna/optuna-dashboard) | MIT | `0.21.0` | Loopback Optuna study dashboard (`127.0.0.1:8280`) |
-| **M3** | `marimo` | [marimo-team/marimo](https://github.com/marimo-team/marimo) | Apache-2.0 | `0.26.1` | Reactive Python research notebooks (`127.0.0.1:2918` Mac local portal, `2718 + 200` offset; Wave 4 cleared matching AGY PR `#78`) |
+| **M3** | `marimo` | [marimo-team/marimo](https://github.com/marimo-team/marimo) | Apache-2.0 | `0.26.1` | Reactive Python research notebooks (`127.0.0.1:2918` Mac local portal, `2718 + 200` offset; Wave 4 cleared matching AGY PR `#79`) |
 | **M3** | `polars` | [pola-rs/polars](https://github.com/pola-rs/polars) | MIT | `2.2.0` | High-throughput Arrow DataFrame engine |
 | **M3** | `duckdb` | [duckdb/duckdb-python](https://github.com/duckdb/duckdb-python) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
 | **M3** | `pydantic` | [pydantic/pydantic](https://github.com/pydantic/pydantic) | MIT | `2.14.4` | Typed schema & data validation |
 | **M3** | `skillevaluator` | [NVIDIA/SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) | Apache-2.0 | `1.3.1` | Skill quality/security/similarity evaluator |
-| **M3** | `promptfoo` | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | `0.127.0` | Automated `5/5` regression suite & adversarial prompt-injection eval CLI paired with strict-enforced `evals/sota_mac_genai_eval.py` (Wave 4 cleared `2026-12-09T23:17:00Z` matching AGY PR `#78`; `0.126.0` retained in `mise` `prune.exclude` for `study-harness`) |
+| **M3** | `promptfoo` | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | MIT | `0.127.0` | Automated `4/4` hermetic repo regression suite (`evals/promptfoo_mac_eval.yaml`: `mac-eval-01`..`04`; distinct from the `5/5` live host suite) & adversarial prompt-injection eval CLI paired with strict-enforced `evals/sota_mac_genai_eval.py` (promoted in Wave 4 matching AGY PR `#79`, prior waiver retired; `0.126.0` retained in `mise` `prune.exclude` for `study-harness`) |
 | **M4** | `8beeeaaat/touchdesigner-mcp` | [8beeeaaat/touchdesigner-mcp](https://github.com/8beeeaaat/touchdesigner-mcp) | MIT | `2.3.0` | TouchDesigner loopback MCP bridge (`touchdesigner-mcp-server`) |
 | **M4** | `@bottobot/td-mcp` | [r-spring/touchdesigner-mcp-server](https://github.com/r-spring/touchdesigner-mcp-server) | MIT | `2.8.0` | TouchDesigner documentation & Python API MCP |
 | **M4** | `gokayfem/shader-skills` | [gokayfem/shader-skills](https://github.com/gokayfem/shader-skills) | MIT | `3.0.0` | GLSL/shader authoring skill pack |
@@ -47,33 +47,33 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M4** | `ffmpeg-mcp-lite` | [kevinwatt/ffmpeg-mcp-lite](https://github.com/kevinwatt/ffmpeg-mcp-lite) | MIT | `0.2.2` | Lightweight FFmpeg media processing MCP |
 | **M4** | `mcp-for-blender` | [ahujasid/mcp-for-blender](https://github.com/ahujasid/mcp-for-blender) | MIT | `2.3.4` | Blender 3D MCP bridge (`DISABLE_TELEMETRY=true`) |
 | **M4** | `ableton-mcp` | [ahujasid/ableton-mcp](https://github.com/ahujasid/ableton-mcp) | MIT | `1.5.0` | Ableton Live MCP bridge (`DISABLE_TELEMETRY=true`) |
-| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.304` | Heterogeneous worktree, terminal, mail & automation orchestrator (upstream-stable per-machine interactive harness per ADR-0004/ADR-0006 — NOT a 7-day lockfile promotion; Mac darwin qualified `v1.4.304` matching AGY PR `#78` while paired Win32 & WSL keep compat pin `1.4.295` with `1.4.302` observed live `2026-12-11`; `Never restart` on live sessions; Electron + `Squirrel.framework` desktop settings `automaticUpdateMode` `'off'`/`'notify'`/`'auto'` & `updateDelayDays` `0..90`) |
+| **M5** | `orca` | [stablyai/orca](https://github.com/stablyai/orca) | MIT | `1.4.304` | Heterogeneous worktree, terminal, mail & automation orchestrator (upstream-stable per-machine interactive harness per ADR-0004/ADR-0006 — NOT a 7-day lockfile promotion; Mac darwin qualified `v1.4.304` matching AGY PR `#79` while paired Win32 & WSL keep compat pin `1.4.295` with `1.4.302` observed live `2026-12-11`, cross-plane waiver review-by `2026-12-26`; `Never restart` on live sessions; Electron + `Squirrel.framework` desktop settings `automaticUpdateMode` `'off'`/`'notify'`/`'auto'` & `updateDelayDays` `0..90`) |
 | **M6** | `prek` | [j178/prek](https://github.com/j178/prek) | MIT | `0.6.0` | Fast Rust pre-commit hook runner |
 | **M6** | `ruff` | [astral-sh/ruff](https://github.com/astral-sh/ruff) | MIT | `0.17.6` | Fast Python linter & formatter |
-| **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `1.1.0` | Fast Rust Python static type checker (Wave 4 cleared matching AGY PR `#78`) |
+| **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `1.1.0` | Fast Rust Python static type checker (Wave 4 cleared matching AGY PR `#79`) |
 | **M6** | `ast-grep` | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep) | MIT | `0.51.3` | Structural AST rule scanner (`sgconfig.yml`) |
 | **M6** | `gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | MIT | `8.30.1` | Secret leak detector (working tree & git history) |
 | **M6** | `trivy` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | Apache-2.0 | `0.77.0` | Filesystem CVE, misconfig, secret & SPDX license scanner |
 | **M6** | `zizmor` | [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor) | MIT | `1.33.1` | GitHub Actions static security auditor (`--persona=pedantic`) |
-| **M6** | `osv-scanner` | [google/osv-scanner](https://github.com/google/osv-scanner) | Apache-2.0 | `2.7.1` | OSV lockfile vulnerability scanner (`uv.lock`) |
+| **M6** | `osv-scanner` | [google/osv-scanner](https://github.com/google/osv-scanner) | Apache-2.0 | `2.7.1` | OSV lockfile vulnerability scanner (`uv.lock`; `.github/osv-scanner.toml` records time-bounded transitive exceptions `CVE-2025-69872` / `GHSA-w8v5-vhqr-4h9v` on `diskcache==5.6.3` until `2027-02-28` and `PYSEC-2026-4403..4406` on `orjson==3.13.0` until `2027-01-15`) |
 | **M6** | `syft` | [anchore/syft](https://github.com/anchore/syft) | Apache-2.0 | `1.57.2` | CycloneDX SBOM generator |
-| **M6** | `shellcheck` | [koalaman/shellcheck](https://github.com/koalaman/shellcheck) | GPL-3.0-or-later | `0.12.0` | Static shell script analyzer (`scripts/` & `plugins/*/bin/`; Wave 4 cleared matching AGY PR `#78`; PyPI `shellcheck-py` kept at `0.11.0.1` in `.pre-commit-config.yaml`) |
+| **M6** | `shellcheck` | [koalaman/shellcheck](https://github.com/koalaman/shellcheck) | GPL-3.0-or-later | `0.12.0` | Static shell script analyzer (`scripts/` & `plugins/*/bin/`; Wave 4 cleared matching AGY PR `#79`; PyPI `shellcheck-py` kept at `0.11.0.1` in `.pre-commit-config.yaml`) |
 | **M6** | `actionlint` | [rhysd/actionlint](https://github.com/rhysd/actionlint) | MIT | `1.7.12` | Static GitHub Actions workflow syntax & expression linter |
 | **M6** | `pytest` | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) | MIT | `9.2.0` | Python unit & contract test runner |
 | **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.170.24` | Property-based fuzz testing library |
-| **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.5` | Strict static documentation & MADR 4.0 ADR site builder (Wave 4 cleared matching AGY PR `#78`) |
+| **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.5` | Strict static documentation & MADR 4.0 ADR site builder (Wave 4 cleared matching AGY PR `#79`) |
 
 ## Non-OSI Opt-In Boundaries
 
 | Name | Kind | Pinned Version | License Class | Boundary |
 | :--- | :--- | :--- | :--- | :--- |
 | **Antigravity** | `first-party-cli-and-app` | `App 2.37.0 / agy CLI 1.5.28` | First-Party Proprietary (SDK `google-antigravity` Apache-2.0) | Interactive macOS GUI & CLI host governed as an upstream-stable per-machine interactive harness (ADR-0004 / `agy-sota-convergence` ADR-0006, NOT a 7-day lockfile promotion): verified live Mac `agy 1.5.28` (`2026-12-11`; retained `1.5.22` preserved in `mise` `prune.exclude` for governed checks). Ecosystem plugins live off-repo under `~/.gemini/config/plugins/` and never mutate `~/.gemini/config/config.json`. Governed `mise.toml` / `core/mise.config.toml` export `AGY_CLI_DISABLE_AUTO_UPDATE=true` (Item 110; empirically honored by `agy` `1.5.22`/`1.5.25` while `agy update --help` exits `2` with zero flags). |
-| **Claude Code** | `first-party-cli` | `2.1.337 (Mac live 2.1.341)` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`), governed as an upstream-stable per-machine interactive harness (ADR-0004 / `agy-sota-convergence` ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin `2.1.337` matching AGY PR `#78` with verified live Mac `2.1.341` (`2026-12-11`); zero global trading MCPs. |
+| **Claude Code** | `first-party-cli` | `2.1.337 (Mac live 2.1.341)` | First-Party Proprietary | Optional native OAuth CLI participant in charter symlink parity (`~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md`), governed as an upstream-stable per-machine interactive harness (ADR-0004 / `agy-sota-convergence` ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin `2.1.337` matching AGY PR `#79` with verified live Mac `2.1.341` (`2026-12-11`); zero global trading MCPs. |
 | **TouchDesigner/TDMCP** | `vendor-scoped-optional-mcp` | `1.1.58 (TDMCPSkills 1.4.3)` | Derivative Shared Use License + TDMCP Tool ToU (`NOASSERTION` — Non-OSI) | Explicit owner opt-in variant only (`plugins/touchdesigner-sota-mcp/variants/mcp_config.official_tdmcp.json`, loopback `127.0.0.1:13316`); default bundle uses strict MIT `8beeeaaat/touchdesigner-mcp` + `@bottobot/td-mcp`. |
 
 ## Declarative Pinned Agent Skills (`[pinned_skills]`)
 
-Commit-pinned OSI Agent Skills tracked in [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) (`[pinned_skills]`) and staged for opt-in `mise >= 2026.12.3` experimental `[skills]` (Wave 4 promoted CI `mise` to `2026.12.3`):
+Commit-pinned OSI Agent Skills tracked in [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.toml) (`[pinned_skills]`) and staged for the opt-in `mise >= 2026.12.3` experimental `[skills]` pilot (Wave 4 promoted CI `mise` to `2026.12.3`; explicit review-by date `2026-12-26`):
 
 | Skill ID | Upstream | License (SPDX) | Commit SHA | Details |
 | :--- | :--- | :--- | :--- | :--- |
