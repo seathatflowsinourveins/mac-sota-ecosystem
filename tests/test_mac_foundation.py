@@ -504,7 +504,16 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
     assert "pass --with-agy-cli" in res_default.stdout
     assert "uv sync --locked --group dev" in res_default.stdout
 
-    # XML-escaping in render_template must produce valid plist XML even when HOME contains '&'.
+    # XML-escaping in render_template must produce valid plist XML even when HOME contains '&'
+    # and PATH leads with an untrusted/failing mise python3 shim.
+    hostile_shims = tmp_path / "hostile_mise_shims"
+    hostile_shims.mkdir()
+    hostile_py = hostile_shims / "python3"
+    hostile_py.write_text(
+        "#!/usr/bin/env bash\necho 'mise ERROR untrusted config' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    hostile_py.chmod(0o755)
     amp_home = tmp_path / "home&amp_test"
     amp_home.mkdir()
     out_plist = tmp_path / "rendered.plist"
@@ -513,6 +522,7 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
         [
             BASH_BIN,
             "-c",
+            f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
             f'eval "$(sed -n "/^render_template()/,/^}}/p" "{installer}")"; '
             'DRY_RUN=false; ROOT_DIR="$1"; HOME="$2"; backup_if_diff() { :; }; '
             'render_template "$3" "$4" true',
@@ -522,6 +532,7 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
             str(src_tpl),
             str(out_plist),
         ],
+        env={**os.environ, "PATH": f"{hostile_shims}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
         capture_output=True,
         text=True,
         check=False,
@@ -680,6 +691,11 @@ def test_plane2_shell_hardening_launchagent_git_status_and_probe_timeout(tmp_pat
     fake_xerj.chmod(0o755)
     mock_bin = tmp_path / "mock_bin"
     mock_bin.mkdir()
+    (mock_bin / "python3").write_text(
+        "#!/usr/bin/env bash\necho 'mise ERROR untrusted config' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "python3").chmod(0o755)
     (mock_bin / "plutil").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     (mock_bin / "plutil").chmod(0o755)
     (mock_bin / "launchctl").write_text(
@@ -692,6 +708,7 @@ def test_plane2_shell_hardening_launchagent_git_status_and_probe_timeout(tmp_pat
         'log() { printf "[log] %s\\n" "$*"; }; '
         'warn() { printf "[warn] %s\\n" "$*" >&2; }; '
         "backup_if_diff() { :; }; "
+        f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
         f'eval "$(sed -n "/^render_template()/,/^}}/p" "{installer}")"; '
         f'eval "$(sed -n "/^install_launchagent()/,/^}}/p" "{installer}")"; '
         'DRY_RUN=false; ROOT_DIR="$1"; HOME="$2"; '

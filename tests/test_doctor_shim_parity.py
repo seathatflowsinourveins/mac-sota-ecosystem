@@ -481,8 +481,10 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
+    # Settled AGY governance main is 6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad (PR #82);
+    # unchanged agy-sota-practice v3.4.0 plugin-stamp stays pinned per PR #81/#82 provenance rule.
     version = "3.4.0"
-    sha = "d367e1cab8f90563957e62be1bf633452fe106b0"
+    sha = "d367e1cab8f90563957e62be1bf633452fe106b0"  # unchanged plugin-stamp commit (AGY PR #80)
     manifest.write_text(json.dumps({"version": version}))
     for old in (
         None,
