@@ -89,6 +89,7 @@ render_plugin_dir_token() {
   local output_file="$2"
   local plugin_dir="$3"
   local python_bin="$4"
+  validate_json_file "${template_file}" "${python_bin}"
   "${python_bin}" -I - "${template_file}" "${output_file}" "${plugin_dir}" 9>&- <<'PY'
 import json, pathlib, sys
 
@@ -114,8 +115,32 @@ validate_json_file() {
   local json_file="$1"
   local python_bin="$2"
   "${python_bin}" -I - "${json_file}" 9>&- <<'PY'
-import json, pathlib, sys
-json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+import json, pathlib, re, sys
+
+HOME_LEAK_RE = re.compile(
+    r"(?:^|[^A-Za-z0-9_.-])(?:/home|/Users)/[A-Za-z0-9._-]+/"
+    r"|/home/" + "sota" + r"(?:[^A-Za-z0-9._-]|$)",
+    re.I | re.ASCII,
+)
+
+
+def has_home_leak(obj):
+    if isinstance(obj, str):
+        return bool(HOME_LEAK_RE.search(obj))
+    if isinstance(obj, list):
+        return any(has_home_leak(item) for item in obj)
+    if isinstance(obj, dict):
+        return any(
+            (isinstance(k, str) and bool(HOME_LEAK_RE.search(k))) or has_home_leak(v)
+            for k, v in obj.items()
+        )
+    return False
+
+
+parsed = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+if has_home_leak(parsed):
+    sys.stderr.write("ERROR: hardcoded user home path detected in staged creative plugins\n")
+    sys.exit(1)
 PY
 }
 
@@ -463,9 +488,26 @@ AV_STAGED="${STAGE_ROOT}/creative-av-sota-mcp"
 TD_BACKUP="${BACKUP_DIR}/touchdesigner-sota-mcp"
 AV_BACKUP="${BACKUP_DIR}/creative-av-sota-mcp"
 
-# 1. Stage & render touchdesigner-sota-mcp before touching destination
+# 1. Stage both plugin trees before rendering target-specific __PLUGIN_DIR__ paths
 stage_plugin_tree "touchdesigner-sota-mcp" "${STAGE_ROOT}"
+stage_plugin_tree "creative-av-sota-mcp" "${STAGE_ROOT}"
 
+# 2. Verify zero hardcoded user-home leaks (/home/<name>/ or /Users/<name>/) in staged plugins
+# BEFORE substituting __PLUGIN_DIR__ with the caller's target destination path so legitimate
+# /home/<user>/ or /Users/<user>/ destinations never trigger false positives.
+linux_home_leak="/home/""sota"
+home_leak_regex="(^|[^A-Za-z0-9_.-])(/home|/Users)/[A-Za-z0-9._-]+/|${linux_home_leak}([^A-Za-z0-9._-]|$)"
+scan_rc=0
+LC_ALL=C grep -rn -i -E "${home_leak_regex}" "${TD_STAGED}" "${AV_STAGED}" 9>&- >/dev/null 2>&1 || scan_rc=$?
+if [[ "${scan_rc}" -eq 0 ]]; then
+  printf 'ERROR: hardcoded user home path detected in staged creative plugins\n' >&2
+  exit 1
+elif [[ "${scan_rc}" -ne 1 ]]; then
+  printf 'ERROR: staged creative plugin home-path scan failed\n' >&2
+  exit 1
+fi
+
+# 3. Render touchdesigner-sota-mcp and creative-av-sota-mcp mcp_config.json in private stage
 case "${TD_VARIANT}" in
   mit)
     render_plugin_dir_token "${TD_STAGED}/mcp_config.json.template" "${TD_STAGED}/mcp_config.json" "${TD_DST}" "${PYTHON_BIN}"
@@ -483,25 +525,12 @@ case "${TD_VARIANT}" in
 esac
 STAGED_TD_READY=1
 
-# 2. Stage & render creative-av-sota-mcp before touching destination
-stage_plugin_tree "creative-av-sota-mcp" "${STAGE_ROOT}"
-
 if (( WITH_BLENDER_ABLETON == 1 )); then
   render_plugin_dir_token "${AV_STAGED}/variants/mcp_config.with_blender_ableton.json" "${AV_STAGED}/mcp_config.json" "${AV_DST}" "${PYTHON_BIN}"
 else
   render_plugin_dir_token "${AV_STAGED}/mcp_config.json.template" "${AV_STAGED}/mcp_config.json" "${AV_DST}" "${PYTHON_BIN}"
 fi
 STAGED_AV_READY=1
-
-# 3. Verify zero hardcoded Linux user-home leaks in staged plugins before touching live dirs
-linux_home_leak="/home/""sota"
-if grep -rn "${linux_home_leak}" "${TD_STAGED}" "${AV_STAGED}" 9>&- >/dev/null 2>&1; then
-  printf 'ERROR: hardcoded Linux home path detected in staged creative plugins\n' >&2
-  exit 1
-elif [[ $? -ne 1 ]]; then
-  printf 'ERROR: staged creative plugin home-path scan failed\n' >&2
-  exit 1
-fi
 
 validate_staged_plugin_strict() {
   local agy_bin="$1"

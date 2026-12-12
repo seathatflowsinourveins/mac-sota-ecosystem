@@ -31,7 +31,6 @@ def test_pinned_v1_scopes_valid_and_bidirectional_disjoint_from_each_other_and_l
         assert ok is True and reason == "OK", f"{prefix} unexpectedly failed: {reason}"
         ok_repo, reason_repo = guard.validate_xerj_scope(prefix, repo=repo)
         assert ok_repo is True and reason_repo == "OK"
-        assert guard.require_xerj_scope(prefix, repo=repo) == prefix
 
     # Explicit bidirectional non-overlap check between pinned v1 scopes and all legacy prefixes.
     v1_agy = "v1-agy-sota-convergence"
@@ -94,8 +93,6 @@ def test_unscoped_ax_legacy_and_unpinned_scopes_rejected_fail_closed(
     ok, reason = guard.validate_xerj_scope(bad_scope)
     assert ok is False, f"{bad_scope!r} unexpectedly passed"
     assert expected_fragment in reason, f"{bad_scope!r}: expected {expected_fragment}, got {reason}"
-    with pytest.raises(ValueError, match=expected_fragment):
-        guard.require_xerj_scope(bad_scope)
 
 
 def test_repo_scope_mismatch_and_sibling_overlap_registry_rejected() -> None:
@@ -118,20 +115,71 @@ def test_repo_scope_mismatch_and_sibling_overlap_registry_rejected() -> None:
 
 def test_cli_invocation_validation_and_dry_run_throwaway_state_dir(tmp_path: Path) -> None:
     dryrun_state = str(tmp_path / "xerj-dryrun-state")
-    # Valid canonical status, search, autoindex, and dry-run commands.
+    # Valid canonical native `xerj --prefix <v1-scope>` commands (status/search/autoindex/dry-run).
     for argv in (
-        guard.build_scoped_cli_command("status", "mac-sota-ecosystem"),
-        guard.build_scoped_cli_command("status", "agy-sota-convergence"),
-        guard.build_scoped_cli_command("search", "mac-sota-ecosystem", query="loopback"),
-        guard.build_scoped_cli_command("search", "agy-sota-convergence", query="ADR-0006"),
-        guard.build_scoped_cli_command("autoindex", "mac-sota-ecosystem", target_path="."),
-        guard.build_scoped_cli_command(
+        [
+            "xerj",
+            "status",
+            "--url",
+            "http://127.0.0.1:9200",
+            "--prefix",
+            "v1-mac-sota-ecosystem",
+            "--json",
+        ],
+        [
+            "xerj",
+            "status",
+            "--url",
+            "http://127.0.0.1:9200",
+            "--prefix",
+            "v1-agy-sota-convergence",
+            "--json",
+        ],
+        [
+            "xerj",
+            "search",
+            "--url",
+            "http://127.0.0.1:9200",
+            "--prefix",
+            "v1-mac-sota-ecosystem",
+            "loopback",
+        ],
+        [
+            "xerj",
+            "search",
+            "--url",
+            "http://127.0.0.1:9200",
+            "--prefix",
+            "v1-agy-sota-convergence",
+            "ADR-0006",
+        ],
+        [
+            "xerj",
             "autoindex",
-            "agy-sota-convergence",
-            target_path=".",
-            dry_run=True,
-            dry_run_state_dir=dryrun_state,
-        ),
+            ".",
+            "--url",
+            "http://127.0.0.1:9200",
+            "--prefix",
+            "v1-mac-sota-ecosystem",
+            "--no-graph",
+            "--state-dir",
+            "~/.xerj/autoindex-v1/v1-mac-sota-ecosystem",
+            "--disable-feedback",
+        ],
+        [
+            "xerj",
+            "autoindex",
+            ".",
+            "--url",
+            "http://127.0.0.1:9200",
+            "--prefix",
+            "v1-agy-sota-convergence",
+            "--no-graph",
+            "--state-dir",
+            dryrun_state,
+            "--disable-feedback",
+            "--dry-run",
+        ],
     ):
         ok, reason = guard.validate_cli_invocation(argv)
         assert ok is True, f"{argv} failed: {reason}"
@@ -205,50 +253,6 @@ def test_cli_invocation_validation_and_dry_run_throwaway_state_dir(tmp_path: Pat
         ok, reason = guard.validate_cli_invocation(argv)
         assert ok is False, f"Bad CLI command unexpectedly passed: {argv}"
         assert expected in reason, f"{argv}: expected {expected}, got {reason}"
-
-
-def test_mcp_query_validation_accepts_v1_scopes_and_rejects_unscoped_or_ax() -> None:
-    for good in (
-        {"prefix": "v1-mac-sota-ecosystem", "query": "launchd"},
-        {"prefix": "v1-agy-sota-convergence", "query": "handoff"},
-        {"index": "v1-mac-sota-ecosystem-docs", "query": "launchd"},
-        {"index": "v1-agy-sota-convergence-code", "query": "dispatch"},
-        {
-            "prefix": "v1-mac-sota-ecosystem",
-            "index": "v1-mac-sota-ecosystem-docs",
-            "query": "launchd",
-        },
-    ):
-        ok, reason = guard.validate_mcp_query(good)
-        assert ok is True, f"{good} failed: {reason}"
-
-    bad_queries = [
-        ({}, "unscoped_mcp_call_rejected"),
-        ({"query": "launchd"}, "unscoped_mcp_call_rejected"),
-        ({"prefix": None, "index": None, "query": "launchd"}, "unscoped_mcp_call_rejected"),
-        ({"prefix": "", "query": "launchd"}, "scope_empty_or_whitespace"),
-        ({"prefix": "   ", "query": "launchd"}, "scope_empty_or_whitespace"),
-        ({"prefix": "ax", "query": "launchd"}, "unscoped_default_ax_rejected"),
-        ({"prefix": "ax-docs", "query": "launchd"}, "unscoped_default_ax_rejected"),
-        ({"index": "ax-code", "query": "launchd"}, "unscoped_default_ax_rejected"),
-        ({"prefix": "agy-convergence", "query": "launchd"}, "legacy_prefix_overlap_rejected"),
-        (
-            {"index": "mac-sota-ecosystem-docs", "query": "launchd"},
-            "legacy_prefix_overlap_rejected",
-        ),
-        (
-            {
-                "prefix": "v1-mac-sota-ecosystem",
-                "index": "v1-agy-sota-convergence-docs",
-                "query": "launchd",
-            },
-            "mcp_prefix_index_mismatch",
-        ),
-    ]
-    for params, expected in bad_queries:
-        ok, reason = guard.validate_mcp_query(params)
-        assert ok is False, f"Unscoped/invalid MCP query unexpectedly passed: {params}"
-        assert expected in reason, f"{params}: expected {expected}, got {reason}"
 
 
 def test_repo_xerj_consumers_audit_passes_and_catches_regressions(tmp_path: Path) -> None:
@@ -328,3 +332,107 @@ def test_repo_xerj_consumers_audit_passes_and_catches_regressions(tmp_path: Path
     )
     errs_dryrun = guard.audit_repo_xerj_consumers(fake_repo)
     assert any("dry_run_requires_throwaway_state_dir" in err for err in errs_dryrun), errs_dryrun
+
+
+def _copy_audited_consumer_docs(dst_repo: Path) -> None:
+    for rel in (
+        "docs/adr/ADR-0003.md",
+        "AGENTS.md",
+        "README.md",
+        "plugins/general-research-rag/README.md",
+        "plugins/general-research-rag/rules/AGENTS.md",
+        "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md",
+    ):
+        dst = dst_repo / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / rel, dst)
+
+
+def test_audit_repo_rejects_bare_prose_mentions_and_requires_scoped_code_usage(
+    tmp_path: Path,
+) -> None:
+    """PR #68 follow-up P2 #2: bare narrative prose must NOT satisfy --check-repo."""
+    fake_repo = tmp_path / "repo"
+    _copy_audited_consumer_docs(fake_repo)
+    assert guard.audit_repo_xerj_consumers(fake_repo) == []
+
+    # 1. Bare narrative prose (no code spans/blocks) in AGENTS.md must fail closed.
+    agents_md = fake_repo / "AGENTS.md"
+    agents_md.write_text(
+        "Use v1-mac-sota-ecosystem and v1-agy-sota-convergence with --state-dir on --dry-run.\n",
+        encoding="utf-8",
+    )
+    errs_agents = guard.audit_repo_xerj_consumers(fake_repo)
+    assert any("AGENTS.md" in err and "v1-mac-sota-ecosystem" in err for err in errs_agents), (
+        errs_agents
+    )
+    shutil.copy2(REPO_ROOT / "AGENTS.md", agents_md)
+
+    # 2. Substring-extended token in code span must NOT satisfy exact token check.
+    agents_md.write_text(
+        agents_md.read_text(encoding="utf-8").replace(
+            "`v1-mac-sota-ecosystem`", "`v1-mac-sota-ecosystem-extra`"
+        ),
+        encoding="utf-8",
+    )
+    errs_sub = guard.audit_repo_xerj_consumers(fake_repo)
+    assert any("AGENTS.md" in err and "v1-mac-sota-ecosystem" in err for err in errs_sub), errs_sub
+    shutil.copy2(REPO_ROOT / "AGENTS.md", agents_md)
+
+    # 3. Bare narrative prose in SKILL.md (mentioning every token without code/CLI) must fail.
+    skill_md = fake_repo / "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md"
+    skill_md.write_text(
+        "Remember v1-mac-sota-ecosystem, v1-agy-sota-convergence, --prefix, --no-graph, "
+        "--state-dir, --disable-feedback, --dry-run, and xerj_search.\n",
+        encoding="utf-8",
+    )
+    errs_skill_prose = guard.audit_repo_xerj_consumers(fake_repo)
+    assert any("SKILL.md" in err for err in errs_skill_prose), errs_skill_prose
+    assert any("missing required scoped XERJ CLI" in err for err in errs_skill_prose), (
+        errs_skill_prose
+    )
+
+    # 4. Backticked standalone tokens in SKILL.md with zero real CLI invocations must also fail.
+    skill_md.write_text(
+        "Tokens: `v1-mac-sota-ecosystem` `v1-agy-sota-convergence` `--prefix` "
+        "`--no-graph` `--state-dir` `--disable-feedback` `--dry-run` `xerj_search`.\n",
+        encoding="utf-8",
+    )
+    errs_skill_nocli = guard.audit_repo_xerj_consumers(fake_repo)
+    assert any("missing required scoped XERJ CLI" in err for err in errs_skill_nocli), (
+        errs_skill_nocli
+    )
+
+    # 5. Backticked standalone tokens in ADR-0003.md without real CLI invocations must fail.
+    adr3_md = fake_repo / "docs/adr/ADR-0003.md"
+    shutil.copy2(
+        REPO_ROOT / "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md", skill_md
+    )
+    adr3_md.write_text(
+        "Tokens: `--prefix v1-mac-sota-ecosystem` `--prefix v1-agy-sota-convergence` "
+        "`--no-graph` `--state-dir` `--disable-feedback` `--dry-run` `xerj_search` "
+        "`agy-convergence`.\n",
+        encoding="utf-8",
+    )
+    errs_adr3_nocli = guard.audit_repo_xerj_consumers(fake_repo)
+    assert any(
+        "ADR-0003.md" in err and "missing required scoped XERJ CLI" in err
+        for err in errs_adr3_nocli
+    ), errs_adr3_nocli
+    shutil.copy2(REPO_ROOT / "docs/adr/ADR-0003.md", adr3_md)
+
+    # 6. Minimal valid SKILL.md with real scoped CLI invocations passes cleanly.
+    skill_md.write_text(
+        "```bash\n"
+        "xerj status --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem --json\n"
+        "xerj status --url http://127.0.0.1:9200 --prefix v1-agy-sota-convergence --json\n"
+        'xerj search --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem "query"\n'
+        "xerj autoindex . --url http://127.0.0.1:9200 --prefix v1-mac-sota-ecosystem "
+        "--no-graph --state-dir ~/.xerj/autoindex-v1/v1-mac-sota-ecosystem --disable-feedback\n"
+        "xerj autoindex . --url http://127.0.0.1:9200 --prefix v1-agy-sota-convergence "
+        "--no-graph --state-dir /tmp/xerj-dryrun-state --disable-feedback --dry-run\n"
+        "```\n"
+        "MCP queries use `xerj_search` with explicit `prefix`.\n",
+        encoding="utf-8",
+    )
+    assert guard.audit_repo_xerj_consumers(fake_repo) == []

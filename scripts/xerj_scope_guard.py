@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Deterministic XERJ v1 consumer scope pinning & unscoped-default (ax*) rejection guard.
+"""Deterministic XERJ v1 consumer scope pinning & static repository audit guard.
 
 Pure Python 3.13 stdlib (zero third-party runtime dependencies).
-Enforces explicit repo-scoped `v1-*` XERJ prefixes (`v1-agy-sota-convergence`,
-`v1-mac-sota-ecosystem`), zero bidirectional normalized prefix overlap with each other
-or legacy preserved datasets (`ax`, `agy-convergence`, `mac-sota-ecosystem`), throwaway
-`--state-dir` isolation on read-only `xerj autoindex --dry-run` probes, and fail-closed
-rejection of unscoped / `ax` / `ax-*` CLI and MCP calls as single-project evidence.
+Audits repository docs, skills, and rules (`--check-repo`) to enforce explicit
+repo-scoped `v1-*` XERJ prefixes (`v1-agy-sota-convergence`, `v1-mac-sota-ecosystem`),
+zero bidirectional normalized prefix overlap with each other or legacy preserved
+datasets (`ax`, `agy-convergence`, `mac-sota-ecosystem`), throwaway `--state-dir`
+isolation on read-only `xerj autoindex --dry-run` commands, and direct native
+`xerj --prefix <v1-scope>` usage with zero runtime wrapper shims.
 """
 
 from __future__ import annotations
@@ -18,7 +19,6 @@ import sys
 import tempfile
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
-from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -34,10 +34,8 @@ LEGACY_PRESERVED_PREFIXES: frozenset[str] = frozenset(
         "mac-sota-ecosystem",
     }
 )
-DEFAULT_AUTOINDEX_STATE_ROOT = "~/.xerj/autoindex-v1"
 
 _CANONICAL_V1_PREFIX_RE = re.compile(r"^v1-[a-z0-9]+(?:-[a-z0-9]+)*$")
-_INDEX_SUFFIX_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _XERJ_CLI_LINE_RE = re.compile(r"\bxerj\s+(status|search|autoindex)\b[^\n`]*")
 _SCOPED_CLI_SUBCOMMANDS = frozenset({"status", "search", "autoindex"})
 
@@ -113,19 +111,6 @@ def validate_xerj_scope(
     return True, "OK"
 
 
-def require_xerj_scope(
-    scope: object,
-    *,
-    repo: str | None = None,
-    allowed_scopes: Collection[str] | None = None,
-) -> str:
-    """Return validated XERJ v1 scope or raise ValueError on any unscoped/invalid input."""
-    ok, reason = validate_xerj_scope(scope, repo=repo, allowed_scopes=allowed_scopes)
-    if not ok or not isinstance(scope, str):
-        raise ValueError(f"Invalid XERJ consumer scope ({reason}): {scope!r}")
-    return scope
-
-
 def validate_scope_registry_disjointness(
     scopes: Mapping[str, str] = PINNED_REPO_SCOPES,
     legacy_prefixes: Collection[str] = LEGACY_PRESERVED_PREFIXES,
@@ -162,86 +147,6 @@ def validate_scope_registry_disjointness(
                 )
 
     return errors
-
-
-def extract_scope_from_index_name(
-    index_name: object,
-    *,
-    allowed_scopes: Collection[str] = VALID_V1_PREFIXES,
-) -> tuple[str | None, str]:
-    """Extract and validate a pinned v1 scope from an MCP `index` parameter."""
-    if not isinstance(index_name, str):
-        return None, "index_missing_or_non_string"
-    if not index_name or not index_name.strip():
-        return None, "index_empty_or_whitespace"
-    if index_name != index_name.strip() or any(ch.isspace() for ch in index_name):
-        return None, "index_contains_whitespace"
-    if _is_unscoped_default_ax(index_name):
-        return None, "unscoped_default_ax_rejected"
-
-    for legacy in sorted(LEGACY_PRESERVED_PREFIXES):
-        if has_bidirectional_prefix_overlap(index_name, legacy):
-            return None, f"legacy_prefix_overlap_rejected:{legacy}"
-
-    for candidate in sorted(allowed_scopes, key=len, reverse=True):
-        if index_name == candidate:
-            return candidate, "OK"
-        if index_name.startswith(f"{candidate}-"):
-            suffix = index_name[len(candidate) + 1 :]
-            if _INDEX_SUFFIX_RE.fullmatch(suffix):
-                return candidate, "OK"
-            return None, f"invalid_index_suffix:{index_name}"
-
-    return None, f"unpinned_index_scope_rejected:{index_name}"
-
-
-def validate_mcp_query(
-    params: Mapping[str, Any],
-    *,
-    repo: str | None = None,
-    allowed_scopes: Collection[str] | None = None,
-) -> tuple[bool, str]:
-    """Validate MCP `xerj_search` parameters fail-closed against unscoped/ax* queries."""
-    if not isinstance(params, Mapping):
-        return False, "mcp_params_must_be_mapping"
-
-    has_prefix = "prefix" in params and params["prefix"] is not None
-    has_index = "index" in params and params["index"] is not None
-    if not has_prefix and not has_index:
-        return False, "unscoped_mcp_call_rejected"
-
-    allowlist = VALID_V1_PREFIXES if allowed_scopes is None else frozenset(allowed_scopes)
-    resolved_prefix: str | None = None
-    resolved_index_scope: str | None = None
-
-    if has_prefix:
-        raw_prefix = params["prefix"]
-        ok, reason = validate_xerj_scope(raw_prefix, repo=repo, allowed_scopes=allowlist)
-        if not ok or not isinstance(raw_prefix, str):
-            return False, reason
-        resolved_prefix = raw_prefix
-
-    if has_index:
-        raw_index = params["index"]
-        extracted, reason = extract_scope_from_index_name(raw_index, allowed_scopes=allowlist)
-        if extracted is None:
-            return False, reason
-        ok_idx, reason_idx = validate_xerj_scope(extracted, repo=repo, allowed_scopes=allowlist)
-        if not ok_idx:
-            return False, reason_idx
-        resolved_index_scope = extracted
-
-    if (
-        resolved_prefix is not None
-        and resolved_index_scope is not None
-        and resolved_prefix != resolved_index_scope
-    ):
-        return (
-            False,
-            f"mcp_prefix_index_mismatch:prefix={resolved_prefix},index={resolved_index_scope}",
-        )
-
-    return True, "OK"
 
 
 def _is_default_xerj_state_dir(state_dir: str) -> bool:
@@ -373,65 +278,6 @@ def validate_cli_invocation(
     return True, "OK"
 
 
-def build_scoped_cli_command(
-    subcommand: str,
-    repo: str,
-    *,
-    target_path: str | None = None,
-    query: str | None = None,
-    url: str = "http://127.0.0.1:9200",
-    dry_run: bool = False,
-    dry_run_state_dir: str | None = None,
-) -> list[str]:
-    """Construct a canonical scoped Layer-A `xerj` CLI command for a pinned repo."""
-    if repo not in PINNED_REPO_SCOPES:
-        raise ValueError(f"Unknown pinned XERJ repo: {repo!r}")
-    prefix = PINNED_REPO_SCOPES[repo]
-
-    if subcommand == "status":
-        return ["xerj", "status", "--url", url, "--prefix", prefix, "--json"]
-    if subcommand == "search":
-        if not query or not query.strip():
-            raise ValueError("search subcommand requires a non-empty query")
-        return ["xerj", "search", "--url", url, "--prefix", prefix, query]
-    if subcommand == "autoindex":
-        if not target_path or not target_path.strip():
-            raise ValueError("autoindex subcommand requires target_path")
-        if dry_run:
-            if not dry_run_state_dir or not _is_throwaway_state_dir(dry_run_state_dir):
-                raise ValueError(
-                    "autoindex --dry-run requires an explicit throwaway dry_run_state_dir"
-                )
-            return [
-                "xerj",
-                "autoindex",
-                target_path,
-                "--url",
-                url,
-                "--prefix",
-                prefix,
-                "--no-graph",
-                "--state-dir",
-                dry_run_state_dir,
-                "--disable-feedback",
-                "--dry-run",
-            ]
-        return [
-            "xerj",
-            "autoindex",
-            target_path,
-            "--url",
-            url,
-            "--prefix",
-            prefix,
-            "--no-graph",
-            "--state-dir",
-            f"{DEFAULT_AUTOINDEX_STATE_ROOT}/{prefix}",
-            "--disable-feedback",
-        ]
-    raise ValueError(f"Unsupported subcommand: {subcommand!r}")
-
-
 _PROSE_ONLY_CLI_SHORTHANDS: frozenset[tuple[str, ...]] = frozenset(
     {
         ("xerj", "status"),
@@ -440,6 +286,46 @@ _PROSE_ONLY_CLI_SHORTHANDS: frozenset[tuple[str, ...]] = frozenset(
         ("xerj", "autoindex", "--dry-run"),
     }
 )
+
+
+def _extract_cli_prefix(argv: Sequence[str]) -> str | None:
+    idx = 2
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok == "--":
+            break
+        if tok == "--prefix" and idx + 1 < len(argv):
+            return argv[idx + 1]
+        if tok.startswith("--prefix="):
+            return tok.split("=", 1)[1]
+        idx += 1
+    return None
+
+
+def _extract_code_segments_from_markdown(text: str) -> list[str]:
+    """Extract non-comment fenced code block lines and inline backtick code spans."""
+    segments: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            if stripped and not stripped.startswith("#"):
+                segments.append(line)
+            continue
+        for span_match in re.finditer(r"`([^`]+)`", line):
+            span = span_match.group(1).strip()
+            if span:
+                segments.append(span)
+    return segments
+
+
+def _has_code_token(code_segments: Sequence[str], token: str) -> bool:
+    """Return True iff `token` appears with identifier/flag boundaries in extracted code."""
+    pat = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])")
+    return any(pat.search(seg) for seg in code_segments)
 
 
 def _split_shell_commands(segment: str) -> list[list[str]]:
@@ -487,10 +373,12 @@ def audit_repo_xerj_consumers(repo_root: Path = REPO_ROOT) -> list[str]:
     """Audit repository docs, skills, and rules for explicit v1 XERJ consumer scoping."""
     errors = validate_scope_registry_disjointness()
 
-    required_tokens_by_file: dict[str, tuple[str, ...]] = {
+    required_code_tokens_by_file: dict[str, tuple[str, ...]] = {
         "docs/adr/ADR-0003.md": (
             "v1-agy-sota-convergence",
             "v1-mac-sota-ecosystem",
+            "--prefix v1-mac-sota-ecosystem",
+            "--prefix v1-agy-sota-convergence",
             "--no-graph",
             "--state-dir",
             "--disable-feedback",
@@ -502,22 +390,38 @@ def audit_repo_xerj_consumers(repo_root: Path = REPO_ROOT) -> list[str]:
             "v1-mac-sota-ecosystem",
             "v1-agy-sota-convergence",
             "--state-dir",
+            "--dry-run",
         ),
         "README.md": (
             "v1-mac-sota-ecosystem",
             "v1-agy-sota-convergence",
+            "--state-dir",
+            "--dry-run",
         ),
         "plugins/general-research-rag/README.md": (
             "v1-mac-sota-ecosystem",
             "v1-agy-sota-convergence",
+            "--prefix",
+            "--no-graph",
+            "--state-dir",
+            "--disable-feedback",
+            "--dry-run",
+            "xerj_search",
         ),
         "plugins/general-research-rag/rules/AGENTS.md": (
             "v1-mac-sota-ecosystem",
             "v1-agy-sota-convergence",
+            "--prefix",
+            "--no-graph",
+            "--state-dir",
+            "--disable-feedback",
+            "--dry-run",
+            "xerj_search",
         ),
         "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md": (
             "v1-mac-sota-ecosystem",
             "v1-agy-sota-convergence",
+            "--prefix",
             "--no-graph",
             "--state-dir",
             "--disable-feedback",
@@ -526,16 +430,36 @@ def audit_repo_xerj_consumers(repo_root: Path = REPO_ROOT) -> list[str]:
         ),
     }
 
-    for rel, tokens in required_tokens_by_file.items():
+    required_cli_kinds_by_file: dict[str, tuple[str, ...]] = {
+        "docs/adr/ADR-0003.md": ("status", "search", "autoindex", "autoindex_dry_run"),
+        "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md": (
+            "status",
+            "search",
+            "autoindex",
+            "autoindex_dry_run",
+        ),
+    }
+    required_cli_prefixes_by_file: dict[str, tuple[str, ...]] = {
+        "docs/adr/ADR-0003.md": ("v1-mac-sota-ecosystem",),
+        "plugins/general-research-rag/skills/local-rag-ingest/SKILL.md": (
+            "v1-mac-sota-ecosystem",
+            "v1-agy-sota-convergence",
+        ),
+    }
+
+    for rel, tokens in required_code_tokens_by_file.items():
         path = repo_root / rel
         if not path.is_file():
             errors.append(f"missing required XERJ consumer doc: {rel}")
             continue
         text = path.read_text(encoding="utf-8")
+        code_segments = _extract_code_segments_from_markdown(text)
         for tok in tokens:
-            if tok not in text:
-                errors.append(f"{rel}: missing required v1 XERJ scope token {tok!r}")
+            if not _has_code_token(code_segments, tok):
+                errors.append(f"{rel}: missing required code-formatted v1 XERJ scope token {tok!r}")
 
+        valid_cli_kinds: set[str] = set()
+        valid_cli_prefixes: set[str] = set()
         for lineno, argv in _extract_cli_invocations_from_markdown(text):
             ok, reason = validate_cli_invocation(
                 argv,
@@ -545,6 +469,24 @@ def audit_repo_xerj_consumers(repo_root: Path = REPO_ROOT) -> list[str]:
                 errors.append(
                     f"{rel}:{lineno}: invalid XERJ CLI consumer command ({reason}): "
                     f"{' '.join(argv)}"
+                )
+                continue
+            subcmd = argv[1]
+            if subcmd == "autoindex" and "--dry-run" in argv:
+                valid_cli_kinds.add("autoindex_dry_run")
+            else:
+                valid_cli_kinds.add(subcmd)
+            cli_prefix = _extract_cli_prefix(argv)
+            if cli_prefix is not None:
+                valid_cli_prefixes.add(cli_prefix)
+
+        for req_kind in required_cli_kinds_by_file.get(rel, ()):
+            if req_kind not in valid_cli_kinds:
+                errors.append(f"{rel}: missing required scoped XERJ CLI invocation ({req_kind})")
+        for req_prefix in required_cli_prefixes_by_file.get(rel, ()):
+            if req_prefix not in valid_cli_prefixes:
+                errors.append(
+                    f"{rel}: missing required scoped XERJ CLI invocation for prefix {req_prefix!r}"
                 )
 
     return errors
