@@ -140,7 +140,7 @@ if [ -z "${AGY_MODE}" ]; then
   fi
 fi
 
-CODEX_NATIVE_MODEL="${MAC_CONVERGENCE_CODEX_MODEL:-gpt-6.2-sol}"
+CODEX_NATIVE_MODEL="${MAC_CONVERGENCE_CODEX_MODEL:-gpt-6.3-astra}"
 CODEX_NATIVE_EFFORT="${MAC_CONVERGENCE_CODEX_EFFORT:-high}"
 CODEX_OLLAMA_MODEL="${MAC_CONVERGENCE_CODEX_OLLAMA_MODEL:-gemma4:26b-a4b}"
 CODEX_OLLAMA_EFFORT="${MAC_CONVERGENCE_CODEX_OLLAMA_EFFORT:-medium}"
@@ -196,9 +196,16 @@ case "${CODEX_OLLAMA_EFFORT}" in
     ;;
 esac
 
+case "${CODEX_NATIVE_MODEL}" in
+  gpt-6.3-astra-fast|*-fast)
+    printf 'FAIL-CLOSED: fast-tier Codex model slug refused (%s); normal-speed gpt-6.3-astra with service_tier="default" is required\n' "${CODEX_NATIVE_MODEL}" >&2
+    exit 78
+    ;;
+esac
+
 SUNSET_MODEL_REGEX='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
 for _model_cand in "${AGY_MODEL}" "${CODEX_NATIVE_MODEL}" "${CODEX_OLLAMA_MODEL}" "${CLAUDE_MODEL}"; do
-  if printf '%s\n' "${_model_cand}" | grep -qiE "${SUNSET_MODEL_REGEX}"; then
+  if grep -qiE "${SUNSET_MODEL_REGEX}" <<< "${_model_cand}"; then
     printf 'FAIL-CLOSED: retiring 2026-11-30 sunset model slug refused (%s)\n' "${_model_cand}" >&2
     exit 78
   fi

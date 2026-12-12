@@ -141,7 +141,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
             encoding="utf-8"
         )
     )
-    assert codex_cfg["model"] == "gpt-6.2-sol"
+    assert codex_cfg["model"] == "gpt-6.3-astra"
     assert codex_cfg["model_reasoning_effort"] == "high"
     assert codex_cfg["service_tier"] == "default"
     assert codex_cfg["approval_policy"] == "never"
@@ -151,6 +151,9 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert "hooks" not in features
     assert features.get("fast_mode") is False
     assert features.get("ultrafast_mode") is not True
+    agents_tbl = codex_cfg.get("agents", {})
+    assert isinstance(agents_tbl, dict)
+    assert agents_tbl.get("default_subagent_model") == "gpt-6.3-astra"
 
     local_models = tomllib.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "local-models.example.toml").read_text(
@@ -369,7 +372,7 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
         assert excluded_tok not in res_install.stdout
     assert "aqua:earendil-works/pi@1.7.0" in res_install.stdout
     assert "darwin/arm64/bifrost-http" in res_install.stdout
-    assert "promptfoo@0.126.0" in res_install.stdout
+    assert "promptfoo@0.127.0" in res_install.stdout
     assert "mise reshim" in res_install.stdout
     assert "uv sync --locked --group research" in res_install.stdout
 
@@ -963,7 +966,7 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.27; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.28; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
@@ -986,7 +989,7 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
     codex_cfg = fake_home / ".codex" / "config.toml"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
     codex_cfg.write_text(
-        'model = "gpt-6.2-sol"\n'
+        'model = "gpt-6.3-astra"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
         "[features]\n"
@@ -1161,7 +1164,7 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.27; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.28; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
@@ -1184,7 +1187,7 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
     codex_cfg = fake_home / ".codex" / "config.toml"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
     codex_cfg.write_text(
-        'model = "gpt-6.2-sol"\n'
+        'model = "gpt-6.3-astra"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
         "[features]\n"
@@ -1493,7 +1496,7 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
     # Mixed (hooks=true overrides legacy codex_hooks=false) passes per Codex 0.172.0 precedence
     # when the four managed Codex runtime defaults are also present.
     codex_cfg.write_text(
-        'model = "gpt-6.2-sol"\n'
+        'model = "gpt-6.3-astra"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
         "[features]\n"
@@ -1656,7 +1659,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     stamp_path.parent.mkdir(parents=True)
 
     # Create mock install roots for npm:promptfoo, npm:@maximhq/bifrost, and a legacy node@26 bin.
-    pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
+    pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.127.0"
     pf_bin = pf_inst / "node_modules" / ".bin" / "promptfoo"
     pf_bin.parent.mkdir(parents=True)
     pf_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -1758,7 +1761,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         text=True,
         check=True,
     )
-    assert "[dry-run] mise use -g npm:promptfoo@0.126.0" in res_stale.stdout
+    assert "[dry-run] mise use -g npm:promptfoo@0.127.0" in res_stale.stdout
     assert "darwin/arm64/bifrost-http" in res_stale.stdout
     assert "git fetch --depth 1" in res_stale.stdout
     assert pinned_sha in res_stale.stdout
@@ -1781,7 +1784,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     # 3. Exact pinned version + matching stamp + matching global npm: installs must skip cleanly.
     stamp_path.write_text(f"{pinned_sha}\n", encoding="utf-8")
     _write_mise(
-        pf_global_ver="0.126.0",
+        pf_global_ver="0.127.0",
         pf_global_inst=pf_inst,
         pf_which_bin=pf_bin,
         bif_which_bin=bif_bin,
@@ -1794,7 +1797,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         text=True,
         check=True,
     )
-    assert "[dry-run] mise use -g npm:promptfoo@0.126.0" not in res_current.stdout
+    assert "[dry-run] mise use -g npm:promptfoo@0.127.0" not in res_current.stdout
     assert "[dry-run] mise use -g npm:@maximhq/bifrost@1.6.3" not in res_current.stdout
     assert "git fetch --depth 1" not in res_current.stdout
     assert f"already at pinned {pinned_ver}@{pinned_sha}" in res_current.stdout
@@ -2057,7 +2060,7 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         fake_home / ".local" / "share" / "mise" / "installs" / "npm-maximhq-bifrost" / "1.6.3"
     )
     npm_bif_bin = npm_bif_inst / "node_modules" / ".bin" / "bifrost"
-    npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
+    npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.127.0"
     npm_pf_bin = npm_pf_inst / "node_modules" / ".bin" / "promptfoo"
 
     # Pre-plant stale Node-provided global npm binaries shadowing mise npm: tools.
@@ -2107,7 +2110,7 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         f'      printf "#!/usr/bin/env bash\\nexit 0\\n" > "{npm_bif_bin}"\n'
         f'      chmod +x "{npm_bif_bin}"\n'
         "    fi\n"
-        '    if [ "${3:-}" = "npm:promptfoo@0.126.0" ]; then\n'
+        '    if [ "${3:-}" = "npm:promptfoo@0.127.0" ]; then\n'
         f'      mkdir -p "{npm_pf_bin.parent}"\n'
         f'      printf "#!/usr/bin/env bash\\nexit 0\\n" > "{npm_pf_bin}"\n'
         f'      chmod +x "{npm_pf_bin}"\n'
@@ -2129,7 +2132,7 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         '      printf \'[{"version":"1.6.3","installed":true,'
         f'"install_path":"{npm_bif_inst}"}}]\\n\'\n'
         '    elif [ "${4:-}" = "npm:promptfoo" ] && [ -x "' + str(npm_pf_bin) + '" ]; then\n'
-        '      printf \'[{"version":"0.126.0","installed":true,'
+        '      printf \'[{"version":"0.127.0","installed":true,'
         f'"install_path":"{npm_pf_inst}"}}]\\n\'\n'
         "    else\n"
         "      printf '[]\\n'\n"
@@ -2203,7 +2206,7 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         check=True,
     )
     assert "[dry-run] mise use -g npm:@maximhq/bifrost@1.6.3" not in res_second.stdout
-    assert "[dry-run] mise use -g npm:promptfoo@0.126.0" not in res_second.stdout
+    assert "[dry-run] mise use -g npm:promptfoo@0.127.0" not in res_second.stdout
     assert "[dry-run] evict conflicting global Node npm package" not in res_second.stdout
 
     # 3. Un-evictable shadowing binary fails closed with explicit remediation guidance.
@@ -2218,7 +2221,7 @@ def test_installer_evicts_shadowing_node_npm_binaries_and_verifies_provider(
         check=False,
     )
     assert res_stuck.returncode != 0
-    assert "still does not resolve to pinned npm:promptfoo@0.126.0" in res_stuck.stderr
+    assert "still does not resolve to pinned npm:promptfoo@0.127.0" in res_stuck.stderr
     assert "npm uninstall -g promptfoo" in res_stuck.stderr
 
 
@@ -2431,10 +2434,10 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
     npm_bif_bin.write_text("#!/usr/bin/env bash\necho bifrost-1.6.3\n", encoding="utf-8")
     npm_bif_bin.chmod(0o755)
 
-    npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
+    npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.127.0"
     npm_pf_bin = npm_pf_inst / "node_modules" / ".bin" / "promptfoo"
     npm_pf_bin.parent.mkdir(parents=True)
-    npm_pf_bin.write_text("#!/usr/bin/env bash\necho pf-0.126.0\n", encoding="utf-8")
+    npm_pf_bin.write_text("#!/usr/bin/env bash\necho pf-0.127.0\n", encoding="utf-8")
     npm_pf_bin.chmod(0o755)
 
     (mock_bin / "pi").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -2461,7 +2464,7 @@ def test_installer_post_apply_unqualified_cli_resolution_rejects_and_evicts_path
         '      printf \'[{"version":"1.6.3","installed":true,'
         f'"install_path":"{npm_bif_inst}"}}]\\n\'\n'
         '    elif [ "${4:-}" = "npm:promptfoo" ]; then\n'
-        '      printf \'[{"version":"0.126.0","installed":true,'
+        '      printf \'[{"version":"0.127.0","installed":true,'
         f'"install_path":"{npm_pf_inst}"}}]\\n\'\n'
         "    else\n"
         "      printf '[]\\n'\n"
@@ -2607,7 +2610,7 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
     npm_bif_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     npm_bif_bin.chmod(0o755)
 
-    npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.126.0"
+    npm_pf_inst = fake_home / ".local" / "share" / "mise" / "installs" / "npm-promptfoo" / "0.127.0"
     npm_pf_bin = npm_pf_inst / "node_modules" / ".bin" / "promptfoo"
     npm_pf_bin.parent.mkdir(parents=True)
     npm_pf_bin.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -2630,7 +2633,7 @@ def test_installer_refuses_wrong_prefix_or_unowned_npm_uninstall(tmp_path: Path)
         '      printf \'[{"version":"1.6.3","installed":true,'
         f'"install_path":"{npm_bif_inst}"}}]\\n\'\n'
         '    elif [ "${4:-}" = "npm:promptfoo" ]; then\n'
-        '      printf \'[{"version":"0.126.0","installed":true,'
+        '      printf \'[{"version":"0.127.0","installed":true,'
         f'"install_path":"{npm_pf_inst}"}}]\\n\'\n'
         "    else\n"
         "      printf '[]\\n'\n"
@@ -3839,7 +3842,7 @@ def test_p1_3_doctor_and_installer_runtime_commands_and_migration(tmp_path: Path
     codex_after_text = codex_cfg.read_text(encoding="utf-8")
     assert "# User comment preserved" in codex_after_text
     codex_after = tomllib.loads(codex_after_text)
-    assert codex_after["model"] == "gpt-6.2-sol"
+    assert codex_after["model"] == "gpt-6.3-astra"
     assert codex_after["model_reasoning_effort"] == "high"
     assert codex_after["service_tier"] == "default"
     assert codex_after["features"]["fast_mode"] is False
@@ -6341,7 +6344,7 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     claude_doc1 = json.loads(fresh_claude.read_text(encoding="utf-8"))
     agy_doc1 = json.loads(fresh_agy.read_text(encoding="utf-8"))
 
-    assert codex_doc1["model"] == "gpt-6.2-sol"
+    assert codex_doc1["model"] == "gpt-6.3-astra"
     assert codex_doc1["model_reasoning_effort"] == "high"
     assert codex_doc1["service_tier"] == "default"
     assert codex_doc1["features"]["fast_mode"] is False
@@ -6468,7 +6471,7 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     codex_after_text = stale_codex.read_text(encoding="utf-8")
     assert "# Owner custom header comment" in codex_after_text
     codex_after = tomllib.loads(codex_after_text)
-    assert codex_after["model"] == "gpt-6.2-sol"
+    assert codex_after["model"] == "gpt-6.3-astra"
     assert codex_after["model_reasoning_effort"] == "high"
     assert codex_after["service_tier"] == "default"
     assert codex_after["features"]["fast_mode"] is False
@@ -6553,7 +6556,7 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert r_dotted.returncode == 0, f"stdout={r_dotted.stdout}\nstderr={r_dotted.stderr}"
     dotted_doc = tomllib.loads(dotted_codex.read_text(encoding="utf-8"))
     assert dotted_doc == {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "model_reasoning_effort": "high",
         "service_tier": "default",
         "custom_key": "kept",
@@ -6578,7 +6581,7 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert r_inline.returncode == 0, f"stdout={r_inline.stdout}\nstderr={r_inline.stderr}"
     inline_doc = tomllib.loads(inline_codex.read_text(encoding="utf-8"))
     assert inline_doc == {
-        "model": "gpt-6.2-sol",
+        "model": "gpt-6.3-astra",
         "model_reasoning_effort": "high",
         "service_tier": "default",
         "features": {"fast_mode": False, "goals": True},
@@ -6592,7 +6595,7 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     ok_claude.parent.mkdir(parents=True, exist_ok=True)
     ok_codex_raw = (
         "# Already conforming\n"
-        'model = "gpt-6.2-sol"\n'
+        'model = "gpt-6.3-astra"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
         'unrelated = "stay"\n'
@@ -6651,7 +6654,7 @@ def test_installer_reconciles_user_owned_settings_symlinks_and_refuses_unsupport
 
     conforming_codex = (
         "# Dotfiles comment preserved\n"
-        'model = "gpt-6.2-sol"\n'
+        'model = "gpt-6.3-astra"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
         'custom_dotfile_key = "retain"\n\n'
@@ -6692,7 +6695,7 @@ def test_installer_reconciles_user_owned_settings_symlinks_and_refuses_unsupport
 
     # 1b. Mutate backing files to stale Fast Mode / model values -> dry-run & real reconciliation.
     stale_codex_text = (
-        conforming_codex.replace('model = "gpt-6.2-sol"', 'model = "gpt-6.2-astra"')
+        conforming_codex.replace('model = "gpt-6.3-astra"', 'model = "gpt-6.2-astra"')
         .replace('service_tier = "default"', 'service_tier = "fast"')
         .replace("fast_mode = false", "fast_mode = true")
     )
@@ -6721,7 +6724,7 @@ def test_installer_reconciles_user_owned_settings_symlinks_and_refuses_unsupport
     after_codex_text = real_codex.read_text(encoding="utf-8")
     assert "# Dotfiles comment preserved" in after_codex_text
     after_codex_doc = tomllib.loads(after_codex_text)
-    assert after_codex_doc["model"] == "gpt-6.2-sol"
+    assert after_codex_doc["model"] == "gpt-6.3-astra"
     assert after_codex_doc["model_reasoning_effort"] == "high"
     assert after_codex_doc["service_tier"] == "default"
     assert after_codex_doc["features"]["fast_mode"] is False
@@ -6843,7 +6846,7 @@ def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_pat
 
     conforming_codex = (
         "# owner comment\n"
-        'model = "gpt-6.2-sol"\n'
+        'model = "gpt-6.3-astra"\n'
         'model_reasoning_effort = "high"\n'
         'service_tier = "default"\n'
         'custom_user_key = "kept"\n'
@@ -6977,17 +6980,22 @@ def test_doctor_validates_codex_four_defaults_and_claude_fast_mode_false(tmp_pat
     for label, drifted_toml, expected_token in (
         (
             "stale_model",
-            conforming_codex.replace('model = "gpt-6.2-sol"', 'model = "gpt-6.2-astra"'),
+            conforming_codex.replace('model = "gpt-6.3-astra"', 'model = "gpt-6.2-astra"'),
             "model=",
         ),
         (
+            "rejected_fast_model",
+            conforming_codex.replace('model = "gpt-6.3-astra"', 'model = "gpt-6.3-astra-fast"'),
+            "model=gpt-6.3-astra-fast!=gpt-6.3-astra",
+        ),
+        (
             "historical_model",
-            conforming_codex.replace('model = "gpt-6.2-sol"', 'model = "gpt-6.1-sol"'),
+            conforming_codex.replace('model = "gpt-6.3-astra"', 'model = "gpt-6.1-sol"'),
             "model=",
         ),
         (
             "missing_model",
-            conforming_codex.replace('model = "gpt-6.2-sol"\n', ""),
+            conforming_codex.replace('model = "gpt-6.3-astra"\n', ""),
             "model=",
         ),
         (

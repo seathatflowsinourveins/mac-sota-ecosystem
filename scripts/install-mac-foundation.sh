@@ -10,7 +10,7 @@ LAUNCHD_DIR="${ROOT_DIR}/launchd"
 PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 
-readonly MISE_VERSION_PIN="v2026.12.0"
+readonly MISE_VERSION_PIN="v2026.12.3"
 readonly CODEBASE_MEMORY_VERSION="0.12.1"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
 readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"
@@ -21,8 +21,8 @@ readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
 readonly AGY_PRACTICE_VERSION="3.4.0"
-readonly AGY_PRACTICE_COMMIT_SHA="6a785bfd982eaf61a1908ca0a19ec1de7149415b"
-readonly AGY_PRACTICE_TREE_SHA="35cc79ab62788ffaa558fd1a2b477c72a44b9fb5"
+readonly AGY_PRACTICE_COMMIT_SHA="842e961fea7d2dcb97b1e608e450380eed174ff3"
+readonly AGY_PRACTICE_TREE_SHA="3186fd2eaf26c92808d7d7e85be1c2601850d5e6"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
@@ -49,8 +49,8 @@ readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
 readonly OLLAMA_KEEP_ALIVE_CAP="2m"
 readonly OLLAMA_NUM_PARALLEL_CAP="1"
 
-# Approved Mac durable normal-speed runtime defaults (ADR-0004)
-readonly CODEX_DEFAULT_MODEL="gpt-6.2-sol"
+# Approved Mac durable normal-speed runtime defaults (ADR-0004; Owner 2026-12-11 22:57 EST)
+readonly CODEX_DEFAULT_MODEL="gpt-6.3-astra"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
 
@@ -257,7 +257,9 @@ install_mise_toolchain() {
     mise install
     mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"
     mise reshim
-    if ! "${HOME}/.local/share/mise/shims/codebase-memory-mcp" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+    local cbm_ver_out=""
+    if ! cbm_ver_out="$("${HOME}/.local/share/mise/shims/codebase-memory-mcp" --version 2>/dev/null </dev/null)" \
+      || ! grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}" <<< "${cbm_ver_out}"; then
       die "codebase-memory-mcp shim failed exact version check (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
     fi
   fi
@@ -312,7 +314,9 @@ configure_codebase_memory_caps() {
   if [[ ! -f "${cbm_shim}" || ! -x "${cbm_shim}" ]]; then
     die "codebase-memory-mcp shim missing or not executable (${cbm_shim}); cannot persist resource caps"
   fi
-  if ! env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" --version 2>/dev/null </dev/null | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+  local cbm_ver_out=""
+  if ! cbm_ver_out="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" --version 2>/dev/null </dev/null)" \
+    || ! grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}" <<< "${cbm_ver_out}"; then
     die "codebase-memory-mcp shim failed exact version check before config set (expected '${CODEBASE_MEMORY_VERSION_LINE}')"
   fi
 
@@ -407,7 +411,7 @@ get_launchd_service_meta() {
   print_rc=$?
   set -e
   if [[ "${print_rc}" -ne 0 ]]; then
-    if [[ "${print_rc}" -eq 113 ]] || printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+    if [[ "${print_rc}" -eq 113 ]] || grep -qi "Could not find service" <<< "${print_out}"; then
       printf 'ABSENT'
     else
       printf 'UNKNOWN_ERROR'
@@ -482,7 +486,7 @@ check_launchd_service_ownership() {
   print_rc=$?
   set -e
   if [[ "${print_rc}" -ne 0 ]]; then
-    if [[ "${print_rc}" -eq 113 ]] || printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+    if [[ "${print_rc}" -eq 113 ]] || grep -qi "Could not find service" <<< "${print_out}"; then
       printf 'ABSENT'
     else
       printf 'UNKNOWN_ERROR'
@@ -1456,7 +1460,7 @@ print(f"{state}|{loaded_path}|{loaded_prog}|{orig_url}|{loaded_pid or '\''NO_PID
           return 1
           ;;
       esac
-    elif [[ "${print_rc}" -ne 113 ]] && ! printf '%s' "${print_out}" | grep -qi "Could not find service"; then
+    elif [[ "${print_rc}" -ne 113 ]] && ! grep -qi "Could not find service" <<< "${print_out}"; then
       rm -f "${tmp_plist}"
       warn "Refusing to manage ${ollama_label}: launchctl print failed with rc=${print_rc} (cannot establish ownership)"
       return 1
@@ -1777,7 +1781,7 @@ install_uv_tools_and_research() {
   # (CODEBASE_MEMORY_MISE_SPEC); the 16 KB PyPI `uv tool` downloader
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
-  run_cmd uv tool install --python 3.13 --force "zensical==0.1.4"
+  run_cmd uv tool install --python 3.13 --force "zensical==0.1.5"
   run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.3.1"
 
   if [[ "${SKIP_UV_SYNC}" == true ]]; then
@@ -1812,7 +1816,10 @@ install_uv_tools_and_research() {
 
 install_xerj_arm64() {
   local xerj_bin="${HOME}/.local/bin/xerj"
-  if [[ -x "${xerj_bin}" ]] && "${xerj_bin}" --version 2>/dev/null </dev/null | grep -Fxq "${XERJ_VERSION_LINE}"; then
+  local xerj_ver_out=""
+  if [[ -x "${xerj_bin}" ]] \
+    && xerj_ver_out="$("${xerj_bin}" --version 2>/dev/null </dev/null)" \
+    && grep -Fxq "${XERJ_VERSION_LINE}" <<< "${xerj_ver_out}"; then
     log "xerj ${XERJ_TAG} already installed at ${xerj_bin} (exact version verified)"
     return 0
   fi
@@ -1833,7 +1840,9 @@ install_xerj_arm64() {
     extracted="$(find "${tmpdir}" -maxdepth 3 -type f -name xerj | head -n 1)"
     [[ -n "${extracted}" ]] || die "xerj binary missing from release archive ${XERJ_TARBALL}"
     chmod 755 "${extracted}"
-    if ! "${extracted}" --version 2>/dev/null </dev/null | grep -Fxq "${XERJ_VERSION_LINE}"; then
+    extracted_ver_out=""
+    if ! extracted_ver_out="$("${extracted}" --version 2>/dev/null </dev/null)" \
+      || ! grep -Fxq "${XERJ_VERSION_LINE}" <<< "${extracted_ver_out}"; then
       die "Extracted xerj binary failed exact version check (expected '${XERJ_VERSION_LINE}')"
     fi
     install -m 755 "${extracted}" "${xerj_bin}"
@@ -2906,15 +2915,15 @@ install_runtimes() {
       log "Skipping first-party proprietary Antigravity CLI (pass --with-agy-cli to opt in per UPSTREAM_MAP.toml)."
     fi
   fi
-  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), and Promptfoo eval CLI (npm:promptfoo@0.126.0)..."
+  log "Installing pinned native Pi runtime (aqua:earendil-works/pi@1.7.0), and Promptfoo eval CLI (npm:promptfoo@0.127.0)..."
   if ! command -v pi >/dev/null 2>&1; then
     run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"
   fi
-  if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.126.0"; then
-    run_cmd mise use -g "npm:promptfoo@0.126.0"
+  if ! mise_tool_matches_version "npm:promptfoo" "promptfoo" "0.127.0"; then
+    run_cmd mise use -g "npm:promptfoo@0.127.0"
   fi
   run_cmd mise reshim
-  verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.126.0"
+  verify_or_evict_shadowed_npm_tool "npm:promptfoo" "promptfoo" "promptfoo" "0.127.0"
 }
 
 resolve_managed_write_target() {

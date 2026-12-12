@@ -720,7 +720,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
     _clone_parity_tree(t_ver)
     up_md = t_ver / "UPSTREAM.md"
     up_md.write_text(
-        up_md.read_text(encoding="utf-8").replace("`2026.12.0`", "`2026.11.00`", 1),
+        up_md.read_text(encoding="utf-8").replace("`2026.12.3`", "`2026.11.00`", 1),
         encoding="utf-8",
     )
     errs, _ = check_upstream_drift.check_parity(t_ver)
@@ -758,12 +758,12 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
     lock_p = t_lock / "uv.lock"
     lock_p.write_text(
         lock_p.read_text(encoding="utf-8").replace(
-            'name = "zensical"\nversion = "0.1.4"', 'name = "zensical"\nversion = "0.1.3"'
+            'name = "zensical"\nversion = "0.1.5"', 'name = "zensical"\nversion = "0.1.4"'
         ),
         encoding="utf-8",
     )
     errs_lock, _ = check_upstream_drift.check_parity(t_lock)
-    assert any("uv.lock zensical==0.1.3 != UPSTREAM_MAP [pins.zensical]" in e for e in errs_lock), (
+    assert any("uv.lock zensical==0.1.4 != UPSTREAM_MAP [pins.zensical]" in e for e in errs_lock), (
         errs_lock
     )
 
@@ -1054,7 +1054,7 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
         for valid_spec, target_spec in (
             ("ruff==0.17.6", '"ruff>=0.17.6"'),
             ("ruff>=0.17.6", '"ruff>=0.17.6"'),
-            ("ty~=1.0.0", '"ty>=1.0.0"'),
+            ("ty~=1.1.0", '"ty>=1.1.0"'),
             ("ruff [sample] == 0.17.6", '"ruff>=0.17.6"'),
             ("ruff (==0.17.6)", '"ruff>=0.17.6"'),
             ("ruff>=0.17.0, ==0.17.6", '"ruff>=0.17.6"'),
@@ -2704,10 +2704,10 @@ def test_layer_a_framework_pin_parity() -> None:
     }
 
     expected_pins = {
-        "ty": "1.0.0",
+        "ty": "1.1.0",
         "hypothesis": "6.170.24",
         "anthropic": "2.16.0",
-        "pydantic-ai": "2.77.0",
+        "pydantic-ai": "2.78.0",
         "dbos": "3.7.0",
         "inspect-ai": "0.3.292",
         "dspy": "3.5.0",
@@ -2837,15 +2837,15 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
     for case_name, old_ver, stale_ver, expected_job, expected_action in (
         (
             "stale_uv_job2",
+            'version: "0.13.12"',
             'version: "0.13.11"',
-            'version: "0.13.10"',
             "macos-arm64-native",
             "astral-sh/setup-uv",
         ),
         (
             "stale_mise_job2",
+            'version: "2026.12.3"',
             'version: "2026.12.0"',
-            'version: "2026.11.14"',
             "macos-arm64-native",
             "jdx/mise-action",
         ),

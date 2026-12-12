@@ -142,18 +142,113 @@ def _redacted_ssh_target(target: str, port: int) -> str:
     return f"ssh://sha256-{digest}:{port}"
 
 
-def _scrub_host(raw: bytes | str | None, target: str) -> str:
-    """Decode ssh stderr/errors and drop raw ``user@host`` / host tokens before receipts."""
+def _resolve_ssh_scrub_tokens(target: str, port: int) -> tuple[str, ...]:
+    """Best-effort ``ssh -G`` lookup for resolved ``hostname``/``host``/``user@host`` tokens."""
+    if not _ssh_target_ok(target, port):
+        return ()
+    probe_cmd = ["ssh", "-G", "-p", str(port), "--", target]
+    try:
+        proc = subprocess.run(
+            probe_cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    if proc.returncode != 0 or not proc.stdout:
+        return ()
+
+    stdout_txt = (
+        proc.stdout.decode("utf-8", "replace")
+        if isinstance(proc.stdout, bytes)
+        else str(proc.stdout)
+    )
+    resolved_hostname = ""
+    resolved_host = ""
+    resolved_user = ""
+    for line in stdout_txt.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        key, val = parts[0].lower(), parts[1].strip()
+        if not val:
+            continue
+        if key == "hostname" and not resolved_hostname:
+            resolved_hostname = val
+        elif key == "host" and not resolved_host:
+            resolved_host = val
+        elif key == "user" and not resolved_user:
+            resolved_user = val
+
+    tokens: list[str] = []
+    raw_host = target.rpartition("@")[2].strip()
+    if resolved_user and resolved_hostname:
+        tokens.append(f"{resolved_user}@{resolved_hostname}")
+    if resolved_user and resolved_host:
+        tokens.append(f"{resolved_user}@{resolved_host}")
+    if resolved_user and raw_host:
+        tokens.append(f"{resolved_user}@{raw_host}")
+    if resolved_hostname:
+        tokens.append(resolved_hostname)
+    if resolved_host:
+        tokens.append(resolved_host)
+    return tuple(tokens)
+
+
+def _scrub_host(
+    raw: bytes | str | None,
+    target: str,
+    *,
+    extra_tokens: tuple[str, ...] = (),
+) -> str:
+    """Decode ssh stderr/errors and drop raw/resolved host tokens case-insensitively."""
     if raw is None:
         text = ""
     elif isinstance(raw, bytes):
         text = raw.decode("utf-8", "replace")
     else:
         text = raw
-    for token in (target, target.rpartition("@")[2], target.partition("@")[0]):
-        if token:
-            text = text.replace(token, "<redacted>")
-    return text
+    if not text:
+        return text
+
+    candidates: list[str] = []
+    clean_target = target.strip()
+    if clean_target:
+        candidates.append(clean_target)
+        if "@" in clean_target:
+            raw_user, _, raw_host = clean_target.rpartition("@")
+            if raw_host.strip():
+                candidates.append(raw_host.strip())
+            if raw_user.strip():
+                candidates.append(raw_user.strip())
+    for tok in extra_tokens:
+        stripped = tok.strip()
+        if stripped:
+            candidates.append(stripped)
+
+    seen_lower: set[str] = set()
+    unique_tokens: list[str] = []
+    for tok in sorted(candidates, key=len, reverse=True):
+        low = tok.lower()
+        if low in seen_lower:
+            continue
+        seen_lower.add(low)
+        unique_tokens.append(tok)
+
+    if not unique_tokens:
+        return text
+
+    pattern_parts: list[str] = []
+    for tok in unique_tokens:
+        escaped = re.escape(tok)
+        if len(tok) < 3:
+            pattern_parts.append(rf"(?<![A-Za-z0-9]){escaped}(?![A-Za-z0-9])")
+        else:
+            pattern_parts.append(escaped)
+    combined = re.compile("|".join(pattern_parts), re.IGNORECASE)
+    return combined.sub("<redacted>", text)
 
 
 class AssertionResult(BaseModel):
@@ -1029,25 +1124,29 @@ def export_otlp_payload(
             code_txt = (proc.stdout or b"").decode("utf-8", "replace").strip()
             http_code = _safe_int(code_txt)
             ok = proc.returncode == 0 and http_code is not None and 200 <= http_code < 300
+            extra_tokens = () if ok else _resolve_ssh_scrub_tokens(eff_host, remote_ssh_port)
+            if ok:
+                detail = f"HTTP {http_code}"
+            else:
+                scrubbed_status = _scrub_host(code_txt, eff_host, extra_tokens=extra_tokens)[:60]
+                scrubbed_err = _scrub_host(proc.stderr, eff_host, extra_tokens=extra_tokens)[:120]
+                detail = f"rc={proc.returncode} status={scrubbed_status!r} err={scrubbed_err}"
             return OtlpExportStatus(
                 attempted=True,
                 target=safe_target,
                 http_status=http_code,
                 exported_ok=ok,
-                detail=f"HTTP {http_code}"
-                if ok
-                else (
-                    f"rc={proc.returncode} status={code_txt!r} "
-                    f"err={_scrub_host(proc.stderr, eff_host)[:120]}"
-                ),
+                detail=detail,
             )
         except (OSError, subprocess.SubprocessError) as exc:
+            extra_tokens = _resolve_ssh_scrub_tokens(eff_host, remote_ssh_port)
+            scrubbed_exc = _scrub_host(str(exc), eff_host, extra_tokens=extra_tokens)[:120]
             return OtlpExportStatus(
                 attempted=True,
                 target=safe_target,
                 http_status=None,
                 exported_ok=False,
-                detail=f"ssh_export_error:{_scrub_host(str(exc), eff_host)[:120]}",
+                detail=f"ssh_export_error:{scrubbed_exc}",
             )
 
     req = urllib.request.Request(  # noqa: S310 - scheme and loopback host validated above

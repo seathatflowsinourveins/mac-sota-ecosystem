@@ -17,14 +17,14 @@ dev = [
     "pytest>=9.2.0",
     "pyyaml>=6.0.2",
     "ruff>=0.17.6",
-    "ty>=1.0.0",
-    "zensical>=0.1.4",
+    "ty>=1.1.0",
+    "zensical>=0.1.5",
 ]
 genai-eval = [
     "opentelemetry-api==1.45.2",
     "opentelemetry-sdk==1.45.2",
     "pydantic>=2.14.4",
-    "pydantic-ai-slim==2.77.0",
+    "pydantic-ai-slim==2.78.0",
 ]
 sdk = [
     "anthropic==2.16.0",
@@ -34,7 +34,7 @@ sdk = [
 ]
 cloud = [
     "dbos==3.7.0",
-    "pydantic-ai==2.77.0",
+    "pydantic-ai==2.78.0",
 ]
 eval = [
     "dspy>=3.5.0",
@@ -45,7 +45,7 @@ research = [
     "duckdb>=2.0.1",
     "gepa>=0.1.4",
     "inspect-ai>=0.3.292",
-    "marimo>=0.26.0",
+    "marimo>=0.26.1",
     "mlflow>=3.18.0",
     "optuna>=5.1.0",
     "optuna-dashboard>=0.21.0",

@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-09",
+  "as_of": "2026-12-11",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -18,11 +18,12 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.297",
+        "version_pin": "1.4.304",
         "cross_plane_waiver": {
-          "date": "2026-12-08",
-          "mac_version": "1.4.297",
+          "date": "2026-12-11",
+          "mac_version": "1.4.304",
           "paired_win32_wsl_version": "1.4.295",
+          "paired_win32_wsl_observed_live": "1.4.302",
           "downgrade_policy": "no-downgrade-on-mac",
           "convergence_target": "next-release-clearing-7d-cooldown",
           "updater_mechanism": "Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys; no macOS defaults plist switch or CLI env var)",
@@ -30,7 +31,7 @@
             "automaticUpdateMode": ["off", "notify", "auto"],
             "updateDelayDays_range": [0, 90]
           },
-          "live_receipt_verified_at": "2026-12-08"
+          "live_receipt_verified_at": "2026-12-11"
         },
         "port": 6768,
         "host_name": "Mac-SOTA",
@@ -53,28 +54,30 @@
         "never_restart_live_sessions": true,
         "drift_diagnostic_level": "WARN",
         "recorded_mac_harnesses": {
-          "orca": "1.4.297",
-          "agy": "1.5.27",
-          "claude": "2.1.337",
-          "codex": "0.174.0",
-          "opencode": "2.4.5",
+          "orca": "1.4.304",
+          "agy": "1.5.28",
+          "claude": "2.1.341",
+          "codex": "0.177.3",
+          "opencode": "2.5.1",
           "gemini-cli": "0.72.0"
         },
         "non_harness_host_waivers": {
           "mise": {
             "host_version": "2026.12.4",
-            "repo_pin": "2026.12.0",
+            "repo_pin": "2026.12.3",
             "cooldown_clears_at_utc": "2026-12-13T11:05:00Z"
           },
           "uv": {
             "host_version": "0.13.13",
-            "repo_pin": "0.13.11",
-            "cooldown_clears_at_utc": "2026-12-11T15:28:00Z"
+            "repo_pin": "0.13.12",
+            "cooldown_clears_at_utc": "2026-12-11T15:28:00Z",
+            "note": "Strictly paired with astral-sh/setup-uv v10.4.2 on uv 0.13.12 (0.13.13 held in repo pins)"
           },
           "promptfoo": {
             "host_version": "0.127.0",
-            "repo_pin": "0.126.0",
-            "cooldown_clears_at_utc": "2026-12-09T23:17:00Z"
+            "repo_pin": "0.127.0",
+            "cooldown_clears_at_utc": "2026-12-09T23:17:00Z",
+            "status": "cleared_promoted_wave4"
           }
         }
       },

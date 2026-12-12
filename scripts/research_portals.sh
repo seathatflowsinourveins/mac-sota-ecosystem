@@ -210,11 +210,11 @@ is_owned_service_pid() {
   local cmdline
   cmdline="$(ps -p "${pid}" -o args= 2>/dev/null || true)"
   case "${svc}" in
-    zensical) printf '%s' "${cmdline}" | grep -Eq 'zensical[[:space:]].*serve' ;;
-    mlflow)   printf '%s' "${cmdline}" | grep -Eq 'mlflow[[:space:]].*server' ;;
-    optuna)   printf '%s' "${cmdline}" | grep -Eq 'optuna-dashboard' ;;
-    inspect)  printf '%s' "${cmdline}" | grep -Eq 'inspect[[:space:]].*view' ;;
-    marimo)   printf '%s' "${cmdline}" | grep -Eq 'marimo[[:space:]].*run' ;;
+    zensical) grep -Eq 'zensical[[:space:]].*serve' <<< "${cmdline}" ;;
+    mlflow)   grep -Eq 'mlflow[[:space:]].*server' <<< "${cmdline}" ;;
+    optuna)   grep -Eq 'optuna-dashboard' <<< "${cmdline}" ;;
+    inspect)  grep -Eq 'inspect[[:space:]].*view' <<< "${cmdline}" ;;
+    marimo)   grep -Eq 'marimo[[:space:]].*run' <<< "${cmdline}" ;;
     *) return 1 ;;
   esac
 }

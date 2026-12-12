@@ -7,13 +7,13 @@ The Mac SOTA Ecosystem (`M0`–`M7`) follows [MADR 4.0.0](https://github.com/adr
 | ID | Title | Layer | Status | Date | Supersedes | Superseded By |
 |---|---|---|---|---|---|---|
 | [ADR-0001](ADR-0001.md) | Sovereign Mac Foundation & Clean-Perspective Independence | `M0` | `accepted` | `2026-11-28` | — | — |
-| [ADR-0002](ADR-0002.md) | Zero-Self-Invention & OSI Upstream-Only Convergence Contract | `M0`/`M7` | `accepted` | `2026-11-28` | — | — |
+| [ADR-0002](ADR-0002.md) | Zero-Self-Invention & OSI Upstream-Only Convergence Contract | `M0`/`M7` | `accepted` | `2026-12-11` | — | — |
 | [ADR-0003](ADR-0003.md) | General-Purpose Local Memory, Hybrid Search & Metal RAG | `M1` | `accepted` | `2026-11-28` | — | — |
-| [ADR-0004](ADR-0004.md) | 7-Runtime Harness Parity & Hybrid Multi-Model Routing | `M2` | `accepted` | `2026-12-10` | — | — |
-| [ADR-0005](ADR-0005.md) | Independent Mac Research Convergence & Evaluation Frameworks | `M3` | `accepted` | `2026-12-10` | — | — |
+| [ADR-0004](ADR-0004.md) | 7-Runtime Harness Parity & Hybrid Multi-Model Routing | `M2` | `accepted` | `2026-12-11` | — | — |
+| [ADR-0005](ADR-0005.md) | Independent Mac Research Convergence & Evaluation Frameworks | `M3` | `accepted` | `2026-12-11` | — | — |
 | [ADR-0006](ADR-0006.md) | Creative Studio & TouchDesigner Off-Repo MCP Plugin Architecture | `M4` | `accepted` | `2026-11-28` | — | — |
-| [ADR-0007](ADR-0007.md) | Dual-Machine Federation with Noesis via Orca & Tailscale | `M5` | `accepted` | `2026-11-28` | — | — |
-| [ADR-0008](ADR-0008.md) | Full Automation, Self-Healing LaunchAgents & Continuous Drift Convergence | `M6`/`M7` | `accepted` | `2026-12-10` | — | — |
+| [ADR-0007](ADR-0007.md) | Dual-Machine Federation with Noesis via Orca & Tailscale | `M5` | `accepted` | `2026-12-11` | — | — |
+| [ADR-0008](ADR-0008.md) | Full Automation, Self-Healing LaunchAgents & Continuous Drift Convergence | `M6`/`M7` | `accepted` | `2026-12-11` | — | — |
 
 ## Lifecycle Policy
 

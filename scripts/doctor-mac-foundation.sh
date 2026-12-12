@@ -31,16 +31,16 @@ readonly CODEBASE_MEMORY_INDEX_MAX_SOURCE_MB="512"
 readonly OLLAMA_MAX_LOADED_MODELS_CAP="1"
 readonly OLLAMA_KEEP_ALIVE_CAP="2m"
 readonly OLLAMA_NUM_PARALLEL_CAP="1"
-readonly CODEX_DEFAULT_MODEL="gpt-6.2-sol"
+readonly CODEX_DEFAULT_MODEL="gpt-6.3-astra"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
-# Recorded Mac upstream-stable interactive harness baselines (2026-12-10; 7-kept-runtime parity, ADR-0004).
-# Harnesses follow upstream stable per machine; drift emits WARN (never fatal FAIL).
-readonly RECORDED_MAC_AGY_VERSION="1.5.27"
-readonly RECORDED_MAC_CODEX_VERSION="0.174.0"
-readonly RECORDED_MAC_OPENCODE_VERSION="2.4.5"
-readonly RECORDED_MAC_CLAUDE_VERSION="2.1.337"
-readonly RECORDED_MAC_ORCA_VERSION="1.4.297"
+# Recorded Mac upstream-stable interactive harness baselines (2026-12-11; 7-kept-runtime parity, ADR-0004).
+# Harnesses follow upstream stable per machine (NOT 7-day lockfile promotions); drift emits WARN (never fatal FAIL).
+readonly RECORDED_MAC_AGY_VERSION="1.5.28"
+readonly RECORDED_MAC_CODEX_VERSION="0.177.3"
+readonly RECORDED_MAC_OPENCODE_VERSION="2.5.1"
+readonly RECORDED_MAC_CLAUDE_VERSION="2.1.341"
+readonly RECORDED_MAC_ORCA_VERSION="1.4.304"
 readonly RECORDED_MAC_OMP_VERSION="19.4.10"
 readonly RECORDED_MAC_HERMES_VERSION="1.0.0"
 readonly RECORDED_MAC_GEMINI_CLI_VERSION="0.72.0"
@@ -1407,7 +1407,7 @@ check_core_bins() {
     cbm_ver="$("${cbm_shim}" --version 2>/dev/null </dev/null)"
     cbm_rc=$?
     set -e
-    if [[ "${cbm_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+    if [[ "${cbm_rc}" -eq 0 ]] && grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}" <<< "${cbm_ver}"; then
       pass "CLI present & version pinned: ${CODEBASE_MEMORY_VERSION_LINE} (${cbm_shim})"
     else
       fail "Layer-A CLI version mismatch for codebase-memory-mcp (${cbm_shim}: expected exact '${CODEBASE_MEMORY_VERSION_LINE}', got rc=${cbm_rc})"
@@ -1547,7 +1547,7 @@ check_daemon_resource_caps() {
     cbm_ver="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" --version 2>/dev/null </dev/null)"
     cbm_ver_rc=$?
     set -e
-    if [[ "${cbm_ver_rc}" -eq 0 ]] && printf '%s\n' "${cbm_ver}" | grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}"; then
+    if [[ "${cbm_ver_rc}" -eq 0 ]] && grep -Fxq "${CODEBASE_MEMORY_VERSION_LINE}" <<< "${cbm_ver}"; then
       local cbm_files_raw="" cbm_mb_raw="" cbm_files="" cbm_mb="" cbm_files_rc=0 cbm_mb_rc=0
       set +e
       cbm_files_raw="$(env -u CBM_CACHE_DIR -u XDG_CACHE_HOME "${cbm_shim}" config get index_max_files 2>/dev/null </dev/null)"
