@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 43477,
-      "sha256": "650d768514334ba115ee60ab1ff5622f9e64f2ce4aa8a31d8d9f215fd272f9e0"
+      "bytes": 43656,
+      "sha256": "ba1afc61d6b52e65f8a3dd5f7d2a4693b3ae15aef5b64f5880784ace2a65d3ac"
     },
     {
       "id": "ADR-0005",
@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 9544,
-      "sha256": "3a330df347a278dea71e89b4bce61f2684b16f6a56bd9f1256f5cedd1a8940fb"
+      "bytes": 9724,
+      "sha256": "c9961e575f6810e65e31a0fe02fd68914be8c7e7367bcc4d766eb53f88f7f43e"
     },
     {
       "id": "ADR-0006",
@@ -461,8 +461,8 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 16312,
-      "sha256": "8d8b0a83cbf7512259fed01139d883cb0cb04ed63a268ffa67ace238189b0747"
+      "bytes": 16350,
+      "sha256": "e55180f3dcfd59e8589c7be7ec09dbd0c8d4edf4f972da11778ee27ffe8d3caf"
     },
     {
       "path": "UPSTREAM_MAP.toml",
@@ -486,13 +486,13 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 43477,
-      "sha256": "650d768514334ba115ee60ab1ff5622f9e64f2ce4aa8a31d8d9f215fd272f9e0"
+      "bytes": 43656,
+      "sha256": "ba1afc61d6b52e65f8a3dd5f7d2a4693b3ae15aef5b64f5880784ace2a65d3ac"
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 9544,
-      "sha256": "3a330df347a278dea71e89b4bce61f2684b16f6a56bd9f1256f5cedd1a8940fb"
+      "bytes": 9724,
+      "sha256": "c9961e575f6810e65e31a0fe02fd68914be8c7e7367bcc4d766eb53f88f7f43e"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -521,8 +521,8 @@
     },
     {
       "path": "evals/sota_mac_genai_eval.py",
-      "bytes": 58376,
-      "sha256": "639c3f41229965721bbf6d05591dab5e6c390bb25b830072f6835be51e64952f"
+      "bytes": 61713,
+      "sha256": "abfcad150defa5d2d474a2628a0752e4bceda2e31c129867a4f4ce5d1ec64fdd"
     },
     {
       "path": "justfile",
@@ -850,5 +850,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "7b9db5bd88967834415a47651e8f69d6f6d66cbebef404d69097260b8ebe40c7"
+  "corpus_sha256": "5906ab409ad9a30ed92c9cad3cc0b2d8dc283ac842c47ac6445b0fe34ba12086"
 }

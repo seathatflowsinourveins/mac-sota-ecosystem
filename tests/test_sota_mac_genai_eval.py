@@ -508,3 +508,126 @@ def test_ssh_timeout_expired_scrubs_raw_host_from_receipt_and_error_detail(
     assert "ops-user" not in fail_exp.detail
     assert "198.51.100.42" not in fail_exp.detail
     assert "<redacted>" in fail_exp.detail
+
+
+def test_ssh_scrub_host_case_insensitive_and_ssh_g_resolved_hostname(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PR #65 R2 P1: Mixed-case hosts and ssh -G lowercased hostnames never leak."""
+    # Direct _scrub_host contract: case-insensitive, empty/short-token safe, single-pass
+    assert (
+        mod._scrub_host(
+            "ssh: connect to host mixed.example.org (MIXED.EXAMPLE.ORG / MiXeD.example.org)",
+            "MiXeD.example.org",
+        )
+        == "ssh: connect to host <redacted> (<redacted> / <redacted>)"
+    )
+    assert (
+        mod._scrub_host(
+            "banner ops-user@mixed.example.org and OPS-USER@MiXeD.example.org",
+            "Ops-User@MiXeD.example.org",
+        )
+        == "banner <redacted> and <redacted>"
+    )
+    # Empty / whitespace targets leave message untouched (no character-splitting redaction)
+    assert mod._scrub_host("Operation timed out", "") == "Operation timed out"
+    assert mod._scrub_host("Operation timed out", "   ") == "Operation timed out"
+    # Short user token avoids mangling English words while scrubbing user@host and standalone user
+    scrubbed_short = mod._scrub_host(
+        "Operation failed for a@mixed.example.org (user a)",
+        "a@MiXeD.example.org",
+    )
+    assert scrubbed_short == "Operation failed for <redacted> (user <redacted>)"
+    # Substring of "<redacted>" never corrupts replacement output
+    assert (
+        mod._scrub_host("red@mixed.example.org timed out", "red@MiXeD.example.org")
+        == "<redacted> timed out"
+    )
+
+    reports = tmp_path / "reports"
+    _write_clean_artifacts(reports)
+
+    class _SshGProc:
+        returncode = 0
+        stdout = b"host MiXeD.example.org\nuser ops-user\nhostname mixed.example.org\n"
+        stderr = b""
+
+    # 1. TimeoutExpired with mixed-case MiXeD.example.org in cmd while ssh -G returns lowercase
+    def _run_timeout_with_ssh_g(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            return _SshGProc()
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=12)
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_timeout_with_ssh_g)
+    timeout_receipt = mod.evaluate_reports_dir(
+        reports,
+        export_otlp_ssh_remote=True,
+        remote_ssh_host="MiXeD.example.org",
+    )
+    assert timeout_receipt.otlp_export.attempted is True
+    assert timeout_receipt.otlp_export.exported_ok is False
+    assert timeout_receipt.otlp_export.detail.startswith("ssh_export_error:")
+    assert "<redacted>" in timeout_receipt.otlp_export.detail
+    timeout_serialized = timeout_receipt.model_dump_json().lower()
+    assert "mixed.example.org" not in timeout_receipt.otlp_export.detail.lower()
+    assert "mixed.example.org" not in (timeout_receipt.otlp_export.target or "").lower()
+    assert "mixed.example.org" not in timeout_serialized
+
+    # 2. Non-zero SSH failure with lowercase mixed.example.org on stderr and mixed-case on stdout
+    class _MixedFailProc:
+        returncode = 255
+        stdout = b"banner from MiXeD.example.org and MIXED.EXAMPLE.ORG\n"
+        stderr = b"ssh: connect to host mixed.example.org port 2222: Operation timed out\n"
+
+    def _run_fail_with_ssh_g(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            return _SshGProc()
+        return _MixedFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_fail_with_ssh_g)
+    fail_receipt = mod.evaluate_reports_dir(
+        reports,
+        export_otlp_ssh_remote=True,
+        remote_ssh_host="MiXeD.example.org",
+    )
+    assert fail_receipt.otlp_export.attempted is True
+    assert fail_receipt.otlp_export.exported_ok is False
+    assert "<redacted>" in fail_receipt.otlp_export.detail
+    fail_serialized = fail_receipt.model_dump_json().lower()
+    assert "mixed.example.org" not in fail_receipt.otlp_export.detail.lower()
+    assert "mixed.example.org" not in (fail_receipt.otlp_export.target or "").lower()
+    assert "mixed.example.org" not in fail_serialized
+
+    # 3. SSH config alias resolved by ssh -G to a distinct hostname is also scrubbed
+    class _AliasSshGProc:
+        returncode = 0
+        stdout = b"host Noesis-Alias\nuser secret-ops\nhostname resolved-peer.example.org\n"
+        stderr = b""
+
+    class _AliasFailProc:
+        returncode = 255
+        stdout = b"alias noesis-alias\n"
+        stderr = (
+            b"secret-ops@Resolved-Peer.Example.Org: Permission denied; "
+            b"host resolved-peer.example.org unreachable\n"
+        )
+
+    def _run_alias_fail(cmd: list[str], **_kwargs: Any) -> Any:
+        if len(cmd) >= 2 and cmd[0] == "ssh" and cmd[1] == "-G":
+            return _AliasSshGProc()
+        return _AliasFailProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _run_alias_fail)
+    alias_exp = mod.export_otlp_payload(
+        {"resourceSpans": []},
+        otlp_url="http://127.0.0.1:4318/v1/traces",
+        ssh_remote=True,
+        remote_ssh_host="Noesis-Alias",
+    )
+    assert alias_exp.attempted is True
+    assert alias_exp.exported_ok is False
+    assert "<redacted>" in alias_exp.detail
+    detail_lower = alias_exp.detail.lower()
+    assert "noesis-alias" not in detail_lower
+    assert "resolved-peer.example.org" not in detail_lower
+    assert "secret-ops@resolved-peer.example.org" not in detail_lower

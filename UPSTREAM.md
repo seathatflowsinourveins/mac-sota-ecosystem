@@ -33,7 +33,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M3** | `mlflow` | [mlflow/mlflow](https://github.com/mlflow/mlflow) | Apache-2.0 | `3.18.0` | Local experiment & eval trace portal (`127.0.0.1:5250`) |
 | **M3** | `optuna` | [optuna/optuna](https://github.com/optuna/optuna) | MIT | `5.1.0` | Hyperparameter & convergence search optimizer |
 | **M3** | `optuna-dashboard` | [optuna/optuna-dashboard](https://github.com/optuna/optuna-dashboard) | MIT | `0.21.0` | Loopback Optuna study dashboard (`127.0.0.1:8280`) |
-| **M3** | `marimo` | [marimo-team/marimo](https://github.com/marimo-team/marimo) | Apache-2.0 | `0.26.1` | Reactive Python research notebooks (`127.0.0.1:2718`; Wave 4 cleared matching AGY PR `#78`) |
+| **M3** | `marimo` | [marimo-team/marimo](https://github.com/marimo-team/marimo) | Apache-2.0 | `0.26.1` | Reactive Python research notebooks (`127.0.0.1:2918` Mac local portal, `2718 + 200` offset; Wave 4 cleared matching AGY PR `#78`) |
 | **M3** | `polars` | [pola-rs/polars](https://github.com/pola-rs/polars) | MIT | `2.2.0` | High-throughput Arrow DataFrame engine |
 | **M3** | `duckdb` | [duckdb/duckdb-python](https://github.com/duckdb/duckdb-python) | MIT | `2.0.1` | Embedded analytical SQL & Parquet engine |
 | **M3** | `pydantic` | [pydantic/pydantic](https://github.com/pydantic/pydantic) | MIT | `2.14.4` | Typed schema & data validation |
