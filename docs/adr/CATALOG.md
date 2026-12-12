@@ -2,16 +2,16 @@
 
 The Mac SOTA Ecosystem (`M0`–`M7`) separates the **Upstream MADR 4.0.0 Template Format** ([adr/madr 4.0.0 template](https://github.com/adr/madr/tree/4.0.0/template)) from **Local Governance Policy Thresholds** (`mac.adr.v1` YAML frontmatter, bounded `8/8` ADR ceiling with `0` `ADR-0009`, `MAC_BROKER_PORTS=0`, and mechanized `fitness-checks`). Aligned to reconciled blueprint `ARCH-REPLACE-2026-12-12` (SHA-256 `4a757ca17a0975231610c1bd33421d7c22bc349f47f24373ac7e873bb519f55e`) and signed AGY PR `#80` (`d367e1ca` / `b3d6dba6`), bounded in-place `2026-12-12` amendments strictly separate **Actual Current State (Observed)** from **Planned Target (Unshipped)** and carry `Date`, `Evidence`, `Consequence`, and `Revisit condition`.
 
-**Summary:** `8/8` Accepted · `0` Superseded · `0` `ADR-0009` · Schema: `mac.adr.v1`
+**Summary:** `8/8` Accepted · `8/8` Full MADR 4.0.0 (`0` Legacy Format) · `0` Superseded · `0` `ADR-0009` · Schema: `mac.adr.v1`
 
 | ID | Title | Layer | Status | Date | Supersedes | Superseded By |
 |---|---|---|---|---|---|---|
-| [ADR-0001](ADR-0001.md) | Sovereign Mac Foundation & Clean-Perspective Independence | `M0` | `accepted` | `2026-11-28` | — | — |
+| [ADR-0001](ADR-0001.md) | Sovereign Mac Foundation & Clean-Perspective Independence | `M0` | `accepted` | `2026-12-12` | — | — |
 | [ADR-0002](ADR-0002.md) | Zero-Self-Invention & OSI Upstream-Only Convergence Contract | `M0`/`M7` | `accepted` | `2026-12-12` | — | — |
 | [ADR-0003](ADR-0003.md) | General-Purpose Local Memory, Hybrid Search & Metal RAG | `M1` | `accepted` | `2026-12-12` | — | — |
 | [ADR-0004](ADR-0004.md) | 7-Runtime Harness Parity & Hybrid Multi-Model Routing | `M2` | `accepted` | `2026-12-12` | — | — |
 | [ADR-0005](ADR-0005.md) | Independent Mac Research Convergence & Evaluation Frameworks | `M3` | `accepted` | `2026-12-12` | — | — |
-| [ADR-0006](ADR-0006.md) | Creative Studio & TouchDesigner Off-Repo MCP Plugin Architecture | `M4` | `accepted` | `2026-11-28` | — | — |
+| [ADR-0006](ADR-0006.md) | Creative Studio & TouchDesigner Off-Repo MCP Plugin Architecture | `M4` | `accepted` | `2026-12-12` | — | — |
 | [ADR-0007](ADR-0007.md) | Dual-Machine Federation with Noesis via Orca & Tailscale | `M5` | `accepted` | `2026-12-12` | — | — |
 | [ADR-0008](ADR-0008.md) | Full Automation, Self-Healing LaunchAgents & Continuous Drift Convergence | `M6`/`M7` | `accepted` | `2026-12-12` | — | — |
 

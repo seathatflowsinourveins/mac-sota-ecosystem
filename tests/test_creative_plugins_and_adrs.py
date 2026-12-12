@@ -13,7 +13,7 @@ import sys
 import time
 import tomllib
 import xml.etree.ElementTree as ET
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -83,12 +83,7 @@ def test_all_eight_adrs_exist_and_conform_to_mac_adr_v1() -> None:
         assert fm["schema"] == "mac.adr.v1", f"{adr_id}: unexpected schema {fm['schema']}"
         assert fm["id"] == adr_id, f"{adr_id}: id mismatch {fm['id']}"
         assert fm["status"] == "accepted", f"{adr_id}: expected accepted status"
-        expected_date = (
-            "2026-12-12"
-            if adr_id in {"ADR-0002", "ADR-0003", "ADR-0004", "ADR-0005", "ADR-0007", "ADR-0008"}
-            else "2026-11-28"
-        )
-        assert str(fm["date"]) == expected_date, f"{adr_id}: unexpected date {fm['date']}"
+        assert str(fm["date"]) == "2026-12-12", f"{adr_id}: unexpected date {fm['date']}"
         assert isinstance(fm["title"], str) and len(fm["title"]) >= 10
         assert isinstance(fm["deciders"], list) and "owner" in fm["deciders"]
         assert isinstance(fm["supersedes"], list)
@@ -2343,23 +2338,107 @@ def test_creative_installer_allows_non_leak_urls_and_placeholders(tmp_path: Path
     assert (offline_target / "creative-av-sota-mcp" / "mcp_config.json").is_file()
 
 
+BLUEPRINT_ARCH_REPLACE_SHA256 = "4a757ca17a0975231610c1bd33421d7c22bc349f47f24373ac7e873bb519f55e"
+EXPECTED_MADR4_HEADINGS: list[str] = [
+    "## Context and Problem Statement",
+    "## Decision Drivers",
+    "## Considered Options",
+    "## Decision Outcome",
+    "### Consequences",
+    "### Confirmation",
+    "## Pros and Cons of the Options",
+    "## More Information",
+]
+_AMENDMENT_DATE_RE = re.compile(r"\*\*Date:\*\*\s+`\d{4}-\d{2}-\d{2}`")
+
+
 def _extract_markdown_headings(markdown_text: str) -> list[str]:
     """Extract level-2 and level-3 headings outside fenced code blocks in document order."""
     stripped = re.sub(r"```.*?```", "", markdown_text, flags=re.DOTALL)
     return [line.strip() for line in stripped.splitlines() if line.startswith(("## ", "### "))]
 
 
+def _validate_madr4_adr_structure(markdown_text: str, *, adr_label: str) -> list[str]:
+    """Validate canonical MADR 4.0.0 heading order, Actual-vs-Planned, and amendment markers."""
+    errors: list[str] = []
+    headings = _extract_markdown_headings(markdown_text)
+
+    missing_headings = [h for h in EXPECTED_MADR4_HEADINGS if h not in headings]
+    if missing_headings:
+        errors.append(f"{adr_label}: missing required MADR 4.0.0 heading(s): {missing_headings}")
+
+    unexpected_headings = [h for h in headings if h not in EXPECTED_MADR4_HEADINGS]
+    if unexpected_headings:
+        errors.append(f"{adr_label}: unexpected or legacy heading(s): {unexpected_headings}")
+
+    if len(headings) != len(set(headings)):
+        errors.append(f"{adr_label}: duplicate MADR 4.0.0 heading(s) in {headings}")
+
+    if "## Considered Options" in headings:
+        co_idx = headings.index("## Considered Options")
+        if co_idx + 1 < len(headings) and headings[co_idx + 1].startswith("### "):
+            orphan = headings[co_idx + 1]
+            errors.append(f"{adr_label}: orphaned subheading {orphan!r} under Considered Options")
+
+    if not missing_headings and not unexpected_headings and headings != EXPECTED_MADR4_HEADINGS:
+        errors.append(
+            f"{adr_label}: MADR 4.0.0 heading order mismatch: "
+            f"got {headings}, expected {EXPECTED_MADR4_HEADINGS}"
+        )
+
+    for marker in (
+        "https://github.com/adr/madr/tree/4.0.0/template",
+        "ARCH-REPLACE-2026-12-12",
+        BLUEPRINT_ARCH_REPLACE_SHA256,
+        "Actual Current State (Observed)",
+        "Planned Target (Unshipped)",
+        "**Evidence:**",
+        "**Consequence:**",
+        "**Revisit condition:**",
+    ):
+        if marker not in markdown_text:
+            errors.append(f"{adr_label}: missing required MADR 4.0.0 marker {marker!r}")
+
+    if not _AMENDMENT_DATE_RE.search(markdown_text):
+        errors.append(f"{adr_label}: missing dated amendment marker '**Date:** `YYYY-MM-DD`'")
+
+    outcome_marker = "\n## Decision Outcome\n"
+    conseq_marker = "\n### Consequences\n"
+    if outcome_marker in markdown_text and conseq_marker in markdown_text:
+        outcome_start = markdown_text.index(outcome_marker)
+        conseq_start = markdown_text.index(conseq_marker)
+        if outcome_start < conseq_start:
+            outcome_body = markdown_text[outcome_start:conseq_start]
+            actual_pos = outcome_body.find("Actual Current State (Observed)")
+            planned_pos = outcome_body.find("Planned Target (Unshipped)")
+            if actual_pos == -1 or planned_pos == -1:
+                errors.append(
+                    f"{adr_label}: Actual Current State (Observed) and Planned Target (Unshipped) "
+                    "must appear inside ## Decision Outcome"
+                )
+            elif actual_pos > planned_pos:
+                errors.append(
+                    f"{adr_label}: Actual Current State (Observed) must precede "
+                    "Planned Target (Unshipped)"
+                )
+
+    pros_marker = "\n## Pros and Cons of the Options\n"
+    more_marker = "\n## More Information\n"
+    if pros_marker in markdown_text and more_marker in markdown_text:
+        pros_start = markdown_text.index(pros_marker)
+        more_start = markdown_text.index(more_marker)
+        if pros_start < more_start:
+            pros_body = markdown_text[pros_start:more_start]
+            if "Good, because" not in pros_body or "Bad, because" not in pros_body:
+                errors.append(
+                    f"{adr_label}: ## Pros and Cons of the Options must include both "
+                    "'Good, because' and 'Bad, because' evaluations"
+                )
+
+    return errors
+
+
 def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
-    blueprint_sha = "4a757ca17a0975231610c1bd33421d7c22bc349f47f24373ac7e873bb519f55e"
-    expected_madr4_order = [
-        "## Context and Problem Statement",
-        "## Decision Drivers",
-        "## Considered Options",
-        "## Decision Outcome",
-        "### Consequences",
-        "### Confirmation",
-        "## More Information",
-    ]
     for adr_name, specific_tokens in (
         (
             "ADR-0004.md",
@@ -2400,56 +2479,217 @@ def test_item420_madr4_replacement_adrs_structure_and_pin_parity() -> None:
         ),
     ):
         text = (ADR_DIR / adr_name).read_text(encoding="utf-8")
-        headings = _extract_markdown_headings(text)
-        assert headings == expected_madr4_order, (
-            f"{adr_name} MADR 4.0.0 heading order mismatch: "
-            f"got {headings}, expected {expected_madr4_order}"
-        )
-        for common in (
-            "## Decision Drivers",
-            "## Considered Options",
-            "## Decision Outcome",
-            "### Consequences",
-            "### Confirmation",
-            "## More Information",
-            "https://github.com/adr/madr/tree/4.0.0/template",
-            "ARCH-REPLACE-2026-12-12",
-            blueprint_sha,
-            "Actual Current State (Observed)",
-            "Planned Target (Unshipped)",
-            "**Date:** `2026-12-12`",
-            "**Evidence:**",
-            "**Consequence:**",
-            "**Revisit condition:**",
-        ):
-            assert common in text, f"{adr_name} missing required MADR 4.0.0 marker: {common}"
+        assert _validate_madr4_adr_structure(text, adr_label=adr_name) == []
         for tok in specific_tokens:
             assert tok in text, f"{adr_name} missing required Item 420 token: {tok}"
-
-    # Verify remaining bounded ADRs (ADR-0001..0003, ADR-0006..0007) keep clean heading structure
-    # with zero orphaned level-3 headings under Considered Options.
-    for adr_id in EXPECTED_ADR_IDS:
-        adr_path = ADR_DIR / f"{adr_id}.md"
-        text = adr_path.read_text(encoding="utf-8")
-        headings = _extract_markdown_headings(text)
-        assert headings[0] == "## Context and Problem Statement", (
-            f"{adr_id}: first section must be Context and Problem Statement, got {headings}"
-        )
-        assert "## Considered Options" in headings, f"{adr_id}: missing Considered Options"
-        co_idx = headings.index("## Considered Options")
-        if co_idx + 1 < len(headings):
-            assert not headings[co_idx + 1].startswith("### "), (
-                f"{adr_id}: orphaned subheading {headings[co_idx + 1]!r} under Considered Options"
-            )
 
     catalog_text = CATALOG_MD.read_text(encoding="utf-8")
     for token in (
         "https://github.com/adr/madr/tree/4.0.0/template",
         "ARCH-REPLACE-2026-12-12",
-        blueprint_sha,
+        BLUEPRINT_ARCH_REPLACE_SHA256,
         "`8/8` Accepted",
+        "`8/8` Full MADR 4.0.0 (`0` Legacy Format)",
         "`0` `ADR-0009`",
         "Actual Current State (Observed)",
         "Planned Target (Unshipped)",
     ):
         assert token in catalog_text, f"CATALOG.md missing expected token: {token}"
+
+
+def test_item432_all_eight_adrs_full_madr4_and_semantic_parity() -> None:
+    """Assert 8/8 Mac ADRs satisfy full MADR 4.0.0, format-vs-semantic separation & parity."""
+    catalog_text = CATALOG_MD.read_text(encoding="utf-8")
+    for adr_id in EXPECTED_ADR_IDS:
+        adr_path = ADR_DIR / f"{adr_id}.md"
+        text = adr_path.read_text(encoding="utf-8")
+        errors = _validate_madr4_adr_structure(text, adr_label=adr_path.name)
+        assert errors == [], f"{adr_path.name} failed MADR 4.0.0 contract: {errors}"
+        assert "\n## Decision\n" not in text, f"{adr_path.name} retains legacy '## Decision'"
+        assert "**Date:** `2026-12-12`" in text, f"{adr_path.name} missing 2026-12-12 Date block"
+        row_match = re.search(
+            rf"^\|\s*\[{re.escape(adr_id)}\]\({re.escape(adr_id)}\.md\)\s*\|[^\n]*\|\s*`2026-12-12`\s*\|",
+            catalog_text,
+            flags=re.MULTILINE,
+        )
+        assert row_match is not None, f"CATALOG.md row for {adr_id} missing 2026-12-12 date"
+
+    # All 5 converted legacy ADRs explicitly separate format conversion from semantic amendments.
+    for converted_id in ("ADR-0001", "ADR-0002", "ADR-0003", "ADR-0006", "ADR-0007"):
+        converted_text = (ADR_DIR / f"{converted_id}.md").read_text(encoding="utf-8")
+        assert "Format Conversion Note (`2026-12-12`" in converted_text, (
+            f"{converted_id}.md missing explicit Format Conversion Note"
+        )
+
+    # Distinct semantic amendments & traceability proofs: ADR-0001 (M0), ADR-0002 (M0/M7),
+    # ADR-0003 (M1), ADR-0006 (M4), ADR-0007 (M5).
+    semantic_tokens_by_adr: dict[str, tuple[str, ...]] = {
+        "ADR-0001.md": (
+            "4-Part Rule Traceability Invariant",
+            "Delete-to-Add Replacement & Rollback Proof",
+            "1761fed2",
+            "just doctor FAIL=0",
+            "MAC_BROKER_PORTS=0",
+            "v1-mac-sota-ecosystem",
+            "gen-4",
+        ),
+        "ADR-0002.md": (
+            "4-Part Rule Traceability Proof Path",
+            "https://github.com/jdx/mise",
+            "https://github.com/astral-sh/uv",
+            "https://github.com/google/osv-scanner",
+            "https://github.com/aquasecurity/trivy",
+            "https://github.com/seathatflowsinourveins/agy-sota-convergence/"
+            "commit/d367e1cab8f90563957e62be1bf633452fe106b0",
+            "Repeatable Counterexample Test",
+            "Native Passing Check",
+            "Tested / Reproducible Rollback Path",
+            "interactive `Gemini CLI`",
+            "headless `Hermes`",
+            "**`Orca`**",
+        ),
+        "ADR-0003.md": (
+            "1761fed2",
+            "--validate-prefix",
+            "Delete-to-Add",
+            "scripts/xerj_scope_guard.py --check-repo",
+            "v1-mac-sota-ecosystem",
+            "v1-agy-sota-convergence",
+            "--no-graph",
+            "read-only",
+        ),
+        "ADR-0006.md": (
+            "PR `#68`",
+            "PR `#69`",
+            "PR `#70`",
+            "1761fed2",
+            "scripts/install-mac-creative-plugins.sh",
+            "/home/<user>",
+            "/Users/<user>",
+            "basetemp",
+            "non-ASCII",
+            "JSON-escaped",
+            "66/66",
+        ),
+        "ADR-0007.md": (
+            "4-Part Rule Traceability Proof Path",
+            "https://github.com/stablyai/orca",
+            "https://github.com/stablyai/orca/releases/tag/v1.4.295",
+            "https://github.com/xerj-org/xerj",
+            "https://github.com/tailscale/tailscale",
+            "https://github.com/seathatflowsinourveins/agy-sota-convergence/"
+            "commit/d367e1cab8f90563957e62be1bf633452fe106b0",
+            "Repeatable Counterexample Test",
+            "Native Passing Check",
+            "Tested / Reproducible Rollback Path",
+            "interactive `Gemini CLI`",
+            "headless `Hermes`",
+            "**`Orca`**",
+        ),
+    }
+    for adr_name, tokens in semantic_tokens_by_adr.items():
+        text = (ADR_DIR / adr_name).read_text(encoding="utf-8")
+        for tok in tokens:
+            assert tok in text, f"{adr_name} missing required Item 432 semantic token: {tok!r}"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "adr_name", "mutate", "expected_fragment"),
+    [
+        (
+            "missing_decision_drivers",
+            "ADR-0001.md",
+            lambda s: s.replace("\n## Decision Drivers\n", "\n"),
+            "missing required MADR 4.0.0 heading(s)",
+        ),
+        (
+            "missing_pros_and_cons",
+            "ADR-0006.md",
+            lambda s: s.replace("\n## Pros and Cons of the Options\n", "\n"),
+            "## Pros and Cons of the Options",
+        ),
+        (
+            "missing_more_information",
+            "ADR-0002.md",
+            lambda s: s.replace("\n## More Information\n", "\n"),
+            "## More Information",
+        ),
+        (
+            "out_of_order_considered_options_after_outcome",
+            "ADR-0003.md",
+            lambda s: (
+                s.replace("## Considered Options", "## __TMP_OPT__", 1)
+                .replace("## Decision Outcome", "## Considered Options", 1)
+                .replace("## __TMP_OPT__", "## Decision Outcome", 1)
+            ),
+            "heading order mismatch",
+        ),
+        (
+            "legacy_decision_heading",
+            "ADR-0007.md",
+            lambda s: s.replace("\n## Decision Outcome\n", "\n## Decision\n", 1),
+            "unexpected or legacy heading(s)",
+        ),
+        (
+            "orphaned_h3_under_considered_options",
+            "ADR-0001.md",
+            lambda s: s.replace(
+                "\n## Considered Options\n",
+                "\n## Considered Options\n\n### Orphan Option\n",
+                1,
+            ),
+            "orphaned subheading",
+        ),
+        (
+            "missing_actual_current_state",
+            "ADR-0006.md",
+            lambda s: s.replace("Actual Current State (Observed)", "Observed State"),
+            "Actual Current State (Observed)",
+        ),
+        (
+            "reversed_actual_and_planned",
+            "ADR-0001.md",
+            lambda s: (
+                s.replace("Actual Current State (Observed)", "__TMP_ACTUAL__")
+                .replace("Planned Target (Unshipped)", "Actual Current State (Observed)")
+                .replace("__TMP_ACTUAL__", "Planned Target (Unshipped)")
+            ),
+            "must precede Planned Target (Unshipped)",
+        ),
+        (
+            "missing_amendment_date_marker",
+            "ADR-0003.md",
+            lambda s: re.sub(r"\*\*Date:\*\*\s+`\d{4}-\d{2}-\d{2}`", "**When:** unknown", s),
+            "dated amendment marker",
+        ),
+        (
+            "missing_revisit_condition_marker",
+            "ADR-0007.md",
+            lambda s: s.replace("**Revisit condition:**", "**Later:**"),
+            "**Revisit condition:**",
+        ),
+        (
+            "missing_bad_cons_evaluation",
+            "ADR-0004.md",
+            lambda s: s.replace("Bad, because", "Note, because"),
+            "'Good, because' and 'Bad, because'",
+        ),
+    ],
+)
+def test_item432_madr4_structure_validator_negative_control_mutations(
+    case_id: str,
+    adr_name: str,
+    mutate: Callable[[str], str],
+    expected_fragment: str,
+) -> None:
+    """Mutation negative control: validator fails closed on missing/reordered headings & markers."""
+    baseline = (ADR_DIR / adr_name).read_text(encoding="utf-8")
+    assert _validate_madr4_adr_structure(baseline, adr_label=adr_name) == []
+
+    mutated = mutate(baseline)
+    assert mutated != baseline, f"{case_id}: mutation was a no-op"
+    errors = _validate_madr4_adr_structure(mutated, adr_label=adr_name)
+    assert errors, f"{case_id}: validator failed to reject mutated {adr_name}"
+    assert any(expected_fragment in err for err in errors), (
+        f"{case_id}: expected {expected_fragment!r} in errors, got {errors}"
+    )
