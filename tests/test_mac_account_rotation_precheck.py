@@ -34,7 +34,7 @@ def _make_payload(
     agy_alt1_updated: int = NOW_MS - 10_000,
     agy_alt1_plan: str | None = None,
     agy_alt2_wk: int = 76,
-    agy_alt2_reset: int = NOW_MS - DAY_MS,
+    agy_alt2_reset: int = NOW_MS + 3 * DAY_MS,
     agy_alt2_updated: int = NOW_MS - 4 * DAY_MS,
     agy_alt2_plan: str | None = None,
     agy_remote_plan: str | None = None,
@@ -650,7 +650,7 @@ def test_antigravity_dual_gemini_and_3p_bucket_freshness_and_stale_handling() ->
 
 
 def test_tier2_escape_activates_only_on_hard_trigger_and_prefers_fresh_over_stale() -> None:
-    # Active hard-exhausted (100%), alt1 fresh at 90% (Tier 2), alt2 stale at 0% (Tier 2).
+    # Active hard-exhausted (100%), alt1 fresh at 90% (Tier 2), alt2 stale measured 76% (Tier 2).
     report_fresh_t2 = mod.evaluate_rotation(
         _make_payload(agy_active_3p_wk=100, agy_alt1_wk=90, agy_alt1_3p_wk=40, claude_active=None),
         _make_remote_payload(),
@@ -1358,22 +1358,39 @@ def test_p1_3_identity_joins_preserve_row_evidence_and_require_comparable_disjoi
     assert rep_sys_cdx["providers"]["codex"]["rotate_needed"] is False
 
     # 1d. Fallback row (currentAccount) collision on active Antigravity detects collision even if
-    # accounts[0] carries a disjoint subject only (both without and with a different local id).
-    for cur_row in (
-        {"email": "remote-agy@example.invalid"},
-        {"id": "fallback-different-id", "email": "remote-agy@example.invalid"},
-    ):
-        p_cur = _make_payload(claude_active=None)
-        p_cur["result"]["antigravity"]["accounts"][0] = {
-            "id": "agy-1111-aaaa",
-            "subject": "sub-mac-only",
-        }
-        p_cur["result"]["rateLimits"]["antigravityAccounts"][0].pop("email", None)
-        p_cur["result"]["antigravity"]["currentAccount"] = cur_row
-        rep_cur = mod.evaluate_rotation(p_cur, _make_remote_payload(), now_ms=NOW_MS)
-        assert rep_cur["providers"]["antigravity"]["active_remote_collision"] is True, cur_row
-        assert rep_cur["providers"]["antigravity"]["decision"] == "ROTATE", cur_row
-        assert rep_cur["providers"]["antigravity"]["target_account"] == "agy-2222-bbbb", cur_row
+    # accounts[0] carries a disjoint subject only:
+    # - Without a conflicting explicit ID, currentAccount binds to active and triggers ROTATE.
+    # - With a DIFFERENT explicit ID, R2 P1-1 refuses wrong-principal merge, preserves explicit
+    #   collision evidence, and fails closed with PEER_UNVERIFIED_HOLD.
+    p_cur_noid = _make_payload(claude_active=None)
+    p_cur_noid["result"]["antigravity"]["accounts"][0] = {
+        "id": "agy-1111-aaaa",
+        "subject": "sub-mac-only",
+    }
+    p_cur_noid["result"]["rateLimits"]["antigravityAccounts"][0].pop("email", None)
+    p_cur_noid["result"]["antigravity"]["currentAccount"] = {"email": "remote-agy@example.invalid"}
+    rep_cur_noid = mod.evaluate_rotation(p_cur_noid, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_cur_noid["providers"]["antigravity"]["active_remote_collision"] is True
+    assert rep_cur_noid["providers"]["antigravity"]["decision"] == "ROTATE"
+    assert rep_cur_noid["providers"]["antigravity"]["target_account"] == "agy-2222-bbbb"
+
+    p_cur_diff = _make_payload(claude_active=None)
+    p_cur_diff["result"]["antigravity"]["accounts"][0] = {
+        "id": "agy-1111-aaaa",
+        "subject": "sub-mac-only",
+    }
+    p_cur_diff["result"]["rateLimits"]["antigravityAccounts"][0].pop("email", None)
+    p_cur_diff["result"]["antigravity"]["currentAccount"] = {
+        "id": "fallback-different-id",
+        "email": "remote-agy@example.invalid",
+    }
+    rep_cur_diff = mod.evaluate_rotation(p_cur_diff, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_cur_diff["providers"]["antigravity"]["active_remote_collision"] is True
+    assert rep_cur_diff["providers"]["antigravity"]["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert rep_cur_diff["providers"]["antigravity"]["rotate_needed"] is False
+    assert rep_cur_diff["providers"]["antigravity"]["target_account"] is None
+    assert "remote_active_pool_collision" in rep_cur_diff["providers"]["antigravity"]["reasons"]
+    assert "active_target_conflict" in rep_cur_diff["providers"]["antigravity"]["reasons"]
 
     # 1e. Claude system-row & quota-row collisions when accounts[] already contains
     # "claude-system-default" and systemDefaultOrganizationUuid collides with remote.
@@ -2193,3 +2210,1235 @@ def test_precheck_guard_wrapper_end_to_end_controls_and_invalid_local(
     assert precheck_guard.DEFAULT_LIMIT > 0
     assert mod.__doc__ is not None
     assert "identity capture time" in mod.__doc__.lower()
+
+
+# --- Item 472 R2 regressions (Sentinel 956 R2: P1-1..P1-3, P2-1..P2-4, NB-1, ASTRA 1/2/3) ---
+
+
+def test_r2_p1_1_wrong_join_blocked_across_all_three_providers() -> None:
+    # Active has ONLY explicit ID (no identity hashes) while currentAccount carries a DIFFERENT
+    # explicit ID and a disjoint email -> NEVER merge currentAccount onto active!
+    # 1. Antigravity
+    p_agy = _make_payload(agy_active_3p_wk=90, claude_active=None)
+    p_agy["result"]["antigravity"]["accounts"][0] = {"id": "agy-1111-aaaa"}
+    p_agy["result"]["rateLimits"]["antigravityAccounts"][0].pop("email", None)
+    p_agy["result"]["antigravity"]["currentAccount"] = {
+        "id": "agy-other-9999",
+        "email": "other-disjoint@example.invalid",
+    }
+    rep_agy = mod.evaluate_rotation(p_agy, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_agy["rotate_needed"] is False
+    agy = rep_agy["providers"]["antigravity"]
+    assert agy["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy["rotate_needed"] is False
+    assert agy["target_account"] is None
+
+    # 2. Claude
+    p_cla = _make_payload(
+        claude_active="cla-1111-aaaa",
+        claude_active_wk=90,
+        claude_active_secondary=90,
+    )
+    p_cla["result"]["claude"]["accounts"][0] = {"id": "cla-1111-aaaa"}
+    p_cla["result"]["claude"]["currentAccount"] = {
+        "id": "cla-other-9999",
+        "email": "other-cla@example.invalid",
+        "organizationUuid": "org-other-cla",
+    }
+    rep_cla = mod.evaluate_rotation(p_cla, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_cla["rotate_needed"] is False
+    cla = rep_cla["providers"]["claude"]
+    assert cla["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert cla["rotate_needed"] is False
+    assert cla["target_account"] is None
+
+    # 3. Codex
+    p_cdx = _make_payload(claude_active=None, codex_active_wk=90, codex_alt_wk=10)
+    p_cdx["result"]["codex"]["accounts"][0] = {
+        "id": "cdx-1111-aaaa",
+        "workspaceLabel": "Personal (Pro)",
+    }
+    p_cdx["result"]["codex"]["currentAccount"] = {
+        "id": "cdx-other-9999",
+        "email": "other-cdx@example.invalid",
+        "providerAccountId": "prov-other-cdx",
+    }
+    rep_cdx = mod.evaluate_rotation(p_cdx, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_cdx["rotate_needed"] is False
+    cdx = rep_cdx["providers"]["codex"]
+    assert cdx["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert cdx["rotate_needed"] is False
+    assert cdx["target_account"] is None
+
+
+def test_r2_p1_1_peer_partial_independent_per_peer_comparison_and_positive_control() -> None:
+    # Peer splits identity types across separate peer rows: one row has email-only and another
+    # row has subject-only. Candidate with subject-only MUST NOT pass via cross-row pooling!
+    p_cand_sub_only = _make_payload(agy_active_3p_wk=90, agy_alt2_wk=100, claude_active=None)
+    p_cand_sub_only["result"]["antigravity"]["accounts"][1] = {
+        "id": "agy-2222-bbbb",
+        "subject": "sub-alt-1",
+    }
+    p_cand_sub_only["result"]["rateLimits"]["antigravityAccounts"][1].pop("email", None)
+
+    # Variant A: peer splits email-only (selectedAccountId) vs subject-only (activeAccountId).
+    remote_split_ids = _make_remote_payload()
+    remote_split_ids["result"]["antigravity"] = {
+        "accounts": [
+            {"id": "rem-agy-email-only", "email": "remote-agy@example.invalid"},
+            {"id": "rem-agy-sub-only", "subject": "sub-remote-agy"},
+        ],
+        "selectedAccountId": "rem-agy-email-only",
+        "activeAccountId": "rem-agy-sub-only",
+    }
+    rep_a = mod.evaluate_rotation(p_cand_sub_only, remote_split_ids, now_ms=NOW_MS)
+    assert rep_a["rotate_needed"] is False
+    assert rep_a["providers"]["antigravity"]["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert rep_a["providers"]["antigravity"]["target_account"] is None
+
+    # Variant B: peer active row has email-only and unbound currentAccount has subject-only.
+    remote_split_cur = _make_remote_payload()
+    remote_split_cur["result"]["antigravity"] = {
+        "accounts": [{"id": "rem-agy-uuid", "email": "remote-agy@example.invalid"}],
+        "activeAccountId": "rem-agy-uuid",
+        "selectedAccountId": "rem-agy-uuid",
+        "currentAccount": {"subject": "sub-remote-agy"},
+    }
+    rep_b = mod.evaluate_rotation(p_cand_sub_only, remote_split_cur, now_ms=NOW_MS)
+    assert rep_b["rotate_needed"] is False
+    assert rep_b["providers"]["antigravity"]["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert rep_b["providers"]["antigravity"]["target_account"] is None
+
+    # Positive control: when candidate carries BOTH comparable disjoint email & subject against
+    # every asserted unbound peer record, rotation succeeds cleanly.
+    p_cand_both = _make_payload(agy_active_3p_wk=90, agy_alt2_wk=100, claude_active=None)
+    rep_pos = mod.evaluate_rotation(p_cand_both, remote_split_cur, now_ms=NOW_MS)
+    assert rep_pos["rotate_needed"] is True
+    assert rep_pos["providers"]["antigravity"]["decision"] == "ROTATE"
+    assert rep_pos["providers"]["antigravity"]["target_account"] == "agy-2222-bbbb"
+
+
+def test_r2_p1_1_conflicts_select_current_no_active_current_and_collision_preservation() -> None:
+    # 1. conflictingSpare: spare has incompatible same-type emails across accounts[] and quota row.
+    p_cs = _make_payload(agy_active_3p_wk=90, agy_alt2_wk=100, claude_active=None)
+    p_cs["result"]["rateLimits"]["antigravityAccounts"][1]["email"] = (
+        "different-alt-one@example.invalid"
+    )
+    rep_cs = mod.evaluate_rotation(p_cs, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_cs["rotate_needed"] is False
+    agy_cs = rep_cs["providers"]["antigravity"]
+    assert agy_cs["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy_cs["target_account"] is None
+    assert "candidate_identity_conflict" in agy_cs["reasons"]
+
+    # 2. conflictingActive: active has incompatible same-type emails across joined records.
+    p_ca = _make_payload(agy_active_3p_wk=90, claude_active=None)
+    p_ca["result"]["rateLimits"]["antigravityAccounts"][0]["email"] = (
+        "contradictory-active@example.invalid"
+    )
+    rep_ca = mod.evaluate_rotation(p_ca, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_ca["rotate_needed"] is False
+    agy_ca = rep_ca["providers"]["antigravity"]
+    assert agy_ca["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy_ca["target_account"] is None
+    assert "active_identity_conflict" in agy_ca["reasons"]
+
+    # 3. conflictingPeer: peer active has incompatible same-type emails across joined records.
+    remote_cp = _make_remote_payload()
+    remote_cp["result"]["rateLimits"] = {
+        "antigravity": {"email": "different-remote@example.invalid"}
+    }
+    rep_cp = mod.evaluate_rotation(
+        _make_payload(agy_active_3p_wk=90, claude_active=None), remote_cp, now_ms=NOW_MS
+    )
+    assert rep_cp["rotate_needed"] is False
+    agy_cp = rep_cp["providers"]["antigravity"]
+    assert agy_cp["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy_cp["peer_verified"] is False
+    assert agy_cp["target_account"] is None
+    assert "remote_peer_identity_conflict" in agy_cp["reasons"]
+
+    # 4. twoConflicts: BOTH active and peer have incompatible same-type emails, AND one collides
+    # with peer -> MUST fail closed while preserving collision & conflict evidence!
+    p_tc = _make_payload(agy_active_3p_wk=90, claude_active=None)
+    p_tc["result"]["rateLimits"]["antigravityAccounts"][0]["email"] = "remote-agy@example.invalid"
+    rep_tc = mod.evaluate_rotation(p_tc, remote_cp, now_ms=NOW_MS)
+    assert rep_tc["rotate_needed"] is False
+    agy_tc = rep_tc["providers"]["antigravity"]
+    assert agy_tc["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy_tc["target_account"] is None
+    assert agy_tc["active_remote_collision"] is True
+    assert "remote_active_pool_collision" in agy_tc["reasons"]
+    assert "remote_peer_identity_conflict" in agy_tc["reasons"]
+    assert "active_identity_conflict" in agy_tc["reasons"]
+
+    # 5. selectCurrent: activeAccountId conflicts with currentAccount.id (or selectedAccountId)
+    # where the second ID is a low-usage account in accounts[] -> MUST exclude EVERY plausible
+    # active target ID and hold PEER_UNVERIFIED_HOLD (NEVER select currentAccount!).
+    p_sc = _make_payload(agy_active_3p_wk=90, agy_alt2_wk=100, claude_active=None)
+    p_sc["result"]["antigravity"]["currentAccount"] = {
+        "id": "agy-2222-bbbb",
+        "email": "alt-one@example.invalid",
+    }
+    rep_sc = mod.evaluate_rotation(p_sc, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_sc["rotate_needed"] is False
+    agy_sc = rep_sc["providers"]["antigravity"]
+    assert agy_sc["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy_sc["target_account"] is None
+    assert agy_sc["tier1_eligible_count"] == 0
+    assert "active_target_conflict" in agy_sc["reasons"]
+
+    # Also test selectedAccountId != activeAccountId on Antigravity (selectCurrent variant).
+    p_sc2 = _make_payload(agy_active_3p_wk=90, agy_alt2_wk=100, claude_active=None)
+    p_sc2["result"]["antigravity"]["selectedAccountId"] = "agy-1111-aaaa"
+    p_sc2["result"]["antigravity"]["activeAccountId"] = "agy-2222-bbbb"
+    rep_sc2 = mod.evaluate_rotation(p_sc2, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_sc2["rotate_needed"] is False
+    agy_sc2 = rep_sc2["providers"]["antigravity"]
+    assert agy_sc2["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy_sc2["target_account"] is None
+    assert agy_sc2["tier1_eligible_count"] == 0
+    assert "active_target_conflict" in agy_sc2["reasons"]
+
+    # 6. noActiveCurrent: activeAccountId/selectedAccountId are None yet currentAccount is present
+    # -> NEVER rotate as clean no_active_account, exclude currentAccount id, preserve collisions!
+    p_nac = _make_payload(agy_active=None, claude_active=None)
+    p_nac["result"]["antigravity"]["currentAccount"] = {
+        "id": "agy-2222-bbbb",
+        "email": "remote-agy@example.invalid",
+    }
+    rep_nac = mod.evaluate_rotation(p_nac, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_nac["rotate_needed"] is False
+    agy_nac = rep_nac["providers"]["antigravity"]
+    assert agy_nac["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert agy_nac["target_account"] is None
+    assert agy_nac["active_remote_collision"] is True
+    assert "remote_active_pool_collision" in agy_nac["reasons"]
+    assert "active_target_conflict" in agy_nac["reasons"]
+
+    # 7. Positive control: matching consistent active/selected/currentAccount IDs rotate cleanly.
+    p_pos = _make_payload(agy_active_3p_wk=90, claude_active=None)
+    p_pos["result"]["antigravity"]["currentAccount"] = {
+        "id": "agy-1111-aaaa",
+        "email": "mac-only@example.invalid",
+    }
+    rep_pos = mod.evaluate_rotation(p_pos, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_pos["rotate_needed"] is True
+    assert rep_pos["providers"]["antigravity"]["decision"] == "ROTATE"
+    assert rep_pos["providers"]["antigravity"]["target_account"] == "agy-2222-bbbb"
+
+
+def test_r2_p1_2_system_target_explicit_binding_auth_and_sysorg_alignment() -> None:
+    # 1. noIdSystem (Claude & Codex): inactive quota row missing accountId alongside
+    # systemDefault.hasAuth=false MUST NOT bind to "system" or select "system".
+    p_noid_cla = _make_payload(claude_active="cla-1111-aaaa")
+    p_noid_cla["result"]["claude"].pop("systemDefaultEmail", None)
+    p_noid_cla["result"]["claude"].pop("systemDefaultOrganizationUuid", None)
+    p_noid_cla["result"]["claude"]["systemDefault"] = {"hasAuth": False}
+    p_noid_cla["result"]["rateLimits"]["inactiveClaudeAccounts"] = [
+        {
+            "email": "orphan-cla@example.invalid",
+            "organizationUuid": "org-orphan-cla",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "max_20x",
+                "updatedAt": NOW_MS - 1000,
+                "weekly": {"usedPercent": 5, "resetsAt": NOW_MS + 3 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            },
+        }
+    ]
+    rep_noid_cla = mod.evaluate_rotation(p_noid_cla, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_noid_cla["providers"]["claude"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_noid_cla["providers"]["claude"]["rotate_needed"] is False
+    assert rep_noid_cla["providers"]["claude"]["target_account"] is None
+
+    p_noid_cdx = _make_payload(claude_active=None, codex_active_wk=90, codex_alt_wk=100)
+    p_noid_cdx["result"]["codex"]["systemDefault"] = {"hasAuth": False}
+    p_noid_cdx["result"]["rateLimits"]["inactiveCodexAccounts"].append(
+        {
+            "email": "orphan-cdx@example.invalid",
+            "providerAccountId": "prov-orphan-cdx",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "weekly": {"usedPercent": 5, "resetsAt": NOW_MS + 2 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            },
+        }
+    )
+    rep_noid_cdx = mod.evaluate_rotation(p_noid_cdx, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_noid_cdx["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_noid_cdx["providers"]["codex"]["rotate_needed"] is False
+    assert rep_noid_cdx["providers"]["codex"]["target_account"] is None
+
+    # 2. systemFalse: explicit systemDefault.hasAuth=false MUST NEVER be selectable as "system"
+    # even when explicit claude-system-default / codex-system-default quota rows exist!
+    p_sf_cla = _make_payload(claude_active="cla-1111-aaaa")
+    p_sf_cla["result"]["claude"]["systemDefault"] = {"hasAuth": False}
+    rep_sf_cla = mod.evaluate_rotation(p_sf_cla, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_sf_cla["providers"]["claude"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_sf_cla["providers"]["claude"]["rotate_needed"] is False
+    assert rep_sf_cla["providers"]["claude"]["target_account"] is None
+
+    p_sf_cdx = _make_payload(claude_active=None, codex_active_wk=90, codex_alt_wk=100)
+    p_sf_cdx["result"]["codex"]["systemDefault"] = {
+        "hasAuth": False,
+        "email": "sys-cdx@example.invalid",
+        "providerAccountId": "prov-sys-cdx",
+    }
+    p_sf_cdx["result"]["rateLimits"]["inactiveCodexAccounts"].append(
+        {
+            "accountId": "codex-system-default",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "weekly": {"usedPercent": 5, "resetsAt": NOW_MS + 2 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            },
+        }
+    )
+    rep_sf_cdx = mod.evaluate_rotation(p_sf_cdx, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_sf_cdx["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_sf_cdx["providers"]["codex"]["rotate_needed"] is False
+    assert rep_sf_cdx["providers"]["codex"]["target_account"] is None
+
+    # 3. sysOrg: matching peer organizationUuid via systemDefaultOrganizationUuid MUST block
+    # BOTH Claude AND Codex!
+    p_org_cla = _make_payload(claude_active="cla-1111-aaaa")
+    p_org_cla["result"]["claude"]["systemDefault"] = {"hasAuth": True}
+    p_org_cla["result"]["claude"]["systemDefaultOrganizationUuid"] = "org-shared-1"
+    rep_org_cla = mod.evaluate_rotation(p_org_cla, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_org_cla["providers"]["claude"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_org_cla["providers"]["claude"]["rotate_needed"] is False
+
+    remote_cdx_org = _make_remote_payload()
+    remote_cdx_org["result"]["codex"]["accounts"][0]["organizationUuid"] = "org-shared-cdx"
+    p_org_cdx = _make_payload(claude_active=None, codex_active_wk=90, codex_alt_wk=100)
+    p_org_cdx["result"]["codex"]["systemDefault"] = {
+        "hasAuth": True,
+        "email": "sys-cdx-disjoint@example.invalid",
+        "providerAccountId": "prov-sys-cdx",
+    }
+    p_org_cdx["result"]["codex"]["systemDefaultOrganizationUuid"] = "org-shared-cdx"
+    p_org_cdx["result"]["rateLimits"]["inactiveCodexAccounts"].append(
+        {
+            "accountId": "codex-system-default",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "weekly": {"usedPercent": 5, "resetsAt": NOW_MS + 2 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            },
+        }
+    )
+    rep_org_cdx = mod.evaluate_rotation(p_org_cdx, remote_cdx_org, now_ms=NOW_MS)
+    assert rep_org_cdx["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_org_cdx["providers"]["codex"]["rotate_needed"] is False
+    assert rep_org_cdx["providers"]["codex"]["target_account"] is None
+
+    # 3b. Colliding/matching system target (email matches remote or local active) is blocked.
+    p_col_sys = _make_payload(claude_active="cla-1111-aaaa")
+    p_col_sys["result"]["claude"]["systemDefault"] = {"hasAuth": True}
+    p_col_sys["result"]["claude"]["systemDefaultEmail"] = "shared-pool@example.invalid"
+    rep_col_sys = mod.evaluate_rotation(p_col_sys, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_col_sys["providers"]["claude"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_col_sys["providers"]["claude"]["rotate_needed"] is False
+
+    # 4. Genuine authenticated disjoint "system" positive controls on BOTH Claude and Codex.
+    p_pos_cdx = _make_payload(claude_active=None, codex_active_wk=90, codex_alt_wk=100)
+    p_pos_cdx["result"]["codex"]["systemDefault"] = {
+        "hasAuth": True,
+        "email": "sys-cdx-disjoint@example.invalid",
+        "providerAccountId": "prov-sys-cdx",
+    }
+    p_pos_cdx["result"]["codex"]["systemDefaultOrganizationUuid"] = "org-sys-cdx-disjoint"
+    p_pos_cdx["result"]["rateLimits"]["inactiveCodexAccounts"].append(
+        {
+            "accountId": "codex-system-default",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "weekly": {"usedPercent": 5, "resetsAt": NOW_MS + 2 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            },
+        }
+    )
+    rep_pos_cdx = mod.evaluate_rotation(p_pos_cdx, remote_cdx_org, now_ms=NOW_MS)
+    assert rep_pos_cdx["providers"]["codex"]["decision"] == "ROTATE"
+    assert rep_pos_cdx["providers"]["codex"]["target_account"] == "system"
+
+    p_pos_cla = _make_payload(claude_active="cla-1111-aaaa")
+    p_pos_cla["result"]["claude"]["systemDefault"] = {"hasAuth": True}
+    rep_pos_cla = mod.evaluate_rotation(p_pos_cla, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_pos_cla["providers"]["claude"]["decision"] == "ROTATE"
+    assert rep_pos_cla["providers"]["claude"]["target_account"] == "system"
+
+
+def test_r2_p1_3_past_no_date_elapsed_unconfirmed_and_astra_item3() -> None:
+    # 1. pastNoDate across ALL 3 providers: fresh 100% active + 90% alternate whose resets passed
+    # 1h earlier with NO updatedAt -> MUST be rejected from BOTH Tier 1 and Tier 2!
+    # Antigravity:
+    p_pnd_agy = _make_payload(agy_active_3p_wk=100, agy_alt2_wk=100, claude_active=None)
+    rl_alt1 = p_pnd_agy["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]
+    rl_alt1.pop("updatedAt", None)
+    rl_alt1["buckets"] = [
+        {"id": "gemini-weekly", "usedPercent": 90, "resetsAt": NOW_MS - HOUR_MS},
+        {"id": "3p-weekly", "usedPercent": 90, "resetsAt": NOW_MS - HOUR_MS},
+    ]
+    rep_pnd_agy = mod.evaluate_rotation(p_pnd_agy, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_pnd_agy["providers"]["antigravity"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_pnd_agy["providers"]["antigravity"]["rotate_needed"] is False
+    assert rep_pnd_agy["providers"]["antigravity"]["tier1_eligible_count"] == 0
+    assert rep_pnd_agy["providers"]["antigravity"]["tier2_escape_count"] == 0
+
+    # Claude:
+    p_pnd_cla = _make_payload(claude_active="cla-1111-aaaa", claude_active_wk=100)
+    rl_cla_sys = p_pnd_cla["result"]["rateLimits"]["inactiveClaudeAccounts"][0]["rateLimits"]
+    rl_cla_sys.pop("updatedAt", None)
+    rl_cla_sys["session"] = {"usedPercent": 90, "resetsAt": NOW_MS - HOUR_MS}
+    rl_cla_sys["weekly"] = {"usedPercent": 90, "resetsAt": NOW_MS - HOUR_MS}
+    rep_pnd_cla = mod.evaluate_rotation(p_pnd_cla, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_pnd_cla["providers"]["claude"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_pnd_cla["providers"]["claude"]["rotate_needed"] is False
+    assert rep_pnd_cla["providers"]["claude"]["tier1_eligible_count"] == 0
+    assert rep_pnd_cla["providers"]["claude"]["tier2_escape_count"] == 0
+
+    # Codex:
+    p_pnd_cdx = _make_payload(claude_active=None, codex_active_wk=100)
+    rl_cdx_alt = p_pnd_cdx["result"]["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]
+    rl_cdx_alt.pop("updatedAt", None)
+    rl_cdx_alt["weekly"] = {"usedPercent": 90, "resetsAt": NOW_MS - HOUR_MS}
+    rep_pnd_cdx = mod.evaluate_rotation(p_pnd_cdx, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_pnd_cdx["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_pnd_cdx["providers"]["codex"]["rotate_needed"] is False
+    assert rep_pnd_cdx["providers"]["codex"]["tier1_eligible_count"] == 0
+    assert rep_pnd_cdx["providers"]["codex"]["tier2_escape_count"] == 0
+
+    # 2. Observation N-20s with reset N-10s (elapsed_unconfirmed -> raw 76.0 preserved, distinct
+    # from measured zero, DEGRADED_HOLD, all_healthy_idle=False) vs reset N-30s (confirming
+    # post-reset sample -> measured 76.0, HEALTHY_HOLD, all_healthy_idle=True).
+    p_elap = _make_payload(claude_active=None)
+    for d in (
+        p_elap["result"]["rateLimits"]["antigravity"],
+        p_elap["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"],
+    ):
+        d["updatedAt"] = NOW_MS - 20_000
+        d["buckets"] = [
+            {"id": "gemini-weekly", "usedPercent": 64, "resetsAt": NOW_MS + 4 * DAY_MS},
+            {"id": "3p-weekly", "usedPercent": 76, "resetsAt": NOW_MS - 10_000},
+        ]
+    rep_elap = mod.evaluate_rotation(p_elap, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_elap["rotate_needed"] is False
+    assert rep_elap["all_healthy_idle"] is False
+    assert rep_elap["overall_status"] == "DEGRADED_HOLD"
+    agy_elap = rep_elap["providers"]["antigravity"]
+    assert agy_elap["decision"] == "DEGRADED_HOLD"
+    assert agy_elap["active_max_used_pct"] == 76.0
+    assert agy_elap["active_buckets_fresh"] is False
+    assert agy_elap["active_has_elapsed_unconfirmed"] is True
+    assert agy_elap["active_bucket_provenance"]["3p-weekly"] == "elapsed_unconfirmed"
+    assert agy_elap["active_bucket_provenance"]["gemini-weekly"] == "measured"
+
+    p_post = _make_payload(claude_active=None)
+    for d in (
+        p_post["result"]["rateLimits"]["antigravity"],
+        p_post["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"],
+    ):
+        d["updatedAt"] = NOW_MS - 20_000
+        d["buckets"] = [
+            {"id": "gemini-weekly", "usedPercent": 64, "resetsAt": NOW_MS + 4 * DAY_MS},
+            {"id": "3p-weekly", "usedPercent": 76, "resetsAt": NOW_MS - 30_000},
+        ]
+    rep_post = mod.evaluate_rotation(p_post, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_post["rotate_needed"] is False
+    assert rep_post["all_healthy_idle"] is True
+    assert rep_post["overall_status"] == "ALL_HEALTHY_IDLE"
+    agy_post = rep_post["providers"]["antigravity"]
+    assert agy_post["decision"] == "HEALTHY_HOLD"
+    assert agy_post["active_max_used_pct"] == 76.0
+    assert agy_post["active_has_elapsed_unconfirmed"] is False
+    assert agy_post["active_bucket_provenance"]["3p-weekly"] == "measured"
+
+    # 2b. Future reset and genuine measured zero (0.0 fresh, future reset) stay measured/healthy.
+    p_zero = _make_payload(
+        agy_active_3p_wk=0,
+        agy_active_gem_wk=0,
+        claude_active=None,
+        claude_sys_wk=0,
+        claude_sys_5h=0,
+        codex_active_wk=0,
+    )
+    rep_zero = mod.evaluate_rotation(p_zero, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_zero["all_healthy_idle"] is True
+    assert rep_zero["overall_status"] == "ALL_HEALTHY_IDLE"
+    assert rep_zero["providers"]["antigravity"]["active_max_used_pct"] == 0.0
+    assert rep_zero["providers"]["antigravity"]["active_bucket_provenance"]["3p-weekly"] == (
+        "measured"
+    )
+    assert (
+        agy_elap["active_max_used_pct"]
+        != rep_zero["providers"]["antigravity"]["active_max_used_pct"]
+    )
+
+    # 3. ASTRA item 3: 4-window Orca 1.4.308 cached 100% elapsed spare (updatedAt N-2h,
+    # resetsAt N-1h) MUST NOT become selectable Tier-1 0.0 and MUST be rejected from Tier 1 & 2!
+    remote_live = _make_remote_payload(
+        remote_agy_email="live-remote@example.invalid",
+        remote_agy_sub="google-sub-remote",
+    )
+    p_a3 = _make_live_orca_14308_antigravity_payload(active_3p_wk=100)
+    alt_rl = p_a3["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]
+    alt_rl["updatedAt"] = NOW_MS - 2 * HOUR_MS
+    alt_rl["session"] = {"usedPercent": 100, "resetsAt": NOW_MS - HOUR_MS}
+    alt_rl["weekly"] = {"usedPercent": 100, "resetsAt": NOW_MS - HOUR_MS}
+    for b in alt_rl["buckets"]:
+        b["usedPercent"] = 100
+        b["resetsAt"] = NOW_MS - HOUR_MS
+    rep_a3 = mod.evaluate_rotation(p_a3, remote_live, now_ms=NOW_MS)
+    agy_a3 = rep_a3["providers"]["antigravity"]
+    assert agy_a3["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert agy_a3["rotate_needed"] is False
+    assert agy_a3["tier1_eligible_count"] == 0
+    assert agy_a3["tier2_escape_count"] == 0
+
+    # 4. Positive control: verified measured-spare Tier-2 hard-trigger escape still succeeds.
+    p_t2_ok = _make_live_orca_14308_antigravity_payload(
+        active_3p_wk=100, alt1_gem_wk=90, alt1_3p_wk=85
+    )
+    rep_t2_ok = mod.evaluate_rotation(p_t2_ok, remote_live, now_ms=NOW_MS)
+    assert rep_t2_ok["providers"]["antigravity"]["decision"] == "ROTATE"
+    assert rep_t2_ok["providers"]["antigravity"]["selection_tier"] == "tier2_exhaustion_escape"
+    assert rep_t2_ok["providers"]["antigravity"]["target_account"] == "agy-live-2222"
+
+
+def test_r2_p2_1_strict_antigravity_no_plan_family_and_weekly_validation() -> None:
+    remote_live = _make_remote_payload(
+        remote_agy_email="live-remote@example.invalid",
+        remote_agy_sub="google-sub-remote",
+    )
+    # Reject 2880-minute "weekly", contradictory 300-minute "weekly", misleading substrings,
+    # contradictory family metadata, and unknown family buckets on omitted-planType Antigravity.
+    bad_bucket_sets: list[tuple[str, list[dict[str, Any]]]] = [
+        (
+            "2880m_window",
+            [
+                {
+                    "id": "gemini-weekly",
+                    "group": "Gemini",
+                    "windowMinutes": 2880,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 2 * DAY_MS,
+                },
+                {
+                    "id": "3p-weekly",
+                    "group": "Third-Party",
+                    "windowMinutes": 2880,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 2 * DAY_MS,
+                },
+            ],
+        ),
+        (
+            "contradictory_300m_weekly",
+            [
+                {
+                    "id": "gemini-weekly",
+                    "group": "Gemini",
+                    "name": "Gemini Weekly",
+                    "windowMinutes": 300,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * HOUR_MS,
+                },
+                {
+                    "id": "3p-weekly",
+                    "group": "Third-Party",
+                    "name": "Third-Party Weekly",
+                    "windowMinutes": 300,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * HOUR_MS,
+                },
+            ],
+        ),
+        (
+            "misleading_substrings",
+            [
+                {"id": "mygemini-weekend", "usedPercent": 10, "resetsAt": NOW_MS + DAY_MS},
+                {"id": "3phase-biweekly", "usedPercent": 10, "resetsAt": NOW_MS + DAY_MS},
+            ],
+        ),
+        (
+            "contradictory_family_meta",
+            [
+                {
+                    "id": "gemini-weekly",
+                    "group": "Third-Party",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+                {
+                    "id": "3p-weekly",
+                    "group": "Third-Party",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+            ],
+        ),
+        (
+            "unknown_family_bucket",
+            [
+                {
+                    "id": "gemini-weekly",
+                    "group": "Gemini",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+                {
+                    "id": "3p-weekly",
+                    "group": "Third-Party",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+                {
+                    "id": "mystery-weekly",
+                    "group": "Other",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+            ],
+        ),
+    ]
+    for label, buckets in bad_bucket_sets:
+        p = _make_live_orca_14308_antigravity_payload(active_3p_wk=100)
+        p["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["buckets"] = buckets
+        rep = mod.evaluate_rotation(p, remote_live, now_ms=NOW_MS)
+        agy = rep["providers"]["antigravity"]
+        assert agy["decision"] == "NO_HEALTHY_ALTERNATE", label
+        assert agy["rotate_needed"] is False, label
+        assert agy["tier1_eligible_count"] == 0, label
+        assert agy["tier2_escape_count"] == 0, label
+
+    # Genuine Orca 1.4.308 shape (gemini-weekly 10080, gemini-5h 300, 3p-weekly 10080, 3p-5h 300)
+    # stays accepted cleanly.
+    rep_ok = mod.evaluate_rotation(
+        _make_live_orca_14308_antigravity_payload(), remote_live, now_ms=NOW_MS
+    )
+    assert rep_ok["providers"]["antigravity"]["decision"] == "ROTATE"
+    assert rep_ok["providers"]["antigravity"]["target_account"] == "agy-live-2222"
+
+
+def test_r2_p2_2_stale_soft_signal_guard_old_trigger_no_reset_and_active_old_trigger() -> None:
+    # 1. oldTriggerNoReset: 96h-old 82% (and 100%) active with NO resetsAt -> DEGRADED_HOLD.
+    for used in (82, 100):
+        p_no_reset = _make_payload(claude_active=None, codex_alt_wk=10)
+        p_no_reset["result"]["rateLimits"]["codex"] = {
+            "provider": "codex",
+            "status": "ok",
+            "planType": "pro",
+            "updatedAt": NOW_MS - 96 * HOUR_MS,
+            "weekly": {"usedPercent": used},
+            "extraUsage": {"enabled": False},
+        }
+        rep_nr = mod.evaluate_rotation(p_no_reset, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_nr["rotate_needed"] is False, used
+        assert rep_nr["all_healthy_idle"] is False, used
+        assert rep_nr["providers"]["codex"]["decision"] == "DEGRADED_HOLD", used
+        assert rep_nr["providers"]["codex"]["target_account"] is None, used
+
+    # 2. activeOldTrigger: 96h-old 82% / 90% soft reading WITH future resetsAt -> DEGRADED_HOLD.
+    for used in (82, 90):
+        p_old = _make_payload(claude_active=None, codex_alt_wk=10)
+        p_old["result"]["rateLimits"]["codex"] = {
+            "provider": "codex",
+            "status": "ok",
+            "planType": "pro",
+            "updatedAt": NOW_MS - 96 * HOUR_MS,
+            "weekly": {"usedPercent": used, "resetsAt": NOW_MS + 3 * DAY_MS},
+            "extraUsage": {"enabled": False},
+        }
+        rep_old = mod.evaluate_rotation(p_old, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_old["rotate_needed"] is False, used
+        assert rep_old["all_healthy_idle"] is False, used
+        assert rep_old["providers"]["codex"]["decision"] == "DEGRADED_HOLD", used
+        assert rep_old["providers"]["codex"]["target_account"] is None, used
+
+    # 3. Positive control: fresh 82% active still triggers rotation cleanly.
+    rep_fresh = mod.evaluate_rotation(
+        _make_payload(claude_active=None, codex_active_wk=82, codex_alt_wk=10),
+        _make_remote_payload(),
+        now_ms=NOW_MS,
+    )
+    assert rep_fresh["rotate_needed"] is True
+    assert rep_fresh["providers"]["codex"]["decision"] == "ROTATE"
+    assert rep_fresh["providers"]["codex"]["target_account"] == "cdx-2222-bbbb"
+
+
+def test_r2_p2_3_strict_ok_and_active_id_validation_local_and_peer() -> None:
+    # 1. Reject non-boolean ok values on BOTH local and peer payloads.
+    for bad_ok in ("false", "true", 0, 1, [], None):
+        p_local = _make_payload(agy_active_3p_wk=90, claude_active=None)
+        p_local["ok"] = bad_ok
+        rep_l = mod.evaluate_rotation(p_local, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_l["rotate_needed"] is False, bad_ok
+        assert rep_l["local_ok"] is False, bad_ok
+        assert rep_l["overall_status"] == "LOCAL_DATA_INVALID", bad_ok
+
+        p_remote = _make_remote_payload()
+        p_remote["ok"] = bad_ok
+        rep_r = mod.evaluate_rotation(
+            _make_payload(agy_active_3p_wk=90, claude_active=None), p_remote, now_ms=NOW_MS
+        )
+        assert rep_r["rotate_needed"] is False, bad_ok
+        assert rep_r["overall_status"] == "PEER_UNVERIFIED_HOLD", bad_ok
+        for prov in mod.PROVIDERS:
+            assert rep_r["providers"][prov]["peer_verified"] is False, (bad_ok, prov)
+
+    # 2. Reject malformed activeAccountId / selectedAccountId on BOTH local and peer payloads.
+    for bad_id in (["agy-1111-aaaa"], 123, "", "   ", True, {"id": "x"}):
+        p_l_id = _make_payload(agy_active_3p_wk=90, claude_active=None)
+        p_l_id["result"]["antigravity"]["activeAccountId"] = bad_id
+        rep_lid = mod.evaluate_rotation(p_l_id, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_lid["rotate_needed"] is False, bad_id
+        assert rep_lid["providers"]["antigravity"]["decision"] == "LOCAL_DATA_INVALID", bad_id
+
+        p_r_id = _make_remote_payload()
+        p_r_id["result"]["codex"]["activeAccountId"] = bad_id
+        rep_rid = mod.evaluate_rotation(
+            _make_payload(claude_active=None, codex_active_wk=90, codex_alt_wk=10),
+            p_r_id,
+            now_ms=NOW_MS,
+        )
+        assert rep_rid["rotate_needed"] is False, bad_id
+        assert rep_rid["providers"]["codex"]["peer_verified"] is False, bad_id
+        assert rep_rid["providers"]["codex"]["decision"] == "PEER_UNVERIFIED_HOLD", bad_id
+
+    # 3. Retain bare valid payloads (valid boolean ok=True AND omitted ok on local and peer).
+    bare_local = _make_payload(agy_active_3p_wk=90, claude_active=None)["result"]
+    bare_remote = _make_remote_payload()["result"]
+    rep_bare = mod.evaluate_rotation(bare_local, bare_remote, now_ms=NOW_MS)
+    assert rep_bare["local_ok"] is True
+    assert rep_bare["rotate_needed"] is True
+    assert rep_bare["providers"]["antigravity"]["decision"] == "ROTATE"
+    assert rep_bare["providers"]["antigravity"]["target_account"] == "agy-2222-bbbb"
+
+
+def test_r2_p2_4_duplicate_labels_equal_ts_quota_arbitrary_used_and_astra_1_2() -> None:
+    # 1. overwritten100: 100% then 10% under the same label -> max is ALWAYS 100.0 (both orders).
+    for pair in ([100, 10], [10, 100]):
+        p_o100 = _make_payload(agy_active_3p_wk=100, agy_alt2_wk=100, claude_active=None)
+        p_o100["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["buckets"] = [
+            {"id": "gemini-weekly", "usedPercent": 10, "resetsAt": NOW_MS + 4 * DAY_MS},
+            {"id": "3p-weekly", "usedPercent": pair[0], "resetsAt": NOW_MS + 4 * DAY_MS},
+            {"id": "3p-weekly", "usedPercent": pair[1], "resetsAt": NOW_MS + 4 * DAY_MS},
+        ]
+        rep_o100 = mod.evaluate_rotation(p_o100, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_o100["providers"]["antigravity"]["decision"] == "NO_HEALTHY_ALTERNATE", pair
+        assert rep_o100["providers"]["antigravity"]["tier1_eligible_count"] == 0, pair
+        assert rep_o100["providers"]["antigravity"]["tier2_escape_count"] == 0, pair
+
+    # 2. duplicateQuota: equal-timestamp duplicate rows in inactiveCodexAccounts (100% vs 10%)
+    # MUST return NO_VIABLE_BACKUP identically in BOTH orderings!
+    row_100 = {
+        "accountId": "cdx-2222-bbbb",
+        "rateLimits": {
+            "status": "ok",
+            "planType": "pro",
+            "updatedAt": NOW_MS - 1000,
+            "weekly": {"usedPercent": 100, "resetsAt": NOW_MS + 2 * DAY_MS},
+            "extraUsage": {"enabled": False},
+        },
+    }
+    row_10 = {
+        "accountId": "cdx-2222-bbbb",
+        "rateLimits": {
+            "status": "ok",
+            "planType": "pro",
+            "updatedAt": NOW_MS - 1000,
+            "weekly": {"usedPercent": 10, "resetsAt": NOW_MS + 2 * DAY_MS},
+            "extraUsage": {"enabled": False},
+        },
+    }
+    for rows in ([row_100, row_10], [row_10, row_100]):
+        p_dq = _make_payload(claude_active=None, codex_active_wk=90)
+        p_dq["result"]["rateLimits"]["inactiveCodexAccounts"] = rows
+        rep_dq = mod.evaluate_rotation(p_dq, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_dq["rotate_needed"] is False
+        assert rep_dq["overall_status"] == "NO_VIABLE_BACKUP"
+        assert rep_dq["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE"
+        assert rep_dq["providers"]["codex"]["target_account"] is None
+
+    # 3. Arbitrary objects carrying usedPercent=0 & malformed usedPercent values rejected!
+    p_arb = _make_payload(claude_active=None, codex_active_wk=100)
+    p_arb["result"]["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"] = {
+        "status": "ok",
+        "planType": "pro",
+        "updatedAt": NOW_MS - 1000,
+        "weekly": None,
+        "arbitraryMeta": {"usedPercent": 0, "resetsAt": NOW_MS + 2 * DAY_MS},
+        "extraUsage": {"enabled": False},
+    }
+    rep_arb = mod.evaluate_rotation(p_arb, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_arb["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_arb["providers"]["codex"]["tier1_eligible_count"] == 0
+    assert rep_arb["providers"]["codex"]["tier2_escape_count"] == 0
+
+    for bad_val in ({"usedPercent": 0}, [0], "0", False, True, float("nan"), float("inf"), -1):
+        p_bad_u = _make_payload(claude_active=None, codex_active_wk=100)
+        p_bad_u["result"]["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["weekly"] = {
+            "usedPercent": bad_val,
+            "resetsAt": NOW_MS + 2 * DAY_MS,
+        }
+        rep_bu = mod.evaluate_rotation(p_bad_u, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_bu["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE", bad_val
+
+    # 4. Conflicting reset epochs across duplicate labels -> DEGRADED_HOLD (active) & skip spare.
+    p_cre = _make_payload(claude_active=None)
+    for d in (
+        p_cre["result"]["rateLimits"]["antigravity"],
+        p_cre["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"],
+    ):
+        d["buckets"] = [
+            {"id": "gemini-weekly", "usedPercent": 64, "resetsAt": NOW_MS + 4 * DAY_MS},
+            {"id": "3p-weekly", "usedPercent": 30, "resetsAt": NOW_MS + 2 * DAY_MS},
+            {"id": "3P-WEEKLY", "usedPercent": 40, "resetsAt": NOW_MS + 5 * DAY_MS},
+        ]
+    rep_cre = mod.evaluate_rotation(p_cre, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_cre["rotate_needed"] is False
+    assert rep_cre["all_healthy_idle"] is False
+    assert rep_cre["providers"]["antigravity"]["decision"] == "DEGRADED_HOLD"
+
+    p_cre_sp = _make_payload(agy_active_3p_wk=100, agy_alt2_wk=100, claude_active=None)
+    p_cre_sp["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["buckets"] = [
+        {"id": "gemini-weekly", "usedPercent": 20, "resetsAt": NOW_MS + 4 * DAY_MS},
+        {"id": "3p-weekly", "usedPercent": 10, "resetsAt": NOW_MS + 2 * DAY_MS},
+        {"id": "3P-WEEKLY", "usedPercent": 15, "resetsAt": NOW_MS + 5 * DAY_MS},
+    ]
+    rep_cre_sp = mod.evaluate_rotation(p_cre_sp, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_cre_sp["providers"]["antigravity"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_cre_sp["providers"]["antigravity"]["tier1_eligible_count"] == 0
+    assert rep_cre_sp["providers"]["antigravity"]["tier2_escape_count"] == 0
+
+    # 5. ASTRA 1/2: BOTH input orderings of 3p-weekly / 3P-WEEKLY at 88 and 12 with Gemini 64
+    # (active -> aggregate max ALWAYS 88.0, ROTATE) and candidate Gemini 50 (BOTH orderings agree
+    # identically on eligibility & max 88.0), PLUS distinct-label controls.
+    active_results: list[dict[str, Any]] = []
+    for order in (
+        [("3p-weekly", 88), ("3P-WEEKLY", 12)],
+        [("3P-WEEKLY", 12), ("3p-weekly", 88)],
+    ):
+        p_a1 = _make_payload(claude_active=None)
+        buckets = [
+            {"id": "gemini-weekly", "usedPercent": 64, "resetsAt": NOW_MS + 4 * DAY_MS},
+            {"id": order[0][0], "usedPercent": order[0][1], "resetsAt": NOW_MS + 5 * DAY_MS},
+            {"id": order[1][0], "usedPercent": order[1][1], "resetsAt": NOW_MS + 5 * DAY_MS},
+        ]
+        p_a1["result"]["rateLimits"]["antigravity"]["buckets"] = buckets
+        p_a1["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["buckets"] = buckets
+        rep_a1 = mod.evaluate_rotation(p_a1, _make_remote_payload(), now_ms=NOW_MS)
+        agy_a1 = rep_a1["providers"]["antigravity"]
+        assert agy_a1["active_max_used_pct"] == 88.0, order
+        assert agy_a1["active_3p_max_used_pct"] == 88.0, order
+        assert agy_a1["active_gemini_max_used_pct"] == 64.0, order
+        assert agy_a1["decision"] == "ROTATE", order
+        active_results.append(agy_a1)
+    assert active_results[0] == active_results[1]
+
+    cand_results: list[dict[str, Any]] = []
+    for order in (
+        [("3p-weekly", 88), ("3P-WEEKLY", 12)],
+        [("3P-WEEKLY", 12), ("3p-weekly", 88)],
+    ):
+        p_a2 = _make_payload(agy_active_3p_wk=90, agy_alt2_wk=100, claude_active=None)
+        p_a2["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["buckets"] = [
+            {"id": "gemini-weekly", "usedPercent": 50, "resetsAt": NOW_MS + 4 * DAY_MS},
+            {"id": order[0][0], "usedPercent": order[0][1], "resetsAt": NOW_MS + 5 * DAY_MS},
+            {"id": order[1][0], "usedPercent": order[1][1], "resetsAt": NOW_MS + 5 * DAY_MS},
+        ]
+        rep_a2 = mod.evaluate_rotation(p_a2, _make_remote_payload(), now_ms=NOW_MS)
+        agy_a2 = rep_a2["providers"]["antigravity"]
+        assert agy_a2["decision"] == "NO_HEALTHY_ALTERNATE", order
+        assert agy_a2["tier1_eligible_count"] == 0, order
+        assert agy_a2["tier2_escape_count"] == 1, order
+        cand_results.append(agy_a2)
+    assert cand_results[0] == cand_results[1]
+
+    # 5. Distinct-label positive control: 3p-weekly (12%) & 3p-5h (20%) with different resets
+    # do NOT conflict and stay healthy / Tier-1 eligible!
+    p_dist = _make_payload(claude_active=None)
+    dist_buckets = [
+        {"id": "gemini-weekly", "usedPercent": 64, "resetsAt": NOW_MS + 4 * DAY_MS},
+        {"id": "3p-weekly", "usedPercent": 12, "resetsAt": NOW_MS + 5 * DAY_MS},
+        {"id": "3p-5h", "usedPercent": 20, "resetsAt": NOW_MS + 3 * HOUR_MS},
+    ]
+    p_dist["result"]["rateLimits"]["antigravity"]["buckets"] = dist_buckets
+    p_dist["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["buckets"] = dist_buckets
+    rep_dist = mod.evaluate_rotation(p_dist, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_dist["all_healthy_idle"] is True
+    assert rep_dist["providers"]["antigravity"]["decision"] == "HEALTHY_HOLD"
+    assert rep_dist["providers"]["antigravity"]["active_max_used_pct"] == 64.0
+
+    # 6. Duplicate labels with differing observation ages preserve oldest updatedAt / stale
+    # evidence in BOTH input orderings!
+    for dup_order in (
+        [
+            {
+                "id": "3p-weekly",
+                "usedPercent": 20,
+                "resetsAt": NOW_MS + 5 * DAY_MS,
+                "updatedAt": NOW_MS - 80 * HOUR_MS,
+            },
+            {
+                "id": "3P-WEEKLY",
+                "usedPercent": 15,
+                "resetsAt": NOW_MS + 5 * DAY_MS,
+                "updatedAt": NOW_MS - 10_000,
+            },
+        ],
+        [
+            {
+                "id": "3P-WEEKLY",
+                "usedPercent": 15,
+                "resetsAt": NOW_MS + 5 * DAY_MS,
+                "updatedAt": NOW_MS - 10_000,
+            },
+            {
+                "id": "3p-weekly",
+                "usedPercent": 20,
+                "resetsAt": NOW_MS + 5 * DAY_MS,
+                "updatedAt": NOW_MS - 80 * HOUR_MS,
+            },
+        ],
+    ):
+        p_age = _make_payload(agy_active_3p_wk=90, agy_alt2_wk=100, claude_active=None)
+        p_age["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["buckets"] = [
+            {"id": "gemini-weekly", "usedPercent": 10, "resetsAt": NOW_MS + 4 * DAY_MS},
+            *dup_order,
+        ]
+        rep_age = mod.evaluate_rotation(p_age, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_age["providers"]["antigravity"]["decision"] == "NO_HEALTHY_ALTERNATE"
+        assert rep_age["providers"]["antigravity"]["tier1_eligible_count"] == 0
+        assert rep_age["providers"]["antigravity"]["stale_alternates_count"] >= 1
+
+
+def test_r2_nb1_rounding_81_999_boundary_for_stale_unverified_count_and_trigger() -> None:
+    # Clarified 2-decimal (round(..., 2)) convention applies uniformly to BOTH live trigger
+    # threshold AND stale_unverified_count (81.99 -> 81.99 < 82; 81.999 -> 82.0; 82.0 -> 82.0).
+    for used, expect_su, expect_count, expect_pct in (
+        (81.99, False, 0, 81.99),
+        (81.999, True, 1, 82.0),
+        (82.0, True, 1, 82.0),
+    ):
+        p_su = _make_payload(claude_active=None, codex_alt_wk=10)
+        p_su["result"]["rateLimits"]["codex"] = {
+            "provider": "codex",
+            "status": "ok",
+            "planType": "pro",
+            "updatedAt": NOW_MS - 30 * HOUR_MS,
+            "session": {"usedPercent": used, "resetsAt": NOW_MS - 25 * HOUR_MS},
+            "weekly": {"usedPercent": 20, "resetsAt": NOW_MS + 4 * DAY_MS},
+            "extraUsage": {"enabled": False},
+        }
+        rep_su = mod.evaluate_rotation(p_su, _make_remote_payload(), now_ms=NOW_MS)
+        cdx = rep_su["providers"]["codex"]
+        assert cdx["active_max_used_pct"] == expect_pct, used
+        assert cdx["active_stale_unverified"] is expect_su, used
+        assert cdx["stale_unverified_count"] == expect_count, used
+        assert cdx["decision"] == "DEGRADED_HOLD", used
+        assert cdx["rotate_needed"] is False, used
+
+        # Matching live trigger boundary control (fresh future reset).
+        p_live = _make_payload(claude_active=None, codex_alt_wk=10)
+        p_live["result"]["rateLimits"]["codex"]["weekly"]["usedPercent"] = used
+        rep_live = mod.evaluate_rotation(p_live, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_live["providers"]["codex"]["active_max_used_pct"] == expect_pct, used
+        assert rep_live["providers"]["codex"]["rotate_needed"] is expect_su, used
+
+
+@pytest.mark.parametrize("pretty", [False, True], ids=["compact", "pretty"])
+@pytest.mark.parametrize("remote_flag", ["--remote-json", "--wsl-json"])
+def test_r2_cli_mocked_fetch_and_precheck_guard_end_to_end(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    pretty: bool,
+    remote_flag: str,
+) -> None:
+    fault_dir = tmp_path / "faults"
+    env = {
+        **os.environ,
+        "ORCA_PRECHECK_FAULT_DIR": str(fault_dir),
+        "PRECHECK_GUARD_NO_NOTIFY": "1",
+    }
+    remote_p = tmp_path / "remote.json"
+    remote_p.write_text(json.dumps(_make_remote_payload()), encoding="utf-8")
+
+    # 1. Direct CLI (compact/--pretty + --remote-json/--wsl-json) on pastNoDate -> exit 1.
+    p_pnd = _make_payload(claude_active=None, codex_active_wk=100)
+    rl_alt = p_pnd["result"]["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]
+    rl_alt.pop("updatedAt", None)
+    rl_alt["weekly"] = {"usedPercent": 90, "resetsAt": NOW_MS - HOUR_MS}
+    pnd_p = tmp_path / "pnd.json"
+    pnd_p.write_text(json.dumps(p_pnd), encoding="utf-8")
+
+    argv = [
+        "--local-json",
+        str(pnd_p),
+        remote_flag,
+        str(remote_p),
+        "--now-ms",
+        str(NOW_MS),
+    ]
+    if pretty:
+        argv.append("--pretty")
+    rc = mod.main(argv)
+    assert rc == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["overall_status"] == "NO_VIABLE_BACKUP"
+    assert doc["providers"]["codex"]["tier2_escape_count"] == 0
+
+    # 2. Mocked normal fetch path on wrongJoin -> exit 1, PEER_UNVERIFIED_HOLD.
+    p_wj = _make_payload(agy_active_3p_wk=90, claude_active=None)
+    p_wj["result"]["antigravity"]["accounts"][0] = {"id": "agy-1111-aaaa"}
+    p_wj["result"]["rateLimits"]["antigravityAccounts"][0].pop("email", None)
+    p_wj["result"]["antigravity"]["currentAccount"] = {
+        "id": "agy-other-9999",
+        "email": "other-disjoint@example.invalid",
+    }
+    monkeypatch.setattr(mod, "_fetch_local_orca", lambda _t: p_wj)
+    monkeypatch.setattr(mod, "_fetch_wsl_orca", lambda *_a: (_make_remote_payload(), None))
+    mock_argv = ["--now-ms", str(NOW_MS)] + (["--pretty"] if pretty else [])
+    rc_mock = mod.main(mock_argv)
+    assert rc_mock == 1
+    doc_mock = json.loads(capsys.readouterr().out)
+    assert doc_mock["rotate_needed"] is False
+    assert doc_mock["providers"]["antigravity"]["decision"] == "PEER_UNVERIFIED_HOLD"
+
+    # 3. precheck_guard.py wrapper on ASTRA 1/2 duplicate case-folded active (88 then 12) -> exit 0.
+    p_a1 = _make_payload(claude_active=None)
+    b_a1 = [
+        {"id": "gemini-weekly", "usedPercent": 64, "resetsAt": NOW_MS + 4 * DAY_MS},
+        {"id": "3p-weekly", "usedPercent": 88, "resetsAt": NOW_MS + 5 * DAY_MS},
+        {"id": "3P-WEEKLY", "usedPercent": 12, "resetsAt": NOW_MS + 5 * DAY_MS},
+    ]
+    p_a1["result"]["rateLimits"]["antigravity"]["buckets"] = b_a1
+    p_a1["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["buckets"] = b_a1
+    a1_p = tmp_path / "a1.json"
+    a1_p.write_text(json.dumps(p_a1), encoding="utf-8")
+
+    cmd = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "precheck_guard.py"),
+        "r2-astra1",
+        "--",
+        sys.executable,
+        str(PRECHECK_SCRIPT),
+        "--local-json",
+        str(a1_p),
+        remote_flag,
+        str(remote_p),
+        "--now-ms",
+        str(NOW_MS),
+    ]
+    if pretty:
+        cmd.append("--pretty")
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "@" not in proc.stdout
+    assert not (fault_dir / "precheck-fault-r2-astra1.json").exists()
+    gdoc = json.loads(proc.stdout)
+    assert gdoc["providers"]["antigravity"]["active_max_used_pct"] == 88.0
+    assert gdoc["providers"]["antigravity"]["decision"] == "ROTATE"
+    assert gdoc["providers"]["antigravity"]["target_account"] == "agy-2222-bbbb"
+
+    # 4. precheck_guard.py wrapper on quiet exit-1 pastNoDate -> exit 1, zero fault file!
+    cmd_quiet = [
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "precheck_guard.py"),
+        "r2-pnd-quiet",
+        "--",
+        sys.executable,
+        str(PRECHECK_SCRIPT),
+        "--local-json",
+        str(pnd_p),
+        remote_flag,
+        str(remote_p),
+        "--now-ms",
+        str(NOW_MS),
+    ]
+    if pretty:
+        cmd_quiet.append("--pretty")
+    proc_q = subprocess.run(cmd_quiet, env=env, capture_output=True, text=True, check=False)
+    assert proc_q.returncode == 1, proc_q.stderr
+    assert "@" not in proc_q.stdout
+    assert not (fault_dir / "precheck-fault-r2-pnd-quiet.json").exists()
+    qdoc = json.loads(proc_q.stdout)
+    assert qdoc["overall_status"] == "NO_VIABLE_BACKUP"
+    assert qdoc["providers"]["codex"]["tier2_escape_count"] == 0
+
+
+def test_r2_hardening_orphan_wrong_rl_peer_cross_conflict_and_contradictory_weekly() -> None:
+    # 1. Orphan activeAccountId with a DIFFERENT explicit accountId on top-level rateLimits must
+    # NOT merge the conflicting rateLimits identity onto the orphan active target.
+    p_orphan_rl = _make_payload(
+        agy_active="agy-orphan-9999", agy_active_3p_wk=90, claude_active=None
+    )
+    p_orphan_rl["result"]["rateLimits"]["antigravity"]["accountId"] = "agy-other-8888"
+    p_orphan_rl["result"]["rateLimits"]["antigravity"]["email"] = "other-disjoint@example.invalid"
+    rep_orphan_rl = mod.evaluate_rotation(p_orphan_rl, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_orphan_rl["rotate_needed"] is False
+    agy_orl = rep_orphan_rl["providers"]["antigravity"]
+    assert agy_orl["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert "active_target_conflict" in agy_orl["reasons"]
+    assert "active_identity_missing" in agy_orl["reasons"]
+
+    # 2. Peer cross-unbound-row conflict: active account has email-only, while unbound
+    # currentAccount and unbound rateLimits carry incompatible same-type subjects -> conflict!
+    remote_cross = _make_remote_payload()
+    remote_cross["result"]["antigravity"]["accounts"] = [
+        {"id": "rem-agy-uuid", "email": "remote-agy@example.invalid"}
+    ]
+    remote_cross["result"]["antigravity"]["currentAccount"] = {"subject": "sub-peer-a"}
+    remote_cross["result"]["rateLimits"] = {"antigravity": {"subject": "sub-peer-b"}}
+    rep_cross = mod.evaluate_rotation(
+        _make_payload(agy_active_3p_wk=90, claude_active=None), remote_cross, now_ms=NOW_MS
+    )
+    assert rep_cross["rotate_needed"] is False
+    assert rep_cross["providers"]["antigravity"]["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert rep_cross["providers"]["antigravity"]["peer_verified"] is False
+    assert "remote_peer_identity_conflict" in rep_cross["providers"]["antigravity"]["reasons"]
+
+    # 3. Duplicate labels with mixed post-reset high usage + old pre-reset low usage aggregate
+    # uniformly to stale_unverified=True in BOTH input orderings.
+    dups = [
+        {
+            "id": "3p-weekly",
+            "usedPercent": 90,
+            "resetsAt": NOW_MS - HOUR_MS,
+            "updatedAt": NOW_MS - 10_000,
+        },
+        {
+            "id": "3P-WEEKLY",
+            "usedPercent": 20,
+            "resetsAt": NOW_MS - HOUR_MS,
+            "updatedAt": NOW_MS - 80 * HOUR_MS,
+        },
+    ]
+    for order in (dups, list(reversed(dups))):
+        p_mix = _make_payload(claude_active=None)
+        for d in (
+            p_mix["result"]["rateLimits"]["antigravity"],
+            p_mix["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"],
+        ):
+            d["buckets"] = [
+                {"id": "gemini-weekly", "usedPercent": 20, "resetsAt": NOW_MS + 4 * DAY_MS},
+                *order,
+            ]
+        rep_mix = mod.evaluate_rotation(p_mix, _make_remote_payload(), now_ms=NOW_MS)
+        agy_m = rep_mix["providers"]["antigravity"]
+        assert agy_m["decision"] == "DEGRADED_HOLD"
+        assert agy_m["active_stale_unverified"] is True
+        assert agy_m["stale_unverified_count"] == 1
+        assert agy_m["active_max_used_pct"] == 90.0
+
+    # 4. Antigravity omitted-planType rejects monthly-labeled 10080m buckets and extra
+    # contradictory 300m "weekly" buckets even alongside valid 10080m weekly buckets.
+    remote_live = _make_remote_payload(
+        remote_agy_email="live-remote@example.invalid",
+        remote_agy_sub="google-sub-remote",
+    )
+    for bad_label, bad_buckets in (
+        (
+            "monthly_10080m",
+            [
+                {
+                    "id": "gemini-monthly",
+                    "group": "Gemini",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+                {
+                    "id": "3p-weekly",
+                    "group": "Third-Party",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+            ],
+        ),
+        (
+            "extra_contradictory_weekly_300m",
+            [
+                {
+                    "id": "gemini-weekly",
+                    "group": "Gemini",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+                {
+                    "id": "3p-weekly",
+                    "group": "Third-Party",
+                    "windowMinutes": 10080,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * DAY_MS,
+                },
+                {
+                    "id": "3p-weekly-fake",
+                    "group": "Third-Party",
+                    "windowMinutes": 300,
+                    "usedPercent": 10,
+                    "resetsAt": NOW_MS + 3 * HOUR_MS,
+                },
+            ],
+        ),
+    ):
+        p_cw = _make_live_orca_14308_antigravity_payload(active_3p_wk=100)
+        p_cw["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["buckets"] = (
+            bad_buckets
+        )
+        rep_cw = mod.evaluate_rotation(p_cw, remote_live, now_ms=NOW_MS)
+        assert rep_cw["providers"]["antigravity"]["decision"] == "NO_HEALTHY_ALTERNATE", bad_label
+        assert rep_cw["providers"]["antigravity"]["tier1_eligible_count"] == 0, bad_label
+        assert rep_cw["providers"]["antigravity"]["tier2_escape_count"] == 0, bad_label
+
+    # 5. Whitespace-only bucket id falls back to name for normalized duplicate aggregation.
+    p_ws = _make_payload(claude_active=None)
+    ws_buckets = [
+        {"id": "gemini-weekly", "usedPercent": 64, "resetsAt": NOW_MS + 4 * DAY_MS},
+        {"id": "   ", "name": "3p-weekly", "usedPercent": 88, "resetsAt": NOW_MS + 5 * DAY_MS},
+        {"id": "3P-WEEKLY", "usedPercent": 12, "resetsAt": NOW_MS + 5 * DAY_MS},
+    ]
+    p_ws["result"]["rateLimits"]["antigravity"]["buckets"] = ws_buckets
+    p_ws["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["buckets"] = ws_buckets
+    rep_ws = mod.evaluate_rotation(p_ws, _make_remote_payload(), now_ms=NOW_MS)
+    assert rep_ws["providers"]["antigravity"]["active_max_used_pct"] == 88.0
+    assert rep_ws["providers"]["antigravity"]["decision"] == "ROTATE"
+
+    # 6. Malformed rateLimits[provider].accountId rejected on BOTH local and peer payloads.
+    for bad_id in (["bad"], "", "   ", 42):
+        p_lrl = _make_payload(agy_active_3p_wk=90, claude_active=None)
+        p_lrl["result"]["rateLimits"]["antigravity"]["accountId"] = bad_id
+        rep_lrl = mod.evaluate_rotation(p_lrl, _make_remote_payload(), now_ms=NOW_MS)
+        assert rep_lrl["providers"]["antigravity"]["decision"] == "LOCAL_DATA_INVALID", bad_id
+
+        p_rrl = _make_remote_payload()
+        p_rrl["result"]["rateLimits"] = {"antigravity": {"accountId": bad_id}}
+        rep_rrl = mod.evaluate_rotation(
+            _make_payload(agy_active_3p_wk=90, claude_active=None), p_rrl, now_ms=NOW_MS
+        )
+        assert rep_rrl["providers"]["antigravity"]["decision"] == "PEER_UNVERIFIED_HOLD", bad_id
+        assert rep_rrl["providers"]["antigravity"]["peer_verified"] is False, bad_id
+        assert (
+            rep_rrl["providers"]["antigravity"]["peer_unverified_reason"]
+            == "remote_peer_active_id_malformed"
+        ), bad_id

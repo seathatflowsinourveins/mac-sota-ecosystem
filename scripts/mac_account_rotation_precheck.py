@@ -19,36 +19,54 @@ eligibility across ``antigravity``, ``claude``, and ``codex``:
   payload, missing remote active identity hashes, an existing active account lacking
   verifiable peer-comparable identity hashes, or candidate accounts lacking comparable
   typed identity hashes).
-- Note on identity capture time (NB-1): quota ``updatedAt`` reflects quota-snapshot
-  observation age only; ``updatedAt`` age alone cannot prove when account identity
-  metadata was captured.
+- Note on identity capture time & rounding (NB-1): quota ``updatedAt`` reflects
+  quota-snapshot observation age only; ``updatedAt`` age alone cannot prove when
+  account identity metadata was captured. Bucket usage percentages use the pinned
+  2-decimal rounding convention (``round(float(used), 2)``) uniformly across both
+  live trigger threshold checks AND ``stale_unverified`` / ``stale_unverified_count``
+  classification (so ``81.99`` stays ``81.99`` < 82.0 while ``81.999`` rounds to
+  ``82.0`` >= 82.0).
 - Triggers rotation for a provider ONLY when:
-  (A) Local acquisition is valid, cross-host peer isolation is verified, and any
-      existing active account has verifiable peer-comparable identity hashes; AND
-  (B) The active account is absent (``no_active_account``) OR has a verified live
-      trigger:
-      * any non-``stale_unverified`` quota bucket >= threshold (default 82% used /
-        < 18% remaining), OR
+  (A) Local acquisition is valid (strict boolean ``ok`` when present and valid
+      active IDs), cross-host peer isolation is verified per independent peer
+      principal without cross-row pooling, active target pointers and joined
+      records are conflict-free, and any existing active account has verifiable
+      peer-comparable identity hashes; AND
+  (B) The active account is absent (``no_active_account`` without a conflicting
+      ``currentAccount``) OR has a verified live trigger:
+      * any fresh (within ``max_stale_hours``) measured (non-``elapsed_unconfirmed``,
+        non-``stale_unverified``, non-conflicting-reset) quota bucket >= threshold
+        (default 82% used / < 18% remaining), OR a dated future-reset measured
+        bucket >= 100% (hard exhaustion) — ordinary stale high soft readings
+        (e.g. 96h-old 82%) and elapsed-unconfirmed windows hold degraded/quiet
+        without waking rotation, OR
       * explicit error status (``status`` not in ``{"ok", "unknown"}``), OR
       * ``extraUsage.enabled == True`` or ``extraUsageEnabled == True`` ($0 card guard), OR
       * cross-host pool collision with the remote peer's active account for the
         same provider (matched via typed one-way SHA-256 identity hashes — never
         emitting raw emails or org names);
   AND
-  (C) At least one verified-paid, ``$0``-card (``extraUsage != true`` /
-      ``extraUsageEnabled != true``), valid-measured-quota (including both Gemini
-      and Third-Party families for Antigravity, with paid dual-family weekly shape
-      when Orca omits ``planType`` on Antigravity), non-``stale_unverified``,
-      comparably identity-disjoint alternate exists:
+  (C) At least one explicitly bound & authenticated (for ``system``, requiring
+      explicit system binding and authenticated state, never missing-ID inactive
+      rows or ``hasAuth=false``), verified-paid, ``$0``-card (``extraUsage != true`` /
+      ``extraUsageEnabled != true``), valid non-elapsed measured-quota (preserving
+      raw readings and per-window provenance ``measured`` / ``elapsed_unconfirmed`` /
+      ``unknown``, never certifying expired/elapsed capacity without post-reset
+      confirmation ``updatedAt > resetsAt``, enforcing known Gemini/3p families
+      and 10080-minute weekly consistency when Orca omits ``planType`` on
+      Antigravity), non-``stale_unverified``, conflict-free, comparably
+      identity-disjoint alternate exists:
       * Tier 1 (``tier1_healthy``): fresh (within ``max_stale_hours``, including dual
-        Gemini and ``3p-*`` bucket freshness for Antigravity) with max used% < threshold
-        (earliest positive future reset tie-breaker, then lowest max used%); OR
+        Gemini and ``3p-*`` bucket freshness for Antigravity) measured capacity
+        with max used% < threshold (earliest positive future reset tie-breaker,
+        then lowest max used%); OR
       * Tier 2 escape (``tier2_exhaustion_escape``): only when the active account is
         hard-blocked (verified live exhaustion >= 100%, explicit error status,
         extraUsage enabled, colliding, or missing) and no Tier 1 alternate exists,
         choosing a non-exhausted (< 100%) verified-paid ``$0``-card valid-measured-quota
-        non-``stale_unverified`` comparably-disjoint fallback (preferring fresh over
-        ordinary stale).
+        (non-``elapsed_unconfirmed``, non-``unknown``, non-conflicting-reset,
+        non-``stale_unverified``) comparably-disjoint fallback (preferring fresh
+        over ordinary stale).
 
 Exit codes (Orca ``--precheck`` / ``precheck_guard.py`` contract):
   - ``0``: Actionable verified safe rotation needed for >= 1 provider
@@ -73,7 +91,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeIs
 
 SCHEMA_VERSION = "tier0.mac-account-rotation-precheck.v2"
 PROVIDERS: tuple[str, ...] = ("antigravity", "claude", "codex")
@@ -88,6 +106,41 @@ HOUR_MS = 3_600_000
 SHORT_STALE_UNVERIFIED_MS = int(round(SHORT_STALE_UNVERIFIED_HOURS * HOUR_MS))
 SYSTEM_ALIAS = "system"
 SYSTEM_ACCOUNT_IDS = frozenset({"claude-system-default", "codex-system-default", "system"})
+_SYSTEM_IDS_BY_PROVIDER: dict[str, frozenset[str]] = {
+    "claude": frozenset({"claude-system-default", "system"}),
+    "codex": frozenset({"codex-system-default", "system"}),
+}
+
+WEEKLY_WINDOW_MINUTES = 10_080
+WEEKLY_WINDOW_SECONDS = 604_800
+
+PROVENANCE_MEASURED = "measured"
+PROVENANCE_ELAPSED_UNCONFIRMED = "elapsed_unconfirmed"
+PROVENANCE_UNKNOWN = "unknown"
+
+_KNOWN_TOP_LEVEL_QUOTA_KEYS: frozenset[str] = frozenset(
+    {
+        "session",
+        "weekly",
+        "secondaryweekly",
+        "secondary_weekly",
+        "primary",
+        "secondary",
+        "fivehour",
+        "five_hour",
+        "5h",
+        "sevenday",
+        "seven_day",
+        "7d",
+        "daily",
+        "monthly",
+        "opus",
+        "sonnet",
+        "haiku",
+        "codex",
+        "spark",
+    }
+)
 
 SELECTION_TIER_HEALTHY = "tier1_healthy"
 SELECTION_TIER_ESCAPE = "tier2_exhaustion_escape"
@@ -227,19 +280,43 @@ class AccountSnapshot:
     max_used_pct: float | None
     earliest_resets_at_ms: int | None
     identity_hashes: frozenset[IdentityHash] = field(default_factory=frozenset)
+    has_identity_conflict: bool = False
+    is_selectable: bool = True
     updated_at_ms: int | None = None
     bucket_summary: dict[str, float] = field(default_factory=dict)
+    bucket_provenance: dict[str, str] = field(default_factory=dict)
     verified_max_used_pct: float | None = None
+    verified_hard_exhausted: bool = False
     has_valid_quota: bool = False
     is_stale: bool = False
     stale_reasons: tuple[str, ...] = ()
     stale_unverified: bool = False
     stale_unverified_reasons: tuple[str, ...] = ()
+    has_elapsed_unconfirmed: bool = False
+    elapsed_unconfirmed_reasons: tuple[str, ...] = ()
+    has_unknown_provenance: bool = False
+    has_conflicting_resets: bool = False
     gemini_max_used_pct: float | None = None
     third_party_max_used_pct: float | None = None
     dual_bucket_live: bool | None = None
     dual_weekly_live: bool | None = None
     antigravity_paid_shape: bool = False
+
+
+@dataclass(frozen=True)
+class _PeerPrincipal:
+    label: str
+    identity_hashes: frozenset[IdentityHash]
+    has_conflict: bool = False
+
+
+@dataclass(frozen=True)
+class _ProviderExtraction:
+    snapshots: list[AccountSnapshot]
+    active_target: str | None
+    plausible_active_targets: frozenset[str]
+    plausible_active_principals: tuple[_PeerPrincipal, ...]
+    active_target_conflict: bool = False
 
 
 def _hash_identity(id_type: str, raw: Any) -> IdentityHash | None:
@@ -291,12 +368,24 @@ def _extract_identity_hashes_from_dict(obj: Any) -> set[IdentityHash]:
     return hashes
 
 
+def _has_same_type_conflict(hashes: frozenset[IdentityHash]) -> bool:
+    """Return True when a principal carries >= 2 distinct digests for the same id_type."""
+    seen: dict[str, str] = {}
+    for id_type, digest in hashes:
+        prev = seen.get(id_type)
+        if prev is not None and prev != digest:
+            return True
+        seen[id_type] = digest
+    return False
+
+
 def _compare_identities(left: frozenset[IdentityHash], right: frozenset[IdentityHash]) -> str:
-    """Compare two typed identity sets.
+    """Compare two typed identity sets (collision checked first; rejects same-type conflicts).
 
     Returns:
       - ``"collision"``: at least one identical ``(id_type, digest)`` pair overlaps.
       - ``"missing"``: at least one side has no identity evidence at all.
+      - ``"conflict"``: either side has incompatible same-type identity values across joined rows.
       - ``"incomparable"``: both sides have hashes, but share zero common ``id_type`` namespaces.
       - ``"disjoint"``: >= 1 common ``id_type`` exists on both sides AND zero values overlap.
     """
@@ -304,9 +393,54 @@ def _compare_identities(left: frozenset[IdentityHash], right: frozenset[Identity
         return "collision"
     if not left or not right:
         return "missing"
+    if _has_same_type_conflict(left) or _has_same_type_conflict(right):
+        return "conflict"
     left_types = {id_type for id_type, _ in left}
     right_types = {id_type for id_type, _ in right}
     if not (left_types & right_types):
+        return "incomparable"
+    return "disjoint"
+
+
+def _compare_against_peer_principals(
+    local_hashes: frozenset[IdentityHash],
+    peer_principals: tuple[_PeerPrincipal, ...],
+) -> str:
+    """Compare a local principal independently against every asserted remote peer principal.
+
+    NEVER pools/flattens identity types across separate peer rows: returns ``"disjoint"``
+    ONLY when every asserted peer principal is individually verified disjoint and zero peer
+    principal collides, conflicts, lacks identity, or lacks comparable identity types.
+    """
+    if not peer_principals:
+        return "missing"
+    # Always check collisions across ALL asserted peer principals first so collision evidence
+    # is never masked by conflicts or missing/incomparable rows.
+    for principal in peer_principals:
+        if local_hashes & principal.identity_hashes:
+            return "collision"
+    if not local_hashes:
+        return "missing"
+    saw_conflict = _has_same_type_conflict(local_hashes)
+    saw_missing = False
+    saw_incomparable = False
+    for principal in peer_principals:
+        if principal.has_conflict:
+            saw_conflict = True
+        cmp = _compare_identities(local_hashes, principal.identity_hashes)
+        if cmp == "collision":
+            return "collision"
+        if cmp == "conflict":
+            saw_conflict = True
+        elif cmp == "missing":
+            saw_missing = True
+        elif cmp == "incomparable":
+            saw_incomparable = True
+    if saw_conflict:
+        return "conflict"
+    if saw_missing:
+        return "missing"
+    if saw_incomparable:
         return "incomparable"
     return "disjoint"
 
@@ -317,10 +451,41 @@ def _short_id(target: str) -> str:
     return target[:8]
 
 
-def _normalize_target(account_id: str | None) -> str:
-    if not account_id or account_id in SYSTEM_ACCOUNT_IDS:
+def _normalize_explicit_target(provider: str, account_id: str | None) -> str | None:
+    """Normalize an explicit non-empty account ID; NEVER binds missing/blank IDs to 'system'."""
+    if not isinstance(account_id, str):
+        return None
+    cleaned = account_id.strip()
+    if not cleaned:
+        return None
+    if cleaned in _SYSTEM_IDS_BY_PROVIDER.get(provider, frozenset()):
         return SYSTEM_ALIAS
-    return account_id
+    return cleaned
+
+
+def _validate_payload_ok(payload: dict[str, Any]) -> str | None:
+    """Validate optional top-level ``ok`` field strictly (boolean ``True`` or omitted only)."""
+    if "ok" not in payload:
+        return None
+    raw_ok = payload["ok"]
+    if raw_ok is True:
+        return None
+    if raw_ok is False:
+        return "ok_false"
+    return "ok_invalid"
+
+
+def _validate_optional_id_field(obj: dict[str, Any], key: str) -> tuple[bool, str | None]:
+    """Validate an optional ID field (omitted/None or non-empty non-whitespace string only)."""
+    if key not in obj or obj[key] is None:
+        return (True, None)
+    raw = obj[key]
+    if not isinstance(raw, str):
+        return (False, None)
+    cleaned = raw.strip()
+    if not cleaned:
+        return (False, None)
+    return (True, cleaned)
 
 
 def _normalize_plan_token(raw: Any) -> str | None:
@@ -402,25 +567,33 @@ def _is_paid_account(
     return provider == "antigravity"
 
 
-_WORD_3P_RE = re.compile(r"(?:^|[^a-z0-9])3p(?:$|[^a-z0-9])")
+_TOKEN_3P_RE = re.compile(r"(?:^|[^a-z0-9])(?:3p|third[-_\s]?party)(?:$|[^a-z0-9])")
+_TOKEN_GEMINI_RE = re.compile(r"(?:^|[^a-z0-9])gemini(?:$|[^a-z0-9])")
+_NEGATED_FAMILY_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:non|not|no|anti|un)[-_\s]?(?:gemini|3p|third[-_\s]?party)(?:$|[^a-z0-9])"
+)
+_WEEKLY_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])(?:weekly|7d|7[-_\s]?day(?:s)?|1w)(?:$|[^a-z0-9])")
+_NEGATED_WEEKLY_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:bi|non|not|semi|sub)[-_\s]?weekly(?:$|[^a-z0-9])"
+)
+_SHORT_WINDOW_TOKEN_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:5h|session|hourly|daily|1d|24h|2d|48h)(?:$|[^a-z0-9])"
+)
+_LONG_EXTRA_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])(?:monthly|30d|long)(?:$|[^a-z0-9])")
 
 
 def _is_3p_bucket(label: str) -> bool:
     low = label.strip().lower()
-    if not low:
+    if not low or _NEGATED_FAMILY_RE.search(low):
         return False
-    return (
-        low.startswith("3p")
-        or bool(_WORD_3P_RE.search(low))
-        or "third-party" in low
-        or "third_party" in low
-        or "third party" in low
-    )
+    return bool(_TOKEN_3P_RE.search(low))
 
 
 def _is_gemini_bucket(label: str) -> bool:
     low = label.strip().lower()
-    return bool(low) and not _is_3p_bucket(low) and "gemini" in low
+    if not low or _NEGATED_FAMILY_RE.search(low):
+        return False
+    return bool(_TOKEN_GEMINI_RE.search(low))
 
 
 def _bucket_text_fields(name: str, bucket: dict[str, Any]) -> tuple[str, ...]:
@@ -433,53 +606,88 @@ def _bucket_text_fields(name: str, bucket: dict[str, Any]) -> tuple[str, ...]:
 
 def _classify_antigravity_bucket_family(name: str, bucket: dict[str, Any]) -> str | None:
     fields = _bucket_text_fields(name, bucket)
-    if any(_is_3p_bucket(val) for val in fields):
+    if any(_NEGATED_FAMILY_RE.search(val) for val in fields):
+        return None
+    has_3p = any(_is_3p_bucket(val) for val in fields)
+    has_gemini = any(_is_gemini_bucket(val) for val in fields)
+    if has_3p and has_gemini:
+        # Reject contradictory family metadata across id/group/name.
+        return None
+    if has_3p:
         return "3p"
-    if any(_is_gemini_bucket(val) for val in fields):
+    if has_gemini:
         return "gemini"
     return None
 
 
+def _is_finite_number(raw: Any) -> TypeIs[int | float]:
+    return isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw)
+
+
 def _is_weekly_bucket(name: str, bucket: dict[str, Any]) -> bool:
-    for low in _bucket_text_fields(name, bucket):
-        if any(tok in low for tok in ("weekly", "week", "7d")):
-            return True
-    win_mins = bucket.get("windowMinutes")
-    if (
-        isinstance(win_mins, (int, float))
-        and not isinstance(win_mins, bool)
-        and math.isfinite(win_mins)
-        and win_mins >= 2880
-    ):
+    fields = _bucket_text_fields(name, bucket)
+    has_short_contradiction = any(_SHORT_WINDOW_TOKEN_RE.search(low) for low in fields)
+    has_negated_weekly = any(_NEGATED_WEEKLY_RE.search(low) for low in fields)
+    has_long_contradiction = any(_LONG_EXTRA_TOKEN_RE.search(low) for low in fields)
+
+    has_win_mins = "windowMinutes" in bucket and bucket["windowMinutes"] is not None
+    has_win_secs = "windowSeconds" in bucket and bucket["windowSeconds"] is not None
+
+    if has_win_mins or has_win_secs:
+        if has_short_contradiction or has_negated_weekly or has_long_contradiction:
+            return False
+        if has_win_mins:
+            win_mins = bucket["windowMinutes"]
+            if (
+                not _is_finite_number(win_mins)
+                or abs(float(win_mins) - WEEKLY_WINDOW_MINUTES) > 1e-6
+            ):
+                return False
+        if has_win_secs:
+            win_secs = bucket["windowSeconds"]
+            if (
+                not _is_finite_number(win_secs)
+                or abs(float(win_secs) - WEEKLY_WINDOW_SECONDS) > 1e-3
+            ):
+                return False
         return True
-    win_secs = bucket.get("windowSeconds")
-    return (
-        isinstance(win_secs, (int, float))
-        and not isinstance(win_secs, bool)
-        and math.isfinite(win_secs)
-        and win_secs >= 172_800
+
+    if has_short_contradiction or has_negated_weekly or has_long_contradiction:
+        return False
+    return any(_WEEKLY_TOKEN_RE.search(low) for low in fields)
+
+
+def _has_contradictory_weekly_window(name: str, bucket: dict[str, Any]) -> bool:
+    """Return True when bucket text asserts weekly yet explicit window metadata disagrees."""
+    fields = _bucket_text_fields(name, bucket)
+    claims_weekly = any(
+        _WEEKLY_TOKEN_RE.search(low) and not _NEGATED_WEEKLY_RE.search(low) for low in fields
     )
+    if not claims_weekly:
+        return False
+    has_win_mins = "windowMinutes" in bucket and bucket["windowMinutes"] is not None
+    has_win_secs = "windowSeconds" in bucket and bucket["windowSeconds"] is not None
+    if has_win_mins:
+        win_mins = bucket["windowMinutes"]
+        if not _is_finite_number(win_mins) or abs(float(win_mins) - WEEKLY_WINDOW_MINUTES) > 1e-6:
+            return True
+    if has_win_secs:
+        win_secs = bucket["windowSeconds"]
+        if not _is_finite_number(win_secs) or abs(float(win_secs) - WEEKLY_WINDOW_SECONDS) > 1e-3:
+            return True
+    return False
 
 
 def _is_long_bucket(name: str, bucket: dict[str, Any]) -> bool:
-    for low in _bucket_text_fields(name, bucket):
-        if any(tok in low for tok in ("weekly", "week", "7d", "monthly", "30d", "long")):
-            return True
-    win_mins = bucket.get("windowMinutes")
-    if (
-        isinstance(win_mins, (int, float))
-        and not isinstance(win_mins, bool)
-        and math.isfinite(win_mins)
-        and win_mins >= 2880
-    ):
+    if _is_weekly_bucket(name, bucket):
         return True
+    win_mins = bucket.get("windowMinutes")
+    if _is_finite_number(win_mins):
+        return float(win_mins) >= WEEKLY_WINDOW_MINUTES
     win_secs = bucket.get("windowSeconds")
-    return (
-        isinstance(win_secs, (int, float))
-        and not isinstance(win_secs, bool)
-        and math.isfinite(win_secs)
-        and win_secs >= 172_800
-    )
+    if _is_finite_number(win_secs):
+        return float(win_secs) >= WEEKLY_WINDOW_SECONDS
+    return any(_LONG_EXTRA_TOKEN_RE.search(low) for low in _bucket_text_fields(name, bucket))
 
 
 def _parse_epoch_ms(raw: Any) -> int | None:
@@ -494,6 +702,24 @@ def _parse_epoch_ms(raw: Any) -> int | None:
 
 
 @dataclass
+class _BucketObservation:
+    raw_rounded: float | None
+    resets_ms: int | None
+    has_invalid_reset: bool
+    updated_ms: int | None
+    missing_updated: bool
+    stale_age: bool
+    elapsed_unconfirmed: bool
+    stale_unverified: bool
+    family: str | None
+    is_weekly: bool
+    from_buckets_list: bool
+    is_long: bool = False
+    contradictory_weekly: bool = False
+    is_invalid: bool = False
+
+
+@dataclass
 class _QuotaMetrics:
     status: str
     plan_type: str | None
@@ -501,30 +727,64 @@ class _QuotaMetrics:
     extra_usage_enabled: bool
     max_used_pct: float | None
     verified_max_used_pct: float | None
+    verified_hard_exhausted: bool
     has_valid_quota: bool
     antigravity_paid_shape: bool
     earliest_resets_at_ms: int | None
     updated_at_ms: int | None
     bucket_summary: dict[str, float]
+    bucket_provenance: dict[str, str]
     is_stale: bool
     stale_reasons: tuple[str, ...]
     stale_unverified: bool
     stale_unverified_reasons: tuple[str, ...]
+    has_elapsed_unconfirmed: bool
+    elapsed_unconfirmed_reasons: tuple[str, ...]
+    has_unknown_provenance: bool
+    has_conflicting_resets: bool
     gemini_max_used_pct: float | None
     third_party_max_used_pct: float | None
     dual_bucket_live: bool | None
     dual_weekly_live: bool | None
 
 
+def _parse_reset_field(bucket: dict[str, Any]) -> tuple[int | None, bool]:
+    """Parse optional ``resetsAt`` -> ``(epoch_ms, is_invalid)``; ``0``/``None`` means unset."""
+    if "resetsAt" not in bucket or bucket["resetsAt"] is None:
+        return (None, False)
+    raw = bucket["resetsAt"]
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+        if raw == 0:
+            return (None, False)
+        if raw > 0:
+            return (int(raw), False)
+    return (None, True)
+
+
+def _normalize_bucket_label(raw: Any, fallback: str) -> str:
+    label = str(raw).strip().lower().replace(" ", "_") if raw is not None else ""
+    if not label or "@" in label:
+        return fallback
+    return label
+
+
 def _extract_quota_metrics(
-    rate_limits: dict[str, Any] | None,
+    rate_limits: dict[str, Any] | list[dict[str, Any]] | None,
     now_ms: int,
     *,
     provider: str = "",
     threshold_pct: float = DEFAULT_THRESHOLD_PCT,
     max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
 ) -> _QuotaMetrics:
-    if not isinstance(rate_limits, dict):
+    rows: list[dict[str, Any]]
+    if isinstance(rate_limits, dict):
+        rows = [rate_limits]
+    elif isinstance(rate_limits, list):
+        rows = [r for r in rate_limits if isinstance(r, dict)]
+    else:
+        rows = []
+
+    if not rows:
         return _QuotaMetrics(
             status="unknown",
             plan_type=None,
@@ -532,166 +792,368 @@ def _extract_quota_metrics(
             extra_usage_enabled=False,
             max_used_pct=None,
             verified_max_used_pct=None,
+            verified_hard_exhausted=False,
             has_valid_quota=False,
             antigravity_paid_shape=False,
             earliest_resets_at_ms=None,
             updated_at_ms=None,
             bucket_summary={},
+            bucket_provenance={},
             is_stale=True,
             stale_reasons=("missing_rate_limits",),
             stale_unverified=False,
             stale_unverified_reasons=(),
+            has_elapsed_unconfirmed=False,
+            elapsed_unconfirmed_reasons=(),
+            has_unknown_provenance=False,
+            has_conflicting_resets=False,
             gemini_max_used_pct=None,
             third_party_max_used_pct=None,
             dual_bucket_live=False if provider == "antigravity" else None,
             dual_weekly_live=False if provider == "antigravity" else None,
         )
 
-    status = str(rate_limits.get("status") or "unknown").strip().lower()
-    rl_plans, has_invalid_explicit_plan = _extract_plan_evidence(rate_limits)
-    plan_type = rl_plans[0] if rl_plans else None
+    # Order-independent status aggregation across merged quota rows:
+    # explicit error statuses beat "unknown", which beats "ok".
+    row_statuses = [str(r.get("status") or "unknown").strip().lower() for r in rows]
+    explicit_errors = sorted({s for s in row_statuses if s not in ("ok", "unknown")})
+    if explicit_errors:
+        status = explicit_errors[0]
+    elif any(s == "unknown" for s in row_statuses):
+        status = "unknown"
+    else:
+        status = "ok"
 
-    extra_usage_enabled = _has_extra_usage_enabled(rate_limits)
-
-    # Note (NB-1): updatedAt reflects quota observation age only, not identity capture time.
-    updated_at_ms = _parse_epoch_ms(rate_limits.get("updatedAt"))
+    all_rl_plans: list[str] = []
+    has_invalid_explicit_plan = False
+    extra_usage_enabled = False
+    row_updated_values: list[int] = []
+    any_row_missing_updated = False
     max_stale_ms = int(round(max_stale_hours * HOUR_MS))
-
     stale_reasons: list[str] = []
     stale_unverified_reasons: list[str] = []
-    if updated_at_ms is None:
+    elapsed_unconfirmed_reasons: list[str] = []
+
+    for r in rows:
+        r_plans, r_invalid = _extract_plan_evidence(r)
+        for p_tok in r_plans:
+            if p_tok not in all_rl_plans:
+                all_rl_plans.append(p_tok)
+        if r_invalid:
+            has_invalid_explicit_plan = True
+        if _has_extra_usage_enabled(r):
+            extra_usage_enabled = True
+        r_upd = _parse_epoch_ms(r.get("updatedAt"))
+        if r_upd is None:
+            any_row_missing_updated = True
+        else:
+            row_updated_values.append(r_upd)
+
+    plan_type = all_rl_plans[0] if all_rl_plans else None
+    # Note (NB-1): updatedAt reflects quota observation age only, not identity capture time.
+    # Across merged duplicate rows, take the oldest observation timestamp and preserve missingness.
+    updated_at_ms = min(row_updated_values) if row_updated_values else None
+    if any_row_missing_updated or updated_at_ms is None:
         stale_reasons.append("missing_updated_at")
-    elif (now_ms - updated_at_ms) > max_stale_ms:
+    if updated_at_ms is not None and (now_ms - updated_at_ms) > max_stale_ms:
         stale_reasons.append("snapshot_stale")
 
+    bucket_obs_by_label: dict[str, list[_BucketObservation]] = {}
+    has_invalid_bucket = False
+
+    def _collect_bucket(
+        label: str,
+        bucket: Any,
+        row_updated_ms: int | None,
+        *,
+        from_buckets_list: bool,
+    ) -> None:
+        nonlocal has_invalid_bucket
+        if not isinstance(bucket, dict):
+            has_invalid_bucket = True
+            stale_reasons.append(f"invalid_bucket_reading:{label}")
+            bucket_obs_by_label.setdefault(label, []).append(
+                _BucketObservation(
+                    raw_rounded=None,
+                    resets_ms=None,
+                    has_invalid_reset=False,
+                    updated_ms=row_updated_ms,
+                    missing_updated=(row_updated_ms is None),
+                    stale_age=(
+                        row_updated_ms is not None and (now_ms - row_updated_ms) > max_stale_ms
+                    ),
+                    elapsed_unconfirmed=False,
+                    stale_unverified=False,
+                    family=None,
+                    is_weekly=False,
+                    from_buckets_list=from_buckets_list,
+                    is_invalid=True,
+                )
+            )
+            return
+
+        used = bucket.get("usedPercent")
+        if not _is_finite_number(used) or float(used) < 0.0:
+            has_invalid_bucket = True
+            stale_reasons.append(f"invalid_bucket_reading:{label}")
+            bucket_obs_by_label.setdefault(label, []).append(
+                _BucketObservation(
+                    raw_rounded=None,
+                    resets_ms=None,
+                    has_invalid_reset=False,
+                    updated_ms=row_updated_ms,
+                    missing_updated=(row_updated_ms is None),
+                    stale_age=(
+                        row_updated_ms is not None and (now_ms - row_updated_ms) > max_stale_ms
+                    ),
+                    elapsed_unconfirmed=False,
+                    stale_unverified=False,
+                    family=_classify_antigravity_bucket_family(label, bucket),
+                    is_weekly=_is_weekly_bucket(label, bucket),
+                    from_buckets_list=from_buckets_list,
+                    is_invalid=True,
+                )
+            )
+            return
+
+        resets_ms, has_invalid_reset = _parse_reset_field(bucket)
+        has_explicit_bucket_upd = "updatedAt" in bucket
+        bucket_updated_raw = bucket.get("updatedAt")
+        bucket_updated_ms = (
+            _parse_epoch_ms(bucket_updated_raw) if has_explicit_bucket_upd else row_updated_ms
+        )
+        missing_updated = bucket_updated_ms is None
+        stale_age = bucket_updated_ms is not None and (now_ms - bucket_updated_ms) > max_stale_ms
+
+        # Pinned 2-decimal rounding convention (NB-1): applied uniformly across triggers AND
+        # stale_unverified / stale_unverified_count (81.99 -> 81.99 < 82.0; 81.999 -> 82.0 >= 82.0).
+        raw_rounded = round(float(used), 2)
+        is_long_bucket = _is_long_bucket(label, bucket)
+        unverified_age_limit_ms = max_stale_ms if is_long_bucket else SHORT_STALE_UNVERIFIED_MS
+
+        # P1-3: Preserve raw readings and classify elapsed_unconfirmed whenever resetsAt <= now_ms
+        # without a confirming post-reset sample (updatedAt is None or updatedAt <= resetsAt).
+        # NEVER fabricate 0.0 from clock passage alone.
+        elapsed_unconfirmed = (
+            resets_ms is not None
+            and resets_ms <= now_ms
+            and (bucket_updated_ms is None or bucket_updated_ms <= resets_ms)
+        )
+        bucket_stale_unverified = (
+            elapsed_unconfirmed
+            and bucket_updated_ms is not None
+            and raw_rounded >= threshold_pct
+            and (now_ms - bucket_updated_ms) > unverified_age_limit_ms
+        )
+
+        bucket_obs_by_label.setdefault(label, []).append(
+            _BucketObservation(
+                raw_rounded=raw_rounded,
+                resets_ms=resets_ms,
+                has_invalid_reset=has_invalid_reset,
+                updated_ms=bucket_updated_ms,
+                missing_updated=missing_updated,
+                stale_age=stale_age,
+                elapsed_unconfirmed=elapsed_unconfirmed,
+                stale_unverified=bucket_stale_unverified,
+                family=_classify_antigravity_bucket_family(label, bucket),
+                is_weekly=_is_weekly_bucket(label, bucket),
+                from_buckets_list=from_buckets_list,
+                is_long=is_long_bucket,
+                contradictory_weekly=_has_contradictory_weekly_window(label, bucket),
+                is_invalid=False,
+            )
+        )
+
+    for r in rows:
+        row_upd = _parse_epoch_ms(r.get("updatedAt"))
+        # Record ONLY known top-level quota keys (rejecting arbitrary objects carrying usedPercent).
+        for key, val in r.items():
+            key_norm = str(key).strip().lower().replace(" ", "_")
+            if key_norm not in _KNOWN_TOP_LEVEL_QUOTA_KEYS:
+                continue
+            if val is None:
+                continue
+            if not isinstance(val, dict):
+                has_invalid_bucket = True
+                stale_reasons.append(f"invalid_bucket_reading:{key_norm}")
+                continue
+            if "usedPercent" in val:
+                _collect_bucket(key_norm, val, row_upd, from_buckets_list=False)
+            else:
+                has_invalid_bucket = True
+                stale_reasons.append(f"invalid_bucket_reading:{key_norm}")
+
+        if "buckets" in r and r["buckets"] is not None:
+            buckets_list = r["buckets"]
+            if not isinstance(buckets_list, list):
+                has_invalid_bucket = True
+                stale_reasons.append("invalid_buckets_list")
+            else:
+                for idx, item in enumerate(buckets_list):
+                    if not isinstance(item, dict):
+                        has_invalid_bucket = True
+                        stale_reasons.append(f"invalid_bucket_reading:bucket_{idx}")
+                        continue
+                    b_id: str | None = None
+                    for label_key in ("id", "name", "group"):
+                        cand_val = item.get(label_key)
+                        if isinstance(cand_val, str) and cand_val.strip():
+                            b_id = cand_val
+                            break
+                    label = _normalize_bucket_label(b_id, f"bucket_{idx}")
+                    _collect_bucket(label, item, row_upd, from_buckets_list=True)
+
+    # Reduce per normalized label using ONE uniform order-independent dedup rule across summary,
+    # family maxima, verified triggers, provenance, and candidate eligibility (P2-4, ASTRA 1/2).
     bucket_summary: dict[str, float] = {}
-    verified_bucket_values: list[float] = []
+    bucket_provenance: dict[str, str] = {}
+    verified_fresh_values: list[float] = []
+    verified_hard_values: list[float] = []
     future_resets: list[int] = []
     gemini_used: list[float] = []
     third_party_used: list[float] = []
-    has_invalid_bucket = False
     gemini_has_weekly = False
     third_party_has_weekly = False
     gemini_live_bucket = False
     third_party_live_bucket = False
     gemini_live_weekly = False
     third_party_live_weekly = False
+    antigravity_has_unknown_bucket_family = False
+    antigravity_has_contradictory_weekly = False
+    has_elapsed_unconfirmed = False
+    has_unknown_provenance = False
+    has_conflicting_resets = False
 
-    def _record_bucket(name: str, bucket: Any) -> None:
-        nonlocal has_invalid_bucket
-        nonlocal gemini_has_weekly, third_party_has_weekly
-        nonlocal gemini_live_bucket, third_party_live_bucket
-        nonlocal gemini_live_weekly, third_party_live_weekly
-        if not isinstance(bucket, dict):
-            return
-        used = bucket.get("usedPercent")
-        if (
-            not isinstance(used, (int, float))
-            or isinstance(used, bool)
-            or not math.isfinite(used)
-            or used < 0
-        ):
+    for label in sorted(bucket_obs_by_label):
+        obs_group = bucket_obs_by_label[label]
+        valid_obs = [o for o in obs_group if not o.is_invalid and o.raw_rounded is not None]
+        if any(o.is_invalid for o in obs_group):
             has_invalid_bucket = True
-            stale_reasons.append(f"invalid_bucket_reading:{name}")
-            return
-        resets_ms = _parse_epoch_ms(bucket.get("resetsAt"))
-        bucket_updated_raw = bucket.get("updatedAt")
-        bucket_updated_ms = (
-            _parse_epoch_ms(bucket_updated_raw) if bucket_updated_raw is not None else updated_at_ms
-        )
-        bucket_fresh = (
-            bucket_updated_ms is not None and (now_ms - bucket_updated_ms) <= max_stale_ms
-        )
-        if bucket_updated_raw is not None:
-            if bucket_updated_ms is None:
-                stale_reasons.append(f"bucket_missing_updated_at:{name}")
-            elif (now_ms - bucket_updated_ms) > max_stale_ms:
-                stale_reasons.append(f"bucket_stale:{name}")
+        if not valid_obs:
+            bucket_provenance[label] = PROVENANCE_UNKNOWN
+            has_unknown_provenance = True
+            continue
 
-        raw_rounded = round(float(used), 2)
-        unverified_age_limit_ms = (
-            max_stale_ms if _is_long_bucket(name, bucket) else SHORT_STALE_UNVERIFIED_MS
+        # 1. Maximum usage over duplicates (never rewritten to 0.0).
+        agg_used = max(o.raw_rounded for o in valid_obs if o.raw_rounded is not None)
+        # 2. Oldest applicable observation (updatedAt) & preserve unresolved stale/missing evidence.
+        dated_obs = [o.updated_ms for o in obs_group if o.updated_ms is not None]
+        agg_oldest_updated = min(dated_obs) if dated_obs else None
+        agg_missing_updated = any(o.missing_updated for o in obs_group) or (
+            agg_oldest_updated is None
+        )
+        agg_stale_age = any(o.stale_age for o in obs_group) or (
+            agg_oldest_updated is not None and (now_ms - agg_oldest_updated) > max_stale_ms
+        )
+        # 3. Reset epoch consistency & earliest future reset.
+        distinct_resets = {o.resets_ms for o in valid_obs if o.resets_ms is not None}
+        agg_conflicting_resets = len(distinct_resets) > 1 or any(
+            o.has_invalid_reset for o in valid_obs
+        )
+        label_future_resets = [
+            o.resets_ms for o in valid_obs if o.resets_ms is not None and o.resets_ms > now_ms
+        ]
+        if label_future_resets and not agg_conflicting_resets:
+            future_resets.append(min(label_future_resets))
+
+        # 4. Elapsed-unconfirmed & stale-unverified evidence preserved across duplicates.
+        agg_elapsed_unconfirmed = any(o.elapsed_unconfirmed for o in valid_obs)
+        if len(distinct_resets) == 1:
+            single_reset = next(iter(distinct_resets))
+            if single_reset <= now_ms and (
+                agg_missing_updated
+                or agg_oldest_updated is None
+                or agg_oldest_updated <= single_reset
+            ):
+                agg_elapsed_unconfirmed = True
+        agg_unverified_age_limit_ms = (
+            max_stale_ms if all(o.is_long for o in valid_obs) else SHORT_STALE_UNVERIFIED_MS
+        )
+        agg_stale_unverified = any(o.stale_unverified for o in valid_obs) or (
+            agg_elapsed_unconfirmed
+            and agg_oldest_updated is not None
+            and agg_used >= threshold_pct
+            and (now_ms - agg_oldest_updated) > agg_unverified_age_limit_ms
         )
 
-        # Classify stale_unverified BEFORE any reset-based inference:
-        # past reset with no newer post-reset sample, raw usedPercent >= threshold, and known age
-        # strictly > 24h (short bucket) or > max_stale_hours (long/weekly bucket).
-        bucket_stale_unverified = (
-            resets_ms is not None
-            and resets_ms <= now_ms
-            and bucket_updated_ms is not None
-            and bucket_updated_ms <= resets_ms
-            and raw_rounded >= threshold_pct
-            and (now_ms - bucket_updated_ms) > unverified_age_limit_ms
-        )
+        if agg_missing_updated and not any_row_missing_updated and updated_at_ms is not None:
+            stale_reasons.append(f"bucket_missing_updated_at:{label}")
+        elif agg_stale_age and (updated_at_ms is None or (now_ms - updated_at_ms) <= max_stale_ms):
+            stale_reasons.append(f"bucket_stale:{label}")
+        if agg_stale_unverified:
+            stale_unverified_reasons.append(f"bucket_stale_unverified:{label}")
+        if agg_elapsed_unconfirmed:
+            has_elapsed_unconfirmed = True
+            elapsed_unconfirmed_reasons.append(f"bucket_elapsed_unconfirmed:{label}")
+        if agg_conflicting_resets:
+            has_conflicting_resets = True
+            stale_reasons.append(f"conflicting_reset_epochs:{label}")
 
-        if bucket_stale_unverified:
-            stale_unverified_reasons.append(f"bucket_stale_unverified:{name}")
-            # Preserve raw measured evidence; never rewrite expired stale-unverified samples to 0.0.
-            effective_used = float(used)
-        elif (
-            resets_ms is not None
-            and resets_ms <= now_ms
-            and bucket_updated_ms is not None
-            and bucket_updated_ms <= resets_ms
-        ):
-            # Non-stale-unverified cached bucket whose reset window already passed.
-            effective_used = 0.0
+        if agg_elapsed_unconfirmed:
+            prov = PROVENANCE_ELAPSED_UNCONFIRMED
+        elif agg_conflicting_resets or agg_missing_updated or any(o.is_invalid for o in obs_group):
+            prov = PROVENANCE_UNKNOWN
+            has_unknown_provenance = True
         else:
-            effective_used = float(used)
-            if resets_ms is not None and resets_ms > now_ms:
-                future_resets.append(resets_ms)
+            prov = PROVENANCE_MEASURED
 
-        rounded = round(effective_used, 2)
-        bucket_summary[name] = rounded
-        undated_past_reset = (
-            bucket_updated_ms is None and resets_ms is not None and resets_ms <= now_ms
-        )
-        if not bucket_stale_unverified and not undated_past_reset:
-            verified_bucket_values.append(rounded)
+        bucket_summary[label] = agg_used
+        bucket_provenance[label] = prov
+
+        agg_fresh = (not agg_missing_updated) and (not agg_stale_age)
+
+        # P1-3 & P2-2: Only fresh measured (non-elapsed, non-stale-unverified, non-conflicting)
+        # buckets trigger soft thresholds; dated future-reset >= 100% still fires hard exhaustion.
+        if (
+            prov == PROVENANCE_MEASURED
+            and not agg_stale_unverified
+            and not agg_conflicting_resets
+            and not any(o.is_invalid for o in obs_group)
+        ):
+            if agg_fresh:
+                verified_fresh_values.append(agg_used)
+                if agg_used >= 100.0:
+                    verified_hard_values.append(agg_used)
+            elif agg_used >= 100.0 and bool(label_future_resets):
+                verified_hard_values.append(agg_used)
 
         is_live = (
-            status == "ok" and bucket_fresh and not bucket_stale_unverified and rounded < 100.0
+            status == "ok"
+            and agg_fresh
+            and prov == PROVENANCE_MEASURED
+            and not agg_stale_unverified
+            and not agg_conflicting_resets
+            and agg_used < 100.0
         )
-        is_weekly = _is_weekly_bucket(name, bucket)
-        family = _classify_antigravity_bucket_family(name, bucket)
-        if family == "3p":
-            third_party_used.append(rounded)
-            if is_weekly:
+
+        families = {o.family for o in valid_obs}
+        any_from_buckets = any(o.from_buckets_list for o in valid_obs)
+        if (
+            provider == "antigravity"
+            and any_from_buckets
+            and any(o.contradictory_weekly for o in valid_obs)
+        ):
+            antigravity_has_contradictory_weekly = True
+        agg_is_weekly = all(o.is_weekly for o in valid_obs) and not agg_conflicting_resets
+        if families == {"3p"}:
+            third_party_used.append(agg_used)
+            if agg_is_weekly:
                 third_party_has_weekly = True
             if is_live:
                 third_party_live_bucket = True
-                if is_weekly:
+                if agg_is_weekly:
                     third_party_live_weekly = True
-        elif family == "gemini":
-            gemini_used.append(rounded)
-            if is_weekly:
+        elif families == {"gemini"}:
+            gemini_used.append(agg_used)
+            if agg_is_weekly:
                 gemini_has_weekly = True
             if is_live:
                 gemini_live_bucket = True
-                if is_weekly:
+                if agg_is_weekly:
                     gemini_live_weekly = True
-
-    # Record standard and provider-specific top-level quota bucket dicts.
-    for key, val in rate_limits.items():
-        if key in ("extraUsage", "buckets"):
-            continue
-        if isinstance(val, dict) and "usedPercent" in val:
-            label = str(key).strip()
-            if "@" not in label:
-                _record_bucket(label, val)
-
-    buckets_list = rate_limits.get("buckets")
-    if isinstance(buckets_list, list):
-        for idx, item in enumerate(buckets_list):
-            if not isinstance(item, dict):
-                continue
-            b_id = item.get("id") or item.get("name") or item.get("group") or f"bucket_{idx}"
-            label = str(b_id).strip().lower().replace(" ", "_")
-            # Strip any accidental email-like text from bucket labels just in case.
-            if "@" in label:
-                label = f"bucket_{idx}"
-            _record_bucket(label, item)
+        elif provider == "antigravity" and any_from_buckets:
+            antigravity_has_unknown_bucket_family = True
 
     if provider == "antigravity":
         if not gemini_used:
@@ -704,17 +1166,23 @@ def _extract_quota_metrics(
 
     # Never fabricate 0.0 for absent, null, or empty quota readings.
     max_used: float | None = max(bucket_summary.values()) if bucket_summary else None
-    verified_max_used: float | None = (
-        max(verified_bucket_values) if verified_bucket_values else None
-    )
-    has_valid_quota = (not has_invalid_bucket) and (
-        (bool(gemini_used) and bool(third_party_used))
-        if provider == "antigravity"
-        else bool(bucket_summary)
+    all_verified_triggers = verified_fresh_values + verified_hard_values
+    verified_max_used: float | None = max(all_verified_triggers) if all_verified_triggers else None
+    verified_hard_exhausted = bool(verified_hard_values)
+    has_valid_quota = (
+        (not has_invalid_bucket)
+        and (not has_conflicting_resets)
+        and (
+            (bool(gemini_used) and bool(third_party_used))
+            if provider == "antigravity"
+            else bool(bucket_summary)
+        )
     )
     antigravity_paid_shape = (
         provider == "antigravity"
         and has_valid_quota
+        and (not antigravity_has_unknown_bucket_family)
+        and (not antigravity_has_contradictory_weekly)
         and gemini_has_weekly
         and third_party_has_weekly
     )
@@ -722,6 +1190,7 @@ def _extract_quota_metrics(
     earliest_reset = min(future_resets) if future_resets else None
     dedup_stale = tuple(dict.fromkeys(stale_reasons))
     dedup_stale_unverified = tuple(dict.fromkeys(stale_unverified_reasons))
+    dedup_elapsed = tuple(dict.fromkeys(elapsed_unconfirmed_reasons))
     return _QuotaMetrics(
         status=status,
         plan_type=plan_type,
@@ -729,15 +1198,21 @@ def _extract_quota_metrics(
         extra_usage_enabled=extra_usage_enabled,
         max_used_pct=max_used,
         verified_max_used_pct=verified_max_used,
+        verified_hard_exhausted=verified_hard_exhausted,
         has_valid_quota=has_valid_quota,
         antigravity_paid_shape=antigravity_paid_shape,
         earliest_resets_at_ms=earliest_reset,
         updated_at_ms=updated_at_ms,
         bucket_summary=bucket_summary,
+        bucket_provenance=bucket_provenance,
         is_stale=bool(dedup_stale),
         stale_reasons=dedup_stale,
         stale_unverified=bool(dedup_stale_unverified),
         stale_unverified_reasons=dedup_stale_unverified,
+        has_elapsed_unconfirmed=has_elapsed_unconfirmed,
+        elapsed_unconfirmed_reasons=dedup_elapsed,
+        has_unknown_provenance=has_unknown_provenance,
+        has_conflicting_resets=has_conflicting_resets,
         gemini_max_used_pct=max(gemini_used) if gemini_used else None,
         third_party_max_used_pct=max(third_party_used) if third_party_used else None,
         dual_bucket_live=(
@@ -754,6 +1229,34 @@ def _unwrap_result(payload: dict[str, Any]) -> dict[str, Any]:
     return res if isinstance(res, dict) else payload
 
 
+def _validate_rl_active_id(prov_rl: Any) -> bool:
+    """Validate optional ``accountId`` / ``id`` fields on top-level ``rateLimits[provider]``."""
+    if not isinstance(prov_rl, dict):
+        return True
+    for key in ("accountId", "id"):
+        ok_id, _ = _validate_optional_id_field(prov_rl, key)
+        if not ok_id:
+            return False
+    return True
+
+
+def _validate_section_active_fields(section: dict[str, Any]) -> str | None:
+    """Validate optional active/selected/currentAccount IDs & shapes strictly (P2-3)."""
+    for id_key in ("activeAccountId", "selectedAccountId"):
+        ok_id, _ = _validate_optional_id_field(section, id_key)
+        if not ok_id:
+            return "active_id_malformed"
+    if "currentAccount" in section and section["currentAccount"] is not None:
+        cur = section["currentAccount"]
+        if not isinstance(cur, dict):
+            return "section_malformed"
+        for cur_key in ("id", "accountId"):
+            ok_cid, _ = _validate_optional_id_field(cur, cur_key)
+            if not ok_cid:
+                return "active_id_malformed"
+    return None
+
+
 def _inspect_local_payload(
     local_payload: Any,
     *,
@@ -767,8 +1270,12 @@ def _inspect_local_payload(
     if not isinstance(local_payload, dict):
         reason = clean_local_err or "local_json_not_object"
         return (False, reason, {p: reason for p in PROVIDERS})
-    if local_payload.get("ok") is False:
+    ok_err = _validate_payload_ok(local_payload)
+    if ok_err == "ok_false":
         reason = clean_local_err or "local_payload_ok_false"
+        return (False, reason, {p: reason for p in PROVIDERS})
+    if ok_err == "ok_invalid":
+        reason = clean_local_err or "local_payload_ok_invalid"
         return (False, reason, {p: reason for p in PROVIDERS})
 
     if "result" in local_payload:
@@ -823,6 +1330,13 @@ def _inspect_local_payload(
         ):
             provider_reasons[provider] = "local_provider_malformed"
         else:
+            sec_id_err = _validate_section_active_fields(section)
+            if sec_id_err == "active_id_malformed":
+                provider_reasons[provider] = "local_active_id_malformed"
+                continue
+            if sec_id_err is not None:
+                provider_reasons[provider] = "local_provider_malformed"
+                continue
             prov_rl = rl_root.get(provider)
             list_key = rl_list_keys[provider]
             rl_list = rl_root.get(list_key)
@@ -839,6 +1353,8 @@ def _inspect_local_payload(
             )
             if bad_prov_rl or bad_rl_list:
                 provider_reasons[provider] = "local_provider_rate_limits_malformed"
+            elif not _validate_rl_active_id(prov_rl):
+                provider_reasons[provider] = "local_active_id_malformed"
             else:
                 provider_reasons[provider] = None
 
@@ -849,23 +1365,48 @@ def _inspect_local_payload(
     return (False, top_err, provider_reasons)
 
 
-def _extract_provider_accounts(
+def _resolve_target_rl_rows(
+    list_rows: list[dict[str, Any]],
+    top_rl: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Combine list-level and top-level rateLimits rows deterministically (order-independent)."""
+    if not list_rows:
+        return [top_rl] if top_rl is not None else []
+    if top_rl is None:
+        return list(list_rows)
+    if len(list_rows) == 1:
+        top_upd = _parse_epoch_ms(top_rl.get("updatedAt"))
+        list_upd = _parse_epoch_ms(list_rows[0].get("updatedAt"))
+        if top_upd is not None and list_upd is not None:
+            if top_upd > list_upd:
+                return [top_rl]
+            if list_upd > top_upd:
+                return [list_rows[0]]
+    return [*list_rows, top_rl]
+
+
+def _extract_provider_accounts_detail(
     payload: dict[str, Any],
     provider: str,
     now_ms: int,
     *,
     threshold_pct: float = DEFAULT_THRESHOLD_PCT,
     max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
-) -> list[AccountSnapshot]:
-    if not isinstance(payload, dict) or payload.get("ok") is False:
-        return []
+    is_peer: bool = False,
+) -> _ProviderExtraction:
+    if not isinstance(payload, dict) or _validate_payload_ok(payload) is not None:
+        return _ProviderExtraction([], None, frozenset(), (), False)
+    if "result" in payload and not isinstance(payload["result"], dict):
+        return _ProviderExtraction([], None, frozenset(), (), False)
     root = _unwrap_result(payload)
     section = root.get(provider)
-    if not isinstance(section, dict):
-        return []
+    if not isinstance(section, dict) or _validate_section_active_fields(section) is not None:
+        return _ProviderExtraction([], None, frozenset(), (), False)
     rate_limits_root = root.get("rateLimits")
     if not isinstance(rate_limits_root, dict):
         rate_limits_root = {}
+    if not _validate_rl_active_id(rate_limits_root.get(provider)):
+        return _ProviderExtraction([], None, frozenset(), (), False)
 
     accounts_meta: dict[str, dict[str, Any]] = {}
     identity_by_target: dict[str, set[IdentityHash]] = {}
@@ -873,7 +1414,8 @@ def _extract_provider_accounts(
     invalid_plan_by_target: dict[str, bool] = {}
     extra_usage_by_target: dict[str, bool] = {}
     workspace_labels_by_target: dict[str, list[str]] = {}
-    rl_by_target: dict[str, dict[str, Any]] = {}
+    list_rl_by_target: dict[str, list[dict[str, Any]]] = {}
+    top_rl_by_target: dict[str, dict[str, Any]] = {}
 
     def _merge_target(target: str, obj: Any) -> None:
         accounts_meta.setdefault(target, {"id": target})
@@ -897,50 +1439,100 @@ def _extract_provider_accounts(
             if not isinstance(acc, dict):
                 continue
             raw_id = acc.get("id")
-            if not isinstance(raw_id, str) or not raw_id.strip():
+            tgt = _normalize_explicit_target(provider, raw_id if isinstance(raw_id, str) else None)
+            if tgt is None:
                 continue
-            clean_id = raw_id.strip()
-            tgt = _normalize_target(clean_id) if provider in ("claude", "codex") else clean_id
             _merge_target(tgt, acc)
 
+    _, raw_act_id = _validate_optional_id_field(section, "activeAccountId")
+    _, raw_sel_id = _validate_optional_id_field(section, "selectedAccountId")
+    norm_act_id = _normalize_explicit_target(provider, raw_act_id)
+    norm_sel_id = _normalize_explicit_target(provider, raw_sel_id)
+
     active_target: str | None = None
+    active_target_conflict = False
+    plausible_active_targets: set[str] = set()
+    extra_active_principals: list[_PeerPrincipal] = []
+    system_explicitly_bound = False
+    system_authenticated = False
 
-    if provider == "claude":
-        active_id = section.get("activeAccountId")
-        clean_active_id = (
-            active_id.strip() if isinstance(active_id, str) and active_id.strip() else None
-        )
-        active_target = _normalize_target(clean_active_id)
-
+    if provider in ("claude", "codex"):
         sys_def = (
             section.get("systemDefault") if isinstance(section.get("systemDefault"), dict) else None
         )
-        has_system = bool(
-            section.get("systemDefaultEmail")
-            or section.get("systemDefaultOrganizationUuid")
-            or (sys_def and sys_def.get("hasAuth") is not False)
-            or active_target == SYSTEM_ALIAS
-            or SYSTEM_ALIAS in accounts_meta
+        system_has_auth_obj = sys_def is not None
+        if system_has_auth_obj and sys_def is not None:
+            system_authenticated = sys_def.get("hasAuth") is True
+        system_meta_present = bool(
+            section.get("systemDefaultEmail") or section.get("systemDefaultOrganizationUuid")
         )
-        raw_inactive_claude = rate_limits_root.get("inactiveClaudeAccounts")
-        if isinstance(raw_inactive_claude, list):
-            for item in raw_inactive_claude:
+
+        # Check explicit active/selected pointer agreement.
+        if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
+            active_target_conflict = True
+            plausible_active_targets.update({norm_sel_id, norm_act_id})
+            active_target = norm_act_id
+        elif norm_act_id is not None or norm_sel_id is not None:
+            active_target = norm_act_id or norm_sel_id
+        else:
+            # activeAccountId is None/absent: binds to "system" ONLY when system is NOT
+            # explicitly unauthenticated and has explicit system auth or live system metadata.
+            if system_has_auth_obj:
+                if system_authenticated:
+                    active_target = SYSTEM_ALIAS
+            elif (
+                system_meta_present
+                or SYSTEM_ALIAS in accounts_meta
+                or isinstance(rate_limits_root.get(provider), dict)
+            ):
+                active_target = SYSTEM_ALIAS
+                system_authenticated = True
+
+        if active_target is not None:
+            plausible_active_targets.add(active_target)
+        if active_target == SYSTEM_ALIAS or SYSTEM_ALIAS in accounts_meta:
+            system_explicitly_bound = True
+
+        list_key = "inactiveClaudeAccounts" if provider == "claude" else "inactiveCodexAccounts"
+        raw_inactive = rate_limits_root.get(list_key)
+        if isinstance(raw_inactive, list):
+            for item in raw_inactive:
                 if not isinstance(item, dict):
                     continue
                 raw_item_id = (
                     item.get("accountId")
-                    if isinstance(item.get("accountId"), str)
-                    else (item.get("id") if isinstance(item.get("id"), str) else None)
+                    if isinstance(item.get("accountId"), str) and item.get("accountId").strip()
+                    else (
+                        item.get("id")
+                        if isinstance(item.get("id"), str) and item.get("id").strip()
+                        else None
+                    )
                 )
-                tgt = _normalize_target(raw_item_id.strip() if raw_item_id else None)
+                # P1-2 (noIdSystem): NEVER bind missing/blank accountId rows to "system"!
+                tgt = _normalize_explicit_target(provider, raw_item_id)
+                if tgt is None:
+                    continue
                 if tgt == SYSTEM_ALIAS:
-                    has_system = True
+                    system_explicitly_bound = True
                 _merge_target(tgt, item)
                 if isinstance(item.get("rateLimits"), dict):
-                    rl_by_target[tgt] = item["rateLimits"]
+                    list_rl_by_target.setdefault(tgt, []).append(item["rateLimits"])
                     _merge_target(tgt, item["rateLimits"])
 
-        if has_system:
+        if sys_def is not None and sys_def.get("hasAuth") is True:
+            system_explicitly_bound = True
+
+        if not system_has_auth_obj:
+            system_authenticated = system_explicitly_bound and (
+                system_meta_present
+                or active_target == SYSTEM_ALIAS
+                or SYSTEM_ALIAS in list_rl_by_target
+                or SYSTEM_ALIAS in accounts_meta
+            )
+
+        if system_explicitly_bound:
+            # P1-2 (sysOrg): Align systemDefaultEmail + systemDefaultOrganizationUuid across
+            # BOTH Claude AND Codex!
             _merge_target(
                 SYSTEM_ALIAS,
                 {
@@ -951,72 +1543,70 @@ def _extract_provider_accounts(
             if sys_def is not None:
                 _merge_target(SYSTEM_ALIAS, sys_def)
 
-        active_rl = rate_limits_root.get("claude")
-        if clean_active_id is not None and active_target not in accounts_meta:
-            _merge_target(active_target, active_rl if isinstance(active_rl, dict) else {})
+        active_rl = rate_limits_root.get(provider)
+        if active_target is not None and active_target not in accounts_meta:
+            accounts_meta[active_target] = {"id": active_target}
         if isinstance(active_rl, dict):
-            rl_by_target[active_target] = active_rl
-            if active_target in accounts_meta:
-                _merge_target(active_target, active_rl)
-
-    elif provider == "codex":
-        active_id = section.get("activeAccountId")
-        clean_active_id = (
-            active_id.strip() if isinstance(active_id, str) and active_id.strip() else None
-        )
-        active_target = _normalize_target(clean_active_id)
-
-        sys_def = (
-            section.get("systemDefault") if isinstance(section.get("systemDefault"), dict) else None
-        )
-        has_system = (
-            bool(sys_def and sys_def.get("hasAuth"))
-            or active_target == SYSTEM_ALIAS
-            or SYSTEM_ALIAS in accounts_meta
-        )
-
-        raw_inactive_codex = rate_limits_root.get("inactiveCodexAccounts")
-        if isinstance(raw_inactive_codex, list):
-            for item in raw_inactive_codex:
-                if not isinstance(item, dict):
-                    continue
-                raw_item_id = (
-                    item.get("accountId")
-                    if isinstance(item.get("accountId"), str)
-                    else (item.get("id") if isinstance(item.get("id"), str) else None)
+            raw_rl_id = (
+                active_rl.get("accountId")
+                if isinstance(active_rl.get("accountId"), str)
+                and active_rl.get("accountId").strip()
+                else (
+                    active_rl.get("id")
+                    if isinstance(active_rl.get("id"), str) and active_rl.get("id").strip()
+                    else None
                 )
-                tgt = _normalize_target(raw_item_id.strip() if raw_item_id else None)
-                if tgt == SYSTEM_ALIAS:
-                    has_system = True
-                _merge_target(tgt, item)
-                if isinstance(item.get("rateLimits"), dict):
-                    rl_by_target[tgt] = item["rateLimits"]
-                    _merge_target(tgt, item["rateLimits"])
-
-        if has_system:
-            _merge_target(
-                SYSTEM_ALIAS,
-                {"email": section.get("systemDefaultEmail")},
             )
-            _merge_target(SYSTEM_ALIAS, sys_def or {})
-
-        active_rl = rate_limits_root.get("codex")
-        if clean_active_id is not None and active_target not in accounts_meta:
-            _merge_target(active_target, active_rl if isinstance(active_rl, dict) else {})
-        if isinstance(active_rl, dict):
-            rl_by_target[active_target] = active_rl
-            if active_target in accounts_meta:
-                _merge_target(active_target, active_rl)
+            rl_tgt = _normalize_explicit_target(provider, raw_rl_id)
+            if rl_tgt is not None and active_target is not None and rl_tgt != active_target:
+                active_target_conflict = True
+                plausible_active_targets.add(rl_tgt)
+                rl_hashes = frozenset(_extract_identity_hashes_from_dict(active_rl))
+                if rl_hashes:
+                    extra_active_principals.append(
+                        _PeerPrincipal(
+                            label=f"rateLimits:{rl_tgt}",
+                            identity_hashes=rl_hashes,
+                            has_conflict=_has_same_type_conflict(rl_hashes),
+                        )
+                    )
+            elif active_target is not None:
+                top_rl_by_target[active_target] = active_rl
+                if active_target in accounts_meta:
+                    if is_peer and rl_tgt is None:
+                        # On peer, keep unbound top-level rateLimits identity separate for
+                        # independent comparison while checking same-type conflict.
+                        rl_hashes = frozenset(_extract_identity_hashes_from_dict(active_rl))
+                        if rl_hashes:
+                            extra_active_principals.append(
+                                _PeerPrincipal(
+                                    label=f"rateLimits:{provider}",
+                                    identity_hashes=rl_hashes,
+                                    has_conflict=_has_same_type_conflict(rl_hashes),
+                                )
+                            )
+                    else:
+                        _merge_target(active_target, active_rl)
+            elif is_peer:
+                rl_hashes = frozenset(_extract_identity_hashes_from_dict(active_rl))
+                if rl_hashes:
+                    extra_active_principals.append(
+                        _PeerPrincipal(
+                            label=f"rateLimits:{provider}",
+                            identity_hashes=rl_hashes,
+                            has_conflict=_has_same_type_conflict(rl_hashes),
+                        )
+                    )
 
     elif provider == "antigravity":
-        sel_id = section.get("selectedAccountId")
-        act_id = section.get("activeAccountId")
-        chosen = (
-            sel_id.strip()
-            if isinstance(sel_id, str) and sel_id.strip()
-            else (act_id.strip() if isinstance(act_id, str) and act_id.strip() else None)
-        )
-        active_target = chosen
+        if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
+            active_target_conflict = True
+            plausible_active_targets.update({norm_sel_id, norm_act_id})
+            active_target = norm_sel_id
+        else:
+            active_target = norm_sel_id or norm_act_id
+            if active_target is not None:
+                plausible_active_targets.add(active_target)
 
         raw_agy_accounts = rate_limits_root.get("antigravityAccounts")
         if isinstance(raw_agy_accounts, list):
@@ -1026,52 +1616,145 @@ def _extract_provider_accounts(
                 raw_acc_id = item.get("accountId")
                 if not isinstance(raw_acc_id, str) or not raw_acc_id.strip():
                     raw_acc_id = item.get("id")
-                if isinstance(raw_acc_id, str) and raw_acc_id.strip():
-                    clean_acc_id = raw_acc_id.strip()
+                clean_acc_id = _normalize_explicit_target(
+                    provider, raw_acc_id if isinstance(raw_acc_id, str) else None
+                )
+                if clean_acc_id is not None:
                     _merge_target(clean_acc_id, item)
                     if isinstance(item.get("rateLimits"), dict):
-                        rl_by_target[clean_acc_id] = item["rateLimits"]
+                        list_rl_by_target.setdefault(clean_acc_id, []).append(item["rateLimits"])
                         _merge_target(clean_acc_id, item["rateLimits"])
 
         top_rl = rate_limits_root.get("antigravity")
-        if active_target is not None:
-            _merge_target(active_target, top_rl if isinstance(top_rl, dict) else {})
-        if active_target and isinstance(top_rl, dict):
-            existing = rl_by_target.get(active_target)
-            raw_top_upd = top_rl.get("updatedAt")
-            top_upd = (
-                float(raw_top_upd)
-                if isinstance(raw_top_upd, (int, float)) and not isinstance(raw_top_upd, bool)
-                else 0.0
+        if active_target is not None and active_target not in accounts_meta:
+            accounts_meta[active_target] = {"id": active_target}
+        if isinstance(top_rl, dict):
+            raw_rl_id = (
+                top_rl.get("accountId")
+                if isinstance(top_rl.get("accountId"), str) and top_rl.get("accountId").strip()
+                else (
+                    top_rl.get("id")
+                    if isinstance(top_rl.get("id"), str) and top_rl.get("id").strip()
+                    else None
+                )
             )
-            raw_ex_upd = existing.get("updatedAt") if isinstance(existing, dict) else None
-            ex_upd = (
-                float(raw_ex_upd)
-                if isinstance(raw_ex_upd, (int, float)) and not isinstance(raw_ex_upd, bool)
-                else -1.0
-            )
-            if existing is None or (top_rl.get("status") == "ok" and top_upd >= ex_upd):
-                rl_by_target[active_target] = top_rl
+            rl_tgt = _normalize_explicit_target(provider, raw_rl_id)
+            if rl_tgt is not None and active_target is not None and rl_tgt != active_target:
+                active_target_conflict = True
+                plausible_active_targets.add(rl_tgt)
+                rl_hashes = frozenset(_extract_identity_hashes_from_dict(top_rl))
+                if rl_hashes:
+                    extra_active_principals.append(
+                        _PeerPrincipal(
+                            label=f"rateLimits:{rl_tgt}",
+                            identity_hashes=rl_hashes,
+                            has_conflict=_has_same_type_conflict(rl_hashes),
+                        )
+                    )
+            elif active_target is not None:
+                top_rl_by_target[active_target] = top_rl
+                if is_peer and rl_tgt is None:
+                    rl_hashes = frozenset(_extract_identity_hashes_from_dict(top_rl))
+                    if rl_hashes:
+                        extra_active_principals.append(
+                            _PeerPrincipal(
+                                label="rateLimits:antigravity",
+                                identity_hashes=rl_hashes,
+                                has_conflict=_has_same_type_conflict(rl_hashes),
+                            )
+                        )
+                else:
+                    _merge_target(active_target, top_rl)
+            elif is_peer:
+                rl_hashes = frozenset(_extract_identity_hashes_from_dict(top_rl))
+                if rl_hashes:
+                    extra_active_principals.append(
+                        _PeerPrincipal(
+                            label="rateLimits:antigravity",
+                            identity_hashes=rl_hashes,
+                            has_conflict=_has_same_type_conflict(rl_hashes),
+                        )
+                    )
 
-    # Merge fallback currentAccount row identity evidence into matching or active target.
+    # P1-1: Principal-bound currentAccount handling (NO wrong-principal join onto active!).
     cur_acc = section.get("currentAccount")
     if isinstance(cur_acc, dict):
-        raw_cur_id = cur_acc.get("id") or cur_acc.get("accountId")
-        if isinstance(raw_cur_id, str) and raw_cur_id.strip():
-            clean_cur = raw_cur_id.strip()
-            cur_tgt = _normalize_target(clean_cur) if provider in ("claude", "codex") else clean_cur
-            if cur_tgt in accounts_meta or cur_tgt == active_target:
-                _merge_target(cur_tgt, cur_acc)
-            elif active_target is not None and active_target in accounts_meta:
+        _, cur_id_1_raw = _validate_optional_id_field(cur_acc, "id")
+        _, cur_id_2_raw = _validate_optional_id_field(cur_acc, "accountId")
+        cur_tgt_1 = _normalize_explicit_target(provider, cur_id_1_raw)
+        cur_tgt_2 = _normalize_explicit_target(provider, cur_id_2_raw)
+        cur_hashes = frozenset(_extract_identity_hashes_from_dict(cur_acc))
+
+        if cur_tgt_1 is not None and cur_tgt_2 is not None and cur_tgt_1 != cur_tgt_2:
+            active_target_conflict = True
+            plausible_active_targets.update({cur_tgt_1, cur_tgt_2})
+            if cur_hashes:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label="currentAccount",
+                        identity_hashes=cur_hashes,
+                        has_conflict=_has_same_type_conflict(cur_hashes),
+                    )
+                )
+        else:
+            cur_tgt = cur_tgt_1 or cur_tgt_2
+            if active_target is None:
+                # noActiveCurrent: activeAccountId/selectedAccountId absent yet currentAccount set!
+                active_target_conflict = True
+                if cur_tgt is not None:
+                    plausible_active_targets.add(cur_tgt)
+                if cur_hashes:
+                    extra_active_principals.append(
+                        _PeerPrincipal(
+                            label=f"currentAccount:{cur_tgt or 'unbound'}",
+                            identity_hashes=cur_hashes,
+                            has_conflict=_has_same_type_conflict(cur_hashes),
+                        )
+                    )
+            elif cur_tgt is not None and cur_tgt != active_target:
+                # wrongJoin / selectCurrent: NEVER merge different-ID currentAccount onto active!
+                active_target_conflict = True
+                plausible_active_targets.add(cur_tgt)
+                combined_cur = set(cur_hashes)
+                if cur_tgt in identity_by_target:
+                    combined_cur.update(identity_by_target[cur_tgt])
+                frozen_cur = frozenset(combined_cur)
+                if frozen_cur:
+                    extra_active_principals.append(
+                        _PeerPrincipal(
+                            label=f"currentAccount:{cur_tgt}",
+                            identity_hashes=frozen_cur,
+                            has_conflict=_has_same_type_conflict(frozen_cur),
+                        )
+                    )
+            elif cur_tgt is not None and cur_tgt == active_target:
                 _merge_target(active_target, cur_acc)
-        elif active_target is not None and active_target in accounts_meta:
-            _merge_target(active_target, cur_acc)
+            else:
+                # ID-less currentAccount with a known active_target:
+                # on local, merge into active (same-type conflict check still catches mismatches);
+                # on peer, keep as independent peer record to prevent cross-row pooling
+                # (peerPartial) while checking same-type conflict against active_target!
+                if is_peer:
+                    if cur_hashes:
+                        active_existing = frozenset(identity_by_target.get(active_target, set()))
+                        cross_conflict = _has_same_type_conflict(active_existing | cur_hashes)
+                        extra_active_principals.append(
+                            _PeerPrincipal(
+                                label="currentAccount",
+                                identity_hashes=cur_hashes,
+                                has_conflict=_has_same_type_conflict(cur_hashes) or cross_conflict,
+                            )
+                        )
+                elif active_target in accounts_meta:
+                    _merge_target(active_target, cur_acc)
 
     snapshots: list[AccountSnapshot] = []
     for target in accounts_meta:
-        rl = rl_by_target.get(target)
+        rl_rows = _resolve_target_rl_rows(
+            list_rl_by_target.get(target, []), top_rl_by_target.get(target)
+        )
         metrics = _extract_quota_metrics(
-            rl,
+            rl_rows,
             now_ms,
             provider=provider,
             threshold_pct=threshold_pct,
@@ -1096,6 +1779,10 @@ def _extract_provider_accounts(
             has_invalid_explicit_plan=has_invalid_plan,
         )
         id_hashes = frozenset(identity_by_target.get(target, set()))
+        id_conflict = _has_same_type_conflict(id_hashes)
+        is_selectable = (
+            (system_explicitly_bound and system_authenticated) if target == SYSTEM_ALIAS else True
+        )
         snapshots.append(
             AccountSnapshot(
                 provider=provider,
@@ -1108,15 +1795,23 @@ def _extract_provider_accounts(
                 extra_usage_enabled=extra_usage_enabled,
                 max_used_pct=metrics.max_used_pct,
                 verified_max_used_pct=metrics.verified_max_used_pct,
+                verified_hard_exhausted=metrics.verified_hard_exhausted,
                 has_valid_quota=metrics.has_valid_quota,
                 earliest_resets_at_ms=metrics.earliest_resets_at_ms,
                 identity_hashes=id_hashes,
+                has_identity_conflict=id_conflict,
+                is_selectable=is_selectable,
                 updated_at_ms=metrics.updated_at_ms,
                 bucket_summary=metrics.bucket_summary,
+                bucket_provenance=metrics.bucket_provenance,
                 is_stale=metrics.is_stale,
                 stale_reasons=metrics.stale_reasons,
                 stale_unverified=metrics.stale_unverified,
                 stale_unverified_reasons=metrics.stale_unverified_reasons,
+                has_elapsed_unconfirmed=metrics.has_elapsed_unconfirmed,
+                elapsed_unconfirmed_reasons=metrics.elapsed_unconfirmed_reasons,
+                has_unknown_provenance=metrics.has_unknown_provenance,
+                has_conflicting_resets=metrics.has_conflicting_resets,
                 gemini_max_used_pct=metrics.gemini_max_used_pct,
                 third_party_max_used_pct=metrics.third_party_max_used_pct,
                 dual_bucket_live=metrics.dual_bucket_live,
@@ -1124,43 +1819,115 @@ def _extract_provider_accounts(
                 antigravity_paid_shape=metrics.antigravity_paid_shape,
             )
         )
-    return snapshots
+
+    # Build independent principal records for EVERY plausible active target (never pooled!).
+    principals: list[_PeerPrincipal] = []
+    snaps_by_target = {s.target: s for s in snapshots}
+    for tgt in sorted(plausible_active_targets):
+        snap = snaps_by_target.get(tgt)
+        if snap is not None:
+            principals.append(
+                _PeerPrincipal(
+                    label=tgt,
+                    identity_hashes=snap.identity_hashes,
+                    has_conflict=snap.has_identity_conflict,
+                )
+            )
+        else:
+            principals.append(
+                _PeerPrincipal(label=tgt, identity_hashes=frozenset(), has_conflict=False)
+            )
+
+    # For peer unbound rateLimits/currentAccount records, also check same-type conflict against
+    # active_target's own identity hashes so conflictingPeer is always detected.
+    active_snap = snaps_by_target.get(active_target) if active_target is not None else None
+    for ep in extra_active_principals:
+        ep_conflict = ep.has_conflict
+        if (
+            is_peer
+            and active_snap is not None
+            and ep.label.startswith("rateLimits:")
+            and _has_same_type_conflict(active_snap.identity_hashes | ep.identity_hashes)
+        ):
+            ep_conflict = True
+        principals.append(
+            _PeerPrincipal(
+                label=ep.label,
+                identity_hashes=ep.identity_hashes,
+                has_conflict=ep_conflict,
+            )
+        )
+
+    return _ProviderExtraction(
+        snapshots=snapshots,
+        active_target=active_target,
+        plausible_active_targets=frozenset(plausible_active_targets),
+        plausible_active_principals=tuple(principals),
+        active_target_conflict=active_target_conflict,
+    )
+
+
+def _extract_provider_accounts(
+    payload: dict[str, Any],
+    provider: str,
+    now_ms: int,
+    *,
+    threshold_pct: float = DEFAULT_THRESHOLD_PCT,
+    max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
+) -> list[AccountSnapshot]:
+    return _extract_provider_accounts_detail(
+        payload,
+        provider,
+        now_ms,
+        threshold_pct=threshold_pct,
+        max_stale_hours=max_stale_hours,
+        is_peer=False,
+    ).snapshots
+
+
+def _extract_remote_peer_principals(
+    wsl_payload: dict[str, Any] | None, now_ms: int
+) -> tuple[dict[str, tuple[_PeerPrincipal, ...]], dict[str, bool]]:
+    """Extract independent asserted peer active principals per provider (NEVER pooled)."""
+    if not isinstance(wsl_payload, dict) or _validate_payload_ok(wsl_payload) is not None:
+        return ({p: () for p in PROVIDERS}, {p: False for p in PROVIDERS})
+    if "result" in wsl_payload and not isinstance(wsl_payload["result"], dict):
+        return ({p: () for p in PROVIDERS}, {p: False for p in PROVIDERS})
+    root = _unwrap_result(wsl_payload)
+    if not isinstance(root, dict) or not root:
+        return ({p: () for p in PROVIDERS}, {p: False for p in PROVIDERS})
+
+    principals_by_provider: dict[str, tuple[_PeerPrincipal, ...]] = {}
+    conflict_by_provider: dict[str, bool] = {}
+    for provider in PROVIDERS:
+        ext = _extract_provider_accounts_detail(wsl_payload, provider, now_ms, is_peer=True)
+        non_empty_or_active = ext.plausible_active_principals
+        principals_by_provider[provider] = non_empty_or_active
+        all_peer_hashes = (
+            frozenset().union(*(p.identity_hashes for p in non_empty_or_active))
+            if non_empty_or_active
+            else frozenset()
+        )
+        has_conflict = (
+            ext.active_target_conflict
+            or any(p.has_conflict for p in non_empty_or_active)
+            or _has_same_type_conflict(all_peer_hashes)
+        )
+        conflict_by_provider[provider] = has_conflict
+    return (principals_by_provider, conflict_by_provider)
 
 
 def extract_wsl_active_hashes(
     wsl_payload: dict[str, Any] | None, now_ms: int
 ) -> dict[str, frozenset[IdentityHash]]:
-    if not isinstance(wsl_payload, dict) or wsl_payload.get("ok") is False:
-        return {p: frozenset() for p in PROVIDERS}
-    root = _unwrap_result(wsl_payload)
-    if not isinstance(root, dict) or not root:
-        return {p: frozenset() for p in PROVIDERS}
+    """Return per-provider union view of peer active hashes (internal comparisons stay per-peer)."""
+    principals_by_provider, _ = _extract_remote_peer_principals(wsl_payload, now_ms)
     out: dict[str, frozenset[IdentityHash]] = {}
-    rate_limits_root = root.get("rateLimits")
     for provider in PROVIDERS:
-        hashes: set[IdentityHash] = set()
-        snaps = _extract_provider_accounts(wsl_payload, provider, now_ms)
-        for snap in snaps:
-            if snap.is_active:
-                hashes.update(snap.identity_hashes)
-        section = root.get(provider)
-        if isinstance(section, dict):
-            # Include both selectedAccountId/activeAccountId for antigravity and fallback rows.
-            if provider == "antigravity":
-                extra_active_ids = {
-                    val
-                    for val in (section.get("selectedAccountId"), section.get("activeAccountId"))
-                    if isinstance(val, str) and val
-                }
-                for snap in snaps:
-                    if snap.target in extra_active_ids:
-                        hashes.update(snap.identity_hashes)
-            cur = section.get("currentAccount")
-            if isinstance(cur, dict):
-                hashes.update(_extract_identity_hashes_from_dict(cur))
-        if isinstance(rate_limits_root, dict):
-            hashes.update(_extract_identity_hashes_from_dict(rate_limits_root.get(provider)))
-        out[provider] = frozenset(hashes)
+        merged: set[IdentityHash] = set()
+        for principal in principals_by_provider[provider]:
+            merged.update(principal.identity_hashes)
+        out[provider] = frozenset(merged)
     return out
 
 
@@ -1169,8 +1936,9 @@ def _inspect_remote_peer(
     *,
     now_ms: int,
     wsl_reachable: bool | None,
-) -> tuple[bool, dict[str, frozenset[IdentityHash]], dict[str, str | None]]:
-    """Inspect remote peer reachability & per-provider identity verification (fail-closed)."""
+) -> tuple[bool, dict[str, tuple[_PeerPrincipal, ...]], dict[str, str | None]]:
+    """Inspect remote peer reachability & per-provider principal-bound verification."""
+    empty_principals: dict[str, tuple[_PeerPrincipal, ...]] = {p: () for p in PROVIDERS}
     payload_is_dict = isinstance(wsl_payload, dict)
     effective_reachable = (
         payload_is_dict if wsl_reachable is None else (bool(wsl_reachable) and payload_is_dict)
@@ -1178,42 +1946,82 @@ def _inspect_remote_peer(
     if not effective_reachable or not isinstance(wsl_payload, dict):
         return (
             False,
-            {p: frozenset() for p in PROVIDERS},
+            empty_principals,
             {p: "remote_peer_unreachable" for p in PROVIDERS},
         )
 
-    if wsl_payload.get("ok") is False:
+    ok_err = _validate_payload_ok(wsl_payload)
+    if ok_err == "ok_false":
         return (
             True,
-            {p: frozenset() for p in PROVIDERS},
+            empty_principals,
             {p: "remote_peer_payload_empty" for p in PROVIDERS},
         )
+    if ok_err == "ok_invalid":
+        return (
+            True,
+            empty_principals,
+            {p: "remote_peer_ok_invalid" for p in PROVIDERS},
+        )
 
-    root = _unwrap_result(wsl_payload)
+    if "result" in wsl_payload:
+        raw_result = wsl_payload["result"]
+        if not isinstance(raw_result, dict):
+            return (
+                True,
+                empty_principals,
+                {p: "remote_peer_payload_malformed" for p in PROVIDERS},
+            )
+        root = raw_result
+    else:
+        root = wsl_payload
+
     if not isinstance(root, dict) or not root:
         return (
             True,
-            {p: frozenset() for p in PROVIDERS},
+            empty_principals,
             {p: "remote_peer_payload_empty" for p in PROVIDERS},
         )
 
-    wsl_hashes = extract_wsl_active_hashes(wsl_payload, now_ms)
+    principals_by_provider, conflict_by_provider = _extract_remote_peer_principals(
+        wsl_payload, now_ms
+    )
     reasons: dict[str, str | None] = {}
     for provider in PROVIDERS:
         section = root.get(provider)
+        principals = principals_by_provider[provider]
         if not isinstance(section, dict) or not section:
             reasons[provider] = "remote_peer_payload_empty"
         elif (
             "accounts" in section
             and section["accounts"] is not None
-            and not isinstance(section["accounts"], list)
+            and (
+                not isinstance(section["accounts"], list)
+                or any(not isinstance(item, dict) for item in section["accounts"])
+            )
+        ) or (
+            "systemDefault" in section
+            and section["systemDefault"] is not None
+            and not isinstance(section["systemDefault"], dict)
         ):
             reasons[provider] = "remote_peer_payload_malformed"
-        elif not wsl_hashes.get(provider):
-            reasons[provider] = "remote_peer_identity_missing"
         else:
-            reasons[provider] = None
-    return (True, wsl_hashes, reasons)
+            sec_id_err = _validate_section_active_fields(section)
+            raw_rl_root = root.get("rateLimits")
+            rl_root = raw_rl_root if isinstance(raw_rl_root, dict) else {}
+            if sec_id_err == "active_id_malformed" or not _validate_rl_active_id(
+                rl_root.get(provider)
+            ):
+                reasons[provider] = "remote_peer_active_id_malformed"
+            elif sec_id_err is not None:
+                reasons[provider] = "remote_peer_payload_malformed"
+            elif conflict_by_provider[provider]:
+                reasons[provider] = "remote_peer_identity_conflict"
+            elif not principals or any(not p.identity_hashes for p in principals):
+                reasons[provider] = "remote_peer_identity_missing"
+            else:
+                reasons[provider] = None
+    return (True, principals_by_provider, reasons)
 
 
 def evaluate_rotation(
@@ -1237,7 +2045,7 @@ def evaluate_rotation(
     local_ok, top_local_error, local_provider_reasons = _inspect_local_payload(
         local_payload, local_error=local_error
     )
-    wsl_ok, wsl_hashes, peer_reasons = _inspect_remote_peer(
+    wsl_ok, peer_principals_by_prov, peer_reasons = _inspect_remote_peer(
         wsl_payload, now_ms=ts_ms, wsl_reachable=wsl_reachable
     )
 
@@ -1248,7 +2056,7 @@ def evaluate_rotation(
         local_invalid_reason = local_provider_reasons[provider]
         peer_unverified_reason = peer_reasons[provider]
         peer_verified = peer_unverified_reason is None
-        wsl_active_set = wsl_hashes.get(provider, frozenset())
+        peer_principals = peer_principals_by_prov.get(provider, ())
 
         if local_invalid_reason is not None or not isinstance(local_payload, dict):
             local_reasons = [local_invalid_reason or top_local_error or "local_payload_invalid"]
@@ -1272,6 +2080,8 @@ def evaluate_rotation(
                 "active_updated_at_ms": None,
                 "active_is_stale": True,
                 "active_stale_unverified": False,
+                "active_has_elapsed_unconfirmed": False,
+                "active_bucket_provenance": {},
                 "active_buckets_fresh": False,
                 "active_extra_usage_enabled": False,
                 "active_wsl_collision": False,
@@ -1293,13 +2103,15 @@ def evaluate_rotation(
             }
             continue
 
-        snaps = _extract_provider_accounts(
+        extraction = _extract_provider_accounts_detail(
             local_payload,
             provider,
             ts_ms,
             threshold_pct=threshold_pct,
             max_stale_hours=max_stale_hours,
+            is_peer=False,
         )
+        snaps = extraction.snapshots
         # Deployed v2 parity: sum 1 per snapshot flagged stale_unverified, including active,
         # BEFORE any candidate exclusions. Non-ok/error snapshots counted separately (may overlap).
         stale_unverified_count = sum(1 for snap in snaps if snap.stale_unverified)
@@ -1307,30 +2119,53 @@ def evaluate_rotation(
 
         active = next((s for s in snaps if s.is_active), None)
 
-        # P1-1: Validate active account identity reliability BEFORE entering Tier 1 or Tier 2.
-        # Retains distinct no-active (active is None) semantics.
-        active_identity_reason: str | None = None
+        # P1-1: Validate active account identity & target pointers BEFORE entering Tier 1/Tier 2.
+        # Always preserve explicit collision evidence across EVERY plausible active principal vs
+        # EVERY asserted peer principal even when conflicts exist!
+        active_identity_reasons: list[str] = []
         active_collides = False
+
+        if peer_principals:
+            for act_p in extraction.plausible_active_principals:
+                for peer_p in peer_principals:
+                    if act_p.identity_hashes & peer_p.identity_hashes:
+                        active_collides = True
+                        break
+                if active_collides:
+                    break
+
+        if extraction.active_target_conflict:
+            active_identity_reasons.append("active_target_conflict")
+
         if active is not None:
             if not active.identity_hashes:
-                active_identity_reason = "active_identity_missing"
+                active_identity_reasons.append("active_identity_missing")
+            elif active.has_identity_conflict:
+                active_identity_reasons.append("active_identity_conflict")
             elif peer_verified:
-                active_peer_cmp = _compare_identities(active.identity_hashes, wsl_active_set)
+                active_peer_cmp = _compare_against_peer_principals(
+                    active.identity_hashes, peer_principals
+                )
                 if active_peer_cmp == "collision":
                     active_collides = True
+                elif active_peer_cmp == "conflict":
+                    active_identity_reasons.append("active_identity_conflict")
                 elif active_peer_cmp in ("missing", "incomparable"):
-                    active_identity_reason = "active_identity_incomparable"
+                    active_identity_reasons.append("active_identity_incomparable")
 
         triggers: list[str] = []
         if active is None:
-            triggers.append("no_active_account")
+            if not extraction.active_target_conflict:
+                triggers.append("no_active_account")
+            if active_collides:
+                triggers.append("remote_active_pool_collision")
         else:
             # Explicit error statuses trigger failover; "unknown" (absent quota) holds degraded.
             if active.status not in ("ok", "unknown"):
                 triggers.append(f"active_status_{active.status}")
             if active.extra_usage_enabled:
                 triggers.append("active_extra_usage_enabled")
-            # Only non-stale-unverified live readings trigger quota rotation (P1-4).
+            # P1-3 & P2-2: Only fresh measured readings (or dated future-reset >= 100%) trigger.
             if (
                 active.verified_max_used_pct is not None
                 and active.verified_max_used_pct >= threshold_pct
@@ -1342,11 +2177,11 @@ def evaluate_rotation(
                 triggers.append("remote_active_pool_collision")
 
         is_hard_trigger = (
-            active is None
-            or active.status not in ("ok", "unknown")
-            or active.extra_usage_enabled
+            (active is None and not extraction.active_target_conflict)
+            or (active is not None and active.status not in ("ok", "unknown"))
+            or (active is not None and active.extra_usage_enabled)
             or active_collides
-            or (active.verified_max_used_pct is not None and active.verified_max_used_pct >= 100.0)
+            or (active is not None and active.verified_hard_exhausted)
         )
 
         tier1: list[AccountSnapshot] = []
@@ -1354,11 +2189,18 @@ def evaluate_rotation(
         stale_alternates_count = 0
         unverified_candidates_count = 0
         missing_id_candidates_count = 0
+        conflicting_id_candidates_count = 0
         incomparable_id_candidates_count = 0
 
-        if peer_verified and active_identity_reason is None:
+        if peer_verified and not active_identity_reasons:
             for cand in snaps:
+                # Exclude EVERY plausible active target ID from candidate selection (P1-1).
+                if cand.target in extraction.plausible_active_targets:
+                    continue
                 if active is not None and cand.target == active.target:
+                    continue
+                # Exclude unauthenticated / unbound system targets (P1-2).
+                if not cand.is_selectable:
                     continue
                 if cand.status != "ok":
                     continue
@@ -1367,7 +2209,7 @@ def evaluate_rotation(
                 if cand.extra_usage_enabled:
                     continue
 
-                remote_cmp = _compare_identities(cand.identity_hashes, wsl_active_set)
+                remote_cmp = _compare_against_peer_principals(cand.identity_hashes, peer_principals)
                 if remote_cmp == "collision":
                     continue
                 active_cmp = (
@@ -1383,22 +2225,27 @@ def evaluate_rotation(
                     or cand.plan_type is not None
                     or cand.antigravity_paid_shape
                 )
+                cand_measured_ok = (
+                    cand.has_valid_quota
+                    and cand_paid_shape_ok
+                    and not cand.stale_unverified
+                    and not cand.has_elapsed_unconfirmed
+                    and not cand.has_unknown_provenance
+                    and not cand.has_conflicting_resets
+                    and cand.max_used_pct is not None
+                )
 
-                # Fail closed on candidates lacking comparable typed identity hashes (P1-3).
+                # Fail closed on candidates lacking comparable, conflict-free identity hashes.
                 if remote_cmp != "disjoint" or active_cmp != "disjoint":
                     would_be_tier1 = (
-                        cand.has_valid_quota
-                        and cand_paid_shape_ok
-                        and not cand.stale_unverified
+                        cand_measured_ok
                         and not cand.is_stale
                         and cand.max_used_pct is not None
                         and cand.max_used_pct < threshold_pct
                     )
                     would_be_tier2 = (
                         is_hard_trigger
-                        and cand.has_valid_quota
-                        and cand_paid_shape_ok
-                        and not cand.stale_unverified
+                        and cand_measured_ok
                         and cand.max_used_pct is not None
                         and cand.max_used_pct < 100.0
                     )
@@ -1406,20 +2253,30 @@ def evaluate_rotation(
                         unverified_candidates_count += 1
                         if not cand.identity_hashes:
                             missing_id_candidates_count += 1
+                        elif (
+                            remote_cmp == "conflict"
+                            or active_cmp == "conflict"
+                            or cand.has_identity_conflict
+                        ):
+                            conflicting_id_candidates_count += 1
                         else:
                             incomparable_id_candidates_count += 1
                     continue
 
-                # Exclude stale_unverified spares from BOTH Tier 1 and Tier 2 (P1-4).
-                if cand.stale_unverified:
+                # P1-3 & P2-4: Exclude stale_unverified, elapsed_unconfirmed, and conflicting-reset
+                # spares from BOTH Tier 1 and Tier 2.
+                if (
+                    cand.stale_unverified
+                    or cand.has_elapsed_unconfirmed
+                    or cand.has_conflicting_resets
+                ):
                     continue
 
                 if cand.is_stale:
                     stale_alternates_count += 1
 
-                # Require valid applicable measured quota (and paid dual-family weekly shape when
-                # planType is omitted on Antigravity) for BOTH Tier 1 and Tier 2 (P1-2, P2-3).
-                if not cand.has_valid_quota or not cand_paid_shape_ok or cand.max_used_pct is None:
+                # Require complete, verified, non-elapsed measured capacity for Tier 1 and Tier 2.
+                if not cand_measured_ok or cand.max_used_pct is None:
                     continue
 
                 if not cand.is_stale and cand.max_used_pct < threshold_pct:
@@ -1459,6 +2316,9 @@ def evaluate_rotation(
             active.status != "ok"
             or active.is_stale
             or active.stale_unverified
+            or active.has_elapsed_unconfirmed
+            or active.has_unknown_provenance
+            or active.has_conflicting_resets
             or not active.has_valid_quota
             or active.max_used_pct is None
             or (provider == "antigravity" and active.dual_bucket_live is not True)
@@ -1468,14 +2328,13 @@ def evaluate_rotation(
             decision = "PEER_UNVERIFIED_HOLD"
             if peer_unverified_reason is not None:
                 reasons.append(peer_unverified_reason)
-            if active_identity_reason is not None:
-                reasons.append(active_identity_reason)
+            reasons.extend(active_identity_reasons)
             if not wsl_ok and clean_error:
                 reasons.append(f"remote_error:{clean_error}")
             eligible_count = 0
-        elif active_identity_reason is not None:
+        elif active_identity_reasons:
             decision = "PEER_UNVERIFIED_HOLD"
-            reasons.append(active_identity_reason)
+            reasons.extend(active_identity_reasons)
             eligible_count = 0
         elif triggers:
             if tier1:
@@ -1507,6 +2366,8 @@ def evaluate_rotation(
                 decision = "PEER_UNVERIFIED_HOLD"
                 if missing_id_candidates_count > 0:
                     reasons.append("candidate_identity_missing")
+                if conflicting_id_candidates_count > 0:
+                    reasons.append("candidate_identity_conflict")
                 if incomparable_id_candidates_count > 0:
                     reasons.append("candidate_identity_incomparable")
                 eligible_count = 0
@@ -1520,6 +2381,9 @@ def evaluate_rotation(
             if active.stale_unverified:
                 reasons.append("active_stale_unverified")
                 reasons.extend(active.stale_unverified_reasons)
+            if active.has_elapsed_unconfirmed:
+                reasons.append("active_elapsed_unconfirmed")
+                reasons.extend(active.elapsed_unconfirmed_reasons)
             if not active.has_valid_quota or active.max_used_pct is None:
                 reasons.append("active_quota_missing")
             reasons.extend(active.stale_reasons)
@@ -1554,8 +2418,17 @@ def evaluate_rotation(
             "active_updated_at_ms": active.updated_at_ms if active else None,
             "active_is_stale": active.is_stale if active else True,
             "active_stale_unverified": active.stale_unverified if active else False,
+            "active_has_elapsed_unconfirmed": (active.has_elapsed_unconfirmed if active else False),
+            "active_bucket_provenance": dict(active.bucket_provenance) if active else {},
             "active_buckets_fresh": (
-                (not active.is_stale and not active.stale_unverified) if active else False
+                (
+                    not active.is_stale
+                    and not active.stale_unverified
+                    and not active.has_elapsed_unconfirmed
+                    and not active.has_conflicting_resets
+                )
+                if active
+                else False
             ),
             "active_extra_usage_enabled": active.extra_usage_enabled if active else False,
             "active_wsl_collision": active_collides,
