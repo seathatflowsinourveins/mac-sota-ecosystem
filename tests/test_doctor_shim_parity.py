@@ -483,7 +483,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
-    # Settled AGY governance main is d9281ccddc892c9bacec24273ae73af4c0e3fc97 (PR #86);
+    # Settled AGY governance main is 358411886c778914fc09bdf7e881f6321a1dd470 (PR #87);
     # unchanged agy-sota-practice v3.4.0 plugin-stamp stays pinned at signed AGY PR #85 (7ad0d870).
     version = "3.4.0"
     sha = "53cc7414ac2a1e357ca4ef76d15e99bddde9c608"  # unchanged plugin-stamp commit (AGY PR #85)
@@ -516,7 +516,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
                     entries.append((name_b + b"/", b"40000 " + name_b + b"\0" + _walk(child)))
                 else:
                     data = child.read_bytes()
-                    mode = b"100755" if (child.lstat().st_mode & 0o111) else b"100644"
+                    mode = b"100755" if (child.lstat().st_mode & 0o100) else b"100644"
                     blob = hashlib.sha1(
                         f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False
                     ).digest()

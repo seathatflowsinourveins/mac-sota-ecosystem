@@ -1309,8 +1309,10 @@ def check_route():
         return "ROUTE_FAIL|missing (%s)" % clean(route_rel)
     except (OSError, ValueError) as exc:
         return "ROUTE_FAIL|%s (%s)" % (clean(exc), clean(route_rel))
-    if route_mode & 0o111:
-        return "ROUTE_FAIL|executable bit set (mode 0o%03o, expected non-executable 100644)" % (
+    # Native Git mode (`core.fileMode=true`) uses owner-execute (`0o100`) only,
+    # kept explicitly distinct from any stricter local POSIX permission rule.
+    if route_mode & 0o100:
+        return "ROUTE_FAIL|owner-execute bit set (mode 0o%03o -> Git mode 100755, expected Git mode 100644)" % (
             stat.S_IMODE(route_mode),
         )
     actual_sha256 = hashlib.sha256(route_data).hexdigest()
@@ -1342,7 +1344,9 @@ def hash_git_tree(dir_path, rel_prefix):
             entries.append((name_bytes + b"/", b"40000 " + name_bytes + b"\0" + sub_digest))
         elif stat.S_ISREG(st.st_mode):
             mode_bits, data = read_regular_raw(entry.path)
-            mode = b"100755" if (mode_bits & 0o111) else b"100644"
+            # Native Git tree mode (`core.fileMode=true`) inspects owner-execute (`0o100`) only,
+            # kept explicitly distinct from any stricter local POSIX permission rule.
+            mode = b"100755" if (mode_bits & 0o100) else b"100644"
             bh = hashlib.sha1()
             bh.update(("blob %d\0" % len(data)).encode("ascii"))
             bh.update(data)
@@ -1384,7 +1388,7 @@ PY
 
   case "${route_line}" in
     ROUTE_PASS\|*)
-      pass "agy-sota-practice dispatch_route.py SHA-256 matches ${route_sha256} (non-executable)"
+      pass "agy-sota-practice dispatch_route.py SHA-256 matches ${route_sha256} (Git mode 100644)"
       ;;
     ROUTE_FAIL\|*)
       fail "agy-sota-practice dispatch_route.py drift: ${route_line#ROUTE_FAIL|}"

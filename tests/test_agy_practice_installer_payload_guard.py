@@ -7,9 +7,10 @@ Exercises the actual `resolve_python_bin`, `read_plugin_version`, `is_agy_practi
 `scripts/doctor-mac-foundation.sh` with writable per-test `cwd` and `HOME`, zero real HOME
 writes, zero network, and zero live `chmod`/install/restamp mutations.
 
-Verifies raw unfiltered bytes and exact POSIX executable-bit identity (`100755` if
-`st_mode & 0o111` else `100644`) directly from disk via `python3 -IB` without relying on
-Git index staging (`core.autocrlf`, `.gitattributes`, `core.fileMode=false`, or `.gitignore`).
+Verifies raw unfiltered bytes and exact native Git owner-execute mode identity (`100755` if
+`st_mode & 0o100` else `100644`, kept explicitly distinct from stricter local permission rules)
+directly from disk via `python3 -IB` without relying on Git index staging (`core.autocrlf`,
+`.gitattributes`, `core.fileMode=false`, or `.gitignore`).
 """
 
 from __future__ import annotations
@@ -35,7 +36,16 @@ DOCTOR = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
 BASH_BIN = "/bin/bash"
 GIT_BIN = shutil.which("git") or "/usr/bin/git"
 ROUTE_REL = Path("skills/cross-session-handoff/scripts/dispatch_route.py")
+HOOKS_REL = Path("scripts/cross_session_hooks.py")
 EXEC_REL = Path("scripts/pre_tool_fail_closed.py")
+SIGNED_7AD0D870_BLOB_PREFIXES: dict[Path, tuple[str, str]] = {
+    HOOKS_REL: ("100755", "f1f86217"),
+    EXEC_REL: ("100755", "0604445d"),
+    ROUTE_REL: ("100644", "96dbfb7f"),
+}
+NON_OWNER_EXEC_MODES: tuple[int, ...] = (0o645, 0o654, 0o655)
+OWNER_EXEC_MODES: tuple[int, ...] = (0o744, 0o745, 0o754, 0o755)
+NON_EXEC_AND_NON_OWNER_MODES: tuple[int, ...] = (0o644, 0o645, 0o654, 0o655)
 OLDER_STAMP = "1111111111111111111111111111111111111111"
 
 _CLEAN_GIT_ENV = {
@@ -397,44 +407,169 @@ def test_refused_transaction_preserves_previous_tree_executable_identity_and_sta
     assert not (home / ".local/state/mac-sota/agy-sota-practice.lock").exists()
 
 
-def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
-    """When local AGY checkout holds 7ad0d870, verify full 25-file installer & doctor parity."""
-    agy_gov = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))[
-        "agy_governance"
-    ]
-    commit_sha = agy_gov["practice_plugin_commit_sha"]
-    tree_sha = agy_gov["practice_plugin_tree_sha"]
-    route_sha256 = agy_gov["practice_plugin_dispatch_route_sha256"]
+def _raw_git_tree_sha_owner_exec(root: Path) -> str:
+    """Reference Python raw Git tree SHA-1 matching native Git `core.fileMode=true` (`0o100`)."""
 
-    candidates = [
-        Path(os.environ["AGY_SOTA_CONVERGENCE_REPO"]).expanduser()
-        if os.environ.get("AGY_SOTA_CONVERGENCE_REPO")
-        else None,
-        REPO_ROOT.parent / "agy-sota-convergence",
-        REPO_ROOT.parent.parent / "agy-sota-convergence",
-        Path.home() / "Documents" / "agy-sota-convergence",
-    ]
-    agy_repo: Path | None = None
-    for cand in candidates:
-        if cand is None:
-            continue
-        try:
-            if not cand.is_dir():
-                continue
-        except OSError:
-            continue
-        probe = subprocess.run(
-            [GIT_BIN, "-C", str(cand), "cat-file", "-t", commit_sha],
-            capture_output=True,
-            text=True,
-            check=False,
+    def _walk(cur: Path) -> bytes:
+        entries: list[tuple[bytes, bytes]] = []
+        for child in cur.iterdir():
+            name_b = os.fsencode(child.name)
+            st = child.lstat()
+            if stat.S_ISDIR(st.st_mode):
+                entries.append((name_b + b"/", b"40000 " + name_b + b"\0" + _walk(child)))
+            elif stat.S_ISREG(st.st_mode):
+                data = child.read_bytes()
+                mode = b"100755" if (st.st_mode & 0o100) else b"100644"
+                blob = hashlib.sha1(
+                    f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False
+                ).digest()
+                entries.append((name_b, mode + b" " + name_b + b"\0" + blob))
+            else:
+                raise ValueError(f"unsupported entry type: {child}")
+        entries.sort(key=lambda item: item[0])
+        body = b"".join(raw for _, raw in entries)
+        return hashlib.sha1(
+            f"tree {len(body)}\0".encode("ascii") + body, usedforsecurity=False
+        ).digest()
+
+    return _walk(root).hex()
+
+
+def _native_git_filemode_tree_sha(target_dir: Path, workdir: Path) -> str:
+    """Independent native `git` (`core.fileMode=true`, `core.autocrlf=false`) tree SHA-1."""
+    git_base = workdir / "native_git_ref.git"
+    idx = workdir / "native_git_ref.index"
+    idx.unlink(missing_ok=True)
+    init_env = {
+        **_CLEAN_GIT_ENV,
+        "HOME": str(workdir),
+        "TMPDIR": str(workdir),
+        "PATH": "/usr/bin:/bin",
+    }
+    if not (git_base / "HEAD").is_file():
+        subprocess.run(
+            [GIT_BIN, "init", "--quiet", "--bare", "--object-format=sha1", str(git_base)],
+            env=init_env,
+            check=True,
         )
-        if probe.returncode == 0 and probe.stdout.strip() == "commit":
-            agy_repo = cand
-            break
-    if agy_repo is None:
-        pytest.skip(f"local AGY Git object {commit_sha} absent; signed 25-file control unverified")
+    env = {
+        **init_env,
+        "GIT_DIR": str(git_base),
+        "GIT_WORK_TREE": str(target_dir),
+        "GIT_INDEX_FILE": str(idx),
+    }
+    subprocess.run(
+        [
+            GIT_BIN,
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "core.filemode=true",
+            "add",
+            "-A",
+            "--force",
+            "--",
+            ".",
+        ],
+        cwd=target_dir,
+        env=env,
+        check=True,
+    )
+    return subprocess.check_output([GIT_BIN, "write-tree"], env=env, text=True).strip()
 
+
+def _run_is_agy_practice_plugin_pinned_tree_only(
+    *,
+    plugin_dir: Path,
+    tree_sha: str,
+    workdir: Path,
+) -> int:
+    script_text = INSTALLER.read_text(encoding="utf-8")
+    fns = "\n\n".join(
+        _extract_bash_fn(script_text, name)
+        for name in ("resolve_python_bin", "is_agy_practice_plugin_pinned")
+    )
+    harness = (
+        "set -euo pipefail\n"
+        f'ROOT_DIR="{REPO_ROOT}"\n'
+        f'AGY_PRACTICE_TREE_SHA="{tree_sha}"\n'
+        + fns
+        + f'\nis_agy_practice_plugin_pinned --tree-only "{plugin_dir}"\n'
+    )
+    py_dir = str(Path(sys.executable).parent)
+    proc = subprocess.run(
+        [BASH_BIN, "--noprofile", "--norc", "-c", harness],
+        cwd=workdir,
+        env={
+            **_CLEAN_GIT_ENV,
+            "HOME": str(workdir),
+            "TMPDIR": str(workdir),
+            "PATH": f"{py_dir}:/usr/bin:/bin",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    return proc.returncode
+
+
+def _git_repo_has_plugin_commit(repo: Path, commit_sha: str) -> bool:
+    try:
+        if not repo.is_dir():
+            return False
+    except OSError:
+        return False
+    probe_commit = subprocess.run(
+        [GIT_BIN, "-C", str(repo), "cat-file", "-t", commit_sha],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe_commit.returncode != 0 or probe_commit.stdout.strip() != "commit":
+        return False
+    probe_tree = subprocess.run(
+        [GIT_BIN, "-C", str(repo), "cat-file", "-t", f"{commit_sha}:plugins/agy-sota-practice"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return probe_tree.returncode == 0 and probe_tree.stdout.strip() == "tree"
+
+
+def _find_local_agy_repo_for_plugin_commit(commit_sha: str) -> Path | None:
+    if "AGY_SOTA_CONVERGENCE_REPO" in os.environ:
+        raw = os.environ["AGY_SOTA_CONVERGENCE_REPO"].strip()
+        candidates: list[Path] = [Path(raw).expanduser()] if raw else []
+    else:
+        candidates = [
+            REPO_ROOT.parent / "agy-sota-convergence",
+            REPO_ROOT.parent.parent / "agy-sota-convergence",
+            Path.home() / "Documents" / "agy-sota-convergence",
+            Path.home() / "agy-sota-convergence",
+        ]
+    for cand in candidates:
+        if _git_repo_has_plugin_commit(cand, commit_sha):
+            return cand
+    return None
+
+
+def _assert_25file_plugin_tree_executable_identity_matrix(
+    tmp_path: Path,
+    *,
+    upstream_repo: Path,
+    commit_sha: str,
+    tree_sha: str,
+    route_sha256: str,
+    doctor_script: Path,
+    expected_blob_prefixes: dict[Path, tuple[str, str]] | None,
+    source_label: str,
+) -> None:
+    """Assert full 25-file installer, dry-run, doctor, helper, and native-git mode parity.
+
+    Pure assertion matrix against an explicitly supplied repository, pins, and doctor script
+    (contains ZERO repo discovery or synthetic fallback logic).
+    """
     staged = tmp_path / "staged"
     copy_home, doctor_mock_bin = _seed_clean_doctor_home(tmp_path / "home_7ad0d870")
     live = copy_home / ".gemini/config/plugins/agy-sota-practice"
@@ -443,10 +578,18 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
     stamp.write_text(commit_sha + "\n")
 
     raw_tree = subprocess.check_output(
-        [GIT_BIN, "-C", str(agy_repo), "ls-tree", "-rz", f"{commit_sha}:plugins/agy-sota-practice"],
+        [
+            GIT_BIN,
+            "-C",
+            str(upstream_repo),
+            "ls-tree",
+            "-rz",
+            f"{commit_sha}:plugins/agy-sota-practice",
+        ],
         env={**_CLEAN_GIT_ENV, "PATH": "/usr/bin:/bin"},
     )
     paths: list[str] = []
+    blob_meta: dict[Path, tuple[str, str]] = {}
     for entry in raw_tree.split(b"\0"):
         if not entry:
             continue
@@ -454,7 +597,7 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
         mode, kind, oid = meta.split()
         assert mode in ("100644", "100755") and kind == "blob"
         blob = subprocess.check_output(
-            [GIT_BIN, "-C", str(agy_repo), "cat-file", "blob", oid],
+            [GIT_BIN, "-C", str(upstream_repo), "cat-file", "blob", oid],
             env={**_CLEAN_GIT_ENV, "PATH": "/usr/bin:/bin"},
         )
         for root in (staged, live):
@@ -463,11 +606,26 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
             dst.write_bytes(blob)
             dst.chmod(int(mode[-3:], 8))
         paths.append(rel)
+        blob_meta[Path(rel)] = (mode, oid)
+
     assert len(paths) == 25
+    exec_entries = {p for p, (m, _oid) in blob_meta.items() if m == "100755"}
+    assert exec_entries == {HOOKS_REL, EXEC_REL}
+    assert blob_meta[ROUTE_REL][0] == "100644"
+    if expected_blob_prefixes is not None:
+        for rel_path, (expected_mode, oid_prefix) in expected_blob_prefixes.items():
+            actual_mode, actual_oid = blob_meta[rel_path]
+            assert actual_mode == expected_mode
+            assert actual_oid.startswith(oid_prefix), (
+                f"{rel_path}: expected blob {oid_prefix}*, got {actual_oid}"
+            )
+
     target = live / ROUTE_REL
     original = target.read_bytes()
     assert hashlib.sha256(original).hexdigest() == route_sha256
     assert (target.stat().st_mode & 0o777) == 0o644
+    hooks_exec = live / HOOKS_REL
+    assert (hooks_exec.stat().st_mode & 0o777) == 0o755
     non_route_exec = live / EXEC_REL
     non_route_exec_bytes = non_route_exec.read_bytes()
     assert (non_route_exec.stat().st_mode & 0o777) == 0o755
@@ -477,6 +635,8 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
 
     mock_bin = tmp_path / "mock_bin"
     _write_mock_agy(mock_bin)
+    git_ref_work = tmp_path / "git_ref_work"
+    git_ref_work.mkdir()
 
     def _assert_state(
         expect_current: bool,
@@ -484,6 +644,7 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
         content_matches: int,
         *,
         expect_doctor_failure_text: str | None = None,
+        check_tree_helpers: bool = True,
     ) -> None:
         filecmp.clear_cache()
         assert (
@@ -494,11 +655,20 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
             == content_matches
         )
         assert _git_filemode_diff_rc(staged, live, tmp_path) == expect_diff_rc
+        if check_tree_helpers:
+            native_tree = _native_git_filemode_tree_sha(live, git_ref_work)
+            helper_tree = _raw_git_tree_sha_owner_exec(live)
+            assert helper_tree == native_tree
+            tree_only_rc = _run_is_agy_practice_plugin_pinned_tree_only(
+                plugin_dir=live, tree_sha=tree_sha, workdir=tmp_path
+            )
+            assert (native_tree == tree_sha) is (expect_diff_rc == 0)
+            assert (tree_only_rc == 0) is (expect_diff_rc == 0)
         res_dry = _run_installer_plugin_fn(
             fake_home=copy_home,
             workdir=tmp_path,
             mock_bin=mock_bin,
-            upstream_repo=agy_repo,
+            upstream_repo=upstream_repo,
             version="3.4.0",
             commit_sha=commit_sha,
             tree_sha=tree_sha,
@@ -507,36 +677,55 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
         )
         assert res_dry.returncode == 0
         assert (f"already at pinned 3.4.0@{commit_sha}" in res_dry.stdout) is expect_current
-        rc_doc, doc_data = _run_doctor_script_json(DOCTOR, copy_home, doctor_mock_bin)
+        rc_doc, doc_data = _run_doctor_script_json(doctor_script, copy_home, doctor_mock_bin)
         if expect_current:
-            assert rc_doc == 0, f"Real doctor failed on clean 25-file 7ad0d870 tree: {doc_data}"
+            assert rc_doc == 0, f"Doctor failed on clean 25-file tree ({source_label}): {doc_data}"
             assert doc_data["verdict"] == "PASS"
         else:
-            assert rc_doc != 0, f"Real doctor falsely passed drifted 7ad0d870 tree: {doc_data}"
+            assert rc_doc != 0, (
+                f"Doctor falsely passed drifted 25-file tree ({source_label}): {doc_data}"
+            )
             assert doc_data["verdict"] == "FAIL"
             if expect_doctor_failure_text:
                 assert any(expect_doctor_failure_text in msg for msg in doc_data["failures"]), (
                     f"Expected {expect_doctor_failure_text!r} in {doc_data['failures']}"
                 )
 
-    # 1. Clean 25-file 7ad0d870 tree -> PASS on installer dry-run and real doctor.
+    # 1. Clean 25-file tree -> PASS on native git, helpers, installer dry-run, and doctor.
     _assert_state(True, 0, 25)
-    # 2. dispatch_route.py 0644 -> 0755, 0600, 0644, tampered bytes, restored.
-    target.chmod(0o755)
-    _assert_state(False, 1, 25, expect_doctor_failure_text="dispatch_route.py drift")
-    target.chmod(0o600)
-    _assert_state(True, 0, 25)
+
+    # 2. Opposite-direction 100644 control on dispatch_route.py (96dbfb7f):
+    #    - 0644/0645/0654/0655 (plus 0600) -> Git 100644 ACCEPTED
+    #    - 0744/0745/0754/0755 -> Git 100755 REJECTED (incl. 0755 host mode drift)
+    for ok_mode in (0o600, *NON_EXEC_AND_NON_OWNER_MODES):
+        target.chmod(ok_mode)
+        _assert_state(True, 0, 25)
+    for bad_mode in OWNER_EXEC_MODES:
+        target.chmod(bad_mode)
+        _assert_state(False, 1, 25, expect_doctor_failure_text="dispatch_route.py drift")
     target.chmod(0o644)
     _assert_state(True, 0, 25)
     target.write_bytes(original + b"\n")
     _assert_state(False, 1, 24, expect_doctor_failure_text="dispatch_route.py drift")
     target.write_bytes(original)
     _assert_state(True, 0, 25)
-    # 3. Non-route pre_tool_fail_closed.py 0755 -> 0644, tampered bytes, CRLF, missing, restored.
-    non_route_exec.chmod(0o644)
-    _assert_state(False, 1, 25, expect_doctor_failure_text="raw plugin tree drift")
-    non_route_exec.chmod(0o755)
-    _assert_state(True, 0, 25)
+
+    # 3. BOTH actual 100755 executables (cross_session_hooks.py f1f86217 & pre_tool_fail_closed.py
+    #    0604445d):
+    #    - 0644 and all 3 non-owner execute modes (0645, 0654, 0655) -> Git 100644 REJECTED
+    #    - all 4 owner-execute modes (0744, 0745, 0754, 0755) -> Git 100755 ACCEPTED
+    #    - restore to 0755 -> ACCEPTED
+    for exec_target in (hooks_exec, non_route_exec):
+        for bad_mode in (0o644, *NON_OWNER_EXEC_MODES):
+            exec_target.chmod(bad_mode)
+            _assert_state(False, 1, 25, expect_doctor_failure_text="raw plugin tree drift")
+        for ok_mode in OWNER_EXEC_MODES:
+            exec_target.chmod(ok_mode)
+            _assert_state(True, 0, 25)
+        exec_target.chmod(0o755)
+        _assert_state(True, 0, 25)
+
+    # 4. Byte tampering, CRLF, missing file, and restore on pre_tool_fail_closed.py.
     non_route_exec.write_bytes(non_route_exec_bytes + b"# tampered\n")
     _assert_state(False, 1, 24, expect_doctor_failure_text="raw plugin tree drift")
     non_route_exec.write_bytes(non_route_exec_bytes.replace(b"\n", b"\r\n"))
@@ -546,9 +735,12 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
     non_route_exec.write_bytes(non_route_exec_bytes)
     non_route_exec.chmod(0o755)
     _assert_state(True, 0, 25)
-    # 4. Non-route 0644 -> 0755 on README.md, CRLF, and unallowlisted extra .DS_Store.
+
+    # 5. Non-route 100644 README.md mode flips, CRLF, and unallowlisted extra .DS_Store.
     readme_file.chmod(0o755)
     _assert_state(False, 1, 25, expect_doctor_failure_text="raw plugin tree drift")
+    readme_file.chmod(0o645)
+    _assert_state(True, 0, 25)
     readme_file.chmod(0o644)
     readme_file.write_bytes(readme_bytes.replace(b"\n", b"\r\n"))
     _assert_state(False, 1, 24, expect_doctor_failure_text="raw plugin tree drift")
@@ -557,12 +749,542 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
     extra_ds.write_bytes(b"extra-ignored\n")
     _assert_state(False, 1, 25, expect_doctor_failure_text="raw plugin tree drift")
     extra_ds.unlink()
-    # 5. Older commit stamp with matching 25-file payload -> FAIL commit stamp only.
+
+    # 6. Older commit stamp with matching 25-file payload -> FAIL commit stamp only.
     stamp.write_text(OLDER_STAMP + "\n")
     _assert_state(False, 0, 25, expect_doctor_failure_text="commit stamp")
     stamp.write_text(commit_sha + "\n")
-    # 6. Restored clean 25-file 7ad0d870 tree -> PASS again.
+
+    # 7. Restored clean 25-file tree -> PASS again.
     _assert_state(True, 0, 25)
+
+
+def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
+    """Real signed-upstream 25-file 7ad0d870 payload control (NO synthetic fallback).
+
+    Verifies the actual pinned signed AGY PR #85 plugin payload (`practice_plugin_commit_sha` /
+    `7ad0d870` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
+    `scripts/install-mac-foundation.sh`. When the pinned AGY Git objects are absent (e.g. hosted
+    CI checking out only `mac-sota-ecosystem`), NEVER substitutes a synthetic tree or mirrored
+    doctor — explicitly skips as `unverified`.
+    """
+    agy_gov = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))[
+        "agy_governance"
+    ]
+    pinned_commit_sha = agy_gov["practice_plugin_commit_sha"]
+    pinned_tree_sha = agy_gov["practice_plugin_tree_sha"]
+    pinned_route_sha256 = agy_gov["practice_plugin_dispatch_route_sha256"]
+
+    agy_repo = _find_local_agy_repo_for_plugin_commit(pinned_commit_sha)
+    if agy_repo is None:
+        pytest.skip(
+            "unverified: pinned agy-sota-convergence git objects unavailable in this checkout "
+            f"(plugin_commit={pinned_commit_sha}, plugin_tree={pinned_tree_sha})"
+        )
+    actual_tree_sha = subprocess.check_output(
+        [
+            GIT_BIN,
+            "-C",
+            str(agy_repo),
+            "rev-parse",
+            f"{pinned_commit_sha}:plugins/agy-sota-practice",
+        ],
+        env={**_CLEAN_GIT_ENV, "PATH": "/usr/bin:/bin"},
+        text=True,
+    ).strip()
+    assert actual_tree_sha == pinned_tree_sha, (
+        f"Pinned plugin tree mismatch: expected {pinned_tree_sha}, got {actual_tree_sha}"
+    )
+    _assert_25file_plugin_tree_executable_identity_matrix(
+        tmp_path,
+        upstream_repo=agy_repo,
+        commit_sha=pinned_commit_sha,
+        tree_sha=pinned_tree_sha,
+        route_sha256=pinned_route_sha256,
+        doctor_script=DOCTOR,
+        expected_blob_prefixes=SIGNED_7AD0D870_BLOB_PREFIXES,
+        source_label="real_signed_agy_pr85_checkout",
+    )
+
+
+def test_absent_agy_objects_real_25file_payload_control_reports_unverified(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Absent-object control: real 25-file payload check skips as `unverified`, never fake-green."""
+    agy_gov = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))[
+        "agy_governance"
+    ]
+    pinned_commit = agy_gov["practice_plugin_commit_sha"]
+    pinned_tree = agy_gov["practice_plugin_tree_sha"]
+    empty_repo = tmp_path / "empty_git_repo"
+    empty_repo.mkdir()
+    subprocess.run(
+        [GIT_BIN, "init", "-q", str(empty_repo)],
+        env={**_CLEAN_GIT_ENV, "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        check=True,
+    )
+
+    for idx, absent_override in enumerate(
+        ("", str(tmp_path / "nonexistent_agy_path"), str(empty_repo))
+    ):
+        monkeypatch.setenv("AGY_SOTA_CONVERGENCE_REPO", absent_override)
+        assert _find_local_agy_repo_for_plugin_commit(pinned_commit) is None
+        probe_dir = tmp_path / f"absent_probe_{idx}"
+        probe_dir.mkdir()
+        with pytest.raises(pytest.skip.Exception) as exc_info:
+            test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(probe_dir)
+        reason = str(exc_info.value)
+        assert "unverified" in reason.lower(), f"Expected explicit unverified skip, got {reason!r}"
+        assert pinned_commit in reason, (
+            f"Expected pinned commit {pinned_commit} in skip, got {reason!r}"
+        )
+        assert pinned_tree in reason, f"Expected pinned tree {pinned_tree} in skip, got {reason!r}"
+        assert not (probe_dir / "fixture_25file").exists()
+        assert not (probe_dir / "fixture_doctor").exists()
+
+
+def test_synthetic_unit_fixture_25file_plugin_tree_executable_identity_matrix(
+    tmp_path: Path,
+) -> None:
+    """Deterministic synthetic 25-file unit fixture verifying helper/installer/doctor mode logic.
+
+    Always runs in both local and hosted CI without claiming to verify live/signed AGY objects.
+    """
+    upstream_repo, commit_sha, tree_sha, route_sha256, _ = _create_synthetic_25file_upstream_repo(
+        tmp_path / "fixture_25file"
+    )
+    doctor_script = _create_mirrored_doctor(
+        tmp_path / "fixture_doctor",
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+    )
+    _assert_25file_plugin_tree_executable_identity_matrix(
+        tmp_path,
+        upstream_repo=upstream_repo,
+        commit_sha=commit_sha,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+        doctor_script=doctor_script,
+        expected_blob_prefixes=None,
+        source_label="synthetic_25file_unit_fixture",
+    )
+
+
+def test_wrong_pin_25file_payload_commit_tree_route_and_mode_pins_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Wrong-pin control: wrong commit/tree/route/mode pins fail closed across installer & doctor.
+
+    Always runs in both local and hosted CI. Explicitly verifies wrong `tree_sha`, wrong
+    `route_sha256`, wrong `commit_sha`, non-owner execute modes (`0645`/`0654`/`0655`) on BOTH
+    `100755` hooks (`scripts/cross_session_hooks.py` & `scripts/pre_tool_fail_closed.py`), and
+    owner-execute drift (`0755`/`0744`) on `100644` `dispatch_route.py` against native Git
+    `core.fileMode=true`.
+    """
+    upstream, commit_sha, tree_sha, route_sha256, _ = _create_synthetic_25file_upstream_repo(
+        tmp_path / "wrong_pin_upstream"
+    )
+    staged_plugin = upstream / "plugins" / "agy-sota-practice"
+    mock_bin = tmp_path / "mock_bin"
+    _write_mock_agy(mock_bin)
+    home, doc_bin = _seed_clean_doctor_home(tmp_path / "home_wrong_pin")
+    plugin_dir = home / ".gemini/config/plugins/agy-sota-practice"
+    stamp = home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
+    shutil.copytree(staged_plugin, plugin_dir)
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text(commit_sha + "\n")
+    git_ref = tmp_path / "git_ref"
+    git_ref.mkdir()
+
+    # 1. Wrong tree_sha pin fails closed across --tree-only, installer (dry/non-dry), and doctor.
+    wrong_tree = "0" * 40
+    assert (
+        _run_is_agy_practice_plugin_pinned_tree_only(
+            plugin_dir=plugin_dir, tree_sha=wrong_tree, workdir=tmp_path
+        )
+        != 0
+    )
+    res_wrong_tree_dry = _run_installer_plugin_fn(
+        fake_home=home,
+        workdir=tmp_path,
+        mock_bin=mock_bin,
+        upstream_repo=upstream,
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=wrong_tree,
+        route_sha256=route_sha256,
+        dry_run=True,
+    )
+    assert res_wrong_tree_dry.returncode == 0
+    assert f"already at pinned 3.4.0@{commit_sha}" not in res_wrong_tree_dry.stdout
+    res_wrong_tree_live = _run_installer_plugin_fn(
+        fake_home=home,
+        workdir=tmp_path,
+        mock_bin=mock_bin,
+        upstream_repo=upstream,
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=wrong_tree,
+        route_sha256=route_sha256,
+        dry_run=False,
+    )
+    assert res_wrong_tree_live.returncode != 0
+    assert "tree SHA mismatch" in res_wrong_tree_live.stderr
+    doc_wrong_tree = _create_mirrored_doctor(
+        tmp_path / "doc_wrong_tree",
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=wrong_tree,
+        route_sha256=route_sha256,
+    )
+    rc_wt, data_wt = _run_doctor_script_json(doc_wrong_tree, home, doc_bin)
+    assert rc_wt != 0
+    assert any("raw plugin tree drift" in msg for msg in data_wt["failures"])
+
+    # 2. Wrong dispatch_route.py SHA-256 pin fails closed across installer dry-run and doctor.
+    wrong_route = "f" * 64
+    res_wrong_route_dry = _run_installer_plugin_fn(
+        fake_home=home,
+        workdir=tmp_path,
+        mock_bin=mock_bin,
+        upstream_repo=upstream,
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=tree_sha,
+        route_sha256=wrong_route,
+        dry_run=True,
+    )
+    assert res_wrong_route_dry.returncode == 0
+    assert f"already at pinned 3.4.0@{commit_sha}" not in res_wrong_route_dry.stdout
+    doc_wrong_route = _create_mirrored_doctor(
+        tmp_path / "doc_wrong_route",
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=tree_sha,
+        route_sha256=wrong_route,
+    )
+    rc_wr, data_wr = _run_doctor_script_json(doc_wrong_route, home, doc_bin)
+    assert rc_wr != 0
+    assert any("dispatch_route.py drift" in msg for msg in data_wr["failures"])
+
+    # 3. Wrong commit_sha pin fails closed across installer (dry/non-dry) and doctor.
+    wrong_commit = "a" * 40
+    res_wrong_commit_dry = _run_installer_plugin_fn(
+        fake_home=home,
+        workdir=tmp_path,
+        mock_bin=mock_bin,
+        upstream_repo=upstream,
+        version="3.4.0",
+        commit_sha=wrong_commit,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+        dry_run=True,
+    )
+    assert res_wrong_commit_dry.returncode == 0
+    assert f"already at pinned 3.4.0@{wrong_commit}" not in res_wrong_commit_dry.stdout
+    res_wrong_commit_live = _run_installer_plugin_fn(
+        fake_home=home,
+        workdir=tmp_path,
+        mock_bin=mock_bin,
+        upstream_repo=upstream,
+        version="3.4.0",
+        commit_sha=wrong_commit,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+        dry_run=False,
+    )
+    assert res_wrong_commit_live.returncode != 0
+    doc_wrong_commit = _create_mirrored_doctor(
+        tmp_path / "doc_wrong_commit",
+        version="3.4.0",
+        commit_sha=wrong_commit,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+    )
+    rc_wc, data_wc = _run_doctor_script_json(doc_wrong_commit, home, doc_bin)
+    assert rc_wc != 0
+    assert any("commit stamp" in msg for msg in data_wc["failures"])
+
+    # 4. Wrong mode pins against native Git `core.fileMode=true` fail closed:
+    #    - 0645/0654/0655 on BOTH 100755 hooks (cross_session_hooks.py & pre_tool_fail_closed.py)
+    #    - 0755/0744 on 100644 dispatch_route.py
+    matching_doctor = _create_mirrored_doctor(
+        tmp_path / "doc_matching",
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+    )
+    assert _run_doctor_script_json(matching_doctor, home, doc_bin)[0] == 0
+
+    for hook_rel in (HOOKS_REL, EXEC_REL):
+        hook_file = plugin_dir / hook_rel
+        for bad_mode in NON_OWNER_EXEC_MODES:
+            hook_file.chmod(bad_mode)
+            native_sha = _native_git_filemode_tree_sha(plugin_dir, git_ref)
+            assert native_sha != tree_sha
+            assert _raw_git_tree_sha_owner_exec(plugin_dir) == native_sha
+            assert _git_filemode_diff_rc(staged_plugin, plugin_dir, tmp_path) == 1
+            assert (
+                _run_is_agy_practice_plugin_pinned_tree_only(
+                    plugin_dir=plugin_dir, tree_sha=tree_sha, workdir=tmp_path
+                )
+                != 0
+            )
+            res_dry = _run_installer_plugin_fn(
+                fake_home=home,
+                workdir=tmp_path,
+                mock_bin=mock_bin,
+                upstream_repo=upstream,
+                version="3.4.0",
+                commit_sha=commit_sha,
+                tree_sha=tree_sha,
+                route_sha256=route_sha256,
+                dry_run=True,
+            )
+            assert res_dry.returncode == 0
+            assert f"already at pinned 3.4.0@{commit_sha}" not in res_dry.stdout
+            rc_doc, doc_data = _run_doctor_script_json(matching_doctor, home, doc_bin)
+            assert rc_doc != 0
+            assert any("raw plugin tree drift" in msg for msg in doc_data["failures"])
+        hook_file.chmod(0o755)
+        assert _run_doctor_script_json(matching_doctor, home, doc_bin)[0] == 0
+
+    route_file = plugin_dir / ROUTE_REL
+    for bad_route_mode in (0o755, 0o744):
+        route_file.chmod(bad_route_mode)
+        native_sha = _native_git_filemode_tree_sha(plugin_dir, git_ref)
+        assert native_sha != tree_sha
+        assert _raw_git_tree_sha_owner_exec(plugin_dir) == native_sha
+        assert _git_filemode_diff_rc(staged_plugin, plugin_dir, tmp_path) == 1
+        assert (
+            _run_is_agy_practice_plugin_pinned_tree_only(
+                plugin_dir=plugin_dir, tree_sha=tree_sha, workdir=tmp_path
+            )
+            != 0
+        )
+        res_dry = _run_installer_plugin_fn(
+            fake_home=home,
+            workdir=tmp_path,
+            mock_bin=mock_bin,
+            upstream_repo=upstream,
+            version="3.4.0",
+            commit_sha=commit_sha,
+            tree_sha=tree_sha,
+            route_sha256=route_sha256,
+            dry_run=True,
+        )
+        assert res_dry.returncode == 0
+        assert f"already at pinned 3.4.0@{commit_sha}" not in res_dry.stdout
+        rc_doc, doc_data = _run_doctor_script_json(matching_doctor, home, doc_bin)
+        assert rc_doc != 0
+        assert any("dispatch_route.py drift" in msg for msg in doc_data["failures"])
+        assert any("raw plugin tree drift" in msg for msg in doc_data["failures"])
+    route_file.chmod(0o644)
+    assert _run_doctor_script_json(matching_doctor, home, doc_bin)[0] == 0
+
+
+@pytest.mark.parametrize("exec_rel", [HOOKS_REL, EXEC_REL])
+def test_owner_execute_100755_matrix_matches_native_git_across_installer_reuse_dry_run_and_doctor(
+    tmp_path: Path,
+    exec_rel: Path,
+) -> None:
+    """Verify BOTH 100755 scripts across all 8 owner/group/other exec bits against native git."""
+    upstream, commit_sha, tree_sha, route_sha256, _ = _create_synthetic_25file_upstream_repo(
+        tmp_path
+    )
+    staged_plugin = upstream / "plugins" / "agy-sota-practice"
+    mock_bin = tmp_path / "mock_bin"
+    _write_mock_agy(mock_bin)
+    mirror_doctor = _create_mirrored_doctor(
+        tmp_path,
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+    )
+    home, doc_bin = _seed_clean_doctor_home(tmp_path / "home")
+    plugin_dir = home / ".gemini/config/plugins/agy-sota-practice"
+    stamp = home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
+    shutil.copytree(staged_plugin, plugin_dir)
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text(commit_sha + "\n")
+    git_ref = tmp_path / "git_ref"
+    git_ref.mkdir()
+
+    mode_cases: tuple[tuple[int, bool], ...] = (
+        (0o644, False),
+        (0o645, False),
+        (0o654, False),
+        (0o655, False),
+        (0o744, True),
+        (0o745, True),
+        (0o754, True),
+        (0o755, True),
+    )
+    for mode_bits, expect_current in mode_cases:
+        target = plugin_dir / exec_rel
+        target.chmod(mode_bits)
+
+        # Independent native git reference (`core.fileMode=true`) + helper + --tree-only.
+        native_tree = _native_git_filemode_tree_sha(plugin_dir, git_ref)
+        assert _raw_git_tree_sha_owner_exec(plugin_dir) == native_tree
+        assert (native_tree == tree_sha) is expect_current
+        assert (_git_filemode_diff_rc(staged_plugin, plugin_dir, tmp_path) == 0) is expect_current
+        tree_only_rc = _run_is_agy_practice_plugin_pinned_tree_only(
+            plugin_dir=plugin_dir, tree_sha=tree_sha, workdir=tmp_path
+        )
+        assert (tree_only_rc == 0) is expect_current
+
+        # Installer dry-run reuse guard (must never mutate mode_bits).
+        res_dry = _run_installer_plugin_fn(
+            fake_home=home,
+            workdir=tmp_path,
+            mock_bin=mock_bin,
+            upstream_repo=upstream,
+            version="3.4.0",
+            commit_sha=commit_sha,
+            tree_sha=tree_sha,
+            route_sha256=route_sha256,
+            dry_run=True,
+        )
+        assert res_dry.returncode == 0
+        assert (f"already at pinned 3.4.0@{commit_sha}" in res_dry.stdout) is expect_current
+        assert (target.stat().st_mode & 0o777) == mode_bits
+
+        # Doctor guard.
+        rc_doc, doc_data = _run_doctor_script_json(mirror_doctor, home, doc_bin)
+        assert (rc_doc == 0) is expect_current
+        if not expect_current:
+            assert any("raw plugin tree drift" in msg for msg in doc_data["failures"])
+            assert not any("dispatch_route.py drift" in msg for msg in doc_data["failures"])
+
+        # Installer non-dry reuse guard (short-circuits iff expect_current; else repairs to 0755).
+        res_live = _run_installer_plugin_fn(
+            fake_home=home,
+            workdir=tmp_path,
+            mock_bin=mock_bin,
+            upstream_repo=upstream,
+            version="3.4.0",
+            commit_sha=commit_sha,
+            tree_sha=tree_sha,
+            route_sha256=route_sha256,
+            dry_run=False,
+        )
+        assert res_live.returncode == 0
+        assert (f"already at pinned 3.4.0@{commit_sha}" in res_live.stdout) is expect_current
+        assert (
+            f"Installed & verified agy-sota-practice 3.4.0@{commit_sha}" in res_live.stdout
+        ) is (not expect_current)
+        assert (target.stat().st_mode & stat.S_IXUSR) != 0
+        assert _run_doctor_script_json(mirror_doctor, home, doc_bin)[0] == 0
+
+    # Explicit restore-to-0755 acceptance control after non-owner execute rejection.
+    target = plugin_dir / exec_rel
+    target.chmod(0o655)
+    assert _run_doctor_script_json(mirror_doctor, home, doc_bin)[0] != 0
+    target.chmod(0o755)
+    assert _native_git_filemode_tree_sha(plugin_dir, git_ref) == tree_sha
+    assert _run_doctor_script_json(mirror_doctor, home, doc_bin)[0] == 0
+
+
+def test_owner_execute_100644_dispatch_route_matrix_matches_native_git(tmp_path: Path) -> None:
+    """Separate 100644 opposite-direction control on dispatch_route.py (reproducing 0755 drift)."""
+    upstream, commit_sha, tree_sha, route_sha256, _ = _create_synthetic_25file_upstream_repo(
+        tmp_path
+    )
+    staged_plugin = upstream / "plugins" / "agy-sota-practice"
+    mock_bin = tmp_path / "mock_bin"
+    _write_mock_agy(mock_bin)
+    mirror_doctor = _create_mirrored_doctor(
+        tmp_path,
+        version="3.4.0",
+        commit_sha=commit_sha,
+        tree_sha=tree_sha,
+        route_sha256=route_sha256,
+    )
+    home, doc_bin = _seed_clean_doctor_home(tmp_path / "home")
+    plugin_dir = home / ".gemini/config/plugins/agy-sota-practice"
+    stamp = home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
+    shutil.copytree(staged_plugin, plugin_dir)
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text(commit_sha + "\n")
+    git_ref = tmp_path / "git_ref"
+    git_ref.mkdir()
+
+    mode_cases: tuple[tuple[int, bool], ...] = (
+        (0o644, True),
+        (0o645, True),
+        (0o654, True),
+        (0o655, True),
+        (0o744, False),
+        (0o745, False),
+        (0o754, False),
+        (0o755, False),
+    )
+    for mode_bits, expect_current in mode_cases:
+        route_file = plugin_dir / ROUTE_REL
+        route_file.chmod(mode_bits)
+
+        native_tree = _native_git_filemode_tree_sha(plugin_dir, git_ref)
+        assert _raw_git_tree_sha_owner_exec(plugin_dir) == native_tree
+        assert (native_tree == tree_sha) is expect_current
+        assert (_git_filemode_diff_rc(staged_plugin, plugin_dir, tmp_path) == 0) is expect_current
+        tree_only_rc = _run_is_agy_practice_plugin_pinned_tree_only(
+            plugin_dir=plugin_dir, tree_sha=tree_sha, workdir=tmp_path
+        )
+        assert (tree_only_rc == 0) is expect_current
+
+        res_dry = _run_installer_plugin_fn(
+            fake_home=home,
+            workdir=tmp_path,
+            mock_bin=mock_bin,
+            upstream_repo=upstream,
+            version="3.4.0",
+            commit_sha=commit_sha,
+            tree_sha=tree_sha,
+            route_sha256=route_sha256,
+            dry_run=True,
+        )
+        assert res_dry.returncode == 0
+        assert (f"already at pinned 3.4.0@{commit_sha}" in res_dry.stdout) is expect_current
+        assert (route_file.stat().st_mode & 0o777) == mode_bits
+
+        rc_doc, doc_data = _run_doctor_script_json(mirror_doctor, home, doc_bin)
+        assert (rc_doc == 0) is expect_current
+        if not expect_current:
+            assert any("dispatch_route.py drift" in msg for msg in doc_data["failures"])
+            assert any("raw plugin tree drift" in msg for msg in doc_data["failures"])
+
+        res_live = _run_installer_plugin_fn(
+            fake_home=home,
+            workdir=tmp_path,
+            mock_bin=mock_bin,
+            upstream_repo=upstream,
+            version="3.4.0",
+            commit_sha=commit_sha,
+            tree_sha=tree_sha,
+            route_sha256=route_sha256,
+            dry_run=False,
+        )
+        assert res_live.returncode == 0
+        assert (f"already at pinned 3.4.0@{commit_sha}" in res_live.stdout) is expect_current
+        assert (
+            f"Installed & verified agy-sota-practice 3.4.0@{commit_sha}" in res_live.stdout
+        ) is (not expect_current)
+        assert (route_file.stat().st_mode & stat.S_IXUSR) == 0
+        assert _run_doctor_script_json(mirror_doctor, home, doc_bin)[0] == 0
+
+    # Explicit restore-to-0644 acceptance control after 0755 host mode drift.
+    route_file = plugin_dir / ROUTE_REL
+    route_file.chmod(0o755)
+    assert _run_doctor_script_json(mirror_doctor, home, doc_bin)[0] != 0
+    route_file.chmod(0o644)
+    assert _native_git_filemode_tree_sha(plugin_dir, git_ref) == tree_sha
+    assert _run_doctor_script_json(mirror_doctor, home, doc_bin)[0] == 0
 
 
 def _seed_clean_doctor_home(root: Path) -> tuple[Path, Path]:
@@ -828,9 +1550,13 @@ def _create_synthetic_25file_upstream_repo(
         ("clean_25file", True, None),
         ("crlf_non_route_text", False, "raw plugin tree drift"),
         ("mode_0755_to_0644_pre_tool", False, "raw plugin tree drift"),
+        ("mode_0755_to_0645_pre_tool_non_owner_exec", False, "raw plugin tree drift"),
+        ("mode_0755_to_0654_hooks_non_owner_exec", False, "raw plugin tree drift"),
+        ("mode_0755_to_0655_hooks_non_owner_exec", False, "raw plugin tree drift"),
         ("mode_0644_to_0755_non_route", False, "raw plugin tree drift"),
-        ("mode_0644_to_0645_other_exec", False, "raw plugin tree drift"),
+        ("mode_0644_to_0645_non_route_git_100644_ok", True, None),
         ("mode_0644_to_0755_route", False, "dispatch_route.py drift"),
+        ("mode_0644_to_0744_route_owner_exec", False, "dispatch_route.py drift"),
         ("tampered_non_route_bytes", False, "raw plugin tree drift"),
         ("missing_non_route_file", False, "raw plugin tree drift"),
         ("extra_ds_store", False, "raw plugin tree drift"),
@@ -874,12 +1600,20 @@ def test_raw_25file_tree_controls_installer_dry_nondry_and_doctor(
             target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
         elif case == "mode_0755_to_0644_pre_tool":
             (plugin_dir / EXEC_REL).chmod(0o644)
+        elif case == "mode_0755_to_0645_pre_tool_non_owner_exec":
+            (plugin_dir / EXEC_REL).chmod(0o645)
+        elif case == "mode_0755_to_0654_hooks_non_owner_exec":
+            (plugin_dir / HOOKS_REL).chmod(0o654)
+        elif case == "mode_0755_to_0655_hooks_non_owner_exec":
+            (plugin_dir / HOOKS_REL).chmod(0o655)
         elif case == "mode_0644_to_0755_non_route":
             (plugin_dir / "README.md").chmod(0o755)
-        elif case == "mode_0644_to_0645_other_exec":
+        elif case == "mode_0644_to_0645_non_route_git_100644_ok":
             (plugin_dir / "README.md").chmod(0o645)
         elif case == "mode_0644_to_0755_route":
             (plugin_dir / ROUTE_REL).chmod(0o755)
+        elif case == "mode_0644_to_0744_route_owner_exec":
+            (plugin_dir / ROUTE_REL).chmod(0o744)
         elif case == "tampered_non_route_bytes":
             target = plugin_dir / EXEC_REL
             target.write_bytes(target.read_bytes() + b"# tampered\n")
@@ -930,7 +1664,7 @@ def test_raw_25file_tree_controls_installer_dry_nondry_and_doctor(
             f"case={case}: expected {expect_doctor_failure!r} in {doc_data['failures']}"
         )
         # Non-route drift cases must NOT blame dispatch_route.py!
-        if case not in ("mode_0644_to_0755_route",):
+        if case not in ("mode_0644_to_0755_route", "mode_0644_to_0744_route_owner_exec"):
             assert not any("dispatch_route.py drift" in msg for msg in doc_data["failures"]), (
                 f"case={case}: unexpected route failure: {doc_data['failures']}"
             )
@@ -955,7 +1689,8 @@ def test_raw_25file_tree_controls_installer_dry_nondry_and_doctor(
     )
     assert live_stamp.read_text(encoding="utf-8").strip() == commit_sha
     assert (live_plugin / ROUTE_REL).read_bytes() == route_bytes
-    assert ((live_plugin / EXEC_REL).stat().st_mode & 0o111) != 0
+    assert ((live_plugin / EXEC_REL).stat().st_mode & stat.S_IXUSR) != 0
+    assert ((live_plugin / HOOKS_REL).stat().st_mode & stat.S_IXUSR) != 0
 
     # 3. Restored / converged clean fixture MUST PASS BOTH dry-run installer AND doctor again!
     res_post_dry = _run_installer_plugin_fn(
