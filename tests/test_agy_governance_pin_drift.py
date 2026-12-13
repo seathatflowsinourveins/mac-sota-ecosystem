@@ -1,69 +1,110 @@
 """Dual-form (short 8-char + full 40-char) AGY governance pin drift & counterexample tests.
 
-Verifies that all active Mac downstream AGY governance consumers converge to settled signed
-AGY `main` (derived dynamically from `UPSTREAM_MAP.toml` `[agy_governance]`), while explicitly
-preserving the unchanged `agy-sota-practice` v3.4.0 plugin payload stamp (`d367e1ca...` /
-tree `b3d6dba6...`) and clearly labeled historical / rollback records per AGY PR #81/#82.
+Verifies that all tracked Mac downstream AGY governance consumers discovered dynamically via
+`git grep` converge to settled signed AGY `main` (derived dynamically from `UPSTREAM_MAP.toml`
+`[agy_governance]`), validates root `AGENTS.md`'s `[AGY guardrails]` parsed link destination
+using locked Python-Markdown (`markdown.Markdown` + `Treeprocessor`), enforces strictly
+prefix/cell-anchored plugin-stamp, historical, and rollback allowlists, retains required
+governing consumer removal detection, and ties pinned upstream root-tree / manifest / canonical
+root-seal digests directly to the assigned signed AGY Git commit via the native AGY verifier
+(skipping with an explicit unverified notice only when the local AGY Git object is absent).
 """
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
+import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import tomllib
+import types
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+from xml.etree.ElementTree import Element
 
 import pytest
+from markdown import Markdown
+from markdown.treeprocessors import Treeprocessor
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SELF_REL_PATH = "tests/test_agy_governance_pin_drift.py"
+GIT_BIN = shutil.which("git") or "/usr/bin/git"
 
 STALE_AGY_GOVERNANCE_FULL_SHAS: tuple[str, ...] = (
-    "d367e1cab8f90563957e62be1bf633452fe106b0",  # AGY PR #80 (valid only as plugin-stamp/history)
-    "27bb4ed47eceb50422906709fde1d72f104b6e7d",  # AGY PR #81 (superseded by PR #82)
+    "d367e1cab8f90563957e62be1bf633452fe106b0",  # AGY PR #80 (superseded; historical/rollback only)
+    "27bb4ed47eceb50422906709fde1d72f104b6e7d",  # AGY PR #81 (superseded)
+    "6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad",  # AGY PR #82 (superseded)
+    "aa4c02c8cf17a4a5cf6e1309d48f870668313c1d",  # AGY PR #83 (superseded)
+    "758473c6bc0d11ad018b3eb62090f3b9e08adff5",  # AGY PR #84 (superseded by PR #85)
 )
 STALE_AGY_GOVERNANCE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_GOVERNANCE_FULL_SHAS
 )
 STALE_AGY_ROOT_TREE_FULL_SHAS: tuple[str, ...] = (
-    "5523a18b83dc9a4f360bbeb035cebe12c46428d8",  # AGY PR #80 root tree (superseded by e64a9a5d...)
+    "5523a18b83dc9a4f360bbeb035cebe12c46428d8",  # AGY PR #80 root tree
+    "e64a9a5dcfe39303836e93d8475248e532cb7b98",  # AGY PR #82 root tree
+    "3f1aaaf3d5cfac240cba12ffaf9a4a6d2e316da6",  # AGY PR #83 root tree
+    "46386e03f88094e0a9f6d1e905bd1fadc2b861b6",  # AGY PR #84 root tree
 )
 STALE_AGY_ROOT_TREE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_ROOT_TREE_FULL_SHAS
 )
-
-SHORT_SHA_GOVERNANCE_CONSUMERS: tuple[str, ...] = (
-    "UPSTREAM_MAP.toml",
-    "UPSTREAM.md",
-    "templates/host_registry.dual_machine.json",
-    "docs/adr/ADR-0001.md",
-    "docs/adr/ADR-0002.md",
-    "docs/adr/ADR-0004.md",
-    "docs/adr/ADR-0005.md",
-    "docs/adr/ADR-0007.md",
-    "docs/adr/ADR-0008.md",
-    "docs/adr/CATALOG.md",
+HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA = "b3d6dba6674475d5fa7c2eb76b84b71da52c269e"
+HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256 = (
+    "e79e34da93da97ef210e105c212186b959d3cc476cb3917316617ed164fd85d8"
+)
+PRIOR_SIGNED_AGY_REVISIONS: tuple[str, ...] = (
+    "6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad",  # AGY PR #82
+    "aa4c02c8cf17a4a5cf6e1309d48f870668313c1d",  # AGY PR #83
+    "758473c6bc0d11ad018b3eb62090f3b9e08adff5",  # AGY PR #84
 )
 
-FULL_SHA_GOVERNANCE_CONSUMERS: tuple[str, ...] = (
-    "AGENTS.md",
-    "UPSTREAM_MAP.toml",
-    "UPSTREAM.md",
-    "scripts/install-mac-foundation.sh",
-    "tests/test_doctor_shim_parity.py",
-    "docs/adr/ADR-0002.md",
-    "docs/adr/ADR-0004.md",
-    "docs/adr/ADR-0007.md",
-    "docs/adr/ADR-0008.md",
+# Minimum required governing consumers that must never silently disappear from dynamic discovery.
+REQUIRED_SHORT_SHA_CONSUMERS: frozenset[str] = frozenset(
+    {
+        "UPSTREAM_MAP.toml",
+        "UPSTREAM.md",
+        "templates/host_registry.dual_machine.json",
+        "docs/adr/ADR-0001.md",
+        "docs/adr/ADR-0002.md",
+        "docs/adr/ADR-0004.md",
+        "docs/adr/ADR-0005.md",
+        "docs/adr/ADR-0007.md",
+        "docs/adr/ADR-0008.md",
+        "docs/adr/CATALOG.md",
+    }
 )
-
-ALL_AUDITED_CONSUMERS: tuple[str, ...] = tuple(
-    sorted(
-        {
-            *SHORT_SHA_GOVERNANCE_CONSUMERS,
-            *FULL_SHA_GOVERNANCE_CONSUMERS,
-            "tests/test_creative_plugins_and_adrs.py",
-        }
-    )
+REQUIRED_FULL_SHA_CONSUMERS: frozenset[str] = frozenset(
+    {
+        "AGENTS.md",
+        "UPSTREAM_MAP.toml",
+        "UPSTREAM.md",
+        "scripts/install-mac-foundation.sh",
+        "tests/test_doctor_shim_parity.py",
+        "docs/adr/ADR-0002.md",
+        "docs/adr/ADR-0004.md",
+        "docs/adr/ADR-0007.md",
+        "docs/adr/ADR-0008.md",
+    }
+)
+REQUIRED_DIGEST_CONSUMERS: frozenset[str] = frozenset(
+    {
+        "UPSTREAM.md",
+        "docs/adr/CATALOG.md",
+        "docs/adr/ADR-0001.md",
+        "docs/adr/ADR-0002.md",
+        "docs/adr/ADR-0004.md",
+        "docs/adr/ADR-0008.md",
+    }
+)
+REQUIRED_GOVERNANCE_CONSUMERS: frozenset[str] = (
+    REQUIRED_SHORT_SHA_CONSUMERS | REQUIRED_FULL_SHA_CONSUMERS
 )
 
 _DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK: frozenset[str] = frozenset(
@@ -74,18 +115,12 @@ _DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK: frozenset[str] = frozenset(
         "docs/adr/ADR-0008.md",
     }
 )
-_HISTORICAL_OR_ROLLBACK_MARKERS: tuple[str, ...] = (
-    "Historical Parity Note",
-    "(Plugin-Stamp / Historical)",
-    "(Plugin-Stamp / Rollback)",
-    "Rollback Proof",
-    "Reproducible Rollback Path",
-    "Historical:",
-    "Rollback:",
-)
+
 _ACTIVE_STALE_URL_RE = re.compile(
-    r"github\.com/seathatflowsinourveins/agy-sota-convergence/(?:blob|commit)/"
-    r"(?:" + "|".join(STALE_AGY_GOVERNANCE_FULL_SHAS) + r")\b"
+    r"github\.com/seathatflowsinourveins/agy-sota-convergence/(?:blob|commit|tree|raw)/"
+    r"(?:"
+    + "|".join((*STALE_AGY_GOVERNANCE_FULL_SHAS, *STALE_AGY_GOVERNANCE_SHORT_SHAS))
+    + r")(?![0-9a-fA-F])"
 )
 _STALE_FULL_RE = re.compile(
     r"(?<![0-9a-fA-F])(?:"
@@ -97,16 +132,147 @@ _STALE_SHORT_RE = re.compile(
     + "|".join((*STALE_AGY_GOVERNANCE_SHORT_SHAS, *STALE_AGY_ROOT_TREE_SHORT_SHAS))
     + r")(?![0-9a-fA-F])"
 )
+_LIST_PREFIX_RE = re.compile(r"^(?:[-*+]|\d+\.)\s+")
+_NEGATED_PLUGIN_STAMP_RE = re.compile(
+    r"\b(?:not\s+(?:a\s+)?plugin-stamp|non-plugin-stamp)\b", re.IGNORECASE
+)
+_ANCHORED_HISTORICAL_OR_ROLLBACK_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:\*\*|\*)?(?:Historical|Rollback)(?:\*\*|\*)?:(?!\s*(?i:none\b|n/a\b|disabled\b))\s+"
+    r"|"
+    r"\*\*Historical Parity Note\b[^*]*:\*\*"
+    r"|"
+    r"\*\*Plugin vs\. Manifest Provenance & "
+    r"(?:Historical Superseded AGY Commits|Rollback Path) "
+    r"\(Plugin-Stamp / (?:Historical|Rollback)\):\*\*"
+    r"|"
+    r"\*\*Delete-to-Add Replacement & Rollback Proof:\*\*"
+    r"|"
+    r"(?:\*\*|\*)Tested / Reproducible Rollback Path:(?:\*\*|\*)"
+    r")"
+)
+_ANCHORED_CELL_PLUGIN_STAMP_PREFIX_RE = re.compile(
+    r"^(?:\*\*|\*)?(?:Unchanged\s+)?(?:`?agy-sota-practice`?\s+)?"
+    r"(?:`?v[0-9.]+`?\s+)?plugin-stamp(?:\s+(?:pin|commit|payload))?(?:\*\*|\*)?:?(?:\s|`|$)",
+    re.IGNORECASE,
+)
 
 
-def _load_agy_governance_config() -> dict[str, str]:
-    upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+@dataclass(frozen=True)
+class UpstreamIdentityCheckResult:
+    status: str  # "verified", "failed", or "unverified"
+    errors: tuple[str, ...]
+    detail: str = ""
+
+
+def _load_agy_governance_config(repo_root: Path = REPO_ROOT) -> dict[str, str]:
+    upstream_cfg = tomllib.loads((repo_root / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
     raw = upstream_cfg["agy_governance"]
     return {str(k): str(v) for k, v in raw.items()}
 
 
-def _load_consumer_texts() -> dict[str, str]:
-    return {rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in ALL_AUDITED_CONSUMERS}
+def _discover_agy_governance_consumers(
+    *,
+    repo_root: Path = REPO_ROOT,
+    gov_commit_sha: str,
+    gov_short_sha: str,
+    plugin_commit_sha: str,
+    exclude_paths: frozenset[str] = frozenset({SELF_REL_PATH}),
+) -> tuple[str, ...]:
+    """Dynamically discover tracked repo files referencing active or stale AGY governance SHAs."""
+    patterns = sorted(
+        {
+            re.escape(gov_commit_sha),
+            re.escape(gov_short_sha),
+            re.escape(plugin_commit_sha),
+            re.escape(plugin_commit_sha[:8]),
+            *(re.escape(s) for s in STALE_AGY_GOVERNANCE_FULL_SHAS),
+            *(re.escape(s) for s in STALE_AGY_GOVERNANCE_SHORT_SHAS),
+            *(re.escape(s) for s in STALE_AGY_ROOT_TREE_FULL_SHAS),
+            *(re.escape(s) for s in STALE_AGY_ROOT_TREE_SHORT_SHAS),
+            r"agy-sota-convergence/(blob|commit|tree|raw)/",
+        }
+    )
+    proc = subprocess.run(
+        [GIT_BIN, "-C", str(repo_root), "grep", "-l", "-E", "|".join(patterns)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode not in {0, 1}:
+        raise RuntimeError(
+            f"git grep consumer discovery failed (exit {proc.returncode}): {proc.stderr.strip()}"
+        )
+    discovered = sorted(
+        rel
+        for rel in proc.stdout.splitlines()
+        if rel and rel not in exclude_paths and (repo_root / rel).is_file()
+    )
+    return tuple(discovered)
+
+
+def _load_discovered_consumer_texts(
+    *,
+    repo_root: Path = REPO_ROOT,
+    agy_gov: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    cfg = agy_gov if agy_gov is not None else _load_agy_governance_config(repo_root)
+    discovered = _discover_agy_governance_consumers(
+        repo_root=repo_root,
+        gov_commit_sha=cfg["governance_commit_sha"],
+        gov_short_sha=cfg["governance_short_sha"],
+        plugin_commit_sha=cfg["practice_plugin_commit_sha"],
+    )
+    return {rel: (repo_root / rel).read_text(encoding="utf-8") for rel in discovered}
+
+
+_BASELINE_CONSUMER_CACHE: dict[str, str] | None = None
+
+
+def _load_baseline_consumer_texts_copy() -> dict[str, str]:
+    """Return a mutable copy of dynamically discovered REPO_ROOT consumer texts."""
+    global _BASELINE_CONSUMER_CACHE
+    if _BASELINE_CONSUMER_CACHE is None:
+        _BASELINE_CONSUMER_CACHE = _load_discovered_consumer_texts()
+    return dict(_BASELINE_CONSUMER_CACHE)
+
+
+def _strip_list_prefix(line: str) -> str:
+    return _LIST_PREFIX_RE.sub("", line.strip(), count=1)
+
+
+def _is_anchored_historical_or_rollback_line(line: str) -> bool:
+    return _ANCHORED_HISTORICAL_OR_ROLLBACK_PREFIX_RE.match(_strip_list_prefix(line)) is not None
+
+
+def _is_allowlisted_table_cell(
+    *,
+    rel_path: str,
+    cell: str,
+    cell_tokens: tuple[str, ...],
+    plugin_commit_sha: str,
+) -> bool:
+    """Validate an individual Markdown table cell that actually holds stale SHA token(s)."""
+    if _ACTIVE_STALE_URL_RE.search(cell):
+        return False
+    if _NEGATED_PLUGIN_STAMP_RE.search(cell):
+        return False
+
+    stripped_cell = cell.strip()
+    plugin_short = plugin_commit_sha[:8]
+    only_plugin_stamp_tokens = all(tok in {plugin_commit_sha, plugin_short} for tok in cell_tokens)
+
+    if (
+        only_plugin_stamp_tokens
+        and rel_path in {"UPSTREAM.md", *_DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK}
+        and _ANCHORED_CELL_PLUGIN_STAMP_PREFIX_RE.match(stripped_cell) is not None
+    ):
+        return True
+
+    return (
+        rel_path in _DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK
+        and _ANCHORED_HISTORICAL_OR_ROLLBACK_PREFIX_RE.match(stripped_cell) is not None
+    )
 
 
 def _is_allowlisted_stale_reference_line(
@@ -116,40 +282,117 @@ def _is_allowlisted_stale_reference_line(
     matched_tokens: tuple[str, ...],
     plugin_commit_sha: str,
 ) -> bool:
-    """Return True strictly for explicitly labeled plugin-stamp, historical, or rollback lines."""
+    """Return True strictly for prefix/cell-anchored plugin-stamp, historical, or rollback lines."""
     if _ACTIVE_STALE_URL_RE.search(line):
         return False
+
+    stripped = line.strip()
+
+    # Markdown table rows: anchor strictly to the specific cell(s) holding stale SHA token(s).
+    if stripped.startswith("|") and stripped.endswith("|") and stripped.count("|") >= 2:
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        cells_with_hits = [
+            (cell, (*_STALE_FULL_RE.findall(cell), *_STALE_SHORT_RE.findall(cell)))
+            for cell in cells
+        ]
+        stale_cells = [(cell, hits) for cell, hits in cells_with_hits if hits]
+        if not stale_cells:
+            return False
+        return all(
+            _is_allowlisted_table_cell(
+                rel_path=rel_path,
+                cell=cell,
+                cell_tokens=hits,
+                plugin_commit_sha=plugin_commit_sha,
+            )
+            for cell, hits in stale_cells
+        )
 
     plugin_short = plugin_commit_sha[:8]
     only_plugin_stamp_tokens = all(
         tok in {plugin_commit_sha, plugin_short} for tok in matched_tokens
     )
+    body = _strip_list_prefix(stripped)
 
     # Category A: unchanged agy-sota-practice v3.4.0 plugin payload stamp declarations
-    if only_plugin_stamp_tokens:
-        if rel_path == "UPSTREAM_MAP.toml" and line.strip() == (
+    if only_plugin_stamp_tokens and not _NEGATED_PLUGIN_STAMP_RE.search(line):
+        if rel_path == "UPSTREAM_MAP.toml" and stripped == (
             f'practice_plugin_commit_sha = "{plugin_commit_sha}"'
         ):
             return True
-        if rel_path == "scripts/install-mac-foundation.sh" and line.strip() == (
+        if rel_path == "scripts/install-mac-foundation.sh" and stripped == (
             f'readonly AGY_PRACTICE_COMMIT_SHA="{plugin_commit_sha}"'
         ):
             return True
         if (
             rel_path == "tests/test_doctor_shim_parity.py"
-            and f'sha = "{plugin_commit_sha}"' in line
-            and "plugin-stamp" in line.lower()
+            and re.fullmatch(
+                rf'sha\s*=\s*"{re.escape(plugin_commit_sha)}"'
+                r"\s*#\s*unchanged plugin-stamp commit\b.*",
+                stripped,
+            )
+            is not None
         ):
             return True
-        if rel_path in {"UPSTREAM.md", *_DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK} and (
-            "plugin-stamp" in line.lower() or "pins `agy-sota-practice`" in line
+        if (
+            rel_path == "UPSTREAM.md"
+            and stripped.startswith("Unchanged Practice Plugin Payload Stamp:")
+            and f"plugin-stamp `{plugin_commit_sha}`" in stripped
         ):
             return True
+        if rel_path in _DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK:
+            installer_pin_prefix = (
+                "The Mac installer pins `agy-sota-practice` "
+                "(`v3.4.0` unchanged plugin-stamp payload,"
+            )
+            if body.startswith(installer_pin_prefix):
+                return True
+            if body.startswith("Unchanged `agy-sota-practice` plugin-stamp "):
+                return True
+            confirm_pin_binding = (
+                f"unchanged `agy-sota-practice` plugin-stamp pin `v3.4.0@{plugin_commit_sha}`"
+            )
+            if body.startswith("`bash scripts/doctor-mac-foundation.sh --json` verifies ") and (
+                confirm_pin_binding in body
+            ):
+                remainder = body.replace(confirm_pin_binding, "")
+                if not _STALE_FULL_RE.search(remainder) and not _STALE_SHORT_RE.search(remainder):
+                    return True
 
-    # Category B: explicitly labeled historical / rollback records inside governing ADRs
-    return rel_path in _DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK and any(
-        marker in line for marker in _HISTORICAL_OR_ROLLBACK_MARKERS
+    # Category A2: doctor negative-control list of explicitly superseded historical stamps
+    if (
+        rel_path == "tests/test_doctor_shim_parity.py"
+        and re.fullmatch(
+            r'"[0-9a-f]{40}\\n",\s*#\s*Historical:\s*superseded PR #[0-9]+ stamp',
+            stripped,
+        )
+        is not None
+    ):
+        return True
+
+    # Category B: strictly prefix-anchored historical / rollback records inside governing ADRs
+    return rel_path in _DOCS_ALLOWING_HISTORICAL_OR_ROLLBACK and (
+        _is_anchored_historical_or_rollback_line(line)
     )
+
+
+def _extract_agents_md_guardrails_links(agents_md_text: str) -> list[str]:
+    """Parse AGENTS.md with locked Python-Markdown and extract `[AGY guardrails*]` href targets."""
+    links: list[str] = []
+
+    class _GuardrailsLinks(Treeprocessor):
+        def run(self, root: Element) -> Element | None:
+            links.extend(
+                node.get("href", "").partition("#")[0]
+                for node in root.iter("a")
+                if "".join(node.itertext()).startswith("AGY guardrails")
+            )
+            return None
+
+    md = Markdown()
+    md.treeprocessors.register(_GuardrailsLinks(md), "guardrails", -1)
+    md.convert(agents_md_text)
+    return links
 
 
 def _validate_agy_governance_pin_consumers(
@@ -158,17 +401,42 @@ def _validate_agy_governance_pin_consumers(
     gov_commit_sha: str,
     gov_short_sha: str,
     plugin_commit_sha: str,
+    gov_repo: str = "seathatflowsinourveins/agy-sota-convergence",
+    gov_manifest_sha: str | None = None,
+    gov_root_seal: str | None = None,
+    required_short_consumers: frozenset[str] = REQUIRED_SHORT_SHA_CONSUMERS,
+    required_full_consumers: frozenset[str] = REQUIRED_FULL_SHA_CONSUMERS,
 ) -> list[str]:
-    """Validate dual-form (8-char short + 40-char full) AGY governance convergence across files."""
+    """Validate dual-form AGY governance convergence, guardrails target, and required coverage."""
     errors: list[str] = []
     gov_short_re = re.compile(rf"(?<![0-9a-fA-F]){re.escape(gov_short_sha)}(?![0-9a-fA-F])")
     gov_full_re = re.compile(rf"(?<![0-9a-fA-F]){re.escape(gov_commit_sha)}(?![0-9a-fA-F])")
 
-    for rel_path in SHORT_SHA_GOVERNANCE_CONSUMERS:
+    required_all = required_short_consumers | required_full_consumers
+    for rel_path in sorted(required_all):
+        if rel_path not in consumer_texts:
+            errors.append(
+                f"{rel_path}: required AGY governance consumer missing from dynamic discovery"
+            )
+
+    if "AGENTS.md" in consumer_texts:
+        expected_guardrails_href = (
+            f"https://github.com/{gov_repo}/blob/{gov_commit_sha}/"
+            "plugins/agy-sota-practice/rules/sota-harness-guardrails.md"
+        )
+        parsed_links = _extract_agents_md_guardrails_links(consumer_texts["AGENTS.md"])
+        if parsed_links != [expected_guardrails_href]:
+            errors.append(
+                "AGENTS.md: AGY guardrails link destination mismatch against governance pin "
+                f"(got {parsed_links!r}, expected {[expected_guardrails_href]!r})"
+            )
+
+    for rel_path in sorted(required_short_consumers):
+        if rel_path not in consumer_texts:
+            continue
         text = consumer_texts[rel_path]
         has_active_short = any(
-            gov_short_re.search(line)
-            and not any(m in line for m in _HISTORICAL_OR_ROLLBACK_MARKERS)
+            gov_short_re.search(line) and not _is_anchored_historical_or_rollback_line(line)
             for line in text.splitlines()
         )
         if not has_active_short:
@@ -176,16 +444,30 @@ def _validate_agy_governance_pin_consumers(
                 f"{rel_path}: missing active short 8-char AGY governance pin {gov_short_sha!r}"
             )
 
-    for rel_path in FULL_SHA_GOVERNANCE_CONSUMERS:
+    for rel_path in sorted(required_full_consumers):
+        if rel_path not in consumer_texts:
+            continue
         text = consumer_texts[rel_path]
         has_active_full = any(
-            gov_full_re.search(line) and not any(m in line for m in _HISTORICAL_OR_ROLLBACK_MARKERS)
+            gov_full_re.search(line) and not _is_anchored_historical_or_rollback_line(line)
             for line in text.splitlines()
         )
         if not has_active_full:
             errors.append(
                 f"{rel_path}: missing active full 40-char AGY governance pin {gov_commit_sha!r}"
             )
+
+    for digest_field, digest_val in (
+        ("manifest_file_sha256", gov_manifest_sha),
+        ("canonical_root_seal_sha256", gov_root_seal),
+    ):
+        if not digest_val:
+            continue
+        for rel_path in sorted(REQUIRED_DIGEST_CONSUMERS):
+            if rel_path not in consumer_texts:
+                continue
+            if digest_val not in consumer_texts[rel_path]:
+                errors.append(f"{rel_path}: missing pinned {digest_field} {digest_val!r}")
 
     for rel_path, text in sorted(consumer_texts.items()):
         for lineno, line in enumerate(text.splitlines(), start=1):
@@ -215,9 +497,229 @@ def _validate_agy_governance_pin_consumers(
     return errors
 
 
+def _git_has_commit(repo_dir: Path, commit_sha: str) -> bool:
+    if not repo_dir.is_dir():
+        return False
+    proc = subprocess.run(
+        [GIT_BIN, "-C", str(repo_dir), "cat-file", "-t", commit_sha],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and proc.stdout.strip() == "commit"
+
+
+def _find_local_agy_repo_with_commit(commit_sha: str) -> Path | None:
+    """Locate a local AGY Git checkout containing `commit_sha` without hardcoding usernames."""
+    candidates: list[Path] = []
+    env_override = os.environ.get("AGY_SOTA_CONVERGENCE_REPO", "").strip()
+    if env_override:
+        candidates.append(Path(env_override).expanduser())
+    home = Path.home()
+    candidates.extend(
+        [
+            REPO_ROOT.parent / "agy-sota-convergence",
+            REPO_ROOT.parent.parent / "agy-sota-convergence",
+            home / "Documents" / "agy-sota-convergence",
+            home / "agy-sota-convergence",
+        ]
+    )
+    seen: set[Path] = set()
+    for cand in candidates:
+        resolved = cand.resolve() if cand.exists() else cand
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if _git_has_commit(resolved, commit_sha):
+            return resolved
+    return None
+
+
+def _load_native_agy_verifier_from_commit(
+    agy_repo: Path,
+    commit_sha: str,
+    staging_dir: Path,
+) -> types.ModuleType:
+    """Load the native AGY `scripts/verify_manifest.py` directly from the assigned Git commit."""
+    source_bytes = subprocess.check_output(
+        [GIT_BIN, "-C", str(agy_repo), "show", f"{commit_sha}:scripts/verify_manifest.py"]
+    )
+    script_path = staging_dir / f"verify_manifest_{commit_sha[:8]}.py"
+    script_path.write_bytes(source_bytes)
+    spec = importlib.util.spec_from_file_location(
+        f"agy_verify_manifest_{commit_sha[:8]}",
+        script_path,
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _read_upstream_agy_commit_identity(
+    agy_repo: Path,
+    commit_sha: str,
+    manifest_path: str,
+) -> dict[str, Any]:
+    """Compute root tree, plugin tree, file SHA-256, and canonical seal via Git + AGY verifier."""
+    root_tree = subprocess.check_output(
+        [GIT_BIN, "-C", str(agy_repo), "rev-parse", f"{commit_sha}^{{tree}}"],
+        text=True,
+    ).strip()
+    plugin_tree = subprocess.check_output(
+        [GIT_BIN, "-C", str(agy_repo), "rev-parse", f"{commit_sha}:plugins/agy-sota-practice"],
+        text=True,
+    ).strip()
+    manifest_bytes = subprocess.check_output(
+        [GIT_BIN, "-C", str(agy_repo), "show", f"{commit_sha}:{manifest_path}"]
+    )
+    manifest_obj = json.loads(manifest_bytes.decode("utf-8"))
+    with tempfile.TemporaryDirectory(prefix="agy-manifest-verify-") as td:
+        staging = Path(td)
+        verifier = _load_native_agy_verifier_from_commit(agy_repo, commit_sha, staging)
+        tmp_manifest = staging / Path(manifest_path).name
+        tmp_manifest.write_bytes(manifest_bytes)
+        file_sha256 = str(verifier.compute_file_sha256(tmp_manifest))
+        canonical_sha256, canonical_bytes = verifier.compute_canonical_digest(manifest_obj)
+    stored_integrity_sha256 = str(manifest_obj.get("integrity", {}).get("sha256", ""))
+    metadata = manifest_obj.get("metadata", {})
+    return {
+        "governance_commit_sha": commit_sha,
+        "governance_root_tree_sha": root_tree,
+        "practice_plugin_tree_sha": plugin_tree,
+        "manifest_version": str(metadata.get("manifest_version", "")),
+        "manifest_schema_version": str(metadata.get("schema_version", "")),
+        "manifest_file_sha256": file_sha256,
+        "canonical_root_seal_sha256": str(canonical_sha256),
+        "canonical_bytes": int(canonical_bytes),
+        "stored_integrity_sha256": stored_integrity_sha256,
+    }
+
+
+def _read_upstream_agy_plugin_identity(
+    agy_repo: Path,
+    plugin_commit_sha: str,
+    subdir: str = "plugins/agy-sota-practice",
+    route_rel: str = "skills/cross-session-handoff/scripts/dispatch_route.py",
+) -> dict[str, Any]:
+    """Read plugin subtree SHA, dispatch_route.py SHA-256/mode, and parent subtree independently."""
+    plugin_tree = subprocess.check_output(
+        [GIT_BIN, "-C", str(agy_repo), "rev-parse", f"{plugin_commit_sha}:{subdir}"],
+        text=True,
+    ).strip()
+    route_path = f"{subdir}/{route_rel}"
+    route_bytes = subprocess.check_output(
+        [GIT_BIN, "-C", str(agy_repo), "show", f"{plugin_commit_sha}:{route_path}"]
+    )
+    route_ls = subprocess.check_output(
+        [GIT_BIN, "-C", str(agy_repo), "ls-tree", plugin_commit_sha, route_path],
+        text=True,
+    ).strip()
+    route_mode = route_ls.split()[0] if route_ls else ""
+    parent_tree_proc = subprocess.run(
+        [GIT_BIN, "-C", str(agy_repo), "rev-parse", f"{plugin_commit_sha}^:{subdir}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    parent_plugin_tree = parent_tree_proc.stdout.strip() if parent_tree_proc.returncode == 0 else ""
+    return {
+        "practice_plugin_commit_sha": plugin_commit_sha,
+        "practice_plugin_tree_sha": plugin_tree,
+        "practice_plugin_dispatch_route_sha256": hashlib.sha256(route_bytes).hexdigest(),
+        "dispatch_route_git_mode": route_mode,
+        "parent_plugin_tree_sha": parent_plugin_tree,
+        "plugin_subtree_changed_from_parent": bool(
+            parent_plugin_tree and parent_plugin_tree != plugin_tree
+        ),
+    }
+
+
+def _verify_upstream_agy_governance_identity(
+    *,
+    agy_gov: Mapping[str, str],
+    agy_repo: Path | None,
+) -> UpstreamIdentityCheckResult:
+    """Verify governance root/file/seal and plugin subtree/dispatch_route.py independently."""
+    gov_commit = agy_gov["governance_commit_sha"]
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
+    if (
+        agy_repo is None
+        or not _git_has_commit(agy_repo, gov_commit)
+        or not _git_has_commit(agy_repo, plugin_commit)
+    ):
+        return UpstreamIdentityCheckResult(
+            status="unverified",
+            errors=(),
+            detail=(
+                f"local AGY Git object(s) gov={gov_commit} / plugin={plugin_commit} absent; "
+                "upstream comparison unverified"
+            ),
+        )
+
+    actual_gov = _read_upstream_agy_commit_identity(agy_repo, gov_commit, agy_gov["manifest_path"])
+    actual_plugin = _read_upstream_agy_plugin_identity(agy_repo, plugin_commit)
+    errors: list[str] = []
+
+    if actual_gov["stored_integrity_sha256"] != actual_gov["canonical_root_seal_sha256"]:
+        errors.append(
+            f"upstream commit {gov_commit[:8]} manifest integrity.sha256 self-check mismatch"
+        )
+    for field in (
+        "governance_root_tree_sha",
+        "manifest_version",
+        "manifest_schema_version",
+        "manifest_file_sha256",
+        "canonical_root_seal_sha256",
+    ):
+        pinned_val = agy_gov[field]
+        actual_val = str(actual_gov[field])
+        if pinned_val != actual_val:
+            errors.append(
+                f"upstream {gov_commit[:8]} {field} mismatch: "
+                f"pinned={pinned_val!r} != git_verified={actual_val!r}"
+            )
+
+    # Independently verify plugin subtree and dispatch_route.py against practice_plugin_commit_sha.
+    for field in ("practice_plugin_tree_sha", "practice_plugin_dispatch_route_sha256"):
+        pinned_val = agy_gov.get(field, "")
+        actual_val = str(actual_plugin[field])
+        if pinned_val != actual_val:
+            errors.append(
+                f"upstream plugin {plugin_commit[:8]} {field} mismatch: "
+                f"pinned={pinned_val!r} != git_verified={actual_val!r}"
+            )
+    if actual_plugin["dispatch_route_git_mode"] != "100644":
+        errors.append(
+            f"upstream plugin {plugin_commit[:8]} dispatch_route.py mode mismatch: "
+            f"got {actual_plugin['dispatch_route_git_mode']!r}, expected '100644'"
+        )
+    if actual_plugin["practice_plugin_tree_sha"] == actual_gov["governance_root_tree_sha"]:
+        errors.append("practice_plugin_tree_sha must remain distinct from governance_root_tree_sha")
+    if plugin_commit == gov_commit and not actual_plugin["plugin_subtree_changed_from_parent"]:
+        errors.append(
+            f"equal governance/plugin commit {gov_commit[:8]} did not change "
+            "plugins/agy-sota-practice relative to parent"
+        )
+
+    if errors:
+        return UpstreamIdentityCheckResult(status="failed", errors=tuple(errors))
+    return UpstreamIdentityCheckResult(
+        status="verified",
+        errors=(),
+        detail=(
+            f"verified against gov={gov_commit[:8]} plugin={plugin_commit[:8]} "
+            f"(canonical_bytes={actual_gov['canonical_bytes']}, "
+            f"plugin_tree={actual_plugin['practice_plugin_tree_sha'][:8]}, "
+            f"dispatch_route={actual_plugin['practice_plugin_dispatch_route_sha256'][:8]})"
+        ),
+    )
+
+
 def test_agy_governance_pin_consumers_converged_and_provenance_distinct() -> None:
-    """All 14 AGY consumer files converge to governance main while preserving plugin stamp."""
+    """Dynamic `git grep` consumers converge to settled AGY main while preserving plugin stamp."""
     agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
     gov_commit = agy_gov["governance_commit_sha"]
     gov_short = agy_gov["governance_short_sha"]
     gov_root_tree = agy_gov["governance_root_tree_sha"]
@@ -226,6 +728,7 @@ def test_agy_governance_pin_consumers_converged_and_provenance_distinct() -> Non
     plugin_ver = agy_gov["practice_plugin_version"]
     plugin_commit = agy_gov["practice_plugin_commit_sha"]
     plugin_tree = agy_gov["practice_plugin_tree_sha"]
+    plugin_route_sha256 = agy_gov["practice_plugin_dispatch_route_sha256"]
 
     assert re.fullmatch(r"[0-9a-f]{40}", gov_commit)
     assert gov_short == gov_commit[:8]
@@ -234,9 +737,12 @@ def test_agy_governance_pin_consumers_converged_and_provenance_distinct() -> Non
     assert re.fullmatch(r"[0-9a-f]{64}", gov_root_seal)
     assert re.fullmatch(r"[0-9a-f]{40}", plugin_commit)
     assert re.fullmatch(r"[0-9a-f]{40}", plugin_tree)
-    # AGY PR #81/#82 provenance rule: unchanged plugin stamp stays distinct from governance main.
-    assert plugin_commit != gov_commit
+    assert re.fullmatch(r"[0-9a-f]{64}", plugin_route_sha256)
+    # Plugin subtree SHA must always remain distinct from governance root tree SHA;
+    # plugin_commit may equal gov_commit ONLY when that signed commit legitimately changed
+    # plugins/agy-sota-practice/ (verified independently against Git objects when available).
     assert plugin_tree != gov_root_tree
+    assert plugin_tree != HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA
 
     installer_text = (REPO_ROOT / "scripts" / "install-mac-foundation.sh").read_text(
         encoding="utf-8"
@@ -244,16 +750,41 @@ def test_agy_governance_pin_consumers_converged_and_provenance_distinct() -> Non
     assert f'readonly AGY_PRACTICE_VERSION="{plugin_ver}"' in installer_text
     assert f'readonly AGY_PRACTICE_COMMIT_SHA="{plugin_commit}"' in installer_text
     assert f'readonly AGY_PRACTICE_TREE_SHA="{plugin_tree}"' in installer_text
+    assert f'readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="{plugin_route_sha256}"' in installer_text
 
-    consumer_texts = _load_consumer_texts()
-    assert len(consumer_texts) == 14
+    consumer_texts = _load_discovered_consumer_texts(agy_gov=agy_gov)
+    assert REQUIRED_GOVERNANCE_CONSUMERS.issubset(set(consumer_texts.keys()))
+    assert SELF_REL_PATH not in consumer_texts
+
     errors = _validate_agy_governance_pin_consumers(
         consumer_texts=consumer_texts,
         gov_commit_sha=gov_commit,
         gov_short_sha=gov_short,
         plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
+        gov_manifest_sha=gov_manifest_sha,
+        gov_root_seal=gov_root_seal,
     )
     assert errors == [], "AGY governance pin drift detected:\n" + "\n".join(errors)
+
+    # Confirm UPSTREAM.md matches pinned root tree.
+    assert gov_root_tree in consumer_texts["UPSTREAM.md"], (
+        f"UPSTREAM.md missing pinned governance_root_tree_sha {gov_root_tree!r}"
+    )
+
+    # Confirm accepted ADR-0001 codifies Repository Authority & shared-skill safeguards.
+    adr1_text = consumer_texts["docs/adr/ADR-0001.md"]
+    for token in (
+        "Repository Authority",
+        "codex_skill_selection_20261212.md",
+        "~/.agents/skills/",
+        "7.0.2",
+        "superpowers:*",
+        "plugin-absent negative control",
+        "tested rollback",
+        "unreported_by_runtime",
+    ):
+        assert token in adr1_text, f"docs/adr/ADR-0001.md missing safeguard token {token!r}"
 
 
 @pytest.mark.parametrize(
@@ -272,13 +803,14 @@ def test_short_sha_consumer_stale_mutation_counterexamples(
     rel_path: str,
     stale_short: str,
 ) -> None:
-    """Counterexample (a): mutating a short-SHA consumer back to a stale 8-char SHA fails."""
+    """Counterexample (a): mutating an active short-SHA consumer to a stale 8-char SHA fails."""
     agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
     gov_commit = agy_gov["governance_commit_sha"]
     gov_short = agy_gov["governance_short_sha"]
     plugin_commit = agy_gov["practice_plugin_commit_sha"]
 
-    consumer_texts = _load_consumer_texts()
+    consumer_texts = _load_baseline_consumer_texts_copy()
     baseline = consumer_texts[rel_path]
     mutated = re.sub(
         rf"(?<![0-9a-fA-F]){re.escape(gov_short)}(?![0-9a-fA-F])",
@@ -294,6 +826,7 @@ def test_short_sha_consumer_stale_mutation_counterexamples(
         gov_commit_sha=gov_commit,
         gov_short_sha=gov_short,
         plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
     )
     assert any(
         rel_path in err and "stale 8-char AGY SHA" in err and stale_short in err for err in errors
@@ -316,13 +849,14 @@ def test_full_sha_consumer_stale_mutation_counterexamples(
     rel_path: str,
     stale_full: str,
 ) -> None:
-    """Counterexample (b): mutating a full-SHA consumer back to a stale 40-char SHA fails."""
+    """Counterexample (b): mutating an active full-SHA consumer to a stale 40-char SHA fails."""
     agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
     gov_commit = agy_gov["governance_commit_sha"]
     gov_short = agy_gov["governance_short_sha"]
     plugin_commit = agy_gov["practice_plugin_commit_sha"]
 
-    consumer_texts = _load_consumer_texts()
+    consumer_texts = _load_baseline_consumer_texts_copy()
     baseline = consumer_texts[rel_path]
     mutated = baseline.replace(gov_commit, stale_full, 1)
     assert mutated != baseline, f"{rel_path}: full-SHA mutation was a no-op"
@@ -333,22 +867,104 @@ def test_full_sha_consumer_stale_mutation_counterexamples(
         gov_commit_sha=gov_commit,
         gov_short_sha=gov_short,
         plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
     )
     assert any(
         rel_path in err and "stale 40-char AGY SHA" in err and stale_full in err for err in errors
     ), f"Expected stale 40-char error for {rel_path} -> {stale_full}, got {errors}"
 
 
-def test_stale_plugin_stamp_override_and_allowlist_bypass_mutations_fail_closed() -> None:
-    """Reject PR #81 SHA in installer plugin stamp and reject allowlist-bypass stale URLs."""
+def test_sentinel_pr72_p2_1_allowlist_anchor_and_url_counterexamples() -> None:
+    """Close Sentinel PR #72 P2-1 with all 3 counterexample probes plus cell/prefix bypasses."""
     agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
+    gov_commit = agy_gov["governance_commit_sha"]
+    gov_short = agy_gov["governance_short_sha"]
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
+    stale_pr81_full = "27bb4ed47eceb50422906709fde1d72f104b6e7d"
+    stale_pr82_short = "6b0d3ace"
+
+    # Probe 1: Active ADR-0004 line containing stale SHA alongside "Rollback: none" MUST fail.
+    for variant in (
+        f"\n- Active governance pin `{stale_pr82_short}` (Rollback: none).\n",
+        f"\n- Rollback: none — active governance pin `{stale_pr81_full[:8]}`.\n",
+        f"\n- Rollback:   NONE — active governance pin `{stale_pr82_short}`.\n",
+    ):
+        texts_p1 = _load_baseline_consumer_texts_copy()
+        texts_p1["docs/adr/ADR-0004.md"] += variant
+        errs_p1 = _validate_agy_governance_pin_consumers(
+            consumer_texts=texts_p1,
+            gov_commit_sha=gov_commit,
+            gov_short_sha=gov_short,
+            plugin_commit_sha=plugin_commit,
+            gov_repo=gov_repo,
+        )
+        assert any(
+            "docs/adr/ADR-0004.md" in err and "stale 8-char AGY SHA" in err for err in errs_p1
+        ), f"Probe 1 failed to reject {variant!r}: {errs_p1}"
+
+    # Probe 2: Active UPSTREAM.md cell with stale SHA alongside "not a plugin-stamp" MUST fail,
+    # and a marker in a DIFFERENT table cell must also never allowlist a stale SHA cell
+    # (uses historical PR #80 SHA as synthetic plugin_commit_sha to keep the guard live).
+    stale_pr80_full = "d367e1cab8f90563957e62be1bf633452fe106b0"
+    for row in (
+        f"\n| **M0** | `probe` | [x](https://example.invalid) | MIT | `1.0` | "
+        f"`{stale_pr80_full[:8]}` not a plugin-stamp |\n",
+        f"\n| **M0** | `probe` | [x](https://example.invalid) | MIT | `1.0` | "
+        f"not a plugin-stamp `{stale_pr80_full}` |\n",
+        f"\n| **M0** | plugin-stamp | [x](https://example.invalid) | MIT | `1.0` | "
+        f"active pin `{stale_pr80_full[:8]}` |\n",
+    ):
+        texts_p2 = _load_baseline_consumer_texts_copy()
+        texts_p2["UPSTREAM.md"] += row
+        errs_p2 = _validate_agy_governance_pin_consumers(
+            consumer_texts=texts_p2,
+            gov_commit_sha=gov_commit,
+            gov_short_sha=gov_short,
+            plugin_commit_sha=stale_pr80_full,
+            gov_repo=gov_repo,
+        )
+        assert any("UPSTREAM.md" in err and "stale " in err for err in errs_p2), (
+            f"Probe 2 failed to reject {row!r}: {errs_p2}"
+        )
+
+    # Probe 3: Active /tree/ and /raw/ stale URLs next to "Historical:" MUST fail closed.
+    for ref_kind in ("tree", "raw"):
+        for line in (
+            f"\n- Historical: https://github.com/{gov_repo}/{ref_kind}/{stale_pr81_full}\n",
+            (
+                f"\n- Active ref https://github.com/{gov_repo}/{ref_kind}/{stale_pr81_full} "
+                "Historical: note\n"
+            ),
+        ):
+            texts_p3 = _load_baseline_consumer_texts_copy()
+            texts_p3["docs/adr/ADR-0004.md"] += line
+            errs_p3 = _validate_agy_governance_pin_consumers(
+                consumer_texts=texts_p3,
+                gov_commit_sha=gov_commit,
+                gov_short_sha=gov_short,
+                plugin_commit_sha=plugin_commit,
+                gov_repo=gov_repo,
+            )
+            assert any(
+                "docs/adr/ADR-0004.md" in err
+                and "stale 40-char AGY SHA" in err
+                and stale_pr81_full in err
+                for err in errs_p3
+            ), f"Probe 3 failed to reject /{ref_kind}/ URL {line!r}: {errs_p3}"
+
+
+def test_stale_plugin_stamp_override_and_allowlist_bypass_mutations_fail_closed() -> None:
+    """Reject superseded SHA in installer plugin stamp and reject allowlist-bypass stale URLs."""
+    agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
     gov_commit = agy_gov["governance_commit_sha"]
     gov_short = agy_gov["governance_short_sha"]
     plugin_commit = agy_gov["practice_plugin_commit_sha"]
     stale_pr81_full = "27bb4ed47eceb50422906709fde1d72f104b6e7d"
 
     # 1. Mutating installer AGY_PRACTICE_COMMIT_SHA to superseded PR #81 SHA fails closed.
-    texts_installer = _load_consumer_texts()
+    texts_installer = _load_baseline_consumer_texts_copy()
     texts_installer["scripts/install-mac-foundation.sh"] = texts_installer[
         "scripts/install-mac-foundation.sh"
     ].replace(
@@ -361,6 +977,7 @@ def test_stale_plugin_stamp_override_and_allowlist_bypass_mutations_fail_closed(
         gov_commit_sha=gov_commit,
         gov_short_sha=gov_short,
         plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
     )
     assert any(
         "scripts/install-mac-foundation.sh" in err and stale_pr81_full in err
@@ -368,9 +985,10 @@ def test_stale_plugin_stamp_override_and_allowlist_bypass_mutations_fail_closed(
     ), errs_installer
 
     # 2. Appending a historical keyword to a stale active AGENTS.md blob URL still fails closed.
-    texts_agents = _load_consumer_texts()
+    stale_pr80_full = "d367e1cab8f90563957e62be1bf633452fe106b0"
+    texts_agents = _load_baseline_consumer_texts_copy()
     texts_agents["AGENTS.md"] = (
-        texts_agents["AGENTS.md"].replace(gov_commit, plugin_commit, 1)
+        texts_agents["AGENTS.md"].replace(gov_commit, stale_pr80_full, 1)
         + "\nHistorical: guardrails link above\n"
     )
     errs_agents = _validate_agy_governance_pin_consumers(
@@ -378,6 +996,7 @@ def test_stale_plugin_stamp_override_and_allowlist_bypass_mutations_fail_closed(
         gov_commit_sha=gov_commit,
         gov_short_sha=gov_short,
         plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
     )
     assert any("AGENTS.md" in err and "stale 40-char AGY SHA" in err for err in errs_agents), (
         errs_agents
@@ -387,16 +1006,19 @@ def test_stale_plugin_stamp_override_and_allowlist_bypass_mutations_fail_closed(
 def test_valid_historical_rollback_and_plugin_stamp_lines_accepted_without_false_positives() -> (
     None
 ):
-    """Positive control (c): clearly labeled historical, rollback, and plugin-stamp lines pass."""
+    """Positive control: prefix-anchored historical, rollback, and plugin-stamp lines pass."""
     agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
     gov_commit = agy_gov["governance_commit_sha"]
     gov_short = agy_gov["governance_short_sha"]
     plugin_commit = agy_gov["practice_plugin_commit_sha"]
     stale_pr81_full = "27bb4ed47eceb50422906709fde1d72f104b6e7d"
+    stale_pr82_short = "6b0d3ace"
 
-    consumer_texts = _load_consumer_texts()
+    consumer_texts = _load_baseline_consumer_texts_copy()
     consumer_texts["docs/adr/ADR-0001.md"] += (
-        f"\n- Historical: prior PR #80 `{plugin_commit[:8]}` and PR #81 `{stale_pr81_full[:8]}`.\n"
+        f"\n- Historical: prior PR #80 `{plugin_commit[:8]}`, PR #81 `{stale_pr81_full[:8]}`, "
+        f"and PR #82 `{stale_pr82_short}`.\n"
         f"- Rollback: restore prior pin `{plugin_commit}` via `git revert`.\n"
         f"- Unchanged `agy-sota-practice` plugin-stamp `{plugin_commit}` preserved.\n"
     )
@@ -405,5 +1027,362 @@ def test_valid_historical_rollback_and_plugin_stamp_lines_accepted_without_false
         gov_commit_sha=gov_commit,
         gov_short_sha=gov_short,
         plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
     )
     assert errors == [], f"Unexpected false positive on valid historical/rollback lines: {errors}"
+
+
+def _init_disposable_git_repo(tmp_path: Path, files: Mapping[str, str]) -> Path:
+    repo = tmp_path / "disposable_repo"
+    repo.mkdir()
+    subprocess.run([GIT_BIN, "init", "-q", str(repo)], check=True)
+    for rel, content in files.items():
+        dst = repo / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(content, encoding="utf-8")
+    subprocess.run([GIT_BIN, "-C", str(repo), "add", "."], check=True)
+    return repo
+
+
+def test_dynamic_git_grep_discovers_new_tracked_consumer_with_stale_sha(tmp_path: Path) -> None:
+    """Scope A positive control: brand-new tracked consumer with stale SHA caught dynamically."""
+    agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
+    gov_commit = agy_gov["governance_commit_sha"]
+    gov_short = agy_gov["governance_short_sha"]
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
+
+    baseline_texts = _load_baseline_consumer_texts_copy()
+    new_rel = "docs/synthetic_new_consumer.md"
+    files = {
+        **baseline_texts,
+        new_rel: (
+            "# Synthetic Consumer\n"
+            "Pinned active governance: 6b0d3ace (27bb4ed47eceb50422906709fde1d72f104b6e7d)\n"
+        ),
+    }
+    repo = _init_disposable_git_repo(tmp_path, files)
+    discovered = _discover_agy_governance_consumers(
+        repo_root=repo,
+        gov_commit_sha=gov_commit,
+        gov_short_sha=gov_short,
+        plugin_commit_sha=plugin_commit,
+    )
+    assert new_rel in discovered, f"Dynamic git grep missed {new_rel}: {discovered}"
+
+    loaded = {rel: (repo / rel).read_text(encoding="utf-8") for rel in discovered}
+    errors = _validate_agy_governance_pin_consumers(
+        consumer_texts=loaded,
+        gov_commit_sha=gov_commit,
+        gov_short_sha=gov_short,
+        plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
+    )
+    assert any(new_rel in err and "6b0d3ace" in err for err in errors), errors
+    stale_full_pr81 = "27bb4ed47eceb50422906709fde1d72f104b6e7d"
+    assert any(new_rel in err and stale_full_pr81 in err for err in errors), errors
+
+
+@pytest.mark.parametrize(
+    "missing_rel",
+    [
+        "AGENTS.md",
+        "UPSTREAM_MAP.toml",
+        "UPSTREAM.md",
+        "docs/adr/CATALOG.md",
+        "docs/adr/ADR-0001.md",
+    ],
+)
+def test_missing_required_governance_consumer_fails_closed(
+    tmp_path: Path,
+    missing_rel: str,
+) -> None:
+    """Scope A removal control: required governing consumer disappearing from discovery fails."""
+    agy_gov = _load_agy_governance_config()
+    gov_repo = agy_gov["repo"]
+    gov_commit = agy_gov["governance_commit_sha"]
+    gov_short = agy_gov["governance_short_sha"]
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
+
+    # 1. Stripping AGY references from a required consumer in a tracked repo drops it from git grep.
+    baseline_texts = _load_baseline_consumer_texts_copy()
+    mutated_files = dict(baseline_texts)
+    mutated_files[missing_rel] = "# Stripped placeholder without AGY governance pin\n"
+    repo = _init_disposable_git_repo(tmp_path, mutated_files)
+
+    discovered = _discover_agy_governance_consumers(
+        repo_root=repo,
+        gov_commit_sha=gov_commit,
+        gov_short_sha=gov_short,
+        plugin_commit_sha=plugin_commit,
+    )
+    assert missing_rel not in discovered, (
+        f"Expected stripped {missing_rel} to drop out of dynamic git grep"
+    )
+    loaded = {rel: (repo / rel).read_text(encoding="utf-8") for rel in discovered}
+    errors = _validate_agy_governance_pin_consumers(
+        consumer_texts=loaded,
+        gov_commit_sha=gov_commit,
+        gov_short_sha=gov_short,
+        plugin_commit_sha=plugin_commit,
+        gov_repo=gov_repo,
+    )
+    missing_msg = "required AGY governance consumer missing from dynamic discovery"
+    assert any(missing_rel in err and missing_msg in err for err in errors), (
+        f"Expected missing-required-consumer error for {missing_rel}, got {errors}"
+    )
+
+
+def _mutate_agents_md_guardrails_target(change: str) -> list[str]:
+    """Mutate only AGENTS.md `[AGY guardrails]` link destination while keeping SHA in text."""
+    cfg = _load_agy_governance_config()
+    sha = cfg["governance_commit_sha"]
+    repo = cfg["repo"]
+    texts = _load_baseline_consumer_texts_copy()
+    initial = texts["AGENTS.md"]
+    label = "[AGY guardrails]"
+    path = "plugins/agy-sota-practice/rules/sota-harness-guardrails.md"
+    target = f"https://github.com/{repo}/blob/{sha}/{path}"
+    expected = f"{label}({target})"
+    assert initial.count(expected) == 1
+    display = f"[AGY guardrails at {sha}]"
+
+    if change == "branch":
+        result = f"{display}({target.replace(sha, 'main')})"
+    elif change == "other-commit":
+        other_sha = next(s for s in STALE_AGY_GOVERNANCE_FULL_SHAS if s != sha)
+        result = f"{display}({target.replace(sha, other_sha)})"
+    elif change == "different-repo":
+        result = f"{label}({target.replace(repo, 'example/other')})"
+    elif change == "different-file":
+        result = f"{label}({target.replace(path, 'AGENTS.md')})"
+    elif change == "reference-branch":
+        result = f"{display}[active]"
+        initial += f"\n[active]: {target.replace(sha, 'main')}\n"
+    elif change == "reference-current":
+        result = f"{label}[active]"
+        initial += f"\n[active]: {target}\n"
+    elif change == "code-only":
+        result = f"`{expected}`"
+    elif change == "missing":
+        result = f"AGY guardrails at {sha}"
+    elif change == "reference-only":
+        result = f"{label}({target}#L1)"
+    elif change == "explicit-label":
+        result = f"{display}({target})"
+    else:
+        assert change == "original"
+        result = expected
+
+    texts["AGENTS.md"] = initial.replace(expected, result)
+    if change != "original":
+        assert texts["AGENTS.md"] != initial
+    assert len(texts["AGENTS.md"]) <= 1600
+    assert len(texts["AGENTS.md"].splitlines()) <= 45
+    assert "<!--" not in texts["AGENTS.md"]
+    assert sha in texts["AGENTS.md"]
+    return _validate_agy_governance_pin_consumers(
+        consumer_texts=texts,
+        gov_commit_sha=sha,
+        gov_short_sha=cfg["governance_short_sha"],
+        plugin_commit_sha=cfg["practice_plugin_commit_sha"],
+        gov_repo=repo,
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["original", "explicit-label", "reference-only", "reference-current"],
+)
+def test_agents_md_guardrails_link_positive_controls(change: str) -> None:
+    """All 4 valid `[AGY guardrails]` Markdown link forms pass Python-Markdown validation."""
+    errors = _mutate_agents_md_guardrails_target(change)
+    assert errors == [], f"Unexpected failure on positive guardrails control {change!r}: {errors}"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "branch",
+        "different-repo",
+        "different-file",
+        "missing",
+        "reference-branch",
+        "code-only",
+        "other-commit",
+    ],
+)
+def test_agents_md_guardrails_link_destination_drift_counterexamples(change: str) -> None:
+    """All 6 destination-drift cases + other-commit fail even when current SHA appears in text."""
+    errors = _mutate_agents_md_guardrails_target(change)
+    assert any("AGENTS.md" in err for err in errors), (
+        f"Expected AGENTS.md guardrails link failure for {change!r}, got {errors}"
+    )
+
+
+def test_local_document_disagreement_on_manifest_digests_fails_closed() -> None:
+    """Local document-disagreement control: diverging UPSTREAM_MAP digests fails parity."""
+    agy_gov = _load_agy_governance_config()
+    baseline_texts = _load_baseline_consumer_texts_copy()
+    for field in ("manifest_file_sha256", "canonical_root_seal_sha256"):
+        bogus_val = "f" * 64
+        assert bogus_val != agy_gov[field]
+        errors = _validate_agy_governance_pin_consumers(
+            consumer_texts=baseline_texts,
+            gov_commit_sha=agy_gov["governance_commit_sha"],
+            gov_short_sha=agy_gov["governance_short_sha"],
+            plugin_commit_sha=agy_gov["practice_plugin_commit_sha"],
+            gov_repo=agy_gov["repo"],
+            gov_manifest_sha=(
+                bogus_val if field == "manifest_file_sha256" else agy_gov["manifest_file_sha256"]
+            ),
+            gov_root_seal=(
+                bogus_val
+                if field == "canonical_root_seal_sha256"
+                else agy_gov["canonical_root_seal_sha256"]
+            ),
+        )
+        for rel in REQUIRED_DIGEST_CONSUMERS:
+            assert any(rel in err and field in err for err in errors), (
+                f"Expected local disagreement error for {rel} ({field}), got {errors}"
+            )
+
+
+def test_upstream_agy_governance_identity_marks_absent_commit_unverified(tmp_path: Path) -> None:
+    """Absent local AGY Git object returns explicit `unverified` (zero network, no fake-green)."""
+    agy_gov = _load_agy_governance_config()
+    empty_repo = tmp_path / "empty_git_repo"
+    empty_repo.mkdir()
+    subprocess.run([GIT_BIN, "init", "-q", str(empty_repo)], check=True)
+
+    res_none = _verify_upstream_agy_governance_identity(agy_gov=agy_gov, agy_repo=None)
+    assert res_none.status == "unverified"
+    assert "unverified" in res_none.detail
+
+    res_absent = _verify_upstream_agy_governance_identity(agy_gov=agy_gov, agy_repo=empty_repo)
+    assert res_absent.status == "unverified"
+    assert agy_gov["governance_commit_sha"] in res_absent.detail
+
+
+def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() -> None:
+    """Multi-revision governance & independent plugin-subtree identity control via Git/AGY verifier.
+
+    Verifies governance root tree, manifest file SHA-256, and canonical root seal against
+    `governance_commit_sha` (`53cc7414`, PR #85) AND independently verifies changed plugin subtree
+    (`7ad0d870`) + `dispatch_route.py` SHA-256 (`1edba802...`, mode `100644`) against
+    `practice_plugin_commit_sha`. Preserves `#80` (`d367e1ca`), `#83` (`aa4c02c8`), and `#84`
+    (`758473c6`) unchanged-plugin `b3d6dba6` characterization strictly as historical / negative
+    controls (`#83`/`#84` share 179,760 canonical B & `b3d6dba6` with distinct file SHA-256 / seal /
+    root tree; `#85` advances governance root/file/seal AND plugin subtree `b3d6dba6 -> 7ad0d870`),
+    rejects all cross-revision mixtures, and rejects equal-commit assignment on commits that did not
+    change `plugins/agy-sota-practice/`.
+    """
+    agy_gov = _load_agy_governance_config()
+    gov_commit = agy_gov["governance_commit_sha"]
+    agy_repo = _find_local_agy_repo_with_commit(gov_commit)
+    if agy_repo is None:
+        pytest.skip(f"upstream AGY comparison unverified: local AGY Git object {gov_commit} absent")
+
+    # 1. Matched upstream positive against signed AGY PR #85 (governance + changed plugin subtree).
+    matched = _verify_upstream_agy_governance_identity(agy_gov=agy_gov, agy_repo=agy_repo)
+    assert matched.status == "verified", f"Assigned AGY commit mismatch: {matched}"
+    assert matched.errors == ()
+    assert "canonical_bytes=182652" in matched.detail
+
+    actual_plugin = _read_upstream_agy_plugin_identity(
+        agy_repo, agy_gov["practice_plugin_commit_sha"]
+    )
+    assert actual_plugin["plugin_subtree_changed_from_parent"] is True
+    assert actual_plugin["parent_plugin_tree_sha"] == HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA
+    assert actual_plugin["practice_plugin_tree_sha"] != HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA
+
+    # 2. Historical unchanged-plugin control: #80, #83, and #84 all retain b3d6dba6 & old
+    #    dispatch_route.py e79e34da..., while #83 and #84 share 179,760 canonical B with distinct
+    #    root tree / file SHA-256 / canonical seal, and equal-commit assignment on #84 fails closed!
+    pr80_sha = "d367e1cab8f90563957e62be1bf633452fe106b0"
+    pr83_sha = "aa4c02c8cf17a4a5cf6e1309d48f870668313c1d"
+    pr84_sha = "758473c6bc0d11ad018b3eb62090f3b9e08adff5"
+    for hist_sha in (pr80_sha, pr83_sha, pr84_sha):
+        assert _git_has_commit(agy_repo, hist_sha), f"Missing historical AGY commit {hist_sha}"
+        hist_plugin = _read_upstream_agy_plugin_identity(agy_repo, hist_sha)
+        assert hist_plugin["practice_plugin_tree_sha"] == HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA
+        assert (
+            hist_plugin["practice_plugin_dispatch_route_sha256"]
+            == HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256
+        )
+    pr83_id = _read_upstream_agy_commit_identity(agy_repo, pr83_sha, agy_gov["manifest_path"])
+    pr84_id = _read_upstream_agy_commit_identity(agy_repo, pr84_sha, agy_gov["manifest_path"])
+    assert pr83_id["canonical_bytes"] == pr84_id["canonical_bytes"] == 179760
+    assert pr83_id["governance_root_tree_sha"] != pr84_id["governance_root_tree_sha"]
+    assert pr83_id["manifest_file_sha256"] != pr84_id["manifest_file_sha256"]
+    assert pr83_id["canonical_root_seal_sha256"] != pr84_id["canonical_root_seal_sha256"]
+
+    # Negative control: equal governance/plugin commit on #84 (unchanged plugin) MUST fail.
+    synthetic_eq_pr84 = {
+        **agy_gov,
+        "governance_commit_sha": pr84_sha,
+        "governance_root_tree_sha": pr84_id["governance_root_tree_sha"],
+        "manifest_file_sha256": pr84_id["manifest_file_sha256"],
+        "canonical_root_seal_sha256": pr84_id["canonical_root_seal_sha256"],
+        "practice_plugin_commit_sha": pr84_sha,
+        "practice_plugin_tree_sha": HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
+        "practice_plugin_dispatch_route_sha256": HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256,
+    }
+    res_eq_pr84 = _verify_upstream_agy_governance_identity(
+        agy_gov=synthetic_eq_pr84, agy_repo=agy_repo
+    )
+    assert res_eq_pr84.status == "failed"
+    assert any("did not change plugins/agy-sota-practice" in err for err in res_eq_pr84.errors)
+
+    # 3. All cross-revision mixtures against prior signed AGY revisions (#82, #83, #84).
+    checked_priors = 0
+    for prior_sha in PRIOR_SIGNED_AGY_REVISIONS:
+        if not _git_has_commit(agy_repo, prior_sha):
+            continue
+        checked_priors += 1
+        prior_identity = _read_upstream_agy_commit_identity(
+            agy_repo, prior_sha, agy_gov["manifest_path"]
+        )
+        assert prior_identity["practice_plugin_tree_sha"] == HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA
+        assert prior_identity["practice_plugin_tree_sha"] != agy_gov["practice_plugin_tree_sha"]
+        assert prior_identity["governance_root_tree_sha"] != agy_gov["governance_root_tree_sha"]
+        assert prior_identity["manifest_file_sha256"] != agy_gov["manifest_file_sha256"]
+        assert prior_identity["canonical_root_seal_sha256"] != agy_gov["canonical_root_seal_sha256"]
+
+        for replaced_fields in (
+            ("manifest_file_sha256",),
+            ("canonical_root_seal_sha256",),
+            ("manifest_file_sha256", "canonical_root_seal_sha256"),
+            ("governance_root_tree_sha",),
+            ("practice_plugin_tree_sha",),
+        ):
+            mixed = dict(agy_gov)
+            for field in replaced_fields:
+                mixed[field] = str(prior_identity[field])
+            res = _verify_upstream_agy_governance_identity(agy_gov=mixed, agy_repo=agy_repo)
+            assert res.status == "failed", (
+                f"Cross-revision mixture ({prior_sha[:8]} -> {replaced_fields}) was not rejected"
+            )
+            for field in replaced_fields:
+                assert any(field in err for err in res.errors), (
+                    f"Expected {field!r} mismatch error for {prior_sha[:8]}, got {res.errors}"
+                )
+
+    assert checked_priors == len(PRIOR_SIGNED_AGY_REVISIONS), (
+        f"Expected all prior signed AGY revisions in local checkout, checked {checked_priors}"
+    )
+
+    # 4. Independent plugin-subtree & dispatch_route.py SHA-256 mismatches fail closed.
+    bad_plugin = dict(agy_gov)
+    bad_plugin["practice_plugin_tree_sha"] = "0" * 40
+    res_plugin = _verify_upstream_agy_governance_identity(agy_gov=bad_plugin, agy_repo=agy_repo)
+    assert res_plugin.status == "failed"
+    assert any("practice_plugin_tree_sha" in err for err in res_plugin.errors), res_plugin.errors
+
+    bad_route = dict(agy_gov)
+    bad_route["practice_plugin_dispatch_route_sha256"] = HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256
+    res_route = _verify_upstream_agy_governance_identity(agy_gov=bad_route, agy_repo=agy_repo)
+    assert res_route.status == "failed"
+    assert any("practice_plugin_dispatch_route_sha256" in err for err in res_route.errors), (
+        res_route.errors
+    )

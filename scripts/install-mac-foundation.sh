@@ -20,11 +20,13 @@ readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-# Settled AGY governance main: 6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad (PR #82, root tree e64a9a5dcfe39303836e93d8475248e532cb7b98).
-# Unchanged agy-sota-practice v3.4.0 plugin payload stamp & tree (preserved unchanged per AGY PR #81/#82 provenance rule; 0 diff lines under plugins/agy-sota-practice/):
+# Settled AGY governance main: 53cc7414ac2a1e357ca4ef76d15e99bddde9c608 (PR #85, root tree 947fc0caf0741ed8cf3c01a480c615c3d43c36b3).
+# Signed agy-sota-practice v3.4.0 plugin payload stamp, changed subtree (7ad0d870, 25 files, 242,166 bytes), and dispatch_route.py SHA-256 (Git mode 100644, non-executable):
 readonly AGY_PRACTICE_VERSION="3.4.0"
-readonly AGY_PRACTICE_COMMIT_SHA="d367e1cab8f90563957e62be1bf633452fe106b0"
-readonly AGY_PRACTICE_TREE_SHA="b3d6dba6674475d5fa7c2eb76b84b71da52c269e"
+readonly AGY_PRACTICE_COMMIT_SHA="53cc7414ac2a1e357ca4ef76d15e99bddde9c608"
+readonly AGY_PRACTICE_TREE_SHA="7ad0d870eebd4ee8a41d27df72e53ffa44d43453"
+readonly AGY_PRACTICE_DISPATCH_ROUTE_REL="skills/cross-session-handoff/scripts/dispatch_route.py"
+readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="1edba802790be66c0878bb0c0d10e2525a43ac9d1d2a600fb9f63de8e19f4d6d"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"
@@ -3869,6 +3871,43 @@ except Exception:
 PY
 }
 
+# Shared early-exit guard for both dry-run and non-dry reuse paths:
+# requires matching plugin version, non-symlink commit stamp, regular non-symlink
+# dispatch_route.py whose SHA-256 equals AGY_PRACTICE_DISPATCH_ROUTE_SHA256, and
+# Git executable-bit identity (owner-execute bit unset, matching Git mode 100644
+# checked by post-install `git -c core.filemode=true diff --no-index`).
+# Verifies Git executable-bit identity only (not full POSIX permissions) and never mutates files.
+is_agy_practice_plugin_pinned() {
+  local plugin_dir="$1"
+  local stamp_file="$2"
+  local installed_ver="$3"
+  local route_rel="${AGY_PRACTICE_DISPATCH_ROUTE_REL:-skills/cross-session-handoff/scripts/dispatch_route.py}"
+  local route_file="${plugin_dir}/${route_rel}"
+  local py_bin=""
+
+  [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" ]] || return 1
+  [[ -f "${stamp_file}" && ! -L "${stamp_file}" ]] || return 1
+  cmp -s "${stamp_file}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}") || return 1
+  [[ -f "${route_file}" && ! -L "${route_file}" ]] || return 1
+  [[ -n "${AGY_PRACTICE_DISPATCH_ROUTE_SHA256:-}" ]] || return 1
+  py_bin="$(resolve_python_bin)" || return 1
+  "${py_bin}" -I - "${route_file}" "${AGY_PRACTICE_DISPATCH_ROUTE_SHA256}" <<'PY' 2>/dev/null
+import hashlib, os, stat, sys
+path, expected = sys.argv[1], sys.argv[2]
+try:
+    st = os.lstat(path)
+except OSError:
+    sys.exit(1)
+if not stat.S_ISREG(st.st_mode) or (st.st_mode & stat.S_IXUSR):
+    sys.exit(1)
+h = hashlib.sha256()
+with open(path, "rb") as fh:
+    for chunk in iter(lambda: fh.read(65536), b""):
+        h.update(chunk)
+sys.exit(0 if h.hexdigest() == expected else 1)
+PY
+}
+
 install_agy_practice_plugin() {
   local agy_practice_dir="${HOME}/.gemini/config/plugins/agy-sota-practice"
   local backup_dir="${agy_practice_dir}.upgrade-bak"
@@ -3910,8 +3949,7 @@ install_agy_practice_plugin() {
     local dry_ver=""
     if [[ -d "${agy_practice_dir}" ]]; then
       dry_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
-      if [[ "${dry_ver}" == "${AGY_PRACTICE_VERSION}" && -f "${agy_practice_stamp}" ]] &&
-        cmp -s "${agy_practice_stamp}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}"); then
+      if is_agy_practice_plugin_pinned "${agy_practice_dir}" "${agy_practice_stamp}" "${dry_ver}"; then
         log "agy-sota-practice already at pinned ${AGY_PRACTICE_VERSION}@${AGY_PRACTICE_COMMIT_SHA}"
         return 0
       fi
@@ -4052,8 +4090,7 @@ install_agy_practice_plugin() {
     installed_ver=""
     if [[ -d "${agy_practice_dir}" ]]; then
       installed_ver="$(read_plugin_version "${agy_practice_dir}/plugin.json")"
-      if [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" && -f "${agy_practice_stamp}" ]] &&
-        cmp -s "${agy_practice_stamp}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}"); then
+      if is_agy_practice_plugin_pinned "${agy_practice_dir}" "${agy_practice_stamp}" "${installed_ver}"; then
         for cand in "${backup_dir}" "${agy_practice_dir}".upgrade-bak.*; do
           [[ -d "${cand}" ]] && rm -rf "${cand}"
         done

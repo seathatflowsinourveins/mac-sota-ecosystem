@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-12",
+  "as_of": "2026-12-13",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -18,12 +18,13 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.304",
+        "version_pin": "1.4.308",
         "cross_plane_waiver": {
-          "date": "2026-12-11",
-          "mac_version": "1.4.304",
+          "date": "2026-12-13",
+          "mac_version": "1.4.308",
+          "paired_wsl_version": "1.4.304",
           "paired_win32_wsl_version": "1.4.295",
-          "paired_win32_wsl_observed_live": "1.4.302",
+          "paired_win32_wsl_observed_live": "1.4.304",
           "downgrade_policy": "no-downgrade-on-mac",
           "convergence_policy": "upstream-stable-per-machine-reconciled-on-review",
           "review_by": "2026-12-26",
@@ -32,7 +33,7 @@
             "automaticUpdateMode": ["off", "notify", "auto"],
             "updateDelayDays_range": [0, 90]
           },
-          "live_receipt_verified_at": "2026-12-11"
+          "live_receipt_verified_at": "2026-12-13"
         },
         "port": 6768,
         "host_name": "Mac-SOTA",
@@ -55,7 +56,7 @@
         "never_restart_live_sessions": true,
         "drift_diagnostic_level": "WARN",
         "recorded_mac_harnesses": {
-          "orca": "1.4.304",
+          "orca": "1.4.308",
           "agy": "1.5.28",
           "claude": "2.1.341",
           "codex": "0.177.3",

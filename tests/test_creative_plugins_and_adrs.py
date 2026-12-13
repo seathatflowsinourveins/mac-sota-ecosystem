@@ -1864,11 +1864,12 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
         agy_gov["practice_plugin_commit_sha"],
         agy_gov["practice_plugin_tree_sha"],
         "25 tracked files",
-        "236,494 bytes",
+        "242,166 bytes",
     ):
         assert token in practice_pin
     for token in (
         "`v3.4.0`",
+        "236,494 bytes",
         "1b1c88fc90fb3af69f8089ca76a41b8546f3839f",
         "d1b1335a4f79b0cebdfdb550d59c5566dd9d1bcf",
         "233,121 bytes",

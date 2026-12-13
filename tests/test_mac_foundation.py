@@ -1802,7 +1802,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     )
     assert f"verify rev-parse HEAD == {pinned_sha}" in res_unstamped.stdout
 
-    # 3. Exact pinned version + matching stamp + matching global npm: installs must skip cleanly.
+    # 3. Matching version + stamp WITHOUT dispatch_route.py must NOT skip cleanly (payload guard).
     stamp_path.write_text(f"{pinned_sha}\n", encoding="utf-8")
     _write_mise(
         pf_global_ver="0.127.0",
@@ -1810,9 +1810,48 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
         pf_which_bin=pf_bin,
         bif_which_bin=bif_bin,
     )
-    res_current = subprocess.run(
+    res_missing_route = subprocess.run(
         [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
         cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "[dry-run] mise use -g npm:promptfoo@0.127.0" not in res_missing_route.stdout
+    assert "[dry-run] mise use -g npm:@maximhq/bifrost@1.6.3" not in res_missing_route.stdout
+    assert "git fetch --depth 1" in res_missing_route.stdout
+    assert f"already at pinned {pinned_ver}@{pinned_sha}" not in res_missing_route.stdout
+
+    # 4. Exact pinned version + stamp + matching non-executable dispatch_route.py + matching
+    #    global npm: installs must skip cleanly (hermetic synthetic installer mirror for CI parity).
+    fixture_route = (
+        plugin_dir / "skills" / "cross-session-handoff" / "scripts" / "dispatch_route.py"
+    )
+    fixture_route.parent.mkdir(parents=True, exist_ok=True)
+    fixture_bytes = b"# synthetic dispatch_route fixture\n"
+    fixture_route.write_bytes(fixture_bytes)
+    fixture_route.chmod(0o644)
+    import hashlib
+
+    fixture_sha256 = hashlib.sha256(fixture_bytes).hexdigest()
+    mirror_repo = tmp_path / "mirror_repo"
+    (mirror_repo / "scripts").mkdir(parents=True)
+    for link_name in ("core", "launchd", "plugins"):
+        (mirror_repo / link_name).symlink_to(REPO_ROOT / link_name)
+    mirror_installer = mirror_repo / "scripts" / "install-mac-foundation.sh"
+    mirror_installer.write_text(
+        re.sub(
+            r'readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="[0-9a-f]{64}"',
+            f'readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="{fixture_sha256}"',
+            installer_src,
+            count=1,
+        ),
+        encoding="utf-8",
+    )
+    res_current = subprocess.run(
+        [BASH_BIN, str(mirror_installer), "--dry-run", "--skip-doctor"],
+        cwd=mirror_repo,
         env=env,
         capture_output=True,
         text=True,
@@ -1903,6 +1942,7 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
             'die() { printf "[die] %s\\n" "$*" >&2; exit 1; }; '
             f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
             f'eval "$(sed -n "/^read_plugin_version()/,/^}}/p" "{installer}")"; '
+            f'eval "$(sed -n "/^is_agy_practice_plugin_pinned()/,/^}}/p" "{installer}")"; '
             f'eval "$(sed -n "/^install_agy_practice_plugin()/,/^}}/p" "{installer}")"; '
             "install_agy_practice_plugin"
         )
@@ -2034,6 +2074,7 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
         'die() { printf "[die] %s\\n" "$*" >&2; exit 1; }; '
         f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
         f'eval "$(sed -n "/^read_plugin_version()/,/^}}/p" "{installer}")"; '
+        f'eval "$(sed -n "/^is_agy_practice_plugin_pinned()/,/^}}/p" "{installer}")"; '
         f'eval "$(sed -n "/^install_agy_practice_plugin()/,/^}}/p" "{installer}")"; '
         "install_agy_practice_plugin"
     )
@@ -2310,6 +2351,7 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
             'die() { printf "[die] %s\\n" "$*" >&2; exit 1; }; '
             f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
             f'eval "$(sed -n "/^read_plugin_version()/,/^}}/p" "{installer}")"; '
+            f'eval "$(sed -n "/^is_agy_practice_plugin_pinned()/,/^}}/p" "{installer}")"; '
             f'eval "$(sed -n "/^install_agy_practice_plugin()/,/^}}/p" "{installer}")"; '
             "install_agy_practice_plugin"
         )
@@ -2894,6 +2936,7 @@ def test_installer_agy_practice_term_signal_races_preserve_payload_and_stamp_agr
             'die() { printf "[die] %s\\n" "$*" >&2; exit 1; }; '
             f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
             f'eval "$(sed -n "/^read_plugin_version()/,/^}}/p" "{installer}")"; '
+            f'eval "$(sed -n "/^is_agy_practice_plugin_pinned()/,/^}}/p" "{installer}")"; '
             f'eval "$(sed -n "/^install_agy_practice_plugin()/,/^}}/p" "{installer}")"; '
             "install_agy_practice_plugin"
         )

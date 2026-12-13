@@ -481,10 +481,10 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
-    # Settled AGY governance main is 6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad (PR #82);
-    # unchanged agy-sota-practice v3.4.0 plugin-stamp stays pinned per PR #81/#82 provenance rule.
+    # Settled AGY governance main and changed agy-sota-practice v3.4.0 plugin subtree
+    # both resolve at signed AGY PR #85 (53cc7414ac2a1e357ca4ef76d15e99bddde9c608 / 7ad0d870).
     version = "3.4.0"
-    sha = "d367e1cab8f90563957e62be1bf633452fe106b0"  # unchanged plugin-stamp commit (AGY PR #80)
+    sha = "53cc7414ac2a1e357ca4ef76d15e99bddde9c608"  # signed AGY PR #85 plugin-stamp commit
     manifest.write_text(json.dumps({"version": version}))
     for old in (
         None,
@@ -508,6 +508,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
         "6a785bfd982eaf61a1908ca0a19ec1de7149415b\n",
         "842e961fea7d2dcb97b1e608e450380eed174ff3\n",
         "1b1c88fc90fb3af69f8089ca76a41b8546f3839f\n",
+        "d367e1cab8f90563957e62be1bf633452fe106b0\n",  # Historical: superseded PR #80 stamp
         sha + "\nextra\n",
     ):
         if old is not None:
@@ -551,7 +552,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
         "codex": "codex-cli 0.177.3",
         "opencode": "opencode v2.5.1",
         "claude": "2.1.341 (Claude Code)",
-        "orca": "1.4.304",
+        "orca": "1.4.308",
         "gemini": "0.72.0",
     }
     for bin_name, version_str in matching_mocks.items():
@@ -572,7 +573,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
 
     # Newer upstream-stable harness auto-updates must emit WARN, never fatal FAIL.
     (mock_bin / "orca").write_text(
-        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "1.4.305"; fi\nexit 0\n',
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "1.4.309"; fi\nexit 0\n',
         encoding="utf-8",
     )
     (mock_bin / "orca").chmod(0o755)
@@ -588,7 +589,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
     assert data_drift["verdict"] == "PASS"
     assert data_drift["fail_count"] == 0
     assert data_drift["warn_count"] == 2
-    assert any("orca CLI" in msg and "1.4.304" in msg for msg in data_drift["warnings"])
+    assert any("orca CLI" in msg and "1.4.308" in msg for msg in data_drift["warnings"])
     assert any("codex CLI" in msg and "0.177.3" in msg for msg in data_drift["warnings"])
 
 

@@ -1,7 +1,7 @@
 {
   "$schema": "./registry.schema.json",
   "schema_version": 1,
-  "as_of": "2026-12-12",
+  "as_of": "2026-12-13",
   "scope": "Bidirectional dual-machine host registry (2026-12-08) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
   "machines": {
     "threadripper-4090": {
@@ -49,16 +49,16 @@
           "Signed Orca 1.4.287, supervised Mac listener and released native task (2026-12-03)",
           "Live Mac Orca 1.4.297 app/CLI & com.stablyai.orca.serve LaunchAgent verification receipt + dated cross-plane waiver (2026-12-08)",
           "Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine verified Mac harness inventory & dated host-tool waivers (2026-12-09)",
-          "Wave 4 Layer-A pins, settled signed AGY PR #82 governance parity (6b0d3ace / root tree e64a9a5d; unchanged agy-sota-practice v3.4.0 plugin tree b3d6dba6), Mac Orca 1.4.304 qualification & Codex 0.177.3 / gpt-6.3-astra alignment (2026-12-12)"
+          "Wave 4 Layer-A pins, settled signed AGY PR #85 governance parity (53cc7414 / root tree 947fc0ca; changed agy-sota-practice v3.4.0 plugin tree 7ad0d870), Mac Orca 1.4.308 qualification (peeled 793dd75aa78902f328be633ec0dff17550b74cb3) & Codex 0.177.3 / gpt-6.3-astra alignment (2026-12-13)"
         ],
-        "date": "2026-12-12"
+        "date": "2026-12-13"
       },
       "recorded_harnesses": {
         "policy": "upstream-stable-per-machine",
-        "verified_at": "2026-12-11",
+        "verified_at": "2026-12-13",
         "never_restart_live_sessions": true,
         "versions": {
-          "orca": "1.4.304",
+          "orca": "1.4.308",
           "agy": "1.5.28",
           "claude": "2.1.341",
           "codex": "0.177.3",
@@ -68,7 +68,7 @@
         "notes": {
           "agy": "Verified live Mac agy 1.5.28 (2026-12-11); retained 1.5.22 preserved in mise prune.exclude for governed checks.",
           "codex": "Verified live Mac openai/codex rust-v0.177.3 with default model gpt-6.3-astra Standard service (fast_mode=false, 24h Persistent Mode disabled, gpt-6.3-astra-fast rejected) per Owner 2026-12-11 22:57 EST directive.",
-          "orca": "Mac runs qualified upstream-stable 1.4.304 (4bc25c26, CODESIGN_OK) while paired WSL/Windows preserve compat pin 1.4.295 (1.4.302 observed live 2026-12-11)."
+          "orca": "Mac runs qualified upstream-stable 1.4.308 (peeled 793dd75aa78902f328be633ec0dff17550b74cb3, CODESIGN_OK) while paired WSL runs 1.4.304 and native Windows preserves compat pin 1.4.295."
         }
       },
       "non_harness_host_waivers": {
@@ -91,7 +91,7 @@
       "notes": [
         "Sovereign general-purpose, creative studio (TouchDesigner/AV), independent research convergence, and optional Noesis coordination workstation.",
         "Enforces MAC_BROKER_PORTS=0 (no broker ports, no live trading keys, no global trading MCPs).",
-        "Enrolled on Tailscale (direct /Applications/Tailscale.app/Contents/MacOS/Tailscale fallback when tailscale CLI is not on PATH) with live native Orca 1.4.288 LaunchAgent com.stablyai.orca.serve, verified on the Mac and by authenticated Windows and WSL peers on 2026-12-04. Upgraded to official notarized Orca 1.4.295 (darwin/1.4.295) across Mac, WSL, and native Windows paired hosts on 2026-12-07; the historical 2026-12-08 Orca 1.4.297 cross-plane waiver was superseded by the 2026-12-09 Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine policy and 2026-12-11 Mac Orca 1.4.304 qualification (no downgrade on Mac while paired Win32/WSL keep compat pin 1.4.295 with 1.4.302 observed live; review-by 2026-12-26; Electron + Squirrel.framework + electron-updater desktop settings automaticUpdateMode 'off'|'notify'|'auto' and updateDelayDays 0..90)."
+        "Enrolled on Tailscale (direct /Applications/Tailscale.app/Contents/MacOS/Tailscale fallback when tailscale CLI is not on PATH) with live native Orca 1.4.288 LaunchAgent com.stablyai.orca.serve, verified on the Mac and by authenticated Windows and WSL peers on 2026-12-04. Upgraded to official notarized Orca 1.4.295 (darwin/1.4.295) across Mac, WSL, and native Windows paired hosts on 2026-12-07; the historical 2026-12-08 Orca 1.4.297 cross-plane waiver was superseded by the 2026-12-09 Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine policy, 2026-12-11 Mac Orca 1.4.304 qualification, and 2026-12-13 Mac Orca 1.4.308 qualification (no downgrade on Mac while paired WSL runs 1.4.304 and Win32 keeps compat pin 1.4.295; review-by 2026-12-26; Electron + Squirrel.framework + electron-updater desktop settings automaticUpdateMode 'off'|'notify'|'auto' and updateDelayDays 0..90)."
       ]
     }
   },
@@ -215,14 +215,14 @@
         },
         {
           "name": "orca-serve-mac",
-          "target_version": "1.4.304",
-          "version": "1.4.304",
-          "observed_version": "1.4.304",
-          "verified_at": "2026-12-11",
-          "verification_status": "verified-live-2026-12-11-upstream-stable-per-machine",
+          "target_version": "1.4.308",
+          "version": "1.4.308",
+          "observed_version": "1.4.308",
+          "verified_at": "2026-12-13",
+          "verification_status": "verified-live-2026-12-13-upstream-stable-per-machine",
           "bind": "<MAC_TAILSCALE_IP>:6768",
           "manager": "Native LaunchAgent `com.stablyai.orca.serve` via `orca serve service install --port 6768 --bind '<MAC_TAILSCALE_IP>' --pairing-address '<MAC_TAILSCALE_HOST>:6768' --refuse-public` (internally adds `--supervise --no-pairing`)",
-          "notes": "Qualified live at official notarized Orca 1.4.304 on 2026-12-11 (commit 4bc25c26, CODESIGN_OK, Notarized Developer ID, matching settled signed AGY PR #82 6b0d3ace / unchanged plugin tree b3d6dba6 dispatch_route.py; supersedes earlier 1.4.287, 1.4.288, and 1.4.297 observations; Never restart on live sessions). Governed under Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine (no downgrade on Mac while paired Win32/WSL preserve compat pin 1.4.295 with 1.4.302 observed live on 2026-12-11; cross-plane waiver review-by 2026-12-26; Electron + Squirrel.framework + electron-updater desktop settings `automaticUpdateMode` `'off'|'notify'|'auto'` and `updateDelayDays` `0..90`). Provisioning order: `orca serve service install ...` first, then `orca host name --environment local --name Mac-SOTA`; `--grant-desktop-control` OFF by default; GUI login domain via `com.stablyai.orca.serve` or foreground `env ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH. Local foundation/research/creative ports stay strictly loopback-only (zero wildcard binds), while Orca Desktop interactive listeners coordinate failover with persistent Tailscale-bound `com.stablyai.orca.serve` (:6768, `--refuse-public`)."
+          "notes": "Qualified live at official notarized Orca 1.4.308 on 2026-12-13 (peeled commit 793dd75aa78902f328be633ec0dff17550b74cb3, published 2026-12-12T10:07:35Z, CODESIGN_OK, Notarized Developer ID, matching settled signed AGY PR #85 53cc7414 / changed plugin tree 7ad0d870 dispatch_route.py SHA-256 1edba802790be66c0878bb0c0d10e2525a43ac9d1d2a600fb9f63de8e19f4d6d; supersedes earlier 1.4.287, 1.4.288, 1.4.297, and 1.4.304 observations; Never restart on live sessions). Governed under Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine (no downgrade on Mac while paired WSL runs 1.4.304 and native Windows preserves compat pin 1.4.295; cross-plane waiver review-by 2026-12-26; Electron + Squirrel.framework + electron-updater desktop settings `automaticUpdateMode` `'off'|'notify'|'auto'` and `updateDelayDays` `0..90`). Provisioning order: `orca serve service install ...` first, then `orca host name --environment local --name Mac-SOTA`; `--grant-desktop-control` OFF by default; GUI login domain via `com.stablyai.orca.serve` or foreground `env ORCA_SERVE_RUNTIME=orcad orca serve` over headless SSH. Local foundation/research/creative ports stay strictly loopback-only (zero wildcard binds), while Orca Desktop interactive listeners coordinate failover with persistent Tailscale-bound `com.stablyai.orca.serve` (:6768, `--refuse-public`)."
         }
       ],
       "checkouts": [],
