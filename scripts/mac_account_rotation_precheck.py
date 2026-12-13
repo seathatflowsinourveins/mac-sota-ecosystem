@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """Zero-token-idle Mac multi-account pre-reset & cross-host collision precheck.
 
-Pure stdlib Python 3.13+, offline-resilient, zero raw emails/tokens/secrets ever emitted.
+Pure stdlib Python 3.13+, offline-resilient, fail-closed on peer/identity uncertainty,
+zero raw emails/tokens/secrets ever emitted.
 
-Reads local Mac ``orca account list --json`` (and best-effort read-only SSH
+Reads local Mac ``orca account list --json`` (and read-only SSH
 ``orca account list --json`` from an explicitly configured remote peer via
-``ORCA_REMOTE_SSH_TARGET`` or ``--wsl-target`` with a 5s connect timeout) to
-evaluate rotation eligibility across ``antigravity``, ``claude``, and ``codex``:
+``ORCA_REMOTE_SSH_TARGET`` or ``--remote-target``/``--wsl-target`` with a 5s connect
+timeout, or offline JSON via ``--remote-json``/``--wsl-json``) to evaluate rotation
+eligibility across ``antigravity``, ``claude``, and ``codex``:
 
+- Refuses ``ROTATE`` (fails closed with ``PEER_UNVERIFIED_HOLD``, ``rotate_needed=False``,
+  ``target_account=None``) whenever cross-host non-collision cannot be verified for a
+  provider (peer unreachable/timed-out/unconfigured/skipped, empty or incomplete peer
+  payload, missing remote active identity hashes, or candidate accounts lacking
+  verifiable identity hashes).
 - Triggers rotation for a provider ONLY when:
-  (A) The active account has:
+  (A) Cross-host peer isolation is verified for that provider; AND
+  (B) The active account has:
       * any quota bucket >= threshold (default 82% used / < 18% remaining), OR
       * status != "ok", OR
       * extraUsage.enabled == True ($0 card guard), OR
@@ -17,14 +25,22 @@ evaluate rotation eligibility across ``antigravity``, ``claude``, and ``codex``:
         same provider (matched via one-way SHA-256 identity hashes — never
         emitting raw emails or org names);
   AND
-  (B) At least one healthy, paid, ``$0``-card (``extraUsage != true``), remote-disjoint alternate
-      exists with max used% < threshold (earliest positive future reset tie-breaker, then lowest
-      max used%).
+  (C) At least one paid, ``$0``-card (``extraUsage != true``), identity-verified,
+      remote-disjoint alternate exists:
+      * Tier 1 (``tier1``): fresh (within ``max_stale_hours``, including dual Gemini
+        and ``3p-*`` bucket freshness for Antigravity) with max used% < threshold
+        (earliest positive future reset tie-breaker, then lowest max used%); OR
+      * Tier 2 escape (``tier2_escape``): only when the active account is hard-blocked
+        (exhausted >= 100%, status != "ok", extraUsage enabled, colliding, or missing)
+        and no Tier 1 alternate exists, choosing a non-exhausted (< 100%) paid
+        ``$0``-card verified-disjoint fallback (preferring fresh over stale).
 
-Exit codes (Orca ``--precheck`` contract):
-  - ``0``: Rotation needed for >= 1 provider (wakes automation to run ``orca account select``).
-  - ``1``: No rotation possible/needed (all active pools healthy & disjoint, or no healthy paid
-           alternate) -> Orca records ``skipped_precheck`` with 0 LLM tokens.
+Exit codes (Orca ``--precheck`` / ``precheck_guard.py`` contract):
+  - ``0``: Actionable verified safe rotation needed for >= 1 provider
+           (wakes automation to run ``orca account select``).
+  - ``1``: Quiet / no rotation executed (``ALL_HEALTHY_IDLE``, ``NO_VIABLE_BACKUP``,
+           ``PEER_UNVERIFIED_HOLD``, or ``DEGRADED_HOLD`` — clearly distinguished in
+           structured JSON without causing alert storms).
 """
 
 from __future__ import annotations
@@ -33,6 +49,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -42,13 +59,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = "mac.account-rotation-precheck.v1"
+SCHEMA_VERSION = "tier0.mac-account-rotation-precheck.v2"
 PROVIDERS: tuple[str, ...] = ("antigravity", "claude", "codex")
 DEFAULT_THRESHOLD_PCT = 82.0
+DEFAULT_MAX_STALE_HOURS = 72.0
 DEFAULT_WSL_PORT = 2222
 DEFAULT_WSL_CONNECT_TIMEOUT = 5
 DEFAULT_WSL_CMD_TIMEOUT = 15
 DEFAULT_LOCAL_TIMEOUT = 35
+HOUR_MS = 3_600_000
 SYSTEM_ALIAS = "system"
 SYSTEM_ACCOUNT_IDS = frozenset({"claude-system-default", "codex-system-default", "system"})
 
@@ -78,6 +97,17 @@ def _ssh_target_ok(target: str, port: int) -> bool:
     )
 
 
+def _sanitize_error_token(err: str | None) -> str | None:
+    if not err:
+        return None
+    cleaned = err.strip()
+    if not cleaned:
+        return None
+    if "@" in cleaned:
+        return "remote_error_redacted"
+    return cleaned
+
+
 @dataclass
 class AccountSnapshot:
     provider: str
@@ -93,6 +123,12 @@ class AccountSnapshot:
     identity_hashes: frozenset[str] = field(default_factory=frozenset)
     updated_at_ms: int | None = None
     bucket_summary: dict[str, float] = field(default_factory=dict)
+    is_stale: bool = False
+    stale_reasons: tuple[str, ...] = ()
+    gemini_max_used_pct: float | None = None
+    third_party_max_used_pct: float | None = None
+    dual_bucket_live: bool | None = None
+    dual_weekly_live: bool | None = None
 
 
 def _hash_identity(prefix: str, raw: Any) -> str | None:
@@ -150,12 +186,67 @@ def _is_paid_account(
     return not (provider == "codex" and workspace_label and "(free)" in workspace_label.lower())
 
 
+def _is_3p_bucket(label: str) -> bool:
+    low = label.strip().lower()
+    return low.startswith(("3p-", "3p_", "3p")) or "third-party" in low or "third_party" in low
+
+
+def _is_gemini_bucket(label: str) -> bool:
+    low = label.strip().lower()
+    return not _is_3p_bucket(low) and "gemini" in low
+
+
+def _parse_epoch_ms(raw: Any) -> int | None:
+    if (
+        isinstance(raw, (int, float))
+        and not isinstance(raw, bool)
+        and math.isfinite(raw)
+        and raw > 0
+    ):
+        return int(raw)
+    return None
+
+
+@dataclass
+class _QuotaMetrics:
+    status: str
+    plan_type: str | None
+    extra_usage_enabled: bool
+    max_used_pct: float | None
+    earliest_resets_at_ms: int | None
+    updated_at_ms: int | None
+    bucket_summary: dict[str, float]
+    is_stale: bool
+    stale_reasons: tuple[str, ...]
+    gemini_max_used_pct: float | None
+    third_party_max_used_pct: float | None
+    dual_bucket_live: bool | None
+    dual_weekly_live: bool | None
+
+
 def _extract_quota_metrics(
     rate_limits: dict[str, Any] | None,
     now_ms: int,
-) -> tuple[str, str | None, bool, float | None, int | None, int | None, dict[str, float]]:
+    *,
+    provider: str = "",
+    max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
+) -> _QuotaMetrics:
     if not isinstance(rate_limits, dict):
-        return ("unknown", None, False, None, None, None, {})
+        return _QuotaMetrics(
+            status="unknown",
+            plan_type=None,
+            extra_usage_enabled=False,
+            max_used_pct=None,
+            earliest_resets_at_ms=None,
+            updated_at_ms=None,
+            bucket_summary={},
+            is_stale=True,
+            stale_reasons=("missing_rate_limits",),
+            gemini_max_used_pct=None,
+            third_party_max_used_pct=None,
+            dual_bucket_live=False if provider == "antigravity" else None,
+            dual_weekly_live=False if provider == "antigravity" else None,
+        )
 
     status = str(rate_limits.get("status") or "unknown").strip().lower()
     plan_raw = rate_limits.get("planType")
@@ -166,40 +257,78 @@ def _extract_quota_metrics(
     extra_raw = rate_limits.get("extraUsage")
     extra_usage_enabled = isinstance(extra_raw, dict) and extra_raw.get("enabled") is True
 
-    updated_raw = rate_limits.get("updatedAt")
-    updated_at_ms = (
-        int(updated_raw) if isinstance(updated_raw, (int, float)) and updated_raw > 0 else None
-    )
+    updated_at_ms = _parse_epoch_ms(rate_limits.get("updatedAt"))
+    max_stale_ms = int(round(max_stale_hours * HOUR_MS))
+
+    stale_reasons: list[str] = []
+    if updated_at_ms is None:
+        stale_reasons.append("missing_updated_at")
+    elif (now_ms - updated_at_ms) > max_stale_ms:
+        stale_reasons.append("snapshot_stale")
 
     bucket_summary: dict[str, float] = {}
     future_resets: list[int] = []
+    gemini_used: list[float] = []
+    third_party_used: list[float] = []
+    gemini_live_bucket = False
+    third_party_live_bucket = False
+    gemini_live_weekly = False
+    third_party_live_weekly = False
 
     def _record_bucket(name: str, bucket: Any) -> None:
+        nonlocal gemini_live_bucket, third_party_live_bucket
+        nonlocal gemini_live_weekly, third_party_live_weekly
         if not isinstance(bucket, dict):
             return
         used = bucket.get("usedPercent")
-        if not isinstance(used, (int, float)) or isinstance(used, bool):
+        if (
+            not isinstance(used, (int, float))
+            or isinstance(used, bool)
+            or not math.isfinite(used)
+            or used < 0
+        ):
             return
-        resets_raw = bucket.get("resetsAt")
-        resets_ms = (
-            int(resets_raw)
-            if isinstance(resets_raw, (int, float))
-            and not isinstance(resets_raw, bool)
-            and resets_raw > 0
-            else None
+        resets_ms = _parse_epoch_ms(bucket.get("resetsAt"))
+        bucket_updated_raw = bucket.get("updatedAt")
+        bucket_updated_ms = (
+            _parse_epoch_ms(bucket_updated_raw) if bucket_updated_raw is not None else updated_at_ms
         )
+        bucket_fresh = (
+            bucket_updated_ms is not None and (now_ms - bucket_updated_ms) <= max_stale_ms
+        )
+        if bucket_updated_raw is not None:
+            if bucket_updated_ms is None:
+                stale_reasons.append(f"bucket_missing_updated_at:{name}")
+            elif (now_ms - bucket_updated_ms) > max_stale_ms:
+                stale_reasons.append(f"bucket_stale:{name}")
+
         # If a cached bucket's reset window already passed after it was recorded, it reset to 0%.
         if (
             resets_ms is not None
             and resets_ms <= now_ms
-            and (updated_at_ms is None or updated_at_ms <= resets_ms)
+            and (bucket_updated_ms is None or bucket_updated_ms <= resets_ms)
         ):
             effective_used = 0.0
         else:
             effective_used = float(used)
             if resets_ms is not None and resets_ms > now_ms:
                 future_resets.append(resets_ms)
-        bucket_summary[name] = round(effective_used, 2)
+        rounded = round(effective_used, 2)
+        bucket_summary[name] = rounded
+        is_live = status == "ok" and bucket_fresh and rounded < 100.0
+        is_weekly = "weekly" in name.lower()
+        if _is_3p_bucket(name):
+            third_party_used.append(rounded)
+            if is_live:
+                third_party_live_bucket = True
+                if is_weekly:
+                    third_party_live_weekly = True
+        elif _is_gemini_bucket(name):
+            gemini_used.append(rounded)
+            if is_live:
+                gemini_live_bucket = True
+                if is_weekly:
+                    gemini_live_weekly = True
 
     # Record standard and provider-specific top-level quota bucket dicts.
     for key, val in rate_limits.items():
@@ -222,6 +351,12 @@ def _extract_quota_metrics(
                 label = f"bucket_{idx}"
             _record_bucket(label, item)
 
+    if provider == "antigravity":
+        if not gemini_used:
+            stale_reasons.append("antigravity_missing_gemini_bucket")
+        if not third_party_used:
+            stale_reasons.append("antigravity_missing_3p_bucket")
+
     if bucket_summary:
         max_used: float | None = max(bucket_summary.values())
     elif status == "ok":
@@ -230,14 +365,25 @@ def _extract_quota_metrics(
         max_used = None
 
     earliest_reset = min(future_resets) if future_resets else None
-    return (
-        status,
-        plan_type,
-        extra_usage_enabled,
-        max_used,
-        earliest_reset,
-        updated_at_ms,
-        bucket_summary,
+    dedup_stale = tuple(dict.fromkeys(stale_reasons))
+    return _QuotaMetrics(
+        status=status,
+        plan_type=plan_type,
+        extra_usage_enabled=extra_usage_enabled,
+        max_used_pct=max_used,
+        earliest_resets_at_ms=earliest_reset,
+        updated_at_ms=updated_at_ms,
+        bucket_summary=bucket_summary,
+        is_stale=bool(dedup_stale),
+        stale_reasons=dedup_stale,
+        gemini_max_used_pct=max(gemini_used) if gemini_used else None,
+        third_party_max_used_pct=max(third_party_used) if third_party_used else None,
+        dual_bucket_live=(
+            (gemini_live_bucket and third_party_live_bucket) if provider == "antigravity" else None
+        ),
+        dual_weekly_live=(
+            (gemini_live_weekly and third_party_live_weekly) if provider == "antigravity" else None
+        ),
     )
 
 
@@ -247,8 +393,14 @@ def _unwrap_result(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _extract_provider_accounts(
-    payload: dict[str, Any], provider: str, now_ms: int
+    payload: dict[str, Any],
+    provider: str,
+    now_ms: int,
+    *,
+    max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
 ) -> list[AccountSnapshot]:
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return []
     root = _unwrap_result(payload)
     section = root.get(provider)
     if not isinstance(section, dict):
@@ -317,6 +469,7 @@ def _extract_provider_accounts(
                 "id": SYSTEM_ALIAS,
                 "email": (sys_def or {}).get("email"),
                 "providerAccountId": (sys_def or {}).get("providerAccountId"),
+                "workspaceAccountId": (sys_def or {}).get("workspaceAccountId"),
                 "workspaceLabel": (sys_def or {}).get("workspaceLabel"),
             }
 
@@ -356,13 +509,13 @@ def _extract_provider_accounts(
     snapshots: list[AccountSnapshot] = []
     for target, meta in accounts_meta.items():
         rl = rl_by_target.get(target)
-        status, plan_type, extra_enabled, max_used, earliest_reset, updated_at, buckets = (
-            _extract_quota_metrics(rl, now_ms)
+        metrics = _extract_quota_metrics(
+            rl, now_ms, provider=provider, max_stale_hours=max_stale_hours
         )
         ws_label = (
             meta.get("workspaceLabel") if isinstance(meta.get("workspaceLabel"), str) else None
         )
-        is_paid = _is_paid_account(provider, plan_type, ws_label)
+        is_paid = _is_paid_account(provider, metrics.plan_type, ws_label)
         id_hashes = _build_identity_hashes(
             email=meta.get("email"),
             org_uuid=meta.get("organizationUuid"),
@@ -376,15 +529,21 @@ def _extract_provider_accounts(
                 target=target,
                 short_id=_short_id(target),
                 is_active=(target == active_target),
-                status=status,
-                plan_type=plan_type,
+                status=metrics.status,
+                plan_type=metrics.plan_type,
                 is_paid=is_paid,
-                extra_usage_enabled=extra_enabled,
-                max_used_pct=max_used,
-                earliest_resets_at_ms=earliest_reset,
+                extra_usage_enabled=metrics.extra_usage_enabled,
+                max_used_pct=metrics.max_used_pct,
+                earliest_resets_at_ms=metrics.earliest_resets_at_ms,
                 identity_hashes=id_hashes,
-                updated_at_ms=updated_at,
-                bucket_summary=buckets,
+                updated_at_ms=metrics.updated_at_ms,
+                bucket_summary=metrics.bucket_summary,
+                is_stale=metrics.is_stale,
+                stale_reasons=metrics.stale_reasons,
+                gemini_max_used_pct=metrics.gemini_max_used_pct,
+                third_party_max_used_pct=metrics.third_party_max_used_pct,
+                dual_bucket_live=metrics.dual_bucket_live,
+                dual_weekly_live=metrics.dual_weekly_live,
             )
         )
     return snapshots
@@ -393,25 +552,83 @@ def _extract_provider_accounts(
 def extract_wsl_active_hashes(
     wsl_payload: dict[str, Any] | None, now_ms: int
 ) -> dict[str, frozenset[str]]:
-    if not isinstance(wsl_payload, dict):
+    if not isinstance(wsl_payload, dict) or wsl_payload.get("ok") is False:
         return {p: frozenset() for p in PROVIDERS}
     root = _unwrap_result(wsl_payload)
+    if not isinstance(root, dict) or not root:
+        return {p: frozenset() for p in PROVIDERS}
     out: dict[str, frozenset[str]] = {}
     for provider in PROVIDERS:
         hashes: set[str] = set()
-        for snap in _extract_provider_accounts(wsl_payload, provider, now_ms):
+        snaps = _extract_provider_accounts(wsl_payload, provider, now_ms)
+        for snap in snaps:
             if snap.is_active:
                 hashes.update(snap.identity_hashes)
-        # Also include antigravity.currentAccount if populated on the remote peer
+        # Also include both activeAccountId/selectedAccountId and currentAccount for antigravity.
         if provider == "antigravity":
             agy = root.get("antigravity")
-            if isinstance(agy, dict) and isinstance(agy.get("currentAccount"), dict):
-                cur = agy["currentAccount"]
-                hashes.update(
-                    _build_identity_hashes(email=cur.get("email"), subject=cur.get("subject"))
-                )
+            if isinstance(agy, dict):
+                extra_active_ids = {
+                    val
+                    for val in (agy.get("selectedAccountId"), agy.get("activeAccountId"))
+                    if isinstance(val, str) and val
+                }
+                for snap in snaps:
+                    if snap.target in extra_active_ids:
+                        hashes.update(snap.identity_hashes)
+                if isinstance(agy.get("currentAccount"), dict):
+                    cur = agy["currentAccount"]
+                    hashes.update(
+                        _build_identity_hashes(email=cur.get("email"), subject=cur.get("subject"))
+                    )
         out[provider] = frozenset(hashes)
     return out
+
+
+def _inspect_remote_peer(
+    wsl_payload: dict[str, Any] | None,
+    *,
+    now_ms: int,
+    wsl_reachable: bool | None,
+) -> tuple[bool, dict[str, frozenset[str]], dict[str, str | None]]:
+    """Inspect remote peer reachability & per-provider identity verification (fail-closed)."""
+    payload_is_dict = isinstance(wsl_payload, dict)
+    effective_reachable = (
+        payload_is_dict if wsl_reachable is None else (bool(wsl_reachable) and payload_is_dict)
+    )
+    if not effective_reachable or not isinstance(wsl_payload, dict):
+        return (
+            False,
+            {p: frozenset() for p in PROVIDERS},
+            {p: "remote_peer_unreachable" for p in PROVIDERS},
+        )
+
+    if wsl_payload.get("ok") is False:
+        return (
+            True,
+            {p: frozenset() for p in PROVIDERS},
+            {p: "remote_peer_payload_empty" for p in PROVIDERS},
+        )
+
+    root = _unwrap_result(wsl_payload)
+    if not isinstance(root, dict) or not root:
+        return (
+            True,
+            {p: frozenset() for p in PROVIDERS},
+            {p: "remote_peer_payload_empty" for p in PROVIDERS},
+        )
+
+    wsl_hashes = extract_wsl_active_hashes(wsl_payload, now_ms)
+    reasons: dict[str, str | None] = {}
+    for provider in PROVIDERS:
+        section = root.get(provider)
+        if not isinstance(section, dict) or not section:
+            reasons[provider] = "remote_peer_payload_empty"
+        elif not wsl_hashes.get(provider):
+            reasons[provider] = "remote_peer_identity_missing"
+        else:
+            reasons[provider] = None
+    return (True, wsl_hashes, reasons)
 
 
 def evaluate_rotation(
@@ -419,20 +636,32 @@ def evaluate_rotation(
     wsl_payload: dict[str, Any] | None,
     *,
     threshold_pct: float = DEFAULT_THRESHOLD_PCT,
+    max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
     now_ms: int | None = None,
     wsl_reachable: bool | None = None,
     wsl_error: str | None = None,
 ) -> dict[str, Any]:
+    if not math.isfinite(threshold_pct) or not (0.0 < threshold_pct <= 100.0):
+        raise ValueError(f"threshold_pct must be in (0, 100], got {threshold_pct!r}")
+    if not math.isfinite(max_stale_hours) or max_stale_hours <= 0.0:
+        raise ValueError(f"max_stale_hours must be > 0, got {max_stale_hours!r}")
+
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
-    wsl_ok = (wsl_payload is not None) if wsl_reachable is None else wsl_reachable
-    wsl_hashes = extract_wsl_active_hashes(wsl_payload, ts_ms)
+    clean_error = _sanitize_error_token(wsl_error)
+    wsl_ok, wsl_hashes, peer_reasons = _inspect_remote_peer(
+        wsl_payload, now_ms=ts_ms, wsl_reachable=wsl_reachable
+    )
 
     providers_report: dict[str, Any] = {}
     any_rotate = False
 
     for provider in PROVIDERS:
-        snaps = _extract_provider_accounts(local_payload, provider, ts_ms)
+        snaps = _extract_provider_accounts(
+            local_payload, provider, ts_ms, max_stale_hours=max_stale_hours
+        )
         active = next((s for s in snaps if s.is_active), None)
+        peer_unverified_reason = peer_reasons[provider]
+        peer_verified = peer_unverified_reason is None
         wsl_active_set = wsl_hashes.get(provider, frozenset())
 
         triggers: list[str] = []
@@ -446,27 +675,66 @@ def evaluate_rotation(
                 triggers.append("active_extra_usage_enabled")
             if active.max_used_pct is not None and active.max_used_pct >= threshold_pct:
                 triggers.append(f"active_used_pct_{active.max_used_pct:g}_ge_{threshold_pct:g}")
-            if active.identity_hashes and (active.identity_hashes & wsl_active_set):
+            if (
+                peer_verified
+                and active.identity_hashes
+                and (active.identity_hashes & wsl_active_set)
+            ):
                 active_collides = True
                 triggers.append("remote_active_pool_collision")
 
-        eligible: list[AccountSnapshot] = []
-        for cand in snaps:
-            if active is not None and cand.target == active.target:
-                continue
-            if cand.status != "ok":
-                continue
-            if not cand.is_paid:
-                continue
-            if cand.extra_usage_enabled:
-                continue
-            if cand.identity_hashes and (cand.identity_hashes & wsl_active_set):
-                continue
-            if cand.max_used_pct is None or cand.max_used_pct >= threshold_pct:
-                continue
-            eligible.append(cand)
+        is_hard_trigger = (
+            active is None
+            or active.status != "ok"
+            or active.extra_usage_enabled
+            or active_collides
+            or (active.max_used_pct is not None and active.max_used_pct >= 100.0)
+        )
 
-        eligible.sort(
+        tier1: list[AccountSnapshot] = []
+        tier2: list[AccountSnapshot] = []
+        stale_alternates_count = 0
+        unverified_candidates_count = 0
+
+        if peer_verified:
+            for cand in snaps:
+                if active is not None and cand.target == active.target:
+                    continue
+                if cand.status != "ok":
+                    continue
+                if not cand.is_paid:
+                    continue
+                if cand.extra_usage_enabled:
+                    continue
+                # Fail closed on candidates lacking verifiable identity hashes.
+                if not cand.identity_hashes:
+                    would_be_tier1 = (
+                        not cand.is_stale
+                        and cand.max_used_pct is not None
+                        and cand.max_used_pct < threshold_pct
+                    )
+                    would_be_tier2 = (
+                        is_hard_trigger
+                        and cand.max_used_pct is not None
+                        and cand.max_used_pct < 100.0
+                    )
+                    if would_be_tier1 or would_be_tier2:
+                        unverified_candidates_count += 1
+                    continue
+                if cand.identity_hashes & wsl_active_set:
+                    continue
+                if cand.is_stale:
+                    stale_alternates_count += 1
+                if (
+                    not cand.is_stale
+                    and cand.max_used_pct is not None
+                    and cand.max_used_pct < threshold_pct
+                ):
+                    tier1.append(cand)
+                elif cand.max_used_pct is not None and cand.max_used_pct < 100.0:
+                    tier2.append(cand)
+
+        tier1.sort(
             key=lambda c: (
                 0 if c.earliest_resets_at_ms is not None else 1,
                 c.earliest_resets_at_ms if c.earliest_resets_at_ms is not None else sys.maxsize,
@@ -474,65 +742,175 @@ def evaluate_rotation(
                 c.target,
             )
         )
+        tier2.sort(
+            key=lambda c: (
+                0 if not c.is_stale else 1,
+                c.max_used_pct if c.max_used_pct is not None else 999.0,
+                0 if c.earliest_resets_at_ms is not None else 1,
+                c.earliest_resets_at_ms if c.earliest_resets_at_ms is not None else sys.maxsize,
+                c.target,
+            )
+        )
 
-        rotate_needed = bool(triggers) and bool(eligible)
-        if rotate_needed:
-            any_rotate = True
-            chosen = eligible[0]
-            decision = "ROTATE"
-            target_account: str | None = chosen.target
-            target_short_id: str | None = chosen.short_id
-            target_max_used: float | None = chosen.max_used_pct
-            target_resets_at_ms: int | None = chosen.earliest_resets_at_ms
+        reasons = list(triggers)
+        rotate_needed = False
+        selection_tier: str | None = None
+        target_account: str | None = None
+        target_short_id: str | None = None
+        target_max_used: float | None = None
+        target_resets_at_ms: int | None = None
+        target_is_stale: bool | None = None
+        eligible_count = len(tier1)
+
+        if not peer_verified:
+            decision = "PEER_UNVERIFIED_HOLD"
+            if peer_unverified_reason is not None:
+                reasons.append(peer_unverified_reason)
+            if not wsl_ok and clean_error:
+                reasons.append(f"remote_error:{clean_error}")
+            eligible_count = 0
         elif triggers:
-            decision = "NO_HEALTHY_ALTERNATE"
-            target_account = None
-            target_short_id = None
-            target_max_used = None
-            target_resets_at_ms = None
+            if tier1:
+                any_rotate = True
+                rotate_needed = True
+                chosen = tier1[0]
+                decision = "ROTATE"
+                selection_tier = "tier1"
+                target_account = chosen.target
+                target_short_id = chosen.short_id
+                target_max_used = chosen.max_used_pct
+                target_resets_at_ms = chosen.earliest_resets_at_ms
+                target_is_stale = chosen.is_stale
+                eligible_count = len(tier1)
+            elif is_hard_trigger and tier2:
+                any_rotate = True
+                rotate_needed = True
+                chosen = tier2[0]
+                decision = "ROTATE"
+                selection_tier = "tier2_escape"
+                reasons.append("tier2_escape_selected")
+                target_account = chosen.target
+                target_short_id = chosen.short_id
+                target_max_used = chosen.max_used_pct
+                target_resets_at_ms = chosen.earliest_resets_at_ms
+                target_is_stale = chosen.is_stale
+                eligible_count = len(tier2)
+            elif unverified_candidates_count > 0:
+                decision = "PEER_UNVERIFIED_HOLD"
+                reasons.append("candidate_identity_missing")
+                eligible_count = 0
+            else:
+                decision = "NO_HEALTHY_ALTERNATE"
+                eligible_count = 0
+        elif active is not None and not active.identity_hashes:
+            decision = "PEER_UNVERIFIED_HOLD"
+            reasons.append("active_identity_missing")
+            eligible_count = len(tier1)
         else:
             decision = "HEALTHY_HOLD"
-            target_account = None
-            target_short_id = None
-            target_max_used = None
-            target_resets_at_ms = None
+            eligible_count = len(tier1)
 
         providers_report[provider] = {
             "decision": decision,
             "rotate_needed": rotate_needed,
-            "reasons": triggers,
+            "reasons": list(dict.fromkeys(reasons)),
+            "peer_verified": peer_verified,
+            "peer_unverified_reason": peer_unverified_reason,
             "active_short_id": active.short_id if active else None,
             "active_status": active.status if active else None,
             "active_plan": active.plan_type if active else None,
             "active_max_used_pct": active.max_used_pct if active else None,
+            "active_gemini_max_used_pct": active.gemini_max_used_pct if active else None,
+            "active_3p_max_used_pct": active.third_party_max_used_pct if active else None,
+            "active_dual_bucket_live": (
+                active.dual_bucket_live
+                if active
+                else (False if provider == "antigravity" else None)
+            ),
+            "active_dual_weekly_live": (
+                active.dual_weekly_live
+                if active
+                else (False if provider == "antigravity" else None)
+            ),
+            "active_updated_at_ms": active.updated_at_ms if active else None,
+            "active_is_stale": active.is_stale if active else True,
+            "active_buckets_fresh": (not active.is_stale) if active else False,
             "active_extra_usage_enabled": active.extra_usage_enabled if active else False,
+            "active_wsl_collision": active_collides,
             "active_remote_collision": active_collides,
-            "eligible_alternates_count": len(eligible),
+            "eligible_alternates_count": eligible_count,
+            "stale_alternates_count": stale_alternates_count,
+            "unverified_candidates_count": unverified_candidates_count,
+            "tier1_eligible_count": len(tier1),
+            "tier2_escape_count": len(tier2),
+            "selection_tier": selection_tier,
             "target_account": target_account,
             "target_short_id": target_short_id,
             "target_max_used_pct": target_max_used,
             "target_earliest_resets_at_ms": target_resets_at_ms,
+            "target_is_stale": target_is_stale,
             "total_accounts": len(snaps),
         }
+
+    unverified_providers = [
+        prov for prov in PROVIDERS if providers_report[prov]["decision"] == "PEER_UNVERIFIED_HOLD"
+    ]
+    no_alternate_providers = [
+        prov for prov in PROVIDERS if providers_report[prov]["decision"] == "NO_HEALTHY_ALTERNATE"
+    ]
+    degraded_providers = [
+        prov
+        for prov in PROVIDERS
+        if providers_report[prov]["decision"] in ("PEER_UNVERIFIED_HOLD", "NO_HEALTHY_ALTERNATE")
+    ]
+    all_healthy_idle = (not any_rotate) and (not degraded_providers)
+
+    if any_rotate:
+        overall_status = "ROTATE_NEEDED"
+    elif unverified_providers and no_alternate_providers:
+        overall_status = "DEGRADED_HOLD"
+    elif unverified_providers:
+        overall_status = "PEER_UNVERIFIED_HOLD"
+    elif no_alternate_providers:
+        overall_status = "NO_VIABLE_BACKUP"
+    else:
+        overall_status = "ALL_HEALTHY_IDLE"
+
+    rotations: list[dict[str, Any]] = []
+    seen_rotations: set[tuple[str, str]] = set()
+    for prov in PROVIDERS:
+        info = providers_report[prov]
+        tgt = info["target_account"]
+        if info["rotate_needed"] and isinstance(tgt, str) and tgt:
+            key = (prov, tgt)
+            if key not in seen_rotations:
+                seen_rotations.add(key)
+                rotations.append(
+                    {
+                        "provider": prov,
+                        "from_short_id": info["active_short_id"],
+                        "target_account": tgt,
+                        "target_short_id": info["target_short_id"],
+                        "selection_tier": info["selection_tier"],
+                        "reasons": info["reasons"],
+                    }
+                )
 
     return {
         "schema_version": SCHEMA_VERSION,
         "evaluated_at_ms": ts_ms,
         "threshold_pct": threshold_pct,
+        "max_stale_hours": max_stale_hours,
+        "wsl_reachable": wsl_ok,
         "remote_reachable": wsl_ok,
-        "remote_error": wsl_error,
+        "wsl_error": clean_error,
+        "remote_error": clean_error,
+        "overall_status": overall_status,
+        "all_healthy_idle": all_healthy_idle,
+        "degraded_providers": degraded_providers,
+        "unverified_providers": unverified_providers,
         "rotate_needed": any_rotate,
-        "rotations": [
-            {
-                "provider": prov,
-                "from_short_id": info["active_short_id"],
-                "target_account": info["target_account"],
-                "target_short_id": info["target_short_id"],
-                "reasons": info["reasons"],
-            }
-            for prov, info in providers_report.items()
-            if info["rotate_needed"]
-        ],
+        "rotations": rotations,
         "providers": providers_report,
     }
 
@@ -591,20 +969,29 @@ def _fetch_wsl_orca(
     if proc.returncode != 0:
         return (None, f"remote_ssh_rc_{proc.returncode}")
     try:
-        return (json.loads(proc.stdout), None)
+        parsed = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return (None, "remote_json_decode_error")
+    if not isinstance(parsed, dict):
+        return (None, "remote_json_not_object")
+    return (parsed, None)
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Mac multi-account rotation precheck (0-token idle)."
+        description="Mac multi-account rotation precheck (0-token idle, fail-closed isolation)."
     )
     parser.add_argument(
         "--threshold",
         type=float,
         default=DEFAULT_THRESHOLD_PCT,
         help="Max used%% cap (default 82).",
+    )
+    parser.add_argument(
+        "--max-stale-hours",
+        type=float,
+        default=DEFAULT_MAX_STALE_HOURS,
+        help="Max quota snapshot age in hours before marking stale (default 72).",
     )
     parser.add_argument(
         "--remote-target",
@@ -648,7 +1035,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--skip-wsl",
         dest="skip_remote",
         action="store_true",
-        help="Skip remote SSH collision probe (offline mode).",
+        help="Skip remote SSH collision probe (fails closed on rotation).",
     )
     parser.add_argument(
         "--local-json", type=Path, default=None, help="Read local payload from JSON file."
@@ -668,6 +1055,18 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _load_remote_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return (None, f"remote_json_os_error:{type(exc).__name__}")
+    except json.JSONDecodeError:
+        return (None, "remote_json_decode_error")
+    if not isinstance(loaded, dict):
+        return (None, "remote_json_not_object")
+    return (loaded, None)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
 
@@ -677,34 +1076,36 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.local_json is not None:
         local_payload = json.loads(args.local_json.read_text(encoding="utf-8"))
-        if args.remote_json is not None:
-            remote_payload = json.loads(args.remote_json.read_text(encoding="utf-8"))
-        elif args.skip_remote:
+        if args.skip_remote:
             remote_error = "skipped"
+        elif args.remote_json is not None:
+            remote_payload, remote_error = _load_remote_json(args.remote_json)
+        else:
+            remote_error = "remote_json_missing"
+    elif args.skip_remote:
+        local_payload = _fetch_local_orca(args.local_timeout)
+        remote_error = "skipped"
+    elif args.remote_json is not None:
+        local_payload = _fetch_local_orca(args.local_timeout)
+        remote_payload, remote_error = _load_remote_json(args.remote_json)
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             fut_local = pool.submit(_fetch_local_orca, args.local_timeout)
-            fut_remote = (
-                None
-                if args.skip_remote
-                else pool.submit(
-                    _fetch_wsl_orca,
-                    args.remote_target,
-                    args.remote_port,
-                    args.remote_connect_timeout,
-                    args.remote_timeout,
-                )
+            fut_remote = pool.submit(
+                _fetch_wsl_orca,
+                args.remote_target,
+                args.remote_port,
+                args.remote_connect_timeout,
+                args.remote_timeout,
             )
             local_payload = fut_local.result()
-            if fut_remote is not None:
-                remote_payload, remote_error = fut_remote.result()
-            else:
-                remote_error = "skipped"
+            remote_payload, remote_error = fut_remote.result()
 
     report = evaluate_rotation(
         local_payload,
         remote_payload,
         threshold_pct=args.threshold,
+        max_stale_hours=args.max_stale_hours,
         now_ms=args.now_ms,
         wsl_reachable=(remote_payload is not None),
         wsl_error=remote_error,
