@@ -1844,7 +1844,7 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
                     entries.append((name_b + b"/", b"40000 " + name_b + b"\0" + _hash_dir(child)))
                 else:
                     data = child.read_bytes()
-                    mode = b"100755" if (child.lstat().st_mode & 0o111) else b"100644"
+                    mode = b"100755" if (child.lstat().st_mode & 0o100) else b"100644"
                     blob = hashlib.sha1(
                         f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False
                     ).digest()

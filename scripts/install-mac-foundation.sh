@@ -20,8 +20,8 @@ readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-# Settled AGY governance main: d9281ccddc892c9bacec24273ae73af4c0e3fc97 (PR #86, root tree a117510ca74c3c7211ca1418d383fe6f76d650dc).
-# Unchanged agy-sota-practice v3.4.0 plugin payload stamp (0 diff lines from AGY PR #85 -> #86), subtree (7ad0d870, 25 files, 242,166 bytes), and dispatch_route.py SHA-256 (Git mode 100644, non-executable):
+# Settled AGY governance main: 358411886c778914fc09bdf7e881f6321a1dd470 (PR #87, root tree c26129d54a6360b01ac28e54ba5791a9406acf56).
+# Unchanged agy-sota-practice v3.4.0 plugin payload stamp (0 diff lines from AGY PR #85 -> #86 -> #87), subtree (7ad0d870, 25 files, 242,166 bytes), and dispatch_route.py SHA-256 (Git mode 100644, owner-execute bit unset):
 readonly AGY_PRACTICE_VERSION="3.4.0"
 readonly AGY_PRACTICE_COMMIT_SHA="53cc7414ac2a1e357ca4ef76d15e99bddde9c608"
 readonly AGY_PRACTICE_TREE_SHA="7ad0d870eebd4ee8a41d27df72e53ffa44d43453"
@@ -3873,12 +3873,15 @@ PY
 
 # Shared early-exit & post-install guard for both dry-run and non-dry reuse paths:
 # requires matching plugin version, non-symlink commit stamp, regular non-symlink
-# dispatch_route.py (non-executable, SHA-256 == AGY_PRACTICE_DISPATCH_ROUTE_SHA256),
-# AND full raw unfiltered recursive Git tree SHA-1 equality against AGY_PRACTICE_TREE_SHA.
+# dispatch_route.py (Git mode 100644: owner-execute bit `st_mode & 0o100` unset,
+# SHA-256 == AGY_PRACTICE_DISPATCH_ROUTE_SHA256), AND full raw unfiltered recursive
+# Git tree SHA-1 equality against AGY_PRACTICE_TREE_SHA.
 # Walks the live installed plugin directory directly from disk via `python3 -IB`
-# (os.lstat + raw bytes, POSIX executable bit `st_mode & 0o111`, exact Git tree sort
-# order, rejecting symlinks, non-regular entries, empty directories, and unallowlisted
-# extra/ignored files without invoking Git index filters or mutating files).
+# (os.lstat + raw bytes, native Git `core.fileMode=true` owner-execute semantics:
+# `100755` iff `st_mode & 0o100`, else `100644` — kept explicitly distinct from any
+# stricter local POSIX permission rule — exact Git tree sort order, rejecting symlinks,
+# non-regular entries, empty directories, and unallowlisted extra/ignored files without
+# invoking Git index filters or mutating files).
 # Pass `--tree-only <plugin_dir>` to verify only the raw unfiltered Git tree SHA-1.
 is_agy_practice_plugin_pinned() {
   local tree_only=false
@@ -3953,7 +3956,9 @@ def hash_git_tree(dir_path):
             entries.append((name_bytes + b"/", b"40000 " + name_bytes + b"\0" + sub_digest))
         elif stat.S_ISREG(st.st_mode):
             mode_bits, data = read_regular_raw(entry.path)
-            mode = b"100755" if (mode_bits & 0o111) else b"100644"
+            # Native Git tree mode (`core.fileMode=true`) inspects owner-execute (`0o100`) only,
+            # kept explicitly distinct from any stricter local POSIX permission rule.
+            mode = b"100755" if (mode_bits & 0o100) else b"100644"
             bh = hashlib.sha1()
             bh.update(("blob %d\0" % len(data)).encode("ascii"))
             bh.update(data)
@@ -3982,7 +3987,7 @@ try:
                 sys.exit(1)
         route_path = os.path.join(cur, parts[-1])
         route_mode, route_data = read_regular_raw(route_path)
-        if route_mode & 0o111:
+        if route_mode & 0o100:
             sys.exit(1)
         if hashlib.sha256(route_data).hexdigest() != expected_route:
             sys.exit(1)
