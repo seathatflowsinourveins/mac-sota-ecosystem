@@ -1167,8 +1167,10 @@ def test_p1_1_active_without_reliable_identity_fails_closed_before_tier1_and_tie
     assert rep_orphan["providers"]["antigravity"]["selection_tier"] is None
     assert "active_identity_missing" in rep_orphan["providers"]["antigravity"]["reasons"]
 
-    # Distinct no-active (active is None) semantics remain preserved and rotate safely.
+    # Distinct true no-active (active pointer AND top-level active quota genuinely absent)
+    # semantics remain preserved and rotate safely.
     payload_no_active = _make_payload(agy_active=None, claude_active=None)
+    payload_no_active["result"]["rateLimits"].pop("antigravity", None)
     rep_no_active = mod.evaluate_rotation(payload_no_active, _make_remote_payload(), now_ms=NOW_MS)
     assert rep_no_active["rotate_needed"] is True
     agy_na = rep_no_active["providers"]["antigravity"]
@@ -3442,3 +3444,885 @@ def test_r2_hardening_orphan_wrong_rl_peer_cross_conflict_and_contradictory_week
             rep_rrl["providers"]["antigravity"]["peer_unverified_reason"]
             == "remote_peer_active_id_malformed"
         ), bad_id
+
+
+# --- Item 472 R3 regressions (Sentinel 961 R3: P1-1, P1-2, P2-A..P2-D, NB-1) ---
+
+
+def _make_r3_provider_pair(
+    provider: str,
+    *,
+    active_used: float = 82.0,
+    spare_used: float = 10.0,
+) -> tuple[dict[str, Any], dict[str, Any], str, str, str]:
+    """Build clean 3-provider synthetic local & remote payloads with focus on ``provider``."""
+    local = _make_payload(
+        agy_active_3p_wk=10,
+        agy_active_gem_wk=10,
+        agy_alt1_wk=10,
+        agy_alt1_3p_wk=10,
+        agy_alt2_wk=100,
+        claude_active="cla-1111-aaaa",
+        claude_active_email="cla-active-disjoint@example.invalid",
+        claude_active_org="org-cla-active-disjoint",
+        claude_active_wk=10,
+        claude_active_secondary=10,
+        codex_active_wk=10,
+        codex_alt_wk=10,
+    )
+    # Replace Claude's spare pool with a clean paid disjoint account B (no implicit system).
+    local["result"]["claude"]["accounts"] = [
+        {
+            "id": "cla-1111-aaaa",
+            "email": "cla-active-disjoint@example.invalid",
+            "organizationUuid": "org-cla-active-disjoint",
+        },
+        {
+            "id": "cla-2222-bbbb",
+            "email": "cla-spare-b@example.invalid",
+            "organizationUuid": "org-cla-spare-b",
+        },
+    ]
+    local["result"]["claude"].pop("systemDefaultEmail", None)
+    local["result"]["claude"].pop("systemDefaultOrganizationUuid", None)
+    local["result"]["rateLimits"]["inactiveClaudeAccounts"] = [
+        {
+            "accountId": "cla-2222-bbbb",
+            "email": "cla-spare-b@example.invalid",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "session": {"usedPercent": 10, "resetsAt": NOW_MS + HOUR_MS},
+                "weekly": {"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            },
+        }
+    ]
+    # Trim Antigravity accounts to clean active A + healthy paid spare B.
+    local["result"]["antigravity"]["accounts"] = local["result"]["antigravity"]["accounts"][:2]
+    local["result"]["rateLimits"]["antigravityAccounts"] = local["result"]["rateLimits"][
+        "antigravityAccounts"
+    ][:2]
+    local["result"]["rateLimits"]["antigravity"]["planType"] = "pro"
+    local["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["planType"] = "pro"
+    local["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["planType"] = "pro"
+
+    remote = _make_remote_payload()
+    peer_email_by_prov = {
+        "antigravity": "remote-agy@example.invalid",
+        "claude": "shared-pool@example.invalid",
+        "codex": "remote-cdx@example.invalid",
+    }
+
+    if provider == "antigravity":
+        a_id, b_id = "agy-1111-aaaa", "agy-2222-bbbb"
+        for d in (
+            local["result"]["rateLimits"]["antigravity"],
+            local["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"],
+        ):
+            for bkt in d["buckets"]:
+                bkt["usedPercent"] = active_used
+        for bkt in local["result"]["rateLimits"]["antigravityAccounts"][1]["rateLimits"]["buckets"]:
+            bkt["usedPercent"] = spare_used
+    elif provider == "claude":
+        a_id, b_id = "cla-1111-aaaa", "cla-2222-bbbb"
+        local["result"]["rateLimits"]["claude"]["weekly"]["usedPercent"] = active_used
+        local["result"]["rateLimits"]["claude"]["secondaryWeekly"]["usedPercent"] = active_used
+        local["result"]["rateLimits"]["inactiveClaudeAccounts"][0]["rateLimits"]["weekly"][
+            "usedPercent"
+        ] = spare_used
+        local["result"]["rateLimits"]["inactiveClaudeAccounts"][0]["rateLimits"]["session"][
+            "usedPercent"
+        ] = spare_used
+    else:
+        a_id, b_id = "cdx-1111-aaaa", "cdx-2222-bbbb"
+        local["result"]["rateLimits"]["codex"]["weekly"]["usedPercent"] = active_used
+        local["result"]["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["weekly"][
+            "usedPercent"
+        ] = spare_used
+    return local, remote, a_id, b_id, peer_email_by_prov[provider]
+
+
+def test_r3_p1_1_orphan_active_quota_collision_card_and_absence_across_all_providers() -> None:
+    for prov in ("antigravity", "claude", "codex"):
+        # 1. orphanQuotaCollisionCard: no active/selected pointer, top-level quota names B with
+        # peer-colliding email and extraUsageEnabled=True -> NEVER recommend B as no_active_account,
+        # retain collision & card evidence, hold fail-closed!
+        local, remote, a_id, b_id, peer_email = _make_r3_provider_pair(
+            prov, active_used=0, spare_used=10
+        )
+        sec = local["result"][prov]
+        sec.pop("activeAccountId", None)
+        sec.pop("selectedAccountId", None)
+        if prov != "antigravity":
+            sec["systemDefault"] = {"hasAuth": False}
+        top_rl = local["result"]["rateLimits"][prov]
+        top_rl.update(accountId=b_id, email=peer_email, extraUsageEnabled=True)
+
+        rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+        assert rep["rotate_needed"] is False, prov
+        row = rep["providers"][prov]
+        assert row["decision"] == "PEER_UNVERIFIED_HOLD", prov
+        assert row["rotate_needed"] is False, prov
+        assert row["target_account"] is None, prov
+        assert row["active_remote_collision"] is True, prov
+        assert row["active_wsl_collision"] is True, prov
+        assert row["active_extra_usage_enabled"] is True, prov
+        assert "no_active_account" not in row["reasons"], prov
+        assert "active_target_conflict" in row["reasons"], prov
+        assert "remote_active_pool_collision" in row["reasons"], prov
+        assert "active_extra_usage_enabled" in row["reasons"], prov
+        assert row["tier1_eligible_count"] == 0, prov
+
+        # 2. activeQuotaNamesSpare: top-level quota names B alone (no peer email or card flag) ->
+        # still MUST hold fail-closed and NEVER recommend B as no_active_account!
+        local_name, remote_name, _, b_id_n, _ = _make_r3_provider_pair(
+            prov, active_used=0, spare_used=10
+        )
+        sec_n = local_name["result"][prov]
+        sec_n.pop("activeAccountId", None)
+        sec_n.pop("selectedAccountId", None)
+        if prov != "antigravity":
+            sec_n["systemDefault"] = {"hasAuth": False}
+        local_name["result"]["rateLimits"][prov]["accountId"] = b_id_n
+
+        rep_n = mod.evaluate_rotation(local_name, remote_name, now_ms=NOW_MS)
+        assert rep_n["rotate_needed"] is False, prov
+        row_n = rep_n["providers"][prov]
+        assert row_n["decision"] == "PEER_UNVERIFIED_HOLD", prov
+        assert row_n["target_account"] is None, prov
+        assert "no_active_account" not in row_n["reasons"], prov
+        assert "active_target_conflict" in row_n["reasons"], prov
+
+        # 3. Orphan top-level quota without activeAccountId and without accountId on Claude/Codex
+        # (systemDefault.hasAuth=False) or Antigravity -> MUST still hold fail-closed!
+        local_unb, remote_unb, _, _, _ = _make_r3_provider_pair(prov, active_used=0, spare_used=10)
+        sec_u = local_unb["result"][prov]
+        sec_u.pop("activeAccountId", None)
+        sec_u.pop("selectedAccountId", None)
+        if prov != "antigravity":
+            sec_u["systemDefault"] = {"hasAuth": False}
+        rep_u = mod.evaluate_rotation(local_unb, remote_unb, now_ms=NOW_MS)
+        assert rep_u["rotate_needed"] is False, prov
+        assert rep_u["providers"][prov]["decision"] == "PEER_UNVERIFIED_HOLD", prov
+        assert "no_active_account" not in rep_u["providers"][prov]["reasons"], prov
+
+        # 4. True absence positive control (fullyAbsent): no active/selected pointer AND no
+        # top-level rateLimits[prov] -> cleanly rotates to healthy disjoint spare B!
+        local_abs, remote_abs, _, b_id_abs, _ = _make_r3_provider_pair(
+            prov, active_used=0, spare_used=10
+        )
+        sec_abs = local_abs["result"][prov]
+        sec_abs.pop("activeAccountId", None)
+        sec_abs.pop("selectedAccountId", None)
+        if prov != "antigravity":
+            sec_abs["systemDefault"] = {"hasAuth": False}
+        local_abs["result"]["rateLimits"].pop(prov, None)
+        if prov == "antigravity":
+            # Make B strictly better than A so target is deterministic.
+            local_abs["result"]["rateLimits"]["antigravityAccounts"][0]["rateLimits"]["buckets"][0][
+                "usedPercent"
+            ] = 95
+        rep_abs = mod.evaluate_rotation(local_abs, remote_abs, now_ms=NOW_MS)
+        assert rep_abs["rotate_needed"] is True, prov
+        row_abs = rep_abs["providers"][prov]
+        assert row_abs["decision"] == "ROTATE", prov
+        assert row_abs["selection_tier"] == "tier1_healthy", prov
+        assert "no_active_account" in row_abs["reasons"], prov
+        assert row_abs["target_account"] == b_id_abs, prov
+        assert a_id != b_id_abs
+
+
+def test_r3_p1_1_competing_top_ids_nested_wrong_id_outer_two_ids_and_positives() -> None:
+    list_key_map = {
+        "antigravity": "antigravityAccounts",
+        "claude": "inactiveClaudeAccounts",
+        "codex": "inactiveCodexAccounts",
+    }
+    spare_idx_map = {"antigravity": 1, "claude": 0, "codex": 0}
+
+    for prov in ("antigravity", "claude", "codex"):
+        list_key = list_key_map[prov]
+        sp_idx = spare_idx_map[prov]
+
+        # 1. competingTopIds: top-level accountId=A and id=B -> fail closed, NEVER recommend B!
+        local, remote, a_id, b_id, peer_email = _make_r3_provider_pair(
+            prov, active_used=82, spare_used=10
+        )
+        local["result"]["rateLimits"][prov]["accountId"] = a_id
+        local["result"]["rateLimits"][prov]["id"] = b_id
+        rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+        assert rep["rotate_needed"] is False, prov
+        assert rep["providers"][prov]["decision"] == "PEER_UNVERIFIED_HOLD", prov
+        assert rep["providers"][prov]["target_account"] is None, prov
+        assert "active_target_conflict" in rep["providers"][prov]["reasons"], prov
+
+        # 1b. ambiguousCollision: competing top IDs + peer email + extraUsageEnabled preserves both!
+        local["result"]["rateLimits"][prov]["email"] = peer_email
+        local["result"]["rateLimits"][prov]["extraUsageEnabled"] = True
+        rep_ac = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+        assert rep_ac["rotate_needed"] is False, prov
+        assert rep_ac["providers"][prov]["active_remote_collision"] is True, prov
+        assert rep_ac["providers"][prov]["active_extra_usage_enabled"] is True, prov
+
+        # 1c. matchingTopIds positive control: agreeing accountId=A and id=A rotates to B!
+        local_ok, remote_ok, a_ok, b_ok, _ = _make_r3_provider_pair(
+            prov, active_used=82, spare_used=10
+        )
+        local_ok["result"]["rateLimits"][prov]["accountId"] = a_ok
+        local_ok["result"]["rateLimits"][prov]["id"] = a_ok
+        rep_ok = mod.evaluate_rotation(local_ok, remote_ok, now_ms=NOW_MS)
+        assert rep_ok["rotate_needed"] is True, prov
+        assert rep_ok["providers"][prov]["decision"] == "ROTATE", prov
+        assert rep_ok["providers"][prov]["target_account"] == b_ok, prov
+
+        # 1d. Peer-side competing top IDs (ambiguous-peer) fails closed with peer conflict!
+        local_p, remote_p, _, _, _ = _make_r3_provider_pair(prov, active_used=82, spare_used=10)
+        rem_act_id = remote_p["result"][prov].get("activeAccountId") or "rem-peer-id"
+        remote_p["result"].setdefault("rateLimits", {})[prov] = {
+            "accountId": rem_act_id,
+            "id": b_id,
+        }
+        rep_p = mod.evaluate_rotation(local_p, remote_p, now_ms=NOW_MS)
+        assert rep_p["rotate_needed"] is False, prov
+        assert rep_p["providers"][prov]["peer_verified"] is False, prov
+        assert rep_p["providers"][prov]["peer_unverified_reason"] == "remote_peer_identity_conflict"
+
+        # 2. nestedQuotaWrongId: outer accountId=B, nested rateLimits.accountId=A -> NEVER select B!
+        local_n, remote_n, a_n, b_n, _ = _make_r3_provider_pair(prov, active_used=82, spare_used=10)
+        local_n["result"]["rateLimits"][list_key][sp_idx]["rateLimits"]["accountId"] = a_n
+        rep_n = mod.evaluate_rotation(local_n, remote_n, now_ms=NOW_MS)
+        assert rep_n["rotate_needed"] is False, prov
+        assert rep_n["providers"][prov]["target_account"] is None, prov
+        assert rep_n["providers"][prov]["decision"] == "PEER_UNVERIFIED_HOLD", prov
+        assert "candidate_identity_conflict" in rep_n["providers"][prov]["reasons"], prov
+
+        # 2b. Valid disjoint spare C remains actionable even when spare B has nestedQuotaWrongId!
+        c_id = f"{prov[:3]}-9999-clean"
+        local_n["result"][prov]["accounts"].append(
+            {
+                "id": c_id,
+                "email": f"{prov}-clean-c@example.invalid",
+                "organizationUuid": f"org-{prov}-clean-c",
+                "providerAccountId": f"prov-{prov}-clean-c",
+                "subject": f"sub-{prov}-clean-c",
+            }
+        )
+        clean_rl = (
+            {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "buckets": [
+                    {"id": "gemini-weekly", "usedPercent": 15, "resetsAt": NOW_MS + 3 * DAY_MS},
+                    {"id": "3p-weekly", "usedPercent": 15, "resetsAt": NOW_MS + 3 * DAY_MS},
+                ],
+            }
+            if prov == "antigravity"
+            else {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "weekly": {"usedPercent": 15, "resetsAt": NOW_MS + 3 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            }
+        )
+        local_n["result"]["rateLimits"][list_key].append(
+            {"accountId": c_id, "rateLimits": clean_rl}
+        )
+        rep_c = mod.evaluate_rotation(local_n, remote_n, now_ms=NOW_MS)
+        assert rep_c["rotate_needed"] is True, prov
+        assert rep_c["providers"][prov]["decision"] == "ROTATE", prov
+        assert rep_c["providers"][prov]["target_account"] == c_id, prov
+
+        # 2c. nestedQuotaRightId positive control: outer accountId=B, nested accountId=B -> ROTATE!
+        local_r, remote_r, _, b_r, _ = _make_r3_provider_pair(prov, active_used=82, spare_used=10)
+        local_r["result"]["rateLimits"][list_key][sp_idx]["rateLimits"]["accountId"] = b_r
+        rep_r = mod.evaluate_rotation(local_r, remote_r, now_ms=NOW_MS)
+        assert rep_r["rotate_needed"] is True, prov
+        assert rep_r["providers"][prov]["decision"] == "ROTATE", prov
+        assert rep_r["providers"][prov]["target_account"] == b_r, prov
+
+        # 3. outerTwoIds: outer row has accountId=B AND id=A -> fail closed!
+        local_o, remote_o, a_o, _, _ = _make_r3_provider_pair(prov, active_used=82, spare_used=10)
+        local_o["result"]["rateLimits"][list_key][sp_idx]["id"] = a_o
+        rep_o = mod.evaluate_rotation(local_o, remote_o, now_ms=NOW_MS)
+        assert rep_o["rotate_needed"] is False, prov
+        assert rep_o["providers"][prov]["decision"] == "PEER_UNVERIFIED_HOLD", prov
+        assert rep_o["providers"][prov]["target_account"] is None, prov
+
+        # 4. wrongProvider: nested rateLimits.provider names another provider -> reject spare!
+        other_prov = "codex" if prov == "claude" else "claude"
+        local_wp, remote_wp, _, _, _ = _make_r3_provider_pair(prov, active_used=82, spare_used=10)
+        local_wp["result"]["rateLimits"][list_key][sp_idx]["rateLimits"]["provider"] = other_prov
+        rep_wp = mod.evaluate_rotation(local_wp, remote_wp, now_ms=NOW_MS)
+        assert rep_wp["rotate_needed"] is False, prov
+        assert rep_wp["providers"][prov]["decision"] == "NO_HEALTHY_ALTERNATE", prov
+        assert rep_wp["providers"][prov]["target_account"] is None, prov
+
+
+def test_r3_p1_2_system_independent_authority_and_explicit_denial_veto() -> None:
+    for prov, list_key, sys_alias in (
+        ("claude", "inactiveClaudeAccounts", "claude-system-default"),
+        ("codex", "inactiveCodexAccounts", "codex-system-default"),
+    ):
+        for target_alias in ("system", sys_alias):
+            # 1. rawFalse & rawTrue & rowAuthMissing: NO systemDefault object, NO section aliases,
+            # NOT in accounts[] -> quota row NEVER self-authorizes (False, True, or omitted)!
+            for auth_mode in ("false", "authenticated_false", "true", "omitted"):
+                local, remote, _, _, _ = _make_r3_provider_pair(prov, active_used=82, spare_used=10)
+                local["result"][prov]["accounts"] = local["result"][prov]["accounts"][:1]
+                local["result"][prov].pop("systemDefault", None)
+                local["result"][prov].pop("systemDefaultEmail", None)
+                local["result"][prov].pop("systemDefaultOrganizationUuid", None)
+                row_item: dict[str, Any] = {
+                    "accountId": target_alias,
+                    "email": f"sys-row-{prov}@example.invalid",
+                    "organizationUuid": f"org-sys-row-{prov}",
+                    "providerAccountId": f"prov-sys-row-{prov}",
+                    "rateLimits": {
+                        "status": "ok",
+                        "planType": "pro",
+                        "updatedAt": NOW_MS - 1000,
+                        "weekly": {"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS},
+                        "extraUsage": {"enabled": False},
+                    },
+                }
+                if auth_mode == "false":
+                    row_item["hasAuth"] = False
+                elif auth_mode == "authenticated_false":
+                    row_item["authenticated"] = False
+                elif auth_mode == "true":
+                    row_item["hasAuth"] = True
+                local["result"]["rateLimits"][list_key] = [row_item]
+
+                rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+                assert rep["rotate_needed"] is False, (prov, target_alias, auth_mode)
+                assert rep["providers"][prov]["target_account"] is None, (
+                    prov,
+                    target_alias,
+                    auth_mode,
+                )
+                assert rep["providers"][prov]["decision"] == "NO_HEALTHY_ALTERNATE", (
+                    prov,
+                    target_alias,
+                    auth_mode,
+                )
+
+            # 2. explicitFalse-{row,account,quota} AND authConflict-{row,account,quota}:
+            # explicit hasAuth=False or authenticated=False on ANY record vetoes selection even
+            # against contradictory systemDefault.hasAuth=True!
+            for carrier_kind in ("row", "account", "quota"):
+                for deny_key in ("hasAuth", "authenticated"):
+                    for with_positive_section in (False, True):
+                        local, remote, _, _, _ = _make_r3_provider_pair(
+                            prov, active_used=82, spare_used=10
+                        )
+                        sys_acc: dict[str, Any] = {
+                            "id": target_alias,
+                            "email": f"sys-auth-{prov}@example.invalid",
+                            "organizationUuid": f"org-sys-auth-{prov}",
+                            "providerAccountId": f"prov-sys-auth-{prov}",
+                        }
+                        local["result"][prov]["accounts"] = [
+                            local["result"][prov]["accounts"][0],
+                            sys_acc,
+                        ]
+                        sys_rl: dict[str, Any] = {
+                            "status": "ok",
+                            "planType": "pro",
+                            "updatedAt": NOW_MS - 1000,
+                            "weekly": {"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS},
+                            "extraUsage": {"enabled": False},
+                        }
+                        sys_row: dict[str, Any] = {
+                            "accountId": target_alias,
+                            "rateLimits": sys_rl,
+                        }
+                        local["result"]["rateLimits"][list_key] = [sys_row]
+                        if with_positive_section:
+                            local["result"][prov]["systemDefault"] = {
+                                "hasAuth": True,
+                                "email": f"sys-auth-{prov}@example.invalid",
+                            }
+                        else:
+                            local["result"][prov].pop("systemDefault", None)
+                        carrier = {"row": sys_row, "account": sys_acc, "quota": sys_rl}[
+                            carrier_kind
+                        ]
+                        carrier[deny_key] = False
+
+                        rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+                        assert rep["rotate_needed"] is False, (
+                            prov,
+                            target_alias,
+                            carrier_kind,
+                            deny_key,
+                            with_positive_section,
+                        )
+                        assert rep["providers"][prov]["target_account"] is None
+
+                        # Positive control when section hasAuth=True and carrier also True.
+                        if with_positive_section:
+                            carrier[deny_key] = True
+                            rep_pos = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+                            assert rep_pos["rotate_needed"] is True, (
+                                prov,
+                                target_alias,
+                                carrier_kind,
+                            )
+                            assert rep_pos["providers"][prov]["decision"] == "ROTATE"
+                            assert rep_pos["providers"][prov]["target_account"] == "system"
+
+        # 3. Documented legacy metadata positive control (section aliases without systemDefault).
+        local_leg, remote_leg, _, _, _ = _make_r3_provider_pair(prov, active_used=82, spare_used=10)
+        local_leg["result"][prov]["accounts"] = local_leg["result"][prov]["accounts"][:1]
+        local_leg["result"][prov].pop("systemDefault", None)
+        local_leg["result"][prov]["systemDefaultEmail"] = f"legacy-sys-{prov}@example.invalid"
+        local_leg["result"][prov]["systemDefaultOrganizationUuid"] = f"org-legacy-sys-{prov}"
+        local_leg["result"]["rateLimits"][list_key] = [
+            {
+                "accountId": sys_alias,
+                "providerAccountId": f"prov-legacy-sys-{prov}",
+                "rateLimits": {
+                    "status": "ok",
+                    "planType": "pro",
+                    "updatedAt": NOW_MS - 1000,
+                    "weekly": {"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS},
+                    "extraUsage": {"enabled": False},
+                },
+            }
+        ]
+        rep_leg = mod.evaluate_rotation(local_leg, remote_leg, now_ms=NOW_MS)
+        assert rep_leg["rotate_needed"] is True, prov
+        assert rep_leg["providers"][prov]["decision"] == "ROTATE", prov
+        assert rep_leg["providers"][prov]["target_account"] == "system", prov
+
+
+def test_r3_p2_a_reject_foreign_and_arbitrary_list_buckets_on_claude_and_codex() -> None:
+    for prov, list_key in (
+        ("claude", "inactiveClaudeAccounts"),
+        ("codex", "inactiveCodexAccounts"),
+    ):
+        for pos, active_used in (("active", 0), ("spare", 82), ("hard", 100)):
+            for shape in ("foreignPair", "foreign100", "arbitraryList", "crossProvider"):
+                local, remote, _, _, _ = _make_r3_provider_pair(
+                    prov, active_used=active_used, spare_used=10
+                )
+                target_rl = (
+                    local["result"]["rateLimits"][prov]
+                    if pos == "active"
+                    else local["result"]["rateLimits"][list_key][0]["rateLimits"]
+                )
+                target_rl.clear()
+                target_rl.update(status="ok", planType="pro", updatedAt=NOW_MS - 1000)
+                if shape in ("foreignPair", "foreign100"):
+                    pct = 100 if shape == "foreign100" else 0
+                    target_rl["buckets"] = [
+                        {"id": "gemini-weekly", "usedPercent": pct, "resetsAt": NOW_MS + DAY_MS},
+                        {"id": "3p-weekly", "usedPercent": pct, "resetsAt": NOW_MS + DAY_MS},
+                    ]
+                elif shape == "arbitraryList":
+                    target_rl["buckets"] = [
+                        {"id": "irrelevant", "usedPercent": 0, "resetsAt": NOW_MS + DAY_MS}
+                    ]
+                else:
+                    foreign_key = "codex" if prov == "claude" else "opus"
+                    target_rl["buckets"] = [
+                        {"id": foreign_key, "usedPercent": 0, "resetsAt": NOW_MS + DAY_MS}
+                    ]
+
+                rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+                assert rep["rotate_needed"] is False, (prov, pos, shape)
+                row = rep["providers"][prov]
+                if pos == "active":
+                    assert row["decision"] == "DEGRADED_HOLD", (prov, pos, shape)
+                    assert row["active_max_used_pct"] is None, (prov, pos, shape)
+                else:
+                    assert row["decision"] == "NO_HEALTHY_ALTERNATE", (prov, pos, shape)
+                    assert row["tier1_eligible_count"] == 0, (prov, pos, shape)
+                    assert row["tier2_escape_count"] == 0, (prov, pos, shape)
+
+        # Positive controls: top-level weekly-only AND list buckets=[{"id": "weekly", ...}] pass!
+        for container in ("top_weekly", "list_weekly"):
+            local_ok, remote_ok, _, b_id, _ = _make_r3_provider_pair(
+                prov, active_used=82, spare_used=10
+            )
+            sp_rl = local_ok["result"]["rateLimits"][list_key][0]["rateLimits"]
+            sp_rl.clear()
+            sp_rl.update(status="ok", planType="pro", updatedAt=NOW_MS - 1000)
+            if container == "top_weekly":
+                sp_rl["weekly"] = {"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS}
+            else:
+                sp_rl["buckets"] = [
+                    {"id": "weekly", "usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS}
+                ]
+            rep_ok = mod.evaluate_rotation(local_ok, remote_ok, now_ms=NOW_MS)
+            assert rep_ok["rotate_needed"] is True, (prov, container)
+            assert rep_ok["providers"][prov]["decision"] == "ROTATE", (prov, container)
+            assert rep_ok["providers"][prov]["target_account"] == b_id, (prov, container)
+
+
+def test_r3_p2_b_no_borrowed_reset_for_stale_100_across_all_providers_and_orders() -> None:
+    list_key_map = {
+        "antigravity": "antigravityAccounts",
+        "claude": "inactiveClaudeAccounts",
+        "codex": "inactiveCodexAccounts",
+    }
+    spare_idx_map = {"antigravity": 1, "claude": 0, "codex": 0}
+
+    for prov in ("antigravity", "claude", "codex"):
+        label = "3p-weekly" if prov == "antigravity" else "weekly"
+        for kind in ("mixed", "staleOnly", "noFuture", "conflicting", "genuine"):
+            results: list[dict[str, Any]] = []
+            for rev in (False, True):
+                local, remote, _, b_id, _ = _make_r3_provider_pair(
+                    prov, active_used=0, spare_used=90
+                )
+                high: dict[str, Any] = {
+                    "id": label,
+                    "usedPercent": 100,
+                    "updatedAt": NOW_MS - 96 * HOUR_MS,
+                    "resetsAt": None,
+                }
+                low: dict[str, Any] = {
+                    "id": label.upper(),
+                    "usedPercent": 12,
+                    "updatedAt": NOW_MS - 1000,
+                    "resetsAt": NOW_MS + HOUR_MS,
+                }
+                if kind == "genuine":
+                    high["resetsAt"] = low["resetsAt"]
+                elif kind == "noFuture":
+                    low["resetsAt"] = None
+                elif kind == "conflicting":
+                    high["resetsAt"] = NOW_MS + 2 * HOUR_MS
+                pair = [low, high] if rev else [high, low]
+                if kind == "staleOnly":
+                    pair = [high]
+
+                buckets = (
+                    [
+                        {
+                            "id": "gemini-weekly",
+                            "usedPercent": 30,
+                            "updatedAt": NOW_MS - 1000,
+                            "resetsAt": NOW_MS + 3 * DAY_MS,
+                        }
+                    ]
+                    if prov == "antigravity"
+                    else []
+                ) + pair
+
+                top_rl = local["result"]["rateLimits"][prov]
+                top_rl.clear()
+                top_rl.update(status="ok", planType="pro", updatedAt=NOW_MS - 1000, buckets=buckets)
+                if prov == "antigravity":
+                    act_list_rl = local["result"]["rateLimits"]["antigravityAccounts"][0][
+                        "rateLimits"
+                    ]
+                    act_list_rl.clear()
+                    act_list_rl.update(
+                        status="ok", planType="pro", updatedAt=NOW_MS - 1000, buckets=buckets
+                    )
+
+                rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+                row = rep["providers"][prov]
+                results.append(row)
+                if kind == "genuine":
+                    assert rep["rotate_needed"] is True, (prov, kind, rev)
+                    assert row["decision"] == "ROTATE", (prov, kind, rev)
+                    assert row["selection_tier"] == "tier2_exhaustion_escape", (prov, kind, rev)
+                    assert row["target_account"] == b_id, (prov, kind, rev)
+                else:
+                    assert rep["rotate_needed"] is False, (prov, kind, rev)
+                    assert row["decision"] == "DEGRADED_HOLD", (prov, kind, rev)
+                    assert row["target_account"] is None, (prov, kind, rev)
+            assert results[0] == results[1], (prov, kind)
+
+        # Conservative spare exclusion preserved: mixed 96h 100% + fresh 12% on spare stays
+        # excluded from BOTH Tier 1 and Tier 2 in both orders!
+        for rev in (False, True):
+            local_sp, remote_sp, _, _, _ = _make_r3_provider_pair(
+                prov, active_used=100, spare_used=10
+            )
+            high_sp = {
+                "id": label,
+                "usedPercent": 100,
+                "updatedAt": NOW_MS - 96 * HOUR_MS,
+                "resetsAt": None,
+            }
+            low_sp = {
+                "id": label.upper(),
+                "usedPercent": 12,
+                "updatedAt": NOW_MS - 1000,
+                "resetsAt": NOW_MS + HOUR_MS,
+            }
+            pair_sp = [low_sp, high_sp] if rev else [high_sp, low_sp]
+            sp_buckets = (
+                [
+                    {
+                        "id": "gemini-weekly",
+                        "usedPercent": 20,
+                        "updatedAt": NOW_MS - 1000,
+                        "resetsAt": NOW_MS + 3 * DAY_MS,
+                    }
+                ]
+                if prov == "antigravity"
+                else []
+            ) + pair_sp
+            sp_rl = local_sp["result"]["rateLimits"][list_key_map[prov]][spare_idx_map[prov]][
+                "rateLimits"
+            ]
+            sp_rl.clear()
+            sp_rl.update(status="ok", planType="pro", updatedAt=NOW_MS - 1000, buckets=sp_buckets)
+            rep_sp = mod.evaluate_rotation(local_sp, remote_sp, now_ms=NOW_MS)
+            assert rep_sp["rotate_needed"] is False, (prov, rev)
+            assert rep_sp["providers"][prov]["decision"] == "NO_HEALTHY_ALTERNATE", (prov, rev)
+            assert rep_sp["providers"][prov]["tier1_eligible_count"] == 0, (prov, rev)
+            assert rep_sp["providers"][prov]["tier2_escape_count"] == 0, (prov, rev)
+
+
+def test_r3_p2_c_secondary_weekly_and_seven_day_long_stale_threshold() -> None:
+    # 1. Long windows (secondaryWeekly, secondary_weekly, weekly, sevenDay, seven_day) use 72h
+    # threshold -> 24/30/72/73h yields stale_unverified_count 0/0/0/1; session uses 24h -> 0/1/1/1.
+    expected_by_key = {
+        "secondaryWeekly": [0, 0, 0, 1],
+        "secondary_weekly": [0, 0, 0, 1],
+        "weekly": [0, 0, 0, 1],
+        "sevenDay": [0, 0, 0, 1],
+        "seven_day": [0, 0, 0, 1],
+        "session": [0, 1, 1, 1],
+    }
+    for key, expected_counts in expected_by_key.items():
+        observed: list[int] = []
+        for age_h in (24, 30, 72, 73):
+            local, remote, _, _, _ = _make_r3_provider_pair("claude", active_used=0, spare_used=10)
+            t = local["result"]["rateLimits"]["claude"]
+            t.clear()
+            t.update(
+                status="ok",
+                planType="pro",
+                updatedAt=NOW_MS - age_h * HOUR_MS,
+                **{key: {"usedPercent": 88, "resetsAt": NOW_MS - 10_000}},
+            )
+            rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+            cla = rep["providers"]["claude"]
+            assert cla["decision"] == "DEGRADED_HOLD", (key, age_h)
+            assert cla["rotate_needed"] is False, (key, age_h)
+            observed.append(cla["stale_unverified_count"])
+        assert observed == expected_counts, key
+
+    # 2. Combined primary (fresh weekly=10%) + secondary (elapsed secondaryWeekly=82%) on Claude
+    # and Codex across active, soft spare, and hard spare: count=0 at 30h and count=1 at 73h!
+    for prov, list_key in (
+        ("claude", "inactiveClaudeAccounts"),
+        ("codex", "inactiveCodexAccounts"),
+    ):
+        for pos, active_used in (("active", 0), ("spare", 82), ("hard", 100)):
+            for age_h, expect_count in ((30, 0), (73, 1)):
+                local, remote, _, _, _ = _make_r3_provider_pair(
+                    prov, active_used=active_used, spare_used=10
+                )
+                q = (
+                    local["result"]["rateLimits"][prov]
+                    if pos == "active"
+                    else local["result"]["rateLimits"][list_key][0]["rateLimits"]
+                )
+                q.clear()
+                q.update(
+                    status="ok",
+                    planType="pro",
+                    updatedAt=NOW_MS - 1000,
+                    weekly={"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS},
+                    secondaryWeekly={
+                        "usedPercent": 82,
+                        "resetsAt": NOW_MS - 10_000,
+                        "updatedAt": NOW_MS - age_h * HOUR_MS,
+                    },
+                )
+                rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+                row = rep["providers"][prov]
+                assert rep["rotate_needed"] is False, (prov, pos, age_h)
+                assert row["stale_unverified_count"] == expect_count, (prov, pos, age_h)
+                if pos == "active":
+                    assert row["decision"] == "DEGRADED_HOLD"
+                else:
+                    assert row["decision"] == "NO_HEALTHY_ALTERNATE"
+
+
+def test_r3_p2_d_and_nb1_documented_clock_policy_and_rounding_preserved() -> None:
+    doc = mod.__doc__ or ""
+    assert "as-of-t" in doc.lower() or "as-of-evaluation" in doc.lower()
+    assert "exact external parity" in doc.lower()
+
+    # Rounding policy preserved: 81.99 < 82, 81.999 -> 82.0, 99.99 < 100, 99.999 -> 100.0.
+    for used, expect_rot, expect_tier in (
+        (81.99, False, None),
+        (81.999, True, "tier1_healthy"),
+        (99.99, False, None),
+        (99.999, True, "tier2_exhaustion_escape"),
+    ):
+        spare_used = 85.0 if used > 90.0 else 10.0
+        local, remote, _, _, _ = _make_r3_provider_pair(
+            "codex", active_used=used, spare_used=spare_used
+        )
+        rep = mod.evaluate_rotation(local, remote, now_ms=NOW_MS)
+        cdx = rep["providers"]["codex"]
+        assert cdx["rotate_needed"] is expect_rot, used
+        assert cdx["selection_tier"] == expect_tier, used
+
+
+@pytest.mark.parametrize("pretty", [False, True], ids=["compact", "pretty"])
+@pytest.mark.parametrize("remote_flag", ["--remote-json", "--wsl-json"])
+def test_r3_cli_and_precheck_guard_end_to_end_matrix(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    pretty: bool,
+    remote_flag: str,
+) -> None:
+    fault_dir = tmp_path / "faults"
+    env = {
+        **os.environ,
+        "ORCA_PRECHECK_FAULT_DIR": str(fault_dir),
+        "PRECHECK_GUARD_NO_NOTIFY": "1",
+    }
+
+    def _run_both(
+        name: str, local: dict[str, Any], remote: dict[str, Any], expect_rc: int
+    ) -> dict[str, Any]:
+        lp = tmp_path / f"{name}-local.json"
+        rp = tmp_path / f"{name}-remote.json"
+        lp.write_text(json.dumps(local), encoding="utf-8")
+        rp.write_text(json.dumps(remote), encoding="utf-8")
+        argv = ["--local-json", str(lp), remote_flag, str(rp), "--now-ms", str(NOW_MS)]
+        if pretty:
+            argv.append("--pretty")
+        rc_direct = mod.main(argv)
+        out_direct = capsys.readouterr().out
+        assert rc_direct == expect_rc, name
+        assert "@" not in out_direct, name
+        doc_direct = json.loads(out_direct)
+
+        cmd = [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "precheck_guard.py"),
+            f"r3-{name}",
+            "--",
+            sys.executable,
+            str(PRECHECK_SCRIPT),
+            *argv,
+        ]
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        assert proc.returncode == expect_rc, (name, proc.stderr)
+        assert "@" not in proc.stdout, name
+        assert not (fault_dir / f"precheck-fault-r3-{name}.json").exists(), name
+        doc_guard = json.loads(proc.stdout)
+        assert doc_guard == doc_direct, name
+        return doc_direct
+
+    # 1. Failing negative: orphanQuotaCollisionCard (exit 1, collision & card preserved).
+    loc_o, rem_o, _, b_o, peer_o = _make_r3_provider_pair("codex", active_used=0, spare_used=10)
+    loc_o["result"]["codex"].pop("activeAccountId", None)
+    loc_o["result"]["codex"]["systemDefault"] = {"hasAuth": False}
+    loc_o["result"]["rateLimits"]["codex"].update(
+        accountId=b_o, email=peer_o, extraUsageEnabled=True
+    )
+    doc_o = _run_both("orphan", loc_o, rem_o, expect_rc=1)
+    assert doc_o["providers"]["codex"]["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert doc_o["providers"]["codex"]["active_remote_collision"] is True
+    assert doc_o["providers"]["codex"]["active_extra_usage_enabled"] is True
+
+    # 2. Genuine Tier-1 positive: fullyAbsent (exit 0, tier1_healthy).
+    loc_a, rem_a, _, b_a, _ = _make_r3_provider_pair("codex", active_used=0, spare_used=10)
+    loc_a["result"]["codex"].pop("activeAccountId", None)
+    loc_a["result"]["codex"]["systemDefault"] = {"hasAuth": False}
+    loc_a["result"]["rateLimits"].pop("codex", None)
+    doc_a = _run_both("absent-t1", loc_a, rem_a, expect_rc=0)
+    assert doc_a["providers"]["codex"]["decision"] == "ROTATE"
+    assert doc_a["providers"]["codex"]["selection_tier"] == "tier1_healthy"
+    assert doc_a["providers"]["codex"]["target_account"] == b_a
+
+    # 3. Failing negative (both input orders): joinEpoch-mixed (exit 1, DEGRADED_HOLD).
+    for rev in (False, True):
+        loc_m, rem_m, _, _, _ = _make_r3_provider_pair("claude", active_used=0, spare_used=90)
+        high = {
+            "id": "weekly",
+            "usedPercent": 100,
+            "updatedAt": NOW_MS - 96 * HOUR_MS,
+            "resetsAt": None,
+        }
+        low = {
+            "id": "WEEKLY",
+            "usedPercent": 12,
+            "updatedAt": NOW_MS - 1000,
+            "resetsAt": NOW_MS + HOUR_MS,
+        }
+        t_m = loc_m["result"]["rateLimits"]["claude"]
+        t_m.clear()
+        t_m.update(
+            status="ok",
+            planType="pro",
+            updatedAt=NOW_MS - 1000,
+            buckets=[low, high] if rev else [high, low],
+        )
+        doc_m = _run_both(f"mixed-{int(rev)}", loc_m, rem_m, expect_rc=1)
+        assert doc_m["providers"]["claude"]["decision"] == "DEGRADED_HOLD"
+
+    # 4. Genuine Tier-2 positive (both input orders): joinEpoch-genuine -> tier2_exhaustion_escape!
+    for rev in (False, True):
+        loc_g, rem_g, _, b_g, _ = _make_r3_provider_pair("claude", active_used=0, spare_used=90)
+        high_g = {
+            "id": "weekly",
+            "usedPercent": 100,
+            "updatedAt": NOW_MS - 96 * HOUR_MS,
+            "resetsAt": NOW_MS + HOUR_MS,
+        }
+        low_g = {
+            "id": "WEEKLY",
+            "usedPercent": 12,
+            "updatedAt": NOW_MS - 1000,
+            "resetsAt": NOW_MS + HOUR_MS,
+        }
+        t_g = loc_g["result"]["rateLimits"]["claude"]
+        t_g.clear()
+        t_g.update(
+            status="ok",
+            planType="pro",
+            updatedAt=NOW_MS - 1000,
+            buckets=[low_g, high_g] if rev else [high_g, low_g],
+        )
+        doc_g = _run_both(f"genuine-t2-{int(rev)}", loc_g, rem_g, expect_rc=0)
+        assert doc_g["providers"]["claude"]["decision"] == "ROTATE"
+        assert doc_g["providers"]["claude"]["selection_tier"] == "tier2_exhaustion_escape"
+        assert doc_g["providers"]["claude"]["target_account"] == b_g
+
+    # 5. P1-2 CLI/guard negative (rawFalse -> exit 1) & positive (sectionTrue -> exit 0).
+    loc_rf, rem_rf, _, _, _ = _make_r3_provider_pair("claude", active_used=82, spare_used=10)
+    loc_rf["result"]["claude"]["accounts"] = loc_rf["result"]["claude"]["accounts"][:1]
+    loc_rf["result"]["claude"].pop("systemDefault", None)
+    loc_rf["result"]["rateLimits"]["inactiveClaudeAccounts"] = [
+        {
+            "accountId": "system",
+            "email": "sys-raw@example.invalid",
+            "organizationUuid": "org-sys-raw",
+            "hasAuth": False,
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 1000,
+                "weekly": {"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS},
+                "extraUsage": {"enabled": False},
+            },
+        }
+    ]
+    doc_rf = _run_both("raw-false", loc_rf, rem_rf, expect_rc=1)
+    assert doc_rf["providers"]["claude"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert doc_rf["providers"]["claude"]["target_account"] is None
+
+    loc_rf["result"]["claude"]["systemDefault"] = {"hasAuth": True}
+    loc_rf["result"]["rateLimits"]["inactiveClaudeAccounts"][0].pop("hasAuth", None)
+    doc_st = _run_both("section-true", loc_rf, rem_rf, expect_rc=0)
+    assert doc_st["providers"]["claude"]["decision"] == "ROTATE"
+    assert doc_st["providers"]["claude"]["target_account"] == "system"

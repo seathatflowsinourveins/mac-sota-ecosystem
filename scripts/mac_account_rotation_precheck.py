@@ -19,43 +19,55 @@ eligibility across ``antigravity``, ``claude``, and ``codex``:
   payload, missing remote active identity hashes, an existing active account lacking
   verifiable peer-comparable identity hashes, or candidate accounts lacking comparable
   typed identity hashes).
-- Note on identity capture time & rounding (NB-1): quota ``updatedAt`` reflects
-  quota-snapshot observation age only; ``updatedAt`` age alone cannot prove when
-  account identity metadata was captured. Bucket usage percentages use the pinned
-  2-decimal rounding convention (``round(float(used), 2)``) uniformly across both
-  live trigger threshold checks AND ``stale_unverified`` / ``stale_unverified_count``
-  classification (so ``81.99`` stays ``81.99`` < 82.0 while ``81.999`` rounds to
-  ``82.0`` >= 82.0).
+- Note on identity capture time, clock policy & rounding (P2-D / NB-1):
+  * Quota ``updatedAt`` reflects quota-snapshot observation age only; ``updatedAt`` age
+    alone cannot prove when account identity metadata was captured.
+  * Bucket provenance ``"measured"`` denotes a supplied non-elapsed/post-reset quota sample
+    under the accepted clock policy (which checks only the upper staleness age bound
+    ``now_ms - updatedAt > max_stale_ms`` and accepts future-dated observation timestamps).
+    It makes NO producer/consumer as-of-evaluation-instant (``as-of-T``) attestation claim.
+  * Bucket usage percentages use the internal 2-decimal rounding convention
+    (``round(float(used), 2)``) uniformly across both live trigger threshold checks AND
+    ``stale_unverified`` / ``stale_unverified_count`` classification (so ``81.99`` stays
+    ``81.99`` < 82.0 while ``81.999`` rounds to ``82.0`` >= 82.0); this rounded
+    snapshot-level convention may differ from an unrounded per-observation external
+    predicate and does not claim exact external parity.
 - Triggers rotation for a provider ONLY when:
   (A) Local acquisition is valid (strict boolean ``ok`` when present and valid
       active IDs), cross-host peer isolation is verified per independent peer
-      principal without cross-row pooling, active target pointers and joined
-      records are conflict-free, and any existing active account has verifiable
-      peer-comparable identity hashes; AND
-  (B) The active account is absent (``no_active_account`` without a conflicting
-      ``currentAccount``) OR has a verified live trigger:
+      principal without cross-row pooling, active target pointers, top-level
+      provider quota, and joined records are binding/provider-consistent and
+      conflict-free (never discarding orphan top-level active quota, collision,
+      or ``extraUsage`` evidence when active pointers are missing), and any
+      existing active account has verifiable peer-comparable identity hashes; AND
+  (B) The active account is genuinely absent (``no_active_account`` with no
+      conflicting ``currentAccount`` and no orphan top-level active quota
+      evidence) OR has a verified live trigger:
       * any fresh (within ``max_stale_hours``) measured (non-``elapsed_unconfirmed``,
-        non-``stale_unverified``, non-conflicting-reset) quota bucket >= threshold
-        (default 82% used / < 18% remaining), OR a dated future-reset measured
-        bucket >= 100% (hard exhaustion) — ordinary stale high soft readings
-        (e.g. 96h-old 82%) and elapsed-unconfirmed windows hold degraded/quiet
-        without waking rotation, OR
+        non-``stale_unverified``, non-conflicting-reset) applicable quota bucket >=
+        threshold (default 82% used / < 18% remaining), OR a single qualifying
+        measured observation >= 100% carrying its own freshness or dated future
+        reset (hard exhaustion — never borrowing another observation's future
+        reset; ordinary stale high soft readings such as 96h-old 82% and
+        elapsed-unconfirmed windows hold degraded/quiet without waking rotation), OR
       * explicit error status (``status`` not in ``{"ok", "unknown"}``), OR
       * ``extraUsage.enabled == True`` or ``extraUsageEnabled == True`` ($0 card guard), OR
       * cross-host pool collision with the remote peer's active account for the
         same provider (matched via typed one-way SHA-256 identity hashes — never
         emitting raw emails or org names);
   AND
-  (C) At least one explicitly bound & authenticated (for ``system``, requiring
-      explicit system binding and authenticated state, never missing-ID inactive
-      rows or ``hasAuth=false``), verified-paid, ``$0``-card (``extraUsage != true`` /
-      ``extraUsageEnabled != true``), valid non-elapsed measured-quota (preserving
-      raw readings and per-window provenance ``measured`` / ``elapsed_unconfirmed`` /
-      ``unknown``, never certifying expired/elapsed capacity without post-reset
-      confirmation ``updatedAt > resetsAt``, enforcing known Gemini/3p families
-      and 10080-minute weekly consistency when Orca omits ``planType`` on
-      Antigravity), non-``stale_unverified``, conflict-free, comparably
-      identity-disjoint alternate exists:
+  (C) At least one explicitly bound & independently authenticated (for ``system``,
+      requiring explicit system binding AND independently established authority —
+      a quota row can never authorize itself, and any explicit ``hasAuth=false`` /
+      ``authenticated=false`` denial on any section, account, row, or nested quota
+      record vetoes selection), verified-paid, ``$0``-card (``extraUsage != true`` /
+      ``extraUsageEnabled != true``), valid provider-applicable non-elapsed
+      measured-quota (preserving raw readings and per-window provenance ``measured``
+      / ``elapsed_unconfirmed`` / ``unknown``, never certifying expired/elapsed
+      capacity without post-reset confirmation ``updatedAt > resetsAt``, enforcing
+      known Gemini/3p families and 10080-minute weekly consistency when Orca omits
+      ``planType`` on Antigravity), non-``stale_unverified``, binding/identity
+      conflict-free, comparably identity-disjoint alternate exists:
       * Tier 1 (``tier1_healthy``): fresh (within ``max_stale_hours``, including dual
         Gemini and ``3p-*`` bucket freshness for Antigravity) measured capacity
         with max used% < threshold (earliest positive future reset tie-breaker,
@@ -118,7 +130,7 @@ PROVENANCE_MEASURED = "measured"
 PROVENANCE_ELAPSED_UNCONFIRMED = "elapsed_unconfirmed"
 PROVENANCE_UNKNOWN = "unknown"
 
-_KNOWN_TOP_LEVEL_QUOTA_KEYS: frozenset[str] = frozenset(
+_COMMON_QUOTA_KEYS: frozenset[str] = frozenset(
     {
         "session",
         "weekly",
@@ -131,14 +143,50 @@ _KNOWN_TOP_LEVEL_QUOTA_KEYS: frozenset[str] = frozenset(
         "5h",
         "sevenday",
         "seven_day",
+        "sevendays",
+        "seven_days",
         "7d",
+        "1w",
         "daily",
         "monthly",
-        "opus",
-        "sonnet",
-        "haiku",
-        "codex",
-        "spark",
+    }
+)
+_CLAUDE_QUOTA_KEYS: frozenset[str] = _COMMON_QUOTA_KEYS | frozenset({"opus", "sonnet", "haiku"})
+_CODEX_QUOTA_KEYS: frozenset[str] = _COMMON_QUOTA_KEYS | frozenset({"codex", "spark"})
+_KNOWN_TOP_LEVEL_QUOTA_KEYS: frozenset[str] = _CLAUDE_QUOTA_KEYS | _CODEX_QUOTA_KEYS
+
+_RECOGNIZED_WEEKLY_ALIASES: frozenset[str] = frozenset(
+    {
+        "weekly",
+        "secondaryweekly",
+        "secondary_weekly",
+        "sevenday",
+        "seven_day",
+        "sevendays",
+        "seven_days",
+        "7d",
+        "1w",
+    }
+)
+_RECOGNIZED_SHORT_ALIASES: frozenset[str] = frozenset(
+    {
+        "session",
+        "fivehour",
+        "five_hour",
+        "5h",
+        "hourly",
+        "daily",
+        "1d",
+        "24h",
+        "2d",
+        "48h",
+    }
+)
+_RECOGNIZED_LONG_EXTRA_ALIASES: frozenset[str] = frozenset(
+    {
+        "monthly",
+        "30d",
+        "long",
     }
 )
 
@@ -281,6 +329,7 @@ class AccountSnapshot:
     earliest_resets_at_ms: int | None
     identity_hashes: frozenset[IdentityHash] = field(default_factory=frozenset)
     has_identity_conflict: bool = False
+    has_binding_conflict: bool = False
     is_selectable: bool = True
     updated_at_ms: int | None = None
     bucket_summary: dict[str, float] = field(default_factory=dict)
@@ -317,6 +366,7 @@ class _ProviderExtraction:
     plausible_active_targets: frozenset[str]
     plausible_active_principals: tuple[_PeerPrincipal, ...]
     active_target_conflict: bool = False
+    active_extra_usage_evidence: bool = False
 
 
 def _hash_identity(id_type: str, raw: Any) -> IdentityHash | None:
@@ -521,6 +571,50 @@ def _has_extra_usage_enabled(obj: Any) -> bool:
     return extra_raw is True or (isinstance(extra_raw, dict) and extra_raw.get("enabled") is True)
 
 
+def _has_explicit_auth_denial(obj: Any) -> bool:
+    """Return True if a record explicitly denies authentication via hasAuth/authenticated."""
+    if not isinstance(obj, dict):
+        return False
+    return obj.get("hasAuth") is False or obj.get("authenticated") is False
+
+
+def _provider_field_ok(provider: str, obj: Any) -> bool:
+    """Return True if optional ``provider`` field is omitted/None or matches ``provider``."""
+    if not provider or not isinstance(obj, dict):
+        return True
+    if "provider" not in obj or obj["provider"] is None:
+        return True
+    raw = obj["provider"]
+    if not isinstance(raw, str):
+        return False
+    return raw.strip().lower() == provider
+
+
+def _extract_consistent_id(provider: str, obj: Any) -> tuple[str | None, bool, frozenset[str]]:
+    """Inspect optional ``accountId`` and ``id`` fields and require full agreement.
+
+    Returns ``(canonical_target, has_conflict_or_malformed, all_valid_targets)``.
+    """
+    if not isinstance(obj, dict):
+        return (None, False, frozenset())
+    ok_acc, raw_acc = _validate_optional_id_field(obj, "accountId")
+    ok_id, raw_id = _validate_optional_id_field(obj, "id")
+    t_acc = _normalize_explicit_target(provider, raw_acc) if ok_acc else None
+    t_id = _normalize_explicit_target(provider, raw_id) if ok_id else None
+    valid = frozenset(t for t in (t_acc, t_id) if t is not None)
+    if not ok_acc or not ok_id:
+        return (None, True, valid)
+    if t_acc is not None and t_id is not None and t_acc != t_id:
+        return (None, True, valid)
+    tgt = t_acc or t_id
+    return (tgt, False, valid)
+
+
+def _has_top_rl_evidence(top_rl: dict[str, Any]) -> bool:
+    """Return True if a top-level ``rateLimits[provider]`` dict carries any non-None field."""
+    return any(val is not None for val in top_rl.values())
+
+
 def _is_verified_paid_plan(provider: str, plan_type: str | None) -> bool:
     if not plan_type:
         return False
@@ -572,12 +666,14 @@ _TOKEN_GEMINI_RE = re.compile(r"(?:^|[^a-z0-9])gemini(?:$|[^a-z0-9])")
 _NEGATED_FAMILY_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:non|not|no|anti|un)[-_\s]?(?:gemini|3p|third[-_\s]?party)(?:$|[^a-z0-9])"
 )
-_WEEKLY_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])(?:weekly|7d|7[-_\s]?day(?:s)?|1w)(?:$|[^a-z0-9])")
+_WEEKLY_TOKEN_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:(?:secondary[-_\s]?)?weekly|7d|7[-_\s]?day(?:s)?|seven[-_\s]?day(?:s)?|1w)(?:$|[^a-z0-9])"
+)
 _NEGATED_WEEKLY_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:bi|non|not|semi|sub)[-_\s]?weekly(?:$|[^a-z0-9])"
 )
 _SHORT_WINDOW_TOKEN_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:5h|session|hourly|daily|1d|24h|2d|48h)(?:$|[^a-z0-9])"
+    r"(?:^|[^a-z0-9])(?:5h|five[-_\s]?hour(?:s)?|session|hourly|daily|1d|24h|2d|48h)(?:$|[^a-z0-9])"
 )
 _LONG_EXTRA_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])(?:monthly|30d|long)(?:$|[^a-z0-9])")
 
@@ -624,11 +720,42 @@ def _is_finite_number(raw: Any) -> TypeIs[int | float]:
     return isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw)
 
 
+def _canonical_alias_key(raw: str) -> str:
+    return raw.strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def _is_applicable_top_level_key(provider: str, key_norm: str) -> bool:
+    norm = _canonical_alias_key(key_norm)
+    if provider == "claude":
+        return norm in _CLAUDE_QUOTA_KEYS
+    if provider == "codex":
+        return norm in _CODEX_QUOTA_KEYS
+    return norm in _KNOWN_TOP_LEVEL_QUOTA_KEYS
+
+
+def _is_applicable_non_agy_list_bucket(provider: str, label: str, bucket: dict[str, Any]) -> bool:
+    """Validate that a ``buckets`` list entry is applicable to Claude/Codex (P2-A)."""
+    if not _provider_field_ok(provider, bucket):
+        return False
+    if _classify_antigravity_bucket_family(label, bucket) is not None:
+        return False
+    allowed = _CLAUDE_QUOTA_KEYS if provider == "claude" else _CODEX_QUOTA_KEYS
+    return _canonical_alias_key(label) in allowed
+
+
 def _is_weekly_bucket(name: str, bucket: dict[str, Any]) -> bool:
     fields = _bucket_text_fields(name, bucket)
-    has_short_contradiction = any(_SHORT_WINDOW_TOKEN_RE.search(low) for low in fields)
+    canon_fields = tuple(_canonical_alias_key(low) for low in fields)
+    is_recognized_weekly = any(c in _RECOGNIZED_WEEKLY_ALIASES for c in canon_fields)
+    has_short_contradiction = any(
+        c in _RECOGNIZED_SHORT_ALIASES or _SHORT_WINDOW_TOKEN_RE.search(low)
+        for low, c in zip(fields, canon_fields, strict=True)
+    )
     has_negated_weekly = any(_NEGATED_WEEKLY_RE.search(low) for low in fields)
-    has_long_contradiction = any(_LONG_EXTRA_TOKEN_RE.search(low) for low in fields)
+    has_long_contradiction = any(
+        c in _RECOGNIZED_LONG_EXTRA_ALIASES or _LONG_EXTRA_TOKEN_RE.search(low)
+        for low, c in zip(fields, canon_fields, strict=True)
+    )
 
     has_win_mins = "windowMinutes" in bucket and bucket["windowMinutes"] is not None
     has_win_secs = "windowSeconds" in bucket and bucket["windowSeconds"] is not None
@@ -654,14 +781,19 @@ def _is_weekly_bucket(name: str, bucket: dict[str, Any]) -> bool:
 
     if has_short_contradiction or has_negated_weekly or has_long_contradiction:
         return False
+    if is_recognized_weekly:
+        return True
     return any(_WEEKLY_TOKEN_RE.search(low) for low in fields)
 
 
 def _has_contradictory_weekly_window(name: str, bucket: dict[str, Any]) -> bool:
     """Return True when bucket text asserts weekly yet explicit window metadata disagrees."""
     fields = _bucket_text_fields(name, bucket)
+    canon_fields = tuple(_canonical_alias_key(low) for low in fields)
     claims_weekly = any(
-        _WEEKLY_TOKEN_RE.search(low) and not _NEGATED_WEEKLY_RE.search(low) for low in fields
+        (c in _RECOGNIZED_WEEKLY_ALIASES or _WEEKLY_TOKEN_RE.search(low))
+        and not _NEGATED_WEEKLY_RE.search(low)
+        for low, c in zip(fields, canon_fields, strict=True)
     )
     if not claims_weekly:
         return False
@@ -687,7 +819,12 @@ def _is_long_bucket(name: str, bucket: dict[str, Any]) -> bool:
     win_secs = bucket.get("windowSeconds")
     if _is_finite_number(win_secs):
         return float(win_secs) >= WEEKLY_WINDOW_SECONDS
-    return any(_LONG_EXTRA_TOKEN_RE.search(low) for low in _bucket_text_fields(name, bucket))
+    fields = _bucket_text_fields(name, bucket)
+    return any(
+        _canonical_alias_key(low) in _RECOGNIZED_LONG_EXTRA_ALIASES
+        or _LONG_EXTRA_TOKEN_RE.search(low)
+        for low in fields
+    )
 
 
 def _parse_epoch_ms(raw: Any) -> int | None:
@@ -917,6 +1054,10 @@ def _extract_quota_metrics(
             return
 
         resets_ms, has_invalid_reset = _parse_reset_field(bucket)
+        # P2-D (Clock policy): prefers explicit per-bucket updatedAt over row updatedAt (null
+        # treated as missing) and checks only an upper age bound (now_ms - updatedAt > max_stale_ms)
+        # plus strict post-reset confirmation (updatedAt > resetsAt). Future-dated observations are
+        # accepted under the pinned clock policy; "measured" makes no as-of-T attestation claim.
         has_explicit_bucket_upd = "updatedAt" in bucket
         bucket_updated_raw = bucket.get("updatedAt")
         bucket_updated_ms = (
@@ -925,8 +1066,9 @@ def _extract_quota_metrics(
         missing_updated = bucket_updated_ms is None
         stale_age = bucket_updated_ms is not None and (now_ms - bucket_updated_ms) > max_stale_ms
 
-        # Pinned 2-decimal rounding convention (NB-1): applied uniformly across triggers AND
+        # Internal 2-decimal rounding policy (NB-1): applied uniformly across triggers AND
         # stale_unverified / stale_unverified_count (81.99 -> 81.99 < 82.0; 81.999 -> 82.0 >= 82.0).
+        # Does not claim exact parity with an unrounded per-observation external predicate.
         raw_rounded = round(float(used), 2)
         is_long_bucket = _is_long_bucket(label, bucket)
         unverified_age_limit_ms = max_stale_ms if is_long_bucket else SHORT_STALE_UNVERIFIED_MS
@@ -966,17 +1108,26 @@ def _extract_quota_metrics(
         )
 
     for r in rows:
+        if provider and not _provider_field_ok(provider, r):
+            has_invalid_bucket = True
+            stale_reasons.append("quota_provider_mismatch")
+            continue
         row_upd = _parse_epoch_ms(r.get("updatedAt"))
-        # Record ONLY known top-level quota keys (rejecting arbitrary objects carrying usedPercent).
+        # Record ONLY provider-applicable known top-level quota keys (rejecting arbitrary objects
+        # carrying usedPercent and cross-provider keys; P2-A).
         for key, val in r.items():
             key_norm = str(key).strip().lower().replace(" ", "_")
-            if key_norm not in _KNOWN_TOP_LEVEL_QUOTA_KEYS:
+            if not _is_applicable_top_level_key(provider, key_norm):
                 continue
             if val is None:
                 continue
             if not isinstance(val, dict):
                 has_invalid_bucket = True
                 stale_reasons.append(f"invalid_bucket_reading:{key_norm}")
+                continue
+            if not _provider_field_ok(provider, val):
+                has_invalid_bucket = True
+                stale_reasons.append(f"quota_provider_mismatch:{key_norm}")
                 continue
             if "usedPercent" in val:
                 _collect_bucket(key_norm, val, row_upd, from_buckets_list=False)
@@ -1002,6 +1153,15 @@ def _extract_quota_metrics(
                             b_id = cand_val
                             break
                     label = _normalize_bucket_label(b_id, f"bucket_{idx}")
+                    if provider in ("claude", "codex"):
+                        if not _is_applicable_non_agy_list_bucket(provider, label, item):
+                            has_invalid_bucket = True
+                            stale_reasons.append(f"inapplicable_bucket:{label}")
+                            continue
+                    elif provider == "antigravity" and not _provider_field_ok(provider, item):
+                        has_invalid_bucket = True
+                        stale_reasons.append(f"quota_provider_mismatch:{label}")
+                        continue
                     _collect_bucket(label, item, row_upd, from_buckets_list=True)
 
     # Reduce per normalized label using ONE uniform order-independent dedup rule across summary,
@@ -1103,8 +1263,10 @@ def _extract_quota_metrics(
 
         agg_fresh = (not agg_missing_updated) and (not agg_stale_age)
 
-        # P1-3 & P2-2: Only fresh measured (non-elapsed, non-stale-unverified, non-conflicting)
-        # buckets trigger soft thresholds; dated future-reset >= 100% still fires hard exhaustion.
+        # P1-3, P2-2 & R3 P2-B: Only fresh measured (non-elapsed, non-stale-unverified,
+        # non-conflicting) buckets trigger soft thresholds; hard exhaustion (>= 100%) and its
+        # freshness or dated future reset MUST come from ONE single qualifying observation
+        # (never borrow a future reset from another low-usage observation in the same label group).
         if (
             prov == PROVENANCE_MEASURED
             and not agg_stale_unverified
@@ -1115,8 +1277,20 @@ def _extract_quota_metrics(
                 verified_fresh_values.append(agg_used)
                 if agg_used >= 100.0:
                     verified_hard_values.append(agg_used)
-            elif agg_used >= 100.0 and bool(label_future_resets):
-                verified_hard_values.append(agg_used)
+            else:
+                qualifying_hard_obs = [
+                    o.raw_rounded
+                    for o in valid_obs
+                    if o.raw_rounded is not None
+                    and o.raw_rounded >= 100.0
+                    and not o.missing_updated
+                    and not o.elapsed_unconfirmed
+                    and not o.stale_unverified
+                    and not o.has_invalid_reset
+                    and ((not o.stale_age) or (o.resets_ms is not None and o.resets_ms > now_ms))
+                ]
+                if qualifying_hard_obs:
+                    verified_hard_values.append(max(qualifying_hard_obs))
 
         is_live = (
             status == "ok"
@@ -1413,6 +1587,9 @@ def _extract_provider_accounts_detail(
     plans_by_target: dict[str, list[str]] = {}
     invalid_plan_by_target: dict[str, bool] = {}
     extra_usage_by_target: dict[str, bool] = {}
+    auth_denied_by_target: dict[str, bool] = {}
+    binding_conflict_by_target: dict[str, bool] = {}
+    invalid_provider_quota_by_target: dict[str, bool] = {}
     workspace_labels_by_target: dict[str, list[str]] = {}
     list_rl_by_target: dict[str, list[dict[str, Any]]] = {}
     top_rl_by_target: dict[str, dict[str, Any]] = {}
@@ -1424,6 +1601,8 @@ def _extract_provider_accounts_detail(
             return
         if _has_extra_usage_enabled(obj):
             extra_usage_by_target[target] = True
+        if _has_explicit_auth_denial(obj):
+            auth_denied_by_target[target] = True
         row_plans, row_invalid = _extract_plan_evidence(obj)
         if row_plans:
             plans_by_target.setdefault(target, []).extend(row_plans)
@@ -1438,11 +1617,25 @@ def _extract_provider_accounts_detail(
         for acc in raw_accounts:
             if not isinstance(acc, dict):
                 continue
-            raw_id = acc.get("id")
-            tgt = _normalize_explicit_target(provider, raw_id if isinstance(raw_id, str) else None)
-            if tgt is None:
+            acc_tgt, acc_id_conflict, acc_valid_ids = _extract_consistent_id(provider, acc)
+            acc_prov_ok = _provider_field_ok(provider, acc)
+            if _has_extra_usage_enabled(acc):
+                for vid in acc_valid_ids:
+                    extra_usage_by_target[vid] = True
+            if _has_explicit_auth_denial(acc):
+                for vid in acc_valid_ids:
+                    auth_denied_by_target[vid] = True
+            if acc_id_conflict or not acc_prov_ok:
+                for vid in acc_valid_ids:
+                    binding_conflict_by_target[vid] = True
                 continue
-            _merge_target(tgt, acc)
+            if acc_tgt is None:
+                continue
+            _merge_target(acc_tgt, acc)
+
+    # Record whether "system" was independently declared in section["accounts"] BEFORE
+    # inspecting quota rows (P1-2: quota rows can NEVER establish system authority).
+    system_in_section_accounts = SYSTEM_ALIAS in accounts_meta
 
     _, raw_act_id = _validate_optional_id_field(section, "activeAccountId")
     _, raw_sel_id = _validate_optional_id_field(section, "selectedAccountId")
@@ -1451,21 +1644,55 @@ def _extract_provider_accounts_detail(
 
     active_target: str | None = None
     active_target_conflict = False
+    active_extra_usage_evidence = False
     plausible_active_targets: set[str] = set()
     extra_active_principals: list[_PeerPrincipal] = []
     system_explicitly_bound = False
     system_authenticated = False
+    sys_def: dict[str, Any] | None = None
+    system_has_auth_obj = False
+    sys_def_grants_auth = False
+    system_meta_present = False
+
+    top_rl_raw = rate_limits_root.get(provider)
+    top_rl = (
+        top_rl_raw if isinstance(top_rl_raw, dict) and _has_top_rl_evidence(top_rl_raw) else None
+    )
 
     if provider in ("claude", "codex"):
         sys_def = (
             section.get("systemDefault") if isinstance(section.get("systemDefault"), dict) else None
         )
         system_has_auth_obj = sys_def is not None
-        if system_has_auth_obj and sys_def is not None:
-            system_authenticated = sys_def.get("hasAuth") is True
-        system_meta_present = bool(
-            section.get("systemDefaultEmail") or section.get("systemDefaultOrganizationUuid")
+        sys_def_grants_auth = (
+            sys_def is not None
+            and not _has_explicit_auth_denial(sys_def)
+            and (
+                sys_def.get("hasAuth") is True
+                or ("hasAuth" not in sys_def and sys_def.get("authenticated") is True)
+            )
         )
+        system_meta_present = bool(
+            (
+                isinstance(section.get("systemDefaultEmail"), str)
+                and section["systemDefaultEmail"].strip()
+            )
+            or (
+                isinstance(section.get("systemDefaultOrganizationUuid"), str)
+                and section["systemDefaultOrganizationUuid"].strip()
+            )
+        )
+
+        top_rl_allows_implicit_system = False
+        if top_rl is not None:
+            top_rl_tgt_pre, top_rl_conflict_pre, _ = _extract_consistent_id(provider, top_rl)
+            top_rl_prov_pre = _provider_field_ok(provider, top_rl)
+            top_rl_allows_implicit_system = (
+                not top_rl_conflict_pre
+                and top_rl_prov_pre
+                and top_rl_tgt_pre in (None, SYSTEM_ALIAS)
+                and not _has_explicit_auth_denial(top_rl)
+            )
 
         # Check explicit active/selected pointer agreement.
         if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
@@ -1476,60 +1703,274 @@ def _extract_provider_accounts_detail(
             active_target = norm_act_id or norm_sel_id
         else:
             # activeAccountId is None/absent: binds to "system" ONLY when system is NOT
-            # explicitly unauthenticated and has explicit system auth or live system metadata.
+            # explicitly unauthenticated/denied and has explicit system auth or live system
+            # metadata (NEVER when top-level rateLimits explicitly names another target!).
+            sys_pre_denied = (
+                auth_denied_by_target.get(SYSTEM_ALIAS, False)
+                or _has_explicit_auth_denial(sys_def)
+                or section.get("systemDefaultHasAuth") is False
+            )
             if system_has_auth_obj:
-                if system_authenticated:
+                if sys_def_grants_auth and not sys_pre_denied:
                     active_target = SYSTEM_ALIAS
-            elif (
-                system_meta_present
-                or SYSTEM_ALIAS in accounts_meta
-                or isinstance(rate_limits_root.get(provider), dict)
+            elif not sys_pre_denied and (
+                system_meta_present or system_in_section_accounts or top_rl_allows_implicit_system
             ):
                 active_target = SYSTEM_ALIAS
-                system_authenticated = True
 
         if active_target is not None:
             plausible_active_targets.add(active_target)
-        if active_target == SYSTEM_ALIAS or SYSTEM_ALIAS in accounts_meta:
+        if active_target == SYSTEM_ALIAS or system_in_section_accounts:
+            system_explicitly_bound = True
+        if sys_def_grants_auth:
             system_explicitly_bound = True
 
-        list_key = "inactiveClaudeAccounts" if provider == "claude" else "inactiveCodexAccounts"
-        raw_inactive = rate_limits_root.get(list_key)
-        if isinstance(raw_inactive, list):
-            for item in raw_inactive:
-                if not isinstance(item, dict):
-                    continue
-                raw_item_id = (
-                    item.get("accountId")
-                    if isinstance(item.get("accountId"), str) and item.get("accountId").strip()
-                    else (
-                        item.get("id")
-                        if isinstance(item.get("id"), str) and item.get("id").strip()
-                        else None
+    elif provider == "antigravity":
+        if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
+            active_target_conflict = True
+            plausible_active_targets.update({norm_sel_id, norm_act_id})
+            active_target = norm_sel_id
+        else:
+            active_target = norm_sel_id or norm_act_id
+            if active_target is not None:
+                plausible_active_targets.add(active_target)
+
+    if active_target is not None and active_target in binding_conflict_by_target:
+        active_target_conflict = True
+
+    # Process provider account/quota list rows with strict outer + nested ID & provider consistency
+    # (R3 P1-1, P1-2, P2-A).
+    list_key_by_provider: dict[str, str] = {
+        "antigravity": "antigravityAccounts",
+        "claude": "inactiveClaudeAccounts",
+        "codex": "inactiveCodexAccounts",
+    }
+    raw_list_items = rate_limits_root.get(list_key_by_provider[provider])
+    if isinstance(raw_list_items, list):
+        for item in raw_list_items:
+            if not isinstance(item, dict):
+                continue
+            item_tgt, item_id_conflict, item_valid_ids = _extract_consistent_id(provider, item)
+            item_prov_ok = _provider_field_ok(provider, item)
+            nested_rl = item.get("rateLimits") if isinstance(item.get("rateLimits"), dict) else None
+            nested_tgt: str | None = None
+            nested_id_conflict = False
+            nested_valid_ids: frozenset[str] = frozenset()
+            nested_prov_ok = True
+            if nested_rl is not None:
+                nested_tgt, nested_id_conflict, nested_valid_ids = _extract_consistent_id(
+                    provider, nested_rl
+                )
+                nested_prov_ok = _provider_field_ok(provider, nested_rl)
+
+            # Always retain conservative card-veto & explicit auth-denial evidence across any
+            # asserted target IDs on outer item and nested rateLimits.
+            if _has_extra_usage_enabled(item):
+                for vid in item_valid_ids:
+                    extra_usage_by_target[vid] = True
+            if _has_explicit_auth_denial(item):
+                for vid in item_valid_ids:
+                    auth_denied_by_target[vid] = True
+            if nested_rl is not None:
+                all_row_ids = item_valid_ids | nested_valid_ids
+                if _has_extra_usage_enabled(nested_rl):
+                    for vid in all_row_ids:
+                        extra_usage_by_target[vid] = True
+                if _has_explicit_auth_denial(nested_rl):
+                    for vid in all_row_ids:
+                        auth_denied_by_target[vid] = True
+
+            if item_id_conflict:
+                for vid in item_valid_ids:
+                    binding_conflict_by_target[vid] = True
+                if active_target is not None and active_target in item_valid_ids:
+                    active_target_conflict = True
+                    plausible_active_targets.update(item_valid_ids)
+                continue
+            if not item_prov_ok:
+                if item_tgt is not None:
+                    invalid_provider_quota_by_target[item_tgt] = True
+                if active_target is not None and item_tgt == active_target:
+                    active_target_conflict = True
+                continue
+            # P1-2 (noIdSystem): NEVER bind missing/blank accountId rows to "system"!
+            if item_tgt is None:
+                continue
+
+            if provider in ("claude", "codex") and item_tgt == SYSTEM_ALIAS:
+                system_explicitly_bound = True
+            _merge_target(item_tgt, item)
+
+            if nested_rl is not None:
+                if nested_id_conflict or (nested_tgt is not None and nested_tgt != item_tgt):
+                    # R3 P1-1 (nestedQuotaWrongId / quotaDifferentBound): reject mismatched
+                    # nested quota binding rather than joining onto outer target.
+                    binding_conflict_by_target[item_tgt] = True
+                    if active_target is not None and item_tgt == active_target:
+                        active_target_conflict = True
+                        plausible_active_targets.update(nested_valid_ids)
+                elif not nested_prov_ok:
+                    # R3 P2-A (wrongProvider): reject foreign-provider nested quota object.
+                    invalid_provider_quota_by_target[item_tgt] = True
+                else:
+                    list_rl_by_target.setdefault(item_tgt, []).append(nested_rl)
+                    _merge_target(item_tgt, nested_rl)
+
+    # Unified top-level rateLimits[provider] handling across all 3 providers (R3 P1-1).
+    # NEVER discard orphan top-level active quota, peer-collision, or extraUsage/card evidence
+    # when active pointers are missing or conflicting!
+    if active_target is not None and active_target not in accounts_meta:
+        accounts_meta[active_target] = {"id": active_target}
+    if top_rl is not None:
+        rl_tgt, rl_id_conflict, rl_valid_ids = _extract_consistent_id(provider, top_rl)
+        rl_prov_ok = _provider_field_ok(provider, top_rl)
+        rl_hashes = frozenset(_extract_identity_hashes_from_dict(top_rl))
+
+        if _has_extra_usage_enabled(top_rl):
+            active_extra_usage_evidence = True
+            for vid in rl_valid_ids:
+                extra_usage_by_target[vid] = True
+        if _has_explicit_auth_denial(top_rl):
+            if rl_valid_ids:
+                for vid in rl_valid_ids:
+                    auth_denied_by_target[vid] = True
+            elif active_target is not None:
+                auth_denied_by_target[active_target] = True
+
+        if rl_id_conflict or not rl_prov_ok:
+            # R3 P1-1 (competingTopIds / ambiguousCollision / wrong top-level provider).
+            active_target_conflict = True
+            plausible_active_targets.update(rl_valid_ids)
+            if rl_hashes:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label=f"rateLimits:{provider}",
+                        identity_hashes=rl_hashes,
+                        has_conflict=True,
                     )
                 )
-                # P1-2 (noIdSystem): NEVER bind missing/blank accountId rows to "system"!
-                tgt = _normalize_explicit_target(provider, raw_item_id)
-                if tgt is None:
-                    continue
-                if tgt == SYSTEM_ALIAS:
-                    system_explicitly_bound = True
-                _merge_target(tgt, item)
-                if isinstance(item.get("rateLimits"), dict):
-                    list_rl_by_target.setdefault(tgt, []).append(item["rateLimits"])
-                    _merge_target(tgt, item["rateLimits"])
+        elif active_target is None:
+            # R3 P1-1 (orphanQuotaCollisionCard / activeQuotaNamesSpare): top-level active
+            # quota exists without any active/selected pointer -> fail closed, exclude ALL
+            # plausible active targets, and retain collision & card evidence!
+            active_target_conflict = True
+            plausible_active_targets.update(rl_valid_ids)
+            if rl_hashes:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label=f"rateLimits:{rl_tgt or provider}",
+                        identity_hashes=rl_hashes,
+                        has_conflict=_has_same_type_conflict(rl_hashes),
+                    )
+                )
+        elif rl_tgt is not None and rl_tgt != active_target:
+            active_target_conflict = True
+            plausible_active_targets.add(rl_tgt)
+            if rl_hashes:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label=f"rateLimits:{rl_tgt}",
+                        identity_hashes=rl_hashes,
+                        has_conflict=_has_same_type_conflict(rl_hashes),
+                    )
+                )
+        else:
+            top_rl_by_target[active_target] = top_rl
+            if active_target in accounts_meta:
+                if is_peer and rl_tgt is None:
+                    # On peer, keep unbound top-level rateLimits identity separate for
+                    # independent comparison while checking same-type conflict.
+                    if rl_hashes:
+                        extra_active_principals.append(
+                            _PeerPrincipal(
+                                label=f"rateLimits:{provider}",
+                                identity_hashes=rl_hashes,
+                                has_conflict=_has_same_type_conflict(rl_hashes),
+                            )
+                        )
+                else:
+                    _merge_target(active_target, top_rl)
 
-        if sys_def is not None and sys_def.get("hasAuth") is True:
-            system_explicitly_bound = True
+    # P1-1: Principal-bound currentAccount handling (NO wrong-principal join onto active!).
+    cur_acc = section.get("currentAccount")
+    if isinstance(cur_acc, dict):
+        cur_tgt, cur_id_conflict, cur_valid_ids = _extract_consistent_id(provider, cur_acc)
+        cur_prov_ok = _provider_field_ok(provider, cur_acc)
+        cur_hashes = frozenset(_extract_identity_hashes_from_dict(cur_acc))
 
-        if not system_has_auth_obj:
-            system_authenticated = system_explicitly_bound and (
-                system_meta_present
-                or active_target == SYSTEM_ALIAS
-                or SYSTEM_ALIAS in list_rl_by_target
-                or SYSTEM_ALIAS in accounts_meta
-            )
+        if _has_extra_usage_enabled(cur_acc):
+            active_extra_usage_evidence = True
+            for vid in cur_valid_ids:
+                extra_usage_by_target[vid] = True
+        if _has_explicit_auth_denial(cur_acc):
+            if cur_valid_ids:
+                for vid in cur_valid_ids:
+                    auth_denied_by_target[vid] = True
+            elif active_target is not None:
+                auth_denied_by_target[active_target] = True
 
+        if cur_id_conflict or not cur_prov_ok:
+            active_target_conflict = True
+            plausible_active_targets.update(cur_valid_ids)
+            if cur_hashes:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label="currentAccount",
+                        identity_hashes=cur_hashes,
+                        has_conflict=True,
+                    )
+                )
+        elif active_target is None:
+            # noActiveCurrent: activeAccountId/selectedAccountId absent yet currentAccount set!
+            active_target_conflict = True
+            if cur_tgt is not None:
+                plausible_active_targets.add(cur_tgt)
+            if cur_hashes:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label=f"currentAccount:{cur_tgt or 'unbound'}",
+                        identity_hashes=cur_hashes,
+                        has_conflict=_has_same_type_conflict(cur_hashes),
+                    )
+                )
+        elif cur_tgt is not None and cur_tgt != active_target:
+            # wrongJoin / selectCurrent: NEVER merge different-ID currentAccount onto active!
+            active_target_conflict = True
+            plausible_active_targets.add(cur_tgt)
+            combined_cur = set(cur_hashes)
+            if cur_tgt in identity_by_target:
+                combined_cur.update(identity_by_target[cur_tgt])
+            frozen_cur = frozenset(combined_cur)
+            if frozen_cur:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label=f"currentAccount:{cur_tgt}",
+                        identity_hashes=frozen_cur,
+                        has_conflict=_has_same_type_conflict(frozen_cur),
+                    )
+                )
+        elif cur_tgt is not None and cur_tgt == active_target:
+            _merge_target(active_target, cur_acc)
+        else:
+            # ID-less currentAccount with a known active_target:
+            # on local, merge into active (same-type conflict check still catches mismatches);
+            # on peer, keep as independent peer record to prevent cross-row pooling
+            # (peerPartial) while checking same-type conflict against active_target!
+            if is_peer:
+                if cur_hashes:
+                    active_existing = frozenset(identity_by_target.get(active_target, set()))
+                    cross_conflict = _has_same_type_conflict(active_existing | cur_hashes)
+                    extra_active_principals.append(
+                        _PeerPrincipal(
+                            label="currentAccount",
+                            identity_hashes=cur_hashes,
+                            has_conflict=_has_same_type_conflict(cur_hashes) or cross_conflict,
+                        )
+                    )
+            elif active_target in accounts_meta:
+                _merge_target(active_target, cur_acc)
+
+    if provider in ("claude", "codex"):
         if system_explicitly_bound:
             # P1-2 (sysOrg): Align systemDefaultEmail + systemDefaultOrganizationUuid across
             # BOTH Claude AND Codex!
@@ -1543,210 +1984,23 @@ def _extract_provider_accounts_detail(
             if sys_def is not None:
                 _merge_target(SYSTEM_ALIAS, sys_def)
 
-        active_rl = rate_limits_root.get(provider)
-        if active_target is not None and active_target not in accounts_meta:
-            accounts_meta[active_target] = {"id": active_target}
-        if isinstance(active_rl, dict):
-            raw_rl_id = (
-                active_rl.get("accountId")
-                if isinstance(active_rl.get("accountId"), str)
-                and active_rl.get("accountId").strip()
-                else (
-                    active_rl.get("id")
-                    if isinstance(active_rl.get("id"), str) and active_rl.get("id").strip()
-                    else None
-                )
-            )
-            rl_tgt = _normalize_explicit_target(provider, raw_rl_id)
-            if rl_tgt is not None and active_target is not None and rl_tgt != active_target:
-                active_target_conflict = True
-                plausible_active_targets.add(rl_tgt)
-                rl_hashes = frozenset(_extract_identity_hashes_from_dict(active_rl))
-                if rl_hashes:
-                    extra_active_principals.append(
-                        _PeerPrincipal(
-                            label=f"rateLimits:{rl_tgt}",
-                            identity_hashes=rl_hashes,
-                            has_conflict=_has_same_type_conflict(rl_hashes),
-                        )
-                    )
-            elif active_target is not None:
-                top_rl_by_target[active_target] = active_rl
-                if active_target in accounts_meta:
-                    if is_peer and rl_tgt is None:
-                        # On peer, keep unbound top-level rateLimits identity separate for
-                        # independent comparison while checking same-type conflict.
-                        rl_hashes = frozenset(_extract_identity_hashes_from_dict(active_rl))
-                        if rl_hashes:
-                            extra_active_principals.append(
-                                _PeerPrincipal(
-                                    label=f"rateLimits:{provider}",
-                                    identity_hashes=rl_hashes,
-                                    has_conflict=_has_same_type_conflict(rl_hashes),
-                                )
-                            )
-                    else:
-                        _merge_target(active_target, active_rl)
-            elif is_peer:
-                rl_hashes = frozenset(_extract_identity_hashes_from_dict(active_rl))
-                if rl_hashes:
-                    extra_active_principals.append(
-                        _PeerPrincipal(
-                            label=f"rateLimits:{provider}",
-                            identity_hashes=rl_hashes,
-                            has_conflict=_has_same_type_conflict(rl_hashes),
-                        )
-                    )
-
-    elif provider == "antigravity":
-        if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
-            active_target_conflict = True
-            plausible_active_targets.update({norm_sel_id, norm_act_id})
-            active_target = norm_sel_id
+        # R3 P1-2: Require independently established authority for "system" (a quota row in
+        # inactive*Accounts can NEVER self-authorize) AND let ANY explicit denial
+        # (hasAuth=false / authenticated=false) on any section, account, row, or nested quota
+        # record unconditionally veto selection.
+        system_explicitly_denied = (
+            auth_denied_by_target.get(SYSTEM_ALIAS, False)
+            or _has_explicit_auth_denial(sys_def)
+            or section.get("systemDefaultHasAuth") is False
+        )
+        if system_explicitly_denied:
+            system_authenticated = False
+        elif system_has_auth_obj:
+            system_authenticated = sys_def_grants_auth
         else:
-            active_target = norm_sel_id or norm_act_id
-            if active_target is not None:
-                plausible_active_targets.add(active_target)
-
-        raw_agy_accounts = rate_limits_root.get("antigravityAccounts")
-        if isinstance(raw_agy_accounts, list):
-            for item in raw_agy_accounts:
-                if not isinstance(item, dict):
-                    continue
-                raw_acc_id = item.get("accountId")
-                if not isinstance(raw_acc_id, str) or not raw_acc_id.strip():
-                    raw_acc_id = item.get("id")
-                clean_acc_id = _normalize_explicit_target(
-                    provider, raw_acc_id if isinstance(raw_acc_id, str) else None
-                )
-                if clean_acc_id is not None:
-                    _merge_target(clean_acc_id, item)
-                    if isinstance(item.get("rateLimits"), dict):
-                        list_rl_by_target.setdefault(clean_acc_id, []).append(item["rateLimits"])
-                        _merge_target(clean_acc_id, item["rateLimits"])
-
-        top_rl = rate_limits_root.get("antigravity")
-        if active_target is not None and active_target not in accounts_meta:
-            accounts_meta[active_target] = {"id": active_target}
-        if isinstance(top_rl, dict):
-            raw_rl_id = (
-                top_rl.get("accountId")
-                if isinstance(top_rl.get("accountId"), str) and top_rl.get("accountId").strip()
-                else (
-                    top_rl.get("id")
-                    if isinstance(top_rl.get("id"), str) and top_rl.get("id").strip()
-                    else None
-                )
+            system_authenticated = (
+                system_meta_present or system_in_section_accounts or active_target == SYSTEM_ALIAS
             )
-            rl_tgt = _normalize_explicit_target(provider, raw_rl_id)
-            if rl_tgt is not None and active_target is not None and rl_tgt != active_target:
-                active_target_conflict = True
-                plausible_active_targets.add(rl_tgt)
-                rl_hashes = frozenset(_extract_identity_hashes_from_dict(top_rl))
-                if rl_hashes:
-                    extra_active_principals.append(
-                        _PeerPrincipal(
-                            label=f"rateLimits:{rl_tgt}",
-                            identity_hashes=rl_hashes,
-                            has_conflict=_has_same_type_conflict(rl_hashes),
-                        )
-                    )
-            elif active_target is not None:
-                top_rl_by_target[active_target] = top_rl
-                if is_peer and rl_tgt is None:
-                    rl_hashes = frozenset(_extract_identity_hashes_from_dict(top_rl))
-                    if rl_hashes:
-                        extra_active_principals.append(
-                            _PeerPrincipal(
-                                label="rateLimits:antigravity",
-                                identity_hashes=rl_hashes,
-                                has_conflict=_has_same_type_conflict(rl_hashes),
-                            )
-                        )
-                else:
-                    _merge_target(active_target, top_rl)
-            elif is_peer:
-                rl_hashes = frozenset(_extract_identity_hashes_from_dict(top_rl))
-                if rl_hashes:
-                    extra_active_principals.append(
-                        _PeerPrincipal(
-                            label="rateLimits:antigravity",
-                            identity_hashes=rl_hashes,
-                            has_conflict=_has_same_type_conflict(rl_hashes),
-                        )
-                    )
-
-    # P1-1: Principal-bound currentAccount handling (NO wrong-principal join onto active!).
-    cur_acc = section.get("currentAccount")
-    if isinstance(cur_acc, dict):
-        _, cur_id_1_raw = _validate_optional_id_field(cur_acc, "id")
-        _, cur_id_2_raw = _validate_optional_id_field(cur_acc, "accountId")
-        cur_tgt_1 = _normalize_explicit_target(provider, cur_id_1_raw)
-        cur_tgt_2 = _normalize_explicit_target(provider, cur_id_2_raw)
-        cur_hashes = frozenset(_extract_identity_hashes_from_dict(cur_acc))
-
-        if cur_tgt_1 is not None and cur_tgt_2 is not None and cur_tgt_1 != cur_tgt_2:
-            active_target_conflict = True
-            plausible_active_targets.update({cur_tgt_1, cur_tgt_2})
-            if cur_hashes:
-                extra_active_principals.append(
-                    _PeerPrincipal(
-                        label="currentAccount",
-                        identity_hashes=cur_hashes,
-                        has_conflict=_has_same_type_conflict(cur_hashes),
-                    )
-                )
-        else:
-            cur_tgt = cur_tgt_1 or cur_tgt_2
-            if active_target is None:
-                # noActiveCurrent: activeAccountId/selectedAccountId absent yet currentAccount set!
-                active_target_conflict = True
-                if cur_tgt is not None:
-                    plausible_active_targets.add(cur_tgt)
-                if cur_hashes:
-                    extra_active_principals.append(
-                        _PeerPrincipal(
-                            label=f"currentAccount:{cur_tgt or 'unbound'}",
-                            identity_hashes=cur_hashes,
-                            has_conflict=_has_same_type_conflict(cur_hashes),
-                        )
-                    )
-            elif cur_tgt is not None and cur_tgt != active_target:
-                # wrongJoin / selectCurrent: NEVER merge different-ID currentAccount onto active!
-                active_target_conflict = True
-                plausible_active_targets.add(cur_tgt)
-                combined_cur = set(cur_hashes)
-                if cur_tgt in identity_by_target:
-                    combined_cur.update(identity_by_target[cur_tgt])
-                frozen_cur = frozenset(combined_cur)
-                if frozen_cur:
-                    extra_active_principals.append(
-                        _PeerPrincipal(
-                            label=f"currentAccount:{cur_tgt}",
-                            identity_hashes=frozen_cur,
-                            has_conflict=_has_same_type_conflict(frozen_cur),
-                        )
-                    )
-            elif cur_tgt is not None and cur_tgt == active_target:
-                _merge_target(active_target, cur_acc)
-            else:
-                # ID-less currentAccount with a known active_target:
-                # on local, merge into active (same-type conflict check still catches mismatches);
-                # on peer, keep as independent peer record to prevent cross-row pooling
-                # (peerPartial) while checking same-type conflict against active_target!
-                if is_peer:
-                    if cur_hashes:
-                        active_existing = frozenset(identity_by_target.get(active_target, set()))
-                        cross_conflict = _has_same_type_conflict(active_existing | cur_hashes)
-                        extra_active_principals.append(
-                            _PeerPrincipal(
-                                label="currentAccount",
-                                identity_hashes=cur_hashes,
-                                has_conflict=_has_same_type_conflict(cur_hashes) or cross_conflict,
-                            )
-                        )
-                elif active_target in accounts_meta:
-                    _merge_target(active_target, cur_acc)
 
     snapshots: list[AccountSnapshot] = []
     for target in accounts_meta:
@@ -1780,7 +2034,11 @@ def _extract_provider_accounts_detail(
         )
         id_hashes = frozenset(identity_by_target.get(target, set()))
         id_conflict = _has_same_type_conflict(id_hashes)
-        is_selectable = (
+        binding_conflict = binding_conflict_by_target.get(target, False)
+        has_valid_quota = metrics.has_valid_quota and not invalid_provider_quota_by_target.get(
+            target, False
+        )
+        is_selectable = (not auth_denied_by_target.get(target, False)) and (
             (system_explicitly_bound and system_authenticated) if target == SYSTEM_ALIAS else True
         )
         snapshots.append(
@@ -1796,10 +2054,11 @@ def _extract_provider_accounts_detail(
                 max_used_pct=metrics.max_used_pct,
                 verified_max_used_pct=metrics.verified_max_used_pct,
                 verified_hard_exhausted=metrics.verified_hard_exhausted,
-                has_valid_quota=metrics.has_valid_quota,
+                has_valid_quota=has_valid_quota,
                 earliest_resets_at_ms=metrics.earliest_resets_at_ms,
                 identity_hashes=id_hashes,
                 has_identity_conflict=id_conflict,
+                has_binding_conflict=binding_conflict,
                 is_selectable=is_selectable,
                 updated_at_ms=metrics.updated_at_ms,
                 bucket_summary=metrics.bucket_summary,
@@ -1864,6 +2123,7 @@ def _extract_provider_accounts_detail(
         plausible_active_targets=frozenset(plausible_active_targets),
         plausible_active_principals=tuple(principals),
         active_target_conflict=active_target_conflict,
+        active_extra_usage_evidence=active_extra_usage_evidence,
     )
 
 
@@ -2112,12 +2372,17 @@ def evaluate_rotation(
             is_peer=False,
         )
         snaps = extraction.snapshots
-        # Deployed v2 parity: sum 1 per snapshot flagged stale_unverified, including active,
-        # BEFORE any candidate exclusions. Non-ok/error snapshots counted separately (may overlap).
+        # Internal v2 snapshot-level counter (NB-1): counts 1 per snapshot flagged stale_unverified
+        # (including active) BEFORE candidate exclusions, using the rounded 2-decimal policy
+        # (independent of external unrounded per-observation predicates). Non-ok snapshots counted
+        # separately (may overlap).
         stale_unverified_count = sum(1 for snap in snaps if snap.stale_unverified)
         error_accounts_count = sum(1 for snap in snaps if snap.status != "ok")
 
         active = next((s for s in snaps if s.is_active), None)
+        effective_active_extra_usage = (
+            active.extra_usage_enabled if active is not None else False
+        ) or extraction.active_extra_usage_evidence
 
         # P1-1: Validate active account identity & target pointers BEFORE entering Tier 1/Tier 2.
         # Always preserve explicit collision evidence across EVERY plausible active principal vs
@@ -2157,13 +2422,15 @@ def evaluate_rotation(
         if active is None:
             if not extraction.active_target_conflict:
                 triggers.append("no_active_account")
+            if effective_active_extra_usage:
+                triggers.append("active_extra_usage_enabled")
             if active_collides:
                 triggers.append("remote_active_pool_collision")
         else:
             # Explicit error statuses trigger failover; "unknown" (absent quota) holds degraded.
             if active.status not in ("ok", "unknown"):
                 triggers.append(f"active_status_{active.status}")
-            if active.extra_usage_enabled:
+            if effective_active_extra_usage:
                 triggers.append("active_extra_usage_enabled")
             # P1-3 & P2-2: Only fresh measured readings (or dated future-reset >= 100%) trigger.
             if (
@@ -2179,7 +2446,7 @@ def evaluate_rotation(
         is_hard_trigger = (
             (active is None and not extraction.active_target_conflict)
             or (active is not None and active.status not in ("ok", "unknown"))
-            or (active is not None and active.extra_usage_enabled)
+            or effective_active_extra_usage
             or active_collides
             or (active is not None and active.verified_hard_exhausted)
         )
@@ -2199,14 +2466,18 @@ def evaluate_rotation(
                     continue
                 if active is not None and cand.target == active.target:
                     continue
-                # Exclude unauthenticated / unbound system targets (P1-2).
+                # Exclude unauthenticated / explicitly denied / unbound system targets (P1-2).
                 if not cand.is_selectable:
+                    continue
+                if cand.extra_usage_enabled:
+                    continue
+                if cand.has_binding_conflict:
+                    unverified_candidates_count += 1
+                    conflicting_id_candidates_count += 1
                     continue
                 if cand.status != "ok":
                     continue
                 if not cand.is_paid:
-                    continue
-                if cand.extra_usage_enabled:
                     continue
 
                 remote_cmp = _compare_against_peer_principals(cand.identity_hashes, peer_principals)
@@ -2430,7 +2701,7 @@ def evaluate_rotation(
                 if active
                 else False
             ),
-            "active_extra_usage_enabled": active.extra_usage_enabled if active else False,
+            "active_extra_usage_enabled": effective_active_extra_usage,
             "active_wsl_collision": active_collides,
             "active_remote_collision": active_collides,
             "eligible_alternates_count": eligible_count,
