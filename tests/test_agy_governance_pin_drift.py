@@ -6,9 +6,16 @@ Verifies that all tracked Mac downstream AGY governance consumers discovered dyn
 using locked Python-Markdown (`markdown.Markdown` + `Treeprocessor`), enforces strictly
 prefix/cell-anchored plugin-stamp, historical, and rollback allowlists, retains required
 governing consumer removal detection, and ties pinned upstream root-tree / manifest / canonical
-root-seal digests directly to the assigned signed AGY Git commit via the native AGY verifier
-(using a self-contained deterministic multi-commit Git fixture when a local sibling AGY checkout
-is absent in hosted CI, while preserving explicit `unverified` handling on absent commits).
+root-seal digests directly to the assigned signed AGY Git commit via the native AGY verifier.
+
+Separates three control categories explicitly per `AGENTS.md` L9 (never grading skips or partial
+runs green):
+1. Real signed-upstream verification (`test_upstream_agy_governance_identity_matches_commit_*`)
+   checks actual pinned AGY Git objects when present and explicitly skips as `unverified` when
+   absent (never substituting synthetic fixture pins).
+2. Deterministic synthetic unit fixtures always verify helper/matrix logic in local & hosted CI.
+3. Explicit absent-object and wrong-pin controls always assert `unverified` reporting on absent
+   objects and fail-closed rejection on wrong commit/tree/manifest/seal/mode pins.
 """
 
 from __future__ import annotations
@@ -516,8 +523,9 @@ def _git_has_commit(repo_dir: Path, commit_sha: str) -> bool:
     return proc.returncode == 0 and proc.stdout.strip() == "commit"
 
 
-def _find_local_agy_repo_with_commit(commit_sha: str) -> Path | None:
-    """Locate a local AGY Git checkout containing `commit_sha` without hardcoding usernames."""
+def _find_local_agy_repo_with_commit(commit_sha: str, *extra_commits: str) -> Path | None:
+    """Locate a local AGY Git checkout containing `commit_sha` (and any `extra_commits`)."""
+    required_commits = (commit_sha, *extra_commits)
     candidates: list[Path] = []
     if "AGY_SOTA_CONVERGENCE_REPO" in os.environ:
         env_override = os.environ["AGY_SOTA_CONVERGENCE_REPO"].strip()
@@ -535,11 +543,14 @@ def _find_local_agy_repo_with_commit(commit_sha: str) -> Path | None:
         )
     seen: set[Path] = set()
     for cand in candidates:
-        resolved = cand.resolve() if cand.exists() else cand
+        try:
+            resolved = cand.resolve() if cand.exists() else cand
+        except OSError:
+            continue
         if resolved in seen:
             continue
         seen.add(resolved)
-        if _git_has_commit(resolved, commit_sha):
+        if all(_git_has_commit(resolved, sha) for sha in required_commits):
             return resolved
     return None
 
@@ -1257,9 +1268,14 @@ def test_local_document_disagreement_on_manifest_digests_fails_closed() -> None:
             )
 
 
-def test_upstream_agy_governance_identity_marks_absent_commit_unverified(tmp_path: Path) -> None:
-    """Absent local AGY Git object returns explicit `unverified` (zero network, no fake-green)."""
+def test_upstream_agy_governance_identity_marks_absent_commit_unverified(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Absent-object control: absent local AGY Git objects report `unverified`, never fake-green."""
     agy_gov = _load_agy_governance_config()
+    gov_commit = agy_gov["governance_commit_sha"]
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
     empty_repo = tmp_path / "empty_git_repo"
     empty_repo.mkdir()
     subprocess.run([GIT_BIN, "init", "-q", str(empty_repo)], check=True)
@@ -1270,7 +1286,21 @@ def test_upstream_agy_governance_identity_marks_absent_commit_unverified(tmp_pat
 
     res_absent = _verify_upstream_agy_governance_identity(agy_gov=agy_gov, agy_repo=empty_repo)
     assert res_absent.status == "unverified"
-    assert agy_gov["governance_commit_sha"] in res_absent.detail
+    assert gov_commit in res_absent.detail
+
+    # Exercise the real signed-upstream control path directly with AGY objects explicitly absent:
+    # it MUST skip with an explicit `unverified` reason and NEVER substitute synthetic fixture pins.
+    for absent_override in ("", str(tmp_path / "nonexistent_agy_repo"), str(empty_repo)):
+        monkeypatch.setenv("AGY_SOTA_CONVERGENCE_REPO", absent_override)
+        assert _find_local_agy_repo_with_commit(gov_commit, plugin_commit) is None
+        with pytest.raises(pytest.skip.Exception) as exc_info:
+            test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures()
+        reason = str(exc_info.value)
+        assert "unverified" in reason.lower(), f"Expected explicit unverified skip, got {reason!r}"
+        assert gov_commit in reason, f"Expected pinned commit {gov_commit} in skip, got {reason!r}"
+        assert plugin_commit in reason, (
+            f"Expected plugin commit {plugin_commit} in skip, got {reason!r}"
+        )
 
 
 _SYNTHETIC_AGY_VERIFIER_SRC = '''"""Minimal replica of AGY `scripts/verify_manifest.py` contract."""
@@ -1369,6 +1399,7 @@ def _build_deterministic_agy_governance_fixture_repo(
         note: str,
         update_plugin: bool = False,
         route_exec_mode: int | None = None,
+        corrupt_integrity_sha: str | None = None,
     ) -> dict[str, Any]:
         if update_plugin:
             (plugin_dir / route_rel).write_bytes(new_route_bytes)
@@ -1395,7 +1426,9 @@ def _build_deterministic_agy_governance_fixture_repo(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         ).encode("utf-8")
         canonical_sha256 = hashlib.sha256(canonical_payload).hexdigest()
-        payload["integrity"]["sha256"] = canonical_sha256
+        payload["integrity"]["sha256"] = (
+            corrupt_integrity_sha if corrupt_integrity_sha is not None else canonical_sha256
+        )
         manifest_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         subprocess.run([GIT_BIN, "-C", str(repo), "add", "-A"], env=git_env, check=True)
         subprocess.run(
@@ -1419,9 +1452,15 @@ def _build_deterministic_agy_governance_fixture_repo(
     pr85 = _commit_revision("pr85", note="plugin-bump-orca-1.4.308", update_plugin=True)
     pr86 = _commit_revision("pr86", note="governance-only-pr86-raw-tree")
     pr87 = _commit_revision("pr87", note="governance-only-pr87-gate18-indented-delim")
-    # Separate branch/commit for negative mode-100755 dispatch_route.py check.
+    # Separate negative-control commits for mode-100755 dispatch_route.py & tampered manifest seal.
     bad_mode_commit = _commit_revision(
         "bad-route-mode", note="bad-mode-control", route_exec_mode=0o755
+    )
+    bad_integrity_commit = _commit_revision(
+        "bad-integrity-seal",
+        note="bad-integrity-control",
+        route_exec_mode=0o644,
+        corrupt_integrity_sha="0" * 64,
     )
 
     synthetic_agy_gov: dict[str, str] = {
@@ -1447,6 +1486,7 @@ def _build_deterministic_agy_governance_fixture_repo(
         "pr80_sha": pr80["governance_commit_sha"],
         "pr83_sha": pr83["governance_commit_sha"],
         "pr84_sha": pr84["governance_commit_sha"],
+        "pr86_sha": pr86["governance_commit_sha"],
         "expected_pr83_84_canonical_bytes": pr83["canonical_bytes"],
         "prior_revisions": (
             pr82["governance_commit_sha"],
@@ -1460,6 +1500,7 @@ def _build_deterministic_agy_governance_fixture_repo(
             pr86["governance_commit_sha"],
         },
         "bad_mode_commit": bad_mode_commit,
+        "bad_integrity_commit": bad_integrity_commit,
     }
     return repo, synthetic_agy_gov, meta
 
@@ -1597,64 +1638,48 @@ def _assert_upstream_agy_governance_identity_matrix(
     )
 
 
-def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures(
-    tmp_path: Path,
-) -> None:
-    """Multi-revision governance & independent plugin-subtree identity control via Git/AGY verifier.
+def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() -> None:
+    """Real signed-upstream governance & plugin-subtree identity control (NO synthetic fallback).
 
-    Verifies governance root tree, manifest file SHA-256, and canonical root seal against
-    `governance_commit_sha` (`35841188`, PR #87, `183,196` canonical B) AND independently verifies
+    Verifies governance root tree, manifest file SHA-256, and canonical root seal against actual
+    pinned signed AGY PR #87 (`35841188`, `183,196` canonical B) AND independently verifies
     unchanged plugin subtree (`7ad0d870`) + `dispatch_route.py` SHA-256 (`1edba802...`, mode
-    `100644`) against `practice_plugin_commit_sha` (`53cc7414`, PR #85). When a local sibling
-    `agy-sota-convergence` checkout is absent (hosted CI), executes the full assertion matrix
-    against an isolated deterministic 7-commit Git fixture with `0` skips.
+    `100644`) against `practice_plugin_commit_sha` (`53cc7414`, PR #85). When actual pinned AGY
+    Git objects are unavailable (e.g., hosted CI checking out only `mac-sota-ecosystem`), NEVER
+    substitutes synthetic fixture pins — explicitly skips as `unverified` per `AGENTS.md` L9.
     """
     agy_gov = _load_agy_governance_config()
     gov_commit = agy_gov["governance_commit_sha"]
-    agy_repo = _find_local_agy_repo_with_commit(gov_commit)
-    if agy_repo is not None:
-        _assert_upstream_agy_governance_identity_matrix(
-            agy_repo=agy_repo,
-            agy_gov=agy_gov,
-            expected_canonical_bytes=183196,
-            historical_plugin_tree_sha=HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
-            historical_route_sha256=HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256,
-            pr80_sha="d367e1cab8f90563957e62be1bf633452fe106b0",
-            pr83_sha="aa4c02c8cf17a4a5cf6e1309d48f870668313c1d",
-            pr84_sha="758473c6bc0d11ad018b3eb62090f3b9e08adff5",
-            expected_pr83_84_canonical_bytes=179760,
-            prior_revisions=PRIOR_SIGNED_AGY_REVISIONS,
-            same_plugin_tree_priors={
-                agy_gov["practice_plugin_commit_sha"],
-                "d9281ccddc892c9bacec24273ae73af4c0e3fc97",
-            },
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
+    agy_repo = _find_local_agy_repo_with_commit(gov_commit, plugin_commit)
+    if agy_repo is None:
+        pytest.skip(
+            "unverified: pinned agy-sota-convergence git objects unavailable in this checkout "
+            f"(gov={gov_commit}, plugin={plugin_commit})"
         )
-    else:
-        fixture_repo, fixture_gov, meta = _build_deterministic_agy_governance_fixture_repo(
-            tmp_path,
-            manifest_version=agy_gov["manifest_version"],
-            manifest_schema_version=agy_gov["manifest_schema_version"],
-            manifest_path=agy_gov["manifest_path"],
-        )
-        _assert_upstream_agy_governance_identity_matrix(
-            agy_repo=fixture_repo,
-            agy_gov=fixture_gov,
-            expected_canonical_bytes=meta["expected_canonical_bytes"],
-            historical_plugin_tree_sha=meta["historical_plugin_tree_sha"],
-            historical_route_sha256=meta["historical_route_sha256"],
-            pr80_sha=meta["pr80_sha"],
-            pr83_sha=meta["pr83_sha"],
-            pr84_sha=meta["pr84_sha"],
-            expected_pr83_84_canonical_bytes=meta["expected_pr83_84_canonical_bytes"],
-            prior_revisions=meta["prior_revisions"],
-            same_plugin_tree_priors=meta["same_plugin_tree_priors"],
-        )
+    _assert_upstream_agy_governance_identity_matrix(
+        agy_repo=agy_repo,
+        agy_gov=agy_gov,
+        expected_canonical_bytes=183196,
+        historical_plugin_tree_sha=HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
+        historical_route_sha256=HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256,
+        pr80_sha="d367e1cab8f90563957e62be1bf633452fe106b0",
+        pr83_sha="aa4c02c8cf17a4a5cf6e1309d48f870668313c1d",
+        pr84_sha="758473c6bc0d11ad018b3eb62090f3b9e08adff5",
+        expected_pr83_84_canonical_bytes=179760,
+        prior_revisions=PRIOR_SIGNED_AGY_REVISIONS,
+        same_plugin_tree_priors={
+            plugin_commit,
+            "d9281ccddc892c9bacec24273ae73af4c0e3fc97",
+        },
+    )
 
 
-def test_upstream_agy_governance_identity_deterministic_fixture_without_sibling(
-    tmp_path: Path,
-) -> None:
-    """Always exercise the hosted-CI deterministic multi-commit fixture & 100755 route rejection."""
+def test_synthetic_unit_fixture_agy_governance_identity_matrix(tmp_path: Path) -> None:
+    """Deterministic synthetic unit fixture verifying governance/plugin matrix helper logic.
+
+    Always runs in both local and hosted CI without claiming to verify live/signed AGY objects.
+    """
     agy_gov = _load_agy_governance_config()
     fixture_repo, fixture_gov, meta = _build_deterministic_agy_governance_fixture_repo(
         tmp_path,
@@ -1676,7 +1701,70 @@ def test_upstream_agy_governance_identity_deterministic_fixture_without_sibling(
         same_plugin_tree_priors=meta["same_plugin_tree_priors"],
     )
 
-    # Extra mode guard: dispatch_route.py committed at mode 100755 fails closed.
+
+def test_wrong_pin_agy_governance_commit_tree_manifest_seal_and_route_mode_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Wrong-pin control: wrong commit/tree/manifest/seal/plugin/mode pins fail closed.
+
+    Always runs in both local and hosted CI against an isolated deterministic fixture repository.
+    """
+    agy_gov = _load_agy_governance_config()
+    fixture_repo, fixture_gov, meta = _build_deterministic_agy_governance_fixture_repo(
+        tmp_path,
+        manifest_version=agy_gov["manifest_version"],
+        manifest_schema_version=agy_gov["manifest_schema_version"],
+        manifest_path=agy_gov["manifest_path"],
+    )
+
+    # 1. Wrong governance_commit_sha pointing at an existing prior revision fails closed.
+    wrong_commit = {**fixture_gov, "governance_commit_sha": meta["pr86_sha"]}
+    res_wrong_commit = _verify_upstream_agy_governance_identity(
+        agy_gov=wrong_commit, agy_repo=fixture_repo
+    )
+    assert res_wrong_commit.status == "failed"
+    for field in (
+        "governance_root_tree_sha",
+        "manifest_file_sha256",
+        "canonical_root_seal_sha256",
+    ):
+        assert any(field in err for err in res_wrong_commit.errors), res_wrong_commit.errors
+
+    # 2. Unknown governance_commit_sha absent from repository reports explicit `unverified`.
+    unknown_commit = {**fixture_gov, "governance_commit_sha": "a" * 40}
+    res_unknown = _verify_upstream_agy_governance_identity(
+        agy_gov=unknown_commit, agy_repo=fixture_repo
+    )
+    assert res_unknown.status == "unverified"
+
+    # 3. Individually wrong tree, manifest SHA-256, canonical seal, version, schema & plugin pins.
+    wrong_field_cases: tuple[tuple[str, str], ...] = (
+        ("governance_root_tree_sha", "1" * 40),
+        ("manifest_file_sha256", "2" * 64),
+        ("canonical_root_seal_sha256", "3" * 64),
+        ("manifest_version", "9.9.9"),
+        ("manifest_schema_version", "9.9.9"),
+        ("practice_plugin_tree_sha", "4" * 40),
+        ("practice_plugin_dispatch_route_sha256", "5" * 64),
+    )
+    for field, bad_val in wrong_field_cases:
+        mutated = {**fixture_gov, field: bad_val}
+        res = _verify_upstream_agy_governance_identity(agy_gov=mutated, agy_repo=fixture_repo)
+        assert res.status == "failed", f"Expected wrong {field} to fail closed, got {res}"
+        assert any(field in err for err in res.errors), (
+            f"Expected {field!r} in errors, got {res.errors}"
+        )
+
+    # 4. Wrong practice_plugin_commit_sha pointing to historical PR #80 fails closed.
+    wrong_plugin_commit = {**fixture_gov, "practice_plugin_commit_sha": meta["pr80_sha"]}
+    res_wrong_plugin = _verify_upstream_agy_governance_identity(
+        agy_gov=wrong_plugin_commit, agy_repo=fixture_repo
+    )
+    assert res_wrong_plugin.status == "failed"
+    assert any("practice_plugin_tree_sha" in err for err in res_wrong_plugin.errors)
+    assert any("practice_plugin_dispatch_route_sha256" in err for err in res_wrong_plugin.errors)
+
+    # 5. Wrong dispatch_route.py Git mode (100755 instead of 100644) fails closed.
     bad_mode = meta["bad_mode_commit"]
     bad_mode_gov = {
         **fixture_gov,
@@ -1689,3 +1777,18 @@ def test_upstream_agy_governance_identity_deterministic_fixture_without_sibling(
     )
     assert res_bad_mode.status == "failed"
     assert any("dispatch_route.py mode mismatch" in err for err in res_bad_mode.errors)
+
+    # 6. Tampered manifest integrity.sha256 self-check mismatch fails closed.
+    bad_int = meta["bad_integrity_commit"]
+    bad_int_gov = {
+        **fixture_gov,
+        "governance_commit_sha": bad_int["governance_commit_sha"],
+        "governance_root_tree_sha": bad_int["governance_root_tree_sha"],
+        "manifest_file_sha256": bad_int["manifest_file_sha256"],
+        "canonical_root_seal_sha256": bad_int["canonical_root_seal_sha256"],
+    }
+    res_bad_int = _verify_upstream_agy_governance_identity(
+        agy_gov=bad_int_gov, agy_repo=fixture_repo
+    )
+    assert res_bad_int.status == "failed"
+    assert any("integrity.sha256 self-check mismatch" in err for err in res_bad_int.errors)
