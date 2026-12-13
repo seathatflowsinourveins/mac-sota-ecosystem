@@ -1214,26 +1214,199 @@ check_agy_practice_pin() {
   local stamp="${HOME}/.local/state/mac-sota/agy-sota-practice.commit-sha"
   [[ -e "${plugin}" || -L "${plugin}" || -e "${stamp}" || -L "${stamp}" ]] || return 0
   local installer="${SCRIPT_DIR}/install-mac-foundation.sh"
-  local version sha
+  local version="" sha="" tree_sha="" route_rel="" route_sha256=""
   version="$(sed -nE 's/^readonly AGY_PRACTICE_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "${installer}")"
   sha="$(sed -nE 's/^readonly AGY_PRACTICE_COMMIT_SHA="([0-9a-f]{40})"$/\1/p' "${installer}")"
-  if [[ -z "${version}" || -z "${sha}" ]]; then
+  tree_sha="$(sed -nE 's/^readonly AGY_PRACTICE_TREE_SHA="([0-9a-f]{40})"$/\1/p' "${installer}")"
+  route_rel="$(sed -nE 's/^readonly AGY_PRACTICE_DISPATCH_ROUTE_REL="([^"]+)"$/\1/p' "${installer}")"
+  route_sha256="$(sed -nE 's/^readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="([0-9a-f]{64})"$/\1/p' "${installer}")"
+  if [[ -z "${version}" || -z "${sha}" || -z "${tree_sha}" || -z "${route_rel}" || -z "${route_sha256}" ]]; then
     fail "Cannot resolve agy-sota-practice installer pins"
-    return
+    return 0
   fi
-  if [[ -n "${PYTHON_BIN}" && ! -L "${plugin}" && -f "${plugin}/plugin.json" && ! -L "${plugin}/plugin.json" ]] &&
-    "${PYTHON_BIN}" -I -c 'import json, sys
+
+  local dir_ok=true
+  if [[ ! -d "${plugin}" || -L "${plugin}" ]]; then
+    fail "agy-sota-practice plugin directory missing or symlinked: ${plugin}"
+    dir_ok=false
+  elif [[ -n "${PYTHON_BIN}" && -f "${plugin}/plugin.json" && ! -L "${plugin}/plugin.json" ]] &&
+    "${PYTHON_BIN}" -IB -c 'import json, sys
 with open(sys.argv[1], encoding="utf-8") as manifest:
     sys.exit(json.load(manifest).get("version") != sys.argv[2])' "${plugin}/plugin.json" "${version}" 2>/dev/null; then
     pass "agy-sota-practice version matches ${version}"
   else
     fail "agy-sota-practice version missing or different from ${version}"
   fi
+
   if [[ -f "${stamp}" && ! -L "${stamp}" ]] && cmp -s "${stamp}" <(printf '%s\n' "${sha}"); then
     pass "agy-sota-practice commit stamp matches ${sha}"
   else
     fail "agy-sota-practice commit stamp missing or different from ${sha}"
   fi
+
+  [[ "${dir_ok}" == true ]] || return 0
+
+  if [[ -z "${PYTHON_BIN}" ]]; then
+    fail "Python 3 interpreter missing; cannot verify agy-sota-practice dispatch_route.py digest or raw plugin tree"
+    return 0
+  fi
+
+  local check_out="" line="" route_line="" tree_line=""
+  check_out="$("${PYTHON_BIN}" -IB - "${plugin}" "${route_rel}" "${route_sha256}" "${tree_sha}" <<'PY' 2>/dev/null || true
+import hashlib
+import os
+import stat
+import sys
+
+plugin_dir, route_rel, expected_route, expected_tree = sys.argv[1:5]
+root_dir = plugin_dir.rstrip("/") or "/"
+open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+
+def clean(msg):
+    return str(msg).replace("\r", " ").replace("\n", " ")
+
+
+def read_regular_raw(path):
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("symlink or non-regular entry")
+    fd = os.open(path, open_flags)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ValueError("symlink or non-regular entry")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read()
+        return fst.st_mode, data
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def check_route():
+    if not route_rel or route_rel.startswith("/"):
+        return "ROUTE_FAIL|invalid route path (%s)" % clean(route_rel)
+    parts = route_rel.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return "ROUTE_FAIL|invalid route path (%s)" % clean(route_rel)
+    cur = root_dir
+    for part in parts[:-1]:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return "ROUTE_FAIL|missing (%s)" % clean(route_rel)
+        except OSError as exc:
+            return "ROUTE_FAIL|unreadable parent (%s: %s)" % (clean(route_rel), clean(exc))
+        if not stat.S_ISDIR(st.st_mode):
+            return "ROUTE_FAIL|symlink or non-directory parent (%s)" % clean(route_rel)
+    route_path = os.path.join(cur, parts[-1])
+    try:
+        route_mode, route_data = read_regular_raw(route_path)
+    except FileNotFoundError:
+        return "ROUTE_FAIL|missing (%s)" % clean(route_rel)
+    except (OSError, ValueError) as exc:
+        return "ROUTE_FAIL|%s (%s)" % (clean(exc), clean(route_rel))
+    if route_mode & 0o111:
+        return "ROUTE_FAIL|executable bit set (mode 0o%03o, expected non-executable 100644)" % (
+            stat.S_IMODE(route_mode),
+        )
+    actual_sha256 = hashlib.sha256(route_data).hexdigest()
+    if actual_sha256 != expected_route:
+        return "ROUTE_FAIL|SHA-256 mismatch (got %s, expected %s)" % (
+            actual_sha256,
+            expected_route,
+        )
+    return "ROUTE_PASS|%s" % actual_sha256
+
+
+def hash_git_tree(dir_path, rel_prefix):
+    st_dir = os.lstat(dir_path)
+    if not stat.S_ISDIR(st_dir.st_mode):
+        raise ValueError("not a directory (%s)" % (rel_prefix or "."))
+    with os.scandir(dir_path) as it:
+        children = list(it)
+    if not children:
+        raise ValueError("unexpected empty directory (%s)" % (rel_prefix or "."))
+    entries = []
+    file_count = 0
+    for entry in children:
+        rel_name = entry.name if not rel_prefix else (rel_prefix + "/" + entry.name)
+        st = os.lstat(entry.path)
+        name_bytes = os.fsencode(entry.name)
+        if stat.S_ISDIR(st.st_mode):
+            sub_digest, sub_count = hash_git_tree(entry.path, rel_name)
+            file_count += sub_count
+            entries.append((name_bytes + b"/", b"40000 " + name_bytes + b"\0" + sub_digest))
+        elif stat.S_ISREG(st.st_mode):
+            mode_bits, data = read_regular_raw(entry.path)
+            mode = b"100755" if (mode_bits & 0o111) else b"100644"
+            bh = hashlib.sha1()
+            bh.update(("blob %d\0" % len(data)).encode("ascii"))
+            bh.update(data)
+            file_count += 1
+            entries.append((name_bytes, mode + b" " + name_bytes + b"\0" + bh.digest()))
+        else:
+            raise ValueError("unexpected symlink or non-regular entry (%s)" % rel_name)
+    entries.sort(key=lambda item: item[0])
+    body = b"".join(raw for _, raw in entries)
+    th = hashlib.sha1()
+    th.update(("tree %d\0" % len(body)).encode("ascii"))
+    th.update(body)
+    return th.digest(), file_count
+
+
+print(check_route())
+try:
+    actual_tree_bytes, total_files = hash_git_tree(root_dir, "")
+    actual_tree_hex = actual_tree_bytes.hex()
+except (OSError, ValueError) as exc:
+    print("TREE_FAIL|%s" % clean(exc))
+else:
+    if actual_tree_hex == expected_tree:
+        print("TREE_PASS|%s|%d" % (actual_tree_hex, total_files))
+    else:
+        print(
+            "TREE_FAIL|raw Git tree SHA mismatch (got %s, expected %s, files=%d; "
+            "check missing, byte/CRLF-modified, mode-flipped, or extra files)"
+            % (actual_tree_hex, expected_tree, total_files)
+        )
+PY
+)"
+  while IFS= read -r line; do
+    case "${line}" in
+      ROUTE_*) route_line="${line}" ;;
+      TREE_*) tree_line="${line}" ;;
+    esac
+  done <<< "${check_out}"
+
+  case "${route_line}" in
+    ROUTE_PASS\|*)
+      pass "agy-sota-practice dispatch_route.py SHA-256 matches ${route_sha256} (non-executable)"
+      ;;
+    ROUTE_FAIL\|*)
+      fail "agy-sota-practice dispatch_route.py drift: ${route_line#ROUTE_FAIL|}"
+      ;;
+    *)
+      fail "agy-sota-practice dispatch_route.py verification failed unexpectedly"
+      ;;
+  esac
+
+  case "${tree_line}" in
+    TREE_PASS\|*)
+      local tree_meta="${tree_line#TREE_PASS|}"
+      local tree_count="${tree_meta#*|}"
+      pass "agy-sota-practice raw plugin tree matches ${tree_sha} (${tree_count} files)"
+      ;;
+    TREE_FAIL\|*)
+      fail "agy-sota-practice raw plugin tree drift: ${tree_line#TREE_FAIL|}"
+      ;;
+    *)
+      fail "agy-sota-practice raw plugin tree verification failed unexpectedly"
+      ;;
+  esac
 }
 
 # Strict validation across all installed off-repo plugins

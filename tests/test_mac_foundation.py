@@ -1824,7 +1824,8 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     assert f"already at pinned {pinned_ver}@{pinned_sha}" not in res_missing_route.stdout
 
     # 4. Exact pinned version + stamp + matching non-executable dispatch_route.py + matching
-    #    global npm: installs must skip cleanly (hermetic synthetic installer mirror for CI parity).
+    #    raw unfiltered Git tree SHA + matching global npm: installs must skip cleanly
+    #    (hermetic synthetic installer mirror for CI parity).
     fixture_route = (
         plugin_dir / "skills" / "cross-session-handoff" / "scripts" / "dispatch_route.py"
     )
@@ -1834,17 +1835,62 @@ def test_installer_upgrades_stale_agy_practice_and_promptfoo_versions(tmp_path: 
     fixture_route.chmod(0o644)
     import hashlib
 
+    def _raw_git_tree_sha(root: Path) -> str:
+        def _hash_dir(cur: Path) -> bytes:
+            entries: list[tuple[bytes, bytes]] = []
+            for child in cur.iterdir():
+                name_b = os.fsencode(child.name)
+                if child.is_dir():
+                    entries.append((name_b + b"/", b"40000 " + name_b + b"\0" + _hash_dir(child)))
+                else:
+                    data = child.read_bytes()
+                    mode = b"100755" if (child.lstat().st_mode & 0o111) else b"100644"
+                    blob = hashlib.sha1(
+                        f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False
+                    ).digest()
+                    entries.append((name_b, mode + b" " + name_b + b"\0" + blob))
+            entries.sort(key=lambda item: item[0])
+            body = b"".join(raw for _, raw in entries)
+            return hashlib.sha1(
+                f"tree {len(body)}\0".encode("ascii") + body, usedforsecurity=False
+            ).digest()
+
+        return _hash_dir(root).hex()
+
     fixture_sha256 = hashlib.sha256(fixture_bytes).hexdigest()
+    fixture_tree_sha = _raw_git_tree_sha(plugin_dir)
     mirror_repo = tmp_path / "mirror_repo"
     (mirror_repo / "scripts").mkdir(parents=True)
     for link_name in ("core", "launchd", "plugins"):
         (mirror_repo / link_name).symlink_to(REPO_ROOT / link_name)
     mirror_installer = mirror_repo / "scripts" / "install-mac-foundation.sh"
+    # 4a. Matching dispatch_route.py alone (without matching raw full tree SHA) must NOT skip.
     mirror_installer.write_text(
         re.sub(
             r'readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="[0-9a-f]{64}"',
             f'readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="{fixture_sha256}"',
             installer_src,
+            count=1,
+        ),
+        encoding="utf-8",
+    )
+    res_tree_mismatch = subprocess.run(
+        [BASH_BIN, str(mirror_installer), "--dry-run", "--skip-doctor"],
+        cwd=mirror_repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "git fetch --depth 1" in res_tree_mismatch.stdout
+    assert f"already at pinned {pinned_ver}@{pinned_sha}" not in res_tree_mismatch.stdout
+
+    # 4b. Matching version + stamp + dispatch_route.py SHA-256 + full raw tree SHA skips cleanly.
+    mirror_installer.write_text(
+        re.sub(
+            r'readonly AGY_PRACTICE_TREE_SHA="[0-9a-f]{40}"',
+            f'readonly AGY_PRACTICE_TREE_SHA="{fixture_tree_sha}"',
+            mirror_installer.read_text(encoding="utf-8"),
             count=1,
         ),
         encoding="utf-8",

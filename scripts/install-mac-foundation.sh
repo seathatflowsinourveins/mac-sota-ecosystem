@@ -20,8 +20,8 @@ readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-# Settled AGY governance main: 53cc7414ac2a1e357ca4ef76d15e99bddde9c608 (PR #85, root tree 947fc0caf0741ed8cf3c01a480c615c3d43c36b3).
-# Signed agy-sota-practice v3.4.0 plugin payload stamp, changed subtree (7ad0d870, 25 files, 242,166 bytes), and dispatch_route.py SHA-256 (Git mode 100644, non-executable):
+# Settled AGY governance main: d9281ccddc892c9bacec24273ae73af4c0e3fc97 (PR #86, root tree a117510ca74c3c7211ca1418d383fe6f76d650dc).
+# Unchanged agy-sota-practice v3.4.0 plugin payload stamp (0 diff lines from AGY PR #85 -> #86), subtree (7ad0d870, 25 files, 242,166 bytes), and dispatch_route.py SHA-256 (Git mode 100644, non-executable):
 readonly AGY_PRACTICE_VERSION="3.4.0"
 readonly AGY_PRACTICE_COMMIT_SHA="53cc7414ac2a1e357ca4ef76d15e99bddde9c608"
 readonly AGY_PRACTICE_TREE_SHA="7ad0d870eebd4ee8a41d27df72e53ffa44d43453"
@@ -3871,40 +3871,126 @@ except Exception:
 PY
 }
 
-# Shared early-exit guard for both dry-run and non-dry reuse paths:
+# Shared early-exit & post-install guard for both dry-run and non-dry reuse paths:
 # requires matching plugin version, non-symlink commit stamp, regular non-symlink
-# dispatch_route.py whose SHA-256 equals AGY_PRACTICE_DISPATCH_ROUTE_SHA256, and
-# Git executable-bit identity (owner-execute bit unset, matching Git mode 100644
-# checked by post-install `git -c core.filemode=true diff --no-index`).
-# Verifies Git executable-bit identity only (not full POSIX permissions) and never mutates files.
+# dispatch_route.py (non-executable, SHA-256 == AGY_PRACTICE_DISPATCH_ROUTE_SHA256),
+# AND full raw unfiltered recursive Git tree SHA-1 equality against AGY_PRACTICE_TREE_SHA.
+# Walks the live installed plugin directory directly from disk via `python3 -IB`
+# (os.lstat + raw bytes, POSIX executable bit `st_mode & 0o111`, exact Git tree sort
+# order, rejecting symlinks, non-regular entries, empty directories, and unallowlisted
+# extra/ignored files without invoking Git index filters or mutating files).
+# Pass `--tree-only <plugin_dir>` to verify only the raw unfiltered Git tree SHA-1.
 is_agy_practice_plugin_pinned() {
-  local plugin_dir="$1"
-  local stamp_file="$2"
-  local installed_ver="$3"
+  local tree_only=false
+  if [[ "${1:-}" == "--tree-only" ]]; then
+    tree_only=true
+    shift
+  fi
+  local plugin_dir="${1:-}"
+  local stamp_file="${2:-}"
+  local installed_ver="${3:-}"
   local route_rel="${AGY_PRACTICE_DISPATCH_ROUTE_REL:-skills/cross-session-handoff/scripts/dispatch_route.py}"
-  local route_file="${plugin_dir}/${route_rel}"
+  local expected_route=""
   local py_bin=""
 
-  [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" ]] || return 1
-  [[ -f "${stamp_file}" && ! -L "${stamp_file}" ]] || return 1
-  cmp -s "${stamp_file}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}") || return 1
-  [[ -f "${route_file}" && ! -L "${route_file}" ]] || return 1
-  [[ -n "${AGY_PRACTICE_DISPATCH_ROUTE_SHA256:-}" ]] || return 1
+  [[ -n "${plugin_dir}" && -d "${plugin_dir}" && ! -L "${plugin_dir}" ]] || return 1
+  [[ "${AGY_PRACTICE_TREE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 1
+
+  if [[ "${tree_only}" != true ]]; then
+    [[ "${installed_ver}" == "${AGY_PRACTICE_VERSION}" ]] || return 1
+    [[ -f "${stamp_file}" && ! -L "${stamp_file}" ]] || return 1
+    cmp -s "${stamp_file}" <(printf '%s\n' "${AGY_PRACTICE_COMMIT_SHA}") || return 1
+    [[ "${AGY_PRACTICE_DISPATCH_ROUTE_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] || return 1
+    expected_route="${AGY_PRACTICE_DISPATCH_ROUTE_SHA256}"
+  else
+    route_rel=""
+  fi
+
   py_bin="$(resolve_python_bin)" || return 1
-  "${py_bin}" -I - "${route_file}" "${AGY_PRACTICE_DISPATCH_ROUTE_SHA256}" <<'PY' 2>/dev/null
-import hashlib, os, stat, sys
-path, expected = sys.argv[1], sys.argv[2]
-try:
+  "${py_bin}" -IB - "${plugin_dir}" "${AGY_PRACTICE_TREE_SHA}" "${route_rel}" "${expected_route}" <<'PY' 2>/dev/null
+import hashlib
+import os
+import stat
+import sys
+
+plugin_dir, expected_tree, route_rel, expected_route = sys.argv[1:5]
+root_dir = plugin_dir.rstrip("/") or "/"
+open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+
+def read_regular_raw(path):
     st = os.lstat(path)
-except OSError:
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("non-regular file")
+    fd = os.open(path, open_flags)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ValueError("non-regular file")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read()
+        return fst.st_mode, data
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def hash_git_tree(dir_path):
+    st_dir = os.lstat(dir_path)
+    if not stat.S_ISDIR(st_dir.st_mode):
+        raise ValueError("not a directory")
+    with os.scandir(dir_path) as it:
+        children = list(it)
+    if not children:
+        raise ValueError("empty directory")
+    entries = []
+    for entry in children:
+        st = os.lstat(entry.path)
+        name_bytes = os.fsencode(entry.name)
+        if stat.S_ISDIR(st.st_mode):
+            sub_digest = hash_git_tree(entry.path)
+            entries.append((name_bytes + b"/", b"40000 " + name_bytes + b"\0" + sub_digest))
+        elif stat.S_ISREG(st.st_mode):
+            mode_bits, data = read_regular_raw(entry.path)
+            mode = b"100755" if (mode_bits & 0o111) else b"100644"
+            bh = hashlib.sha1()
+            bh.update(("blob %d\0" % len(data)).encode("ascii"))
+            bh.update(data)
+            entries.append((name_bytes, mode + b" " + name_bytes + b"\0" + bh.digest()))
+        else:
+            raise ValueError("unsupported entry type")
+    entries.sort(key=lambda item: item[0])
+    body = b"".join(raw for _, raw in entries)
+    th = hashlib.sha1()
+    th.update(("tree %d\0" % len(body)).encode("ascii"))
+    th.update(body)
+    return th.digest()
+
+
+try:
+    if expected_route:
+        if not route_rel or route_rel.startswith("/"):
+            sys.exit(1)
+        parts = route_rel.split("/")
+        if any(p in ("", ".", "..") for p in parts):
+            sys.exit(1)
+        cur = root_dir
+        for part in parts[:-1]:
+            cur = os.path.join(cur, part)
+            if not stat.S_ISDIR(os.lstat(cur).st_mode):
+                sys.exit(1)
+        route_path = os.path.join(cur, parts[-1])
+        route_mode, route_data = read_regular_raw(route_path)
+        if route_mode & 0o111:
+            sys.exit(1)
+        if hashlib.sha256(route_data).hexdigest() != expected_route:
+            sys.exit(1)
+    actual_tree = hash_git_tree(root_dir).hex()
+except (OSError, ValueError):
     sys.exit(1)
-if not stat.S_ISREG(st.st_mode) or (st.st_mode & stat.S_IXUSR):
-    sys.exit(1)
-h = hashlib.sha256()
-with open(path, "rb") as fh:
-    for chunk in iter(lambda: fh.read(65536), b""):
-        h.update(chunk)
-sys.exit(0 if h.hexdigest() == expected else 1)
+
+sys.exit(0 if actual_tree == expected_tree else 1)
 PY
 }
 
@@ -4107,7 +4193,7 @@ install_agy_practice_plugin() {
     mkdir -p "${checkout_dir}"
     git -C "${checkout_dir}" init --quiet
     git -C "${checkout_dir}" fetch --quiet --depth 1 "${AGY_PRACTICE_REPO_URL}" "${AGY_PRACTICE_COMMIT_SHA}"
-    git -C "${checkout_dir}" checkout --quiet FETCH_HEAD
+    git -C "${checkout_dir}" -c core.autocrlf=false -c core.filemode=true checkout --quiet FETCH_HEAD
 
     actual_sha="$(git -C "${checkout_dir}" rev-parse HEAD)"
     [[ "${actual_sha}" == "${AGY_PRACTICE_COMMIT_SHA}" ]] || die "agy-sota-practice checkout SHA mismatch: got ${actual_sha}, expected ${AGY_PRACTICE_COMMIT_SHA}"
@@ -4157,6 +4243,7 @@ install_agy_practice_plugin() {
     if agy plugin install "${staged_plugin}" &&
       [[ -d "${tx_live_dir}" && ! -L "${tx_live_dir}" ]] &&
       git -c core.filemode=true diff --no-index --quiet --no-ext-diff -- "${staged_plugin}" "${tx_live_dir}" &&
+      is_agy_practice_plugin_pinned --tree-only "${tx_live_dir}" &&
       [[ ! -d "${tx_stamp_file}" ]] && mv -f "${stamp_tmp}" "${tx_stamp_file}"; then
       stamp_tmp=""
       : > "${tx_commit_marker}"

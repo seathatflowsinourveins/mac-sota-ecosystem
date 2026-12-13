@@ -475,17 +475,98 @@ def test_doctor_rtk_retired_shim_upstream_parity_and_non_exec_handling(tmp_path:
 
 
 def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path) -> None:
+    import hashlib
+
     fake_home, mock_bin = _make_clean_home(tmp_path)
     practice = fake_home / ".gemini/config/plugins/agy-sota-practice"
     practice.mkdir()
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
-    # Settled AGY governance main and changed agy-sota-practice v3.4.0 plugin subtree
-    # both resolve at signed AGY PR #85 (53cc7414ac2a1e357ca4ef76d15e99bddde9c608 / 7ad0d870).
+    # Settled AGY governance main is d9281ccddc892c9bacec24273ae73af4c0e3fc97 (PR #86);
+    # unchanged agy-sota-practice v3.4.0 plugin-stamp stays pinned at signed AGY PR #85 (7ad0d870).
     version = "3.4.0"
-    sha = "53cc7414ac2a1e357ca4ef76d15e99bddde9c608"  # signed AGY PR #85 plugin-stamp commit
-    manifest.write_text(json.dumps({"version": version}))
+    sha = "53cc7414ac2a1e357ca4ef76d15e99bddde9c608"  # unchanged plugin-stamp commit (AGY PR #85)
+    manifest.write_text(json.dumps({"version": version}) + "\n", encoding="utf-8")
+    stamp.write_text(sha + "\n", encoding="utf-8")
+
+    # 1. Real doctor must reject an incomplete plugin directory containing only plugin.json.
+    rc_incomplete, data_incomplete = _run_doctor_json(fake_home, mock_bin)
+    assert rc_incomplete != 0
+    assert any("dispatch_route.py drift" in msg for msg in data_incomplete["failures"])
+    assert any("raw plugin tree drift" in msg for msg in data_incomplete["failures"])
+
+    # 2. Populate complete synthetic fixture and mirror doctor + installer pins for hermetic CI.
+    route_file = practice / "skills/cross-session-handoff/scripts/dispatch_route.py"
+    route_file.parent.mkdir(parents=True)
+    route_bytes = b"#!/usr/bin/env python3\nMAC_ORCA_VERSION = '1.4.308'\n"
+    route_file.write_bytes(route_bytes)
+    route_file.chmod(0o644)
+    exec_script = practice / "scripts/pre_tool_fail_closed.py"
+    exec_script.parent.mkdir(parents=True)
+    exec_script.write_bytes(b"#!/usr/bin/env python3\nprint('ok')\n")
+    exec_script.chmod(0o755)
+
+    def _raw_tree_sha(root: Path) -> str:
+        def _walk(cur: Path) -> bytes:
+            entries: list[tuple[bytes, bytes]] = []
+            for child in cur.iterdir():
+                name_b = os.fsencode(child.name)
+                if child.is_dir():
+                    entries.append((name_b + b"/", b"40000 " + name_b + b"\0" + _walk(child)))
+                else:
+                    data = child.read_bytes()
+                    mode = b"100755" if (child.lstat().st_mode & 0o111) else b"100644"
+                    blob = hashlib.sha1(
+                        f"blob {len(data)}\0".encode("ascii") + data, usedforsecurity=False
+                    ).digest()
+                    entries.append((name_b, mode + b" " + name_b + b"\0" + blob))
+            entries.sort(key=lambda item: item[0])
+            body = b"".join(raw for _, raw in entries)
+            return hashlib.sha1(
+                f"tree {len(body)}\0".encode("ascii") + body, usedforsecurity=False
+            ).digest()
+
+        return _walk(root).hex()
+
+    fixture_route_sha = hashlib.sha256(route_bytes).hexdigest()
+    fixture_tree_sha = _raw_tree_sha(practice)
+    mirror_repo = tmp_path / "mirror_doctor_repo"
+    (mirror_repo / "scripts").mkdir(parents=True)
+    if (REPO_ROOT / ".venv").exists():
+        (mirror_repo / ".venv").symlink_to(REPO_ROOT / ".venv")
+    mirror_doctor = mirror_repo / "scripts" / "doctor-mac-foundation.sh"
+    shutil.copy2(DOCTOR_SCRIPT, mirror_doctor)
+    installer_patched = (REPO_ROOT / "scripts" / "install-mac-foundation.sh").read_text(
+        encoding="utf-8"
+    )
+    installer_patched = re.sub(
+        r'readonly AGY_PRACTICE_TREE_SHA="[0-9a-f]{40}"',
+        f'readonly AGY_PRACTICE_TREE_SHA="{fixture_tree_sha}"',
+        installer_patched,
+        count=1,
+    )
+    installer_patched = re.sub(
+        r'readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="[0-9a-f]{64}"',
+        f'readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="{fixture_route_sha}"',
+        installer_patched,
+        count=1,
+    )
+    (mirror_repo / "scripts" / "install-mac-foundation.sh").write_text(
+        installer_patched, encoding="utf-8"
+    )
+
+    def _run_mirrored() -> tuple[int, dict[str, Any]]:
+        proc = subprocess.run(
+            [BASH_BIN, str(mirror_doctor), "--json"],
+            env={"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode, json.loads(proc.stdout)
+
+    stamp.unlink()
     for old in (
         None,
         "1086d874832ae0d7b17b71b50d74ae2e2c69aad4\n",
@@ -512,16 +593,24 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
         sha + "\nextra\n",
     ):
         if old is not None:
-            stamp.write_text(old)
-        rc, data = _run_doctor_json(fake_home, mock_bin)
+            stamp.write_text(old, encoding="utf-8")
+        rc, data = _run_mirrored()
         assert rc != 0
         assert any("practice commit stamp" in message for message in data["failures"])
-    stamp.write_text(sha + "\n")
-    assert _run_doctor_json(fake_home, mock_bin)[0] == 0
-    manifest.write_text(json.dumps({"version": "3.3.13"}))
-    rc, data = _run_doctor_json(fake_home, mock_bin)
+    stamp.write_text(sha + "\n", encoding="utf-8")
+    rc_ok, data_ok = _run_mirrored()
+    assert rc_ok == 0, f"Unexpected failure on clean fixture: {data_ok}"
+    manifest.write_text(json.dumps({"version": "3.3.13"}) + "\n", encoding="utf-8")
+    rc, data = _run_mirrored()
     assert rc != 0
     assert any("practice version" in message for message in data["failures"])
+    assert any("raw plugin tree drift" in message for message in data["failures"])
+    # Missing plugin directory with existing stamp distinguishes missing dir from stamp mismatch.
+    shutil.rmtree(practice)
+    rc_missing_dir, data_missing_dir = _run_mirrored()
+    assert rc_missing_dir != 0
+    assert any("plugin directory missing or symlinked" in m for m in data_missing_dir["failures"])
+    assert not any("practice commit stamp" in m for m in data_missing_dir["failures"])
 
 
 def test_agy_cli_pin_parity_and_mismatch_warning(tmp_path: Path) -> None:
