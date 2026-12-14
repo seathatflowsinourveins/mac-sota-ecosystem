@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fail-closed ARM64 macOS launcher for microsoft/markitdown markitdown-mcp (MIT, pinned 0.0.1a8).
+# Fail-closed ARM64 macOS launcher for microsoft/markitdown markitdown-mcp (MIT, pinned 0.0.1a9).
 set -euo pipefail
 
 fail_closed() {
@@ -7,7 +7,7 @@ fail_closed() {
   exit 78
 }
 
-readonly MARKITDOWN_MCP_VERSION="0.0.1a8"
+readonly MARKITDOWN_MCP_VERSION="0.0.1a9"
 
 for arg in "$@"; do
   case "${arg}" in

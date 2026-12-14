@@ -720,7 +720,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
     _clone_parity_tree(t_ver)
     up_md = t_ver / "UPSTREAM.md"
     up_md.write_text(
-        up_md.read_text(encoding="utf-8").replace("`2026.12.3`", "`2026.11.00`", 1),
+        up_md.read_text(encoding="utf-8").replace("`2026.12.4`", "`2026.11.00`", 1),
         encoding="utf-8",
     )
     errs, _ = check_upstream_drift.check_parity(t_ver)
@@ -2844,7 +2844,7 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
         ),
         (
             "stale_mise_job2",
-            'version: "2026.12.3"',
+            'version: "2026.12.4"',
             'version: "2026.12.0"',
             "macos-arm64-native",
             "jdx/mise-action",

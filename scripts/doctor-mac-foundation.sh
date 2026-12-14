@@ -34,14 +34,14 @@ readonly OLLAMA_NUM_PARALLEL_CAP="1"
 readonly CODEX_DEFAULT_MODEL="gpt-6.3-astra"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
-# Recorded Mac upstream-stable interactive harness baselines (2026-12-11; 7-kept-runtime parity, ADR-0004).
+# Recorded Mac upstream-stable interactive harness baselines (2026-12-14; 7-kept-runtime parity, ADR-0004).
 # Harnesses follow upstream stable per machine (NOT 7-day lockfile promotions); drift emits WARN (never fatal FAIL).
-readonly RECORDED_MAC_AGY_VERSION="1.5.28"
+readonly RECORDED_MAC_AGY_VERSION="1.5.30"
 readonly RECORDED_MAC_CODEX_VERSION="0.177.3"
 readonly RECORDED_MAC_OPENCODE_VERSION="2.5.1"
-readonly RECORDED_MAC_CLAUDE_VERSION="2.1.341"
+readonly RECORDED_MAC_CLAUDE_VERSION="2.1.346"
 readonly RECORDED_MAC_ORCA_VERSION="1.4.308"
-readonly RECORDED_MAC_OMP_VERSION="19.4.10"
+readonly RECORDED_MAC_OMP_VERSION="19.6.0"
 readonly RECORDED_MAC_HERMES_VERSION="1.0.0"
 readonly RECORDED_MAC_GEMINI_CLI_VERSION="0.72.0"
 
@@ -1514,7 +1514,7 @@ home = pathlib.Path(sys.argv[1])
 # Retired global shims matching upstream agy-sota-convergence scripts/audit_ecosystem_hygiene.py
 # (RETIRED_SHIM_NAMES, including rtk parity from Manifest v3.4.4).
 # ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-0007,
-# while retaining omp 19.4.10 among the 7 kept runtimes (2026-12-10 amendment).
+# while retaining omp 19.6.0 among the 7 kept runtimes (2026-12-10/2026-12-14 amendment).
 retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk", "omniroute")
 retired_names = frozenset(retired_order)
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))

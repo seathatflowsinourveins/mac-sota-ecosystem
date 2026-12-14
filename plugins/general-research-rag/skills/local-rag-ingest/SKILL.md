@@ -59,7 +59,7 @@ Provide a deterministic, domain-neutral workflow on Apple Silicon macOS for inde
 ## Limitations
 
 - `rag-docling` downloads local layout/OCR weights on first run and uses more RAM on scanned 100+ page PDFs.
-- `rag-markitdown` (`0.0.1a8`) is pre-1.0 and uses heuristic text extraction; route multi-column or formula-heavy PDFs to `rag-docling`.
+- `rag-markitdown` (`0.0.1a9`) is pre-1.0 and uses heuristic text extraction; route multi-column or formula-heavy PDFs to `rag-docling`.
 - `rag-fetch` blocks private/RFC1918/loopback/metadata IPs and `br`/`zstd` responses over 5 MiB by design.
 
 ## Troubleshooting
