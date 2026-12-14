@@ -626,6 +626,42 @@ def test_migrate_managed_job_only_after_replacement_is_ready(tmp_path):
     assert migrate().returncode == 0
 
 
+def test_migrate_allows_admitted_on_demand_omniroute_shim_without_legacy_gateway(tmp_path):
+    """ADR-0004 (2026-12-14): on-demand omniroute shim alone must not block foundation updates."""
+    shim = tmp_path / ".local/share/mise/shims/omniroute"
+    shim.parent.mkdir(parents=True)
+    shim.write_text("#!/bin/sh\nexit 0\n")
+    shim.chmod(0o755)
+    ctl = tmp_path / "bin/launchctl"
+    ctl.parent.mkdir(parents=True)
+    ctl.write_text("#!/bin/sh\nexit 113\n")
+    ctl.chmod(0o755)
+
+    res_default = run_installer(tmp_path, "migrate_legacy_gateway")
+    assert res_default.returncode == 0, res_default.stderr
+    assert shim.exists()
+
+    res_launchd = run_installer(tmp_path, "WITH_LAUNCHD=true; migrate_legacy_gateway")
+    assert res_launchd.returncode == 0, res_launchd.stderr
+    assert shim.exists()
+
+    # Retired org.omniroute.local.plist must still fail closed without --with-launchd.
+    legacy_plist = tmp_path / "Library/LaunchAgents/org.omniroute.local.plist"
+    legacy_plist.parent.mkdir(parents=True)
+    legacy_plist.write_text("<plist/>\n")
+    res_plist = run_installer(tmp_path, "migrate_legacy_gateway")
+    assert res_plist.returncode != 0
+    assert "Legacy gateway detected" in res_plist.stderr
+    legacy_plist.unlink()
+
+    # Retired npm-omniroute/3.8.54 install must still fail closed without --with-launchd.
+    legacy_store = tmp_path / ".local/share/mise/installs/npm-omniroute/3.8.54"
+    legacy_store.mkdir(parents=True)
+    res_store = run_installer(tmp_path, "migrate_legacy_gateway")
+    assert res_store.returncode != 0
+    assert "Legacy gateway detected" in res_store.stderr
+
+
 def test_catalog_provision_repairs_incomplete_data_then_reuses_cache(tmp_path):
     catalog = tmp_path / ".local/share/mac-sota/bifrost/v2.7.0/pricing.json"
     catalog.parent.mkdir(parents=True)

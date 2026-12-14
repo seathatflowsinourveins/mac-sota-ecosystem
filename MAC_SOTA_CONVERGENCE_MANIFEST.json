@@ -315,7 +315,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "bdd942431eb80e878b1016c6fc78359724a5515ad98e9d154511f53902111f3c"
+      "sha256": "aa5d9db42e1fbf2c27f8eb278040556651d50d988aeff2c5f8ed9246ccc5a205"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -736,8 +736,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 164730,
-      "sha256": "bdd942431eb80e878b1016c6fc78359724a5515ad98e9d154511f53902111f3c"
+      "bytes": 164972,
+      "sha256": "aa5d9db42e1fbf2c27f8eb278040556651d50d988aeff2c5f8ed9246ccc5a205"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "3d5faf4b3dfa7a75c5aa252bba603f78de056d4e0ace2e4d6f20816ee40af565"
+  "corpus_sha256": "56a1aea7ad05e3b3b1fa349ac7e2a8ad23c021dd37537709edb64a7a5ca29169"
 }
