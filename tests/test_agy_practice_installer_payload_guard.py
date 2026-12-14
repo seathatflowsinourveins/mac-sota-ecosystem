@@ -38,10 +38,10 @@ GIT_BIN = shutil.which("git") or "/usr/bin/git"
 ROUTE_REL = Path("skills/cross-session-handoff/scripts/dispatch_route.py")
 HOOKS_REL = Path("scripts/cross_session_hooks.py")
 EXEC_REL = Path("scripts/pre_tool_fail_closed.py")
-SIGNED_7AD0D870_BLOB_PREFIXES: dict[Path, tuple[str, str]] = {
+SIGNED_AFC5F844_BLOB_PREFIXES: dict[Path, tuple[str, str]] = {
     HOOKS_REL: ("100755", "f1f86217"),
     EXEC_REL: ("100755", "0604445d"),
-    ROUTE_REL: ("100644", "96dbfb7f"),
+    ROUTE_REL: ("100644", "38a79e25"),
 }
 NON_OWNER_EXEC_MODES: tuple[int, ...] = (0o645, 0o654, 0o655)
 OWNER_EXEC_MODES: tuple[int, ...] = (0o744, 0o745, 0o754, 0o755)
@@ -759,11 +759,11 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
     _assert_state(True, 0, 25)
 
 
-def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
-    """Real signed-upstream 25-file 7ad0d870 payload control (NO synthetic fallback).
+def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
+    """Real signed-upstream 25-file afc5f844 payload control (NO synthetic fallback).
 
-    Verifies the actual pinned signed AGY PR #85 plugin payload (`practice_plugin_commit_sha` /
-    `7ad0d870` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
+    Verifies the actual pinned signed AGY PR #91 plugin payload (`practice_plugin_commit_sha` /
+    `afc5f844` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
     `scripts/install-mac-foundation.sh`. When the pinned AGY Git objects are absent (e.g. hosted
     CI checking out only `mac-sota-ecosystem`), NEVER substitutes a synthetic tree or mirrored
     doctor — explicitly skips as `unverified`.
@@ -802,8 +802,8 @@ def test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(tmp_path
         tree_sha=pinned_tree_sha,
         route_sha256=pinned_route_sha256,
         doctor_script=DOCTOR,
-        expected_blob_prefixes=SIGNED_7AD0D870_BLOB_PREFIXES,
-        source_label="real_signed_agy_pr85_checkout",
+        expected_blob_prefixes=SIGNED_AFC5F844_BLOB_PREFIXES,
+        source_label="real_signed_agy_pr91_checkout",
     )
 
 
@@ -833,7 +833,7 @@ def test_absent_agy_objects_real_25file_payload_control_reports_unverified(
         probe_dir = tmp_path / f"absent_probe_{idx}"
         probe_dir.mkdir()
         with pytest.raises(pytest.skip.Exception) as exc_info:
-            test_signed_agy_pr85_25file_plugin_tree_executable_identity_control(probe_dir)
+            test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(probe_dir)
         reason = str(exc_info.value)
         assert "unverified" in reason.lower(), f"Expected explicit unverified skip, got {reason!r}"
         assert pinned_commit in reason, (
@@ -1355,7 +1355,7 @@ def _seed_clean_doctor_home(root: Path) -> tuple[Path, Path]:
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.28; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)

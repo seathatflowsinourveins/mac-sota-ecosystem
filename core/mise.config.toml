@@ -6,9 +6,9 @@ python = "3.13"
 node = "24"
 uv = "0.13.12"
 just = "1.59.0"
-fnox = "1.50.0"
+fnox = "1.51.0"
 age = "1.4.0"
-prek = "0.6.0"
+prek = "0.6.1"
 ruff = "0.17.6"
 ty = "1.1.0"
 ast-grep = "0.51.3"
@@ -32,7 +32,7 @@ PROMPTFOO_DISABLE_UPDATE = "1"
 PROMPTFOO_DISABLE_REMOTE_GENERATION = "1"
 
 # Declarative Agent Skill Pins (SSOT: UPSTREAM_MAP.toml [pinned_skills], 2026-12-12).
-# Wave 4 promotes CI mise to 2026.12.3; kept commented for the opt-in experimental `[skills]`
+# Wave 5A promotes CI mise to 2026.12.4; kept commented for the opt-in experimental `[skills]`
 # pilot (explicit review-by / expiry date: 2026-12-26):
 # [skills]
 # impeccable = { source = "github:pbakaus/impeccable", ref = "bc91dceb9443dfa14e8c2f4b1e50cfeb30a8d382" }

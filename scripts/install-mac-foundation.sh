@@ -10,7 +10,7 @@ LAUNCHD_DIR="${ROOT_DIR}/launchd"
 PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 
-readonly MISE_VERSION_PIN="v2026.12.3"
+readonly MISE_VERSION_PIN="v2026.12.4"
 readonly CODEBASE_MEMORY_VERSION="0.12.1"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
 readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"
@@ -20,13 +20,13 @@ readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-# Settled AGY governance main: 358411886c778914fc09bdf7e881f6321a1dd470 (PR #87, root tree c26129d54a6360b01ac28e54ba5791a9406acf56).
-# Unchanged agy-sota-practice v3.4.0 plugin payload stamp (0 diff lines from AGY PR #85 -> #86 -> #87), subtree (7ad0d870, 25 files, 242,166 bytes), and dispatch_route.py SHA-256 (Git mode 100644, owner-execute bit unset):
+# Settled AGY governance main: afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77 (PR #91, root tree 646328592eb25d0d12f842768471b71bc145b7ca).
+# Updated agy-sota-practice v3.4.0 plugin payload stamp (AGY PR #91 Item 483 dispatch_route.py catalog freshness contract), subtree (afc5f844, 25 files, 247,018 bytes), and dispatch_route.py SHA-256 (Git mode 100644, owner-execute bit unset):
 readonly AGY_PRACTICE_VERSION="3.4.0"
-readonly AGY_PRACTICE_COMMIT_SHA="53cc7414ac2a1e357ca4ef76d15e99bddde9c608"
-readonly AGY_PRACTICE_TREE_SHA="7ad0d870eebd4ee8a41d27df72e53ffa44d43453"
+readonly AGY_PRACTICE_COMMIT_SHA="afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77"
+readonly AGY_PRACTICE_TREE_SHA="afc5f844c86dda5a09c6f5e2f73266977a53eed7"
 readonly AGY_PRACTICE_DISPATCH_ROUTE_REL="skills/cross-session-handoff/scripts/dispatch_route.py"
-readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="1edba802790be66c0878bb0c0d10e2525a43ac9d1d2a600fb9f63de8e19f4d6d"
+readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="dc62bb32d2422603b0107e6341ff99c92d8a9a993fed60b72a7dca874af45a2a"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"

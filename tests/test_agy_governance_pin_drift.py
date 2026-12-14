@@ -50,8 +50,11 @@ STALE_AGY_GOVERNANCE_FULL_SHAS: tuple[str, ...] = (
     "6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad",  # AGY PR #82 (superseded)
     "aa4c02c8cf17a4a5cf6e1309d48f870668313c1d",  # AGY PR #83 (superseded)
     "758473c6bc0d11ad018b3eb62090f3b9e08adff5",  # AGY PR #84 (superseded)
-    "53cc7414ac2a1e357ca4ef76d15e99bddde9c608",  # AGY PR #85 (superseded gov; plugin-stamp only)
-    "d9281ccddc892c9bacec24273ae73af4c0e3fc97",  # AGY PR #86 (superseded gov)
+    "53cc7414ac2a1e357ca4ef76d15e99bddde9c608",  # AGY PR #85 (superseded)
+    "d9281ccddc892c9bacec24273ae73af4c0e3fc97",  # AGY PR #86 (superseded)
+    "358411886c778914fc09bdf7e881f6321a1dd470",  # AGY PR #87 (superseded)
+    "9891ffed6d2a2d295ddff46c9ecdca1310198315",  # AGY PR #88 (superseded)
+    "ea5f9a76b5b681fd72887f023118ef707fbddbf3",  # AGY PR #89 (superseded)
 )
 STALE_AGY_GOVERNANCE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_GOVERNANCE_FULL_SHAS
@@ -63,11 +66,15 @@ STALE_AGY_ROOT_TREE_FULL_SHAS: tuple[str, ...] = (
     "46386e03f88094e0a9f6d1e905bd1fadc2b861b6",  # AGY PR #84 root tree
     "947fc0caf0741ed8cf3c01a480c615c3d43c36b3",  # AGY PR #85 root tree
     "a117510ca74c3c7211ca1418d383fe6f76d650dc",  # AGY PR #86 root tree
+    "c26129d54a6360b01ac28e54ba5791a9406acf56",  # AGY PR #87 root tree
+    "79a4307127f34d2dc77558c63f194bac7211a148",  # AGY PR #88 root tree
+    "6cb7ba7fa186f804029589b03ef1e09a57af049a",  # AGY PR #89 root tree
 )
 STALE_AGY_ROOT_TREE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_ROOT_TREE_FULL_SHAS
 )
 HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA = "b3d6dba6674475d5fa7c2eb76b84b71da52c269e"
+PRIOR_PR85_PLUGIN_TREE_SHA = "7ad0d870eebd4ee8a41d27df72e53ffa44d43453"
 HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256 = (
     "e79e34da93da97ef210e105c212186b959d3cc476cb3917316617ed164fd85d8"
 )
@@ -75,8 +82,11 @@ PRIOR_SIGNED_AGY_REVISIONS: tuple[str, ...] = (
     "6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad",  # AGY PR #82
     "aa4c02c8cf17a4a5cf6e1309d48f870668313c1d",  # AGY PR #83
     "758473c6bc0d11ad018b3eb62090f3b9e08adff5",  # AGY PR #84
-    "53cc7414ac2a1e357ca4ef76d15e99bddde9c608",  # AGY PR #85 (same plugin tree 7ad0d870)
-    "d9281ccddc892c9bacec24273ae73af4c0e3fc97",  # AGY PR #86 (same plugin tree 7ad0d870)
+    "53cc7414ac2a1e357ca4ef76d15e99bddde9c608",  # AGY PR #85 (plugin tree 7ad0d870)
+    "d9281ccddc892c9bacec24273ae73af4c0e3fc97",  # AGY PR #86 (plugin tree 7ad0d870)
+    "358411886c778914fc09bdf7e881f6321a1dd470",  # AGY PR #87 (plugin tree 7ad0d870)
+    "9891ffed6d2a2d295ddff46c9ecdca1310198315",  # AGY PR #88 (plugin tree 7ad0d870, same manifest)
+    "ea5f9a76b5b681fd72887f023118ef707fbddbf3",  # AGY PR #89 (plugin tree 7ad0d870, same manifest)
 )
 
 # Minimum required governing consumers that must never silently disappear from dynamic discovery.
@@ -1518,28 +1528,57 @@ def _assert_upstream_agy_governance_identity_matrix(
     expected_pr83_84_canonical_bytes: int,
     prior_revisions: tuple[str, ...],
     same_plugin_tree_priors: set[str],
+    expected_parent_plugin_tree_sha: str | None = None,
+    same_manifest_priors: set[str] | None = None,
+    unchanged_plugin_gov_sha: str | None = None,
 ) -> None:
     gov_commit = agy_gov["governance_commit_sha"]
+    plugin_commit = agy_gov["practice_plugin_commit_sha"]
+    manifest_priors = same_manifest_priors or set()
+    parent_plugin_expected = (
+        expected_parent_plugin_tree_sha
+        if expected_parent_plugin_tree_sha is not None
+        else historical_plugin_tree_sha
+    )
 
-    # 1. Matched upstream positive against signed AGY PR #87 (gov) + PR #85 (unchanged plugin).
+    # 1. Matched upstream positive against assigned signed AGY governance + plugin commit.
     matched = _verify_upstream_agy_governance_identity(agy_gov=agy_gov, agy_repo=agy_repo)
     assert matched.status == "verified", f"Assigned AGY commit mismatch: {matched}"
     assert matched.errors == ()
     assert f"canonical_bytes={expected_canonical_bytes}" in matched.detail
 
-    actual_plugin = _read_upstream_agy_plugin_identity(
-        agy_repo, agy_gov["practice_plugin_commit_sha"]
-    )
+    actual_plugin = _read_upstream_agy_plugin_identity(agy_repo, plugin_commit)
     assert actual_plugin["plugin_subtree_changed_from_parent"] is True
-    assert actual_plugin["parent_plugin_tree_sha"] == historical_plugin_tree_sha
+    assert actual_plugin["parent_plugin_tree_sha"] == parent_plugin_expected
+    assert actual_plugin["practice_plugin_tree_sha"] != parent_plugin_expected
     assert actual_plugin["practice_plugin_tree_sha"] != historical_plugin_tree_sha
 
     gov_plugin = _read_upstream_agy_plugin_identity(agy_repo, gov_commit)
     assert gov_plugin["practice_plugin_tree_sha"] == agy_gov["practice_plugin_tree_sha"]
-    assert gov_plugin["plugin_subtree_changed_from_parent"] is False
+    if plugin_commit == gov_commit:
+        assert gov_plugin["plugin_subtree_changed_from_parent"] is True
+    else:
+        assert gov_plugin["plugin_subtree_changed_from_parent"] is False
 
-    # Negative control: equal governance/plugin commit on PR #87 (unchanged plugin) MUST fail.
-    synthetic_eq_gov = {**agy_gov, "practice_plugin_commit_sha": gov_commit}
+    # Negative control: equal governance/plugin commit on an unchanged-plugin commit MUST fail.
+    eq_ctrl_sha = unchanged_plugin_gov_sha or gov_commit
+    eq_ctrl_gov = _read_upstream_agy_commit_identity(
+        agy_repo, eq_ctrl_sha, agy_gov["manifest_path"]
+    )
+    eq_ctrl_plugin = _read_upstream_agy_plugin_identity(agy_repo, eq_ctrl_sha)
+    assert eq_ctrl_plugin["plugin_subtree_changed_from_parent"] is False
+    synthetic_eq_gov = {
+        **agy_gov,
+        "governance_commit_sha": eq_ctrl_sha,
+        "governance_root_tree_sha": eq_ctrl_gov["governance_root_tree_sha"],
+        "manifest_file_sha256": eq_ctrl_gov["manifest_file_sha256"],
+        "canonical_root_seal_sha256": eq_ctrl_gov["canonical_root_seal_sha256"],
+        "practice_plugin_commit_sha": eq_ctrl_sha,
+        "practice_plugin_tree_sha": eq_ctrl_plugin["practice_plugin_tree_sha"],
+        "practice_plugin_dispatch_route_sha256": eq_ctrl_plugin[
+            "practice_plugin_dispatch_route_sha256"
+        ],
+    }
     res_eq_gov = _verify_upstream_agy_governance_identity(
         agy_gov=synthetic_eq_gov, agy_repo=agy_repo
     )
@@ -1580,7 +1619,7 @@ def _assert_upstream_agy_governance_identity_matrix(
     assert res_eq_pr84.status == "failed"
     assert any("did not change plugins/agy-sota-practice" in err for err in res_eq_pr84.errors)
 
-    # 3. All cross-revision mixtures against prior signed AGY revisions (#82, #83, #84, #85, #86).
+    # 3. All cross-revision mixtures against prior signed AGY revisions.
     checked_priors = 0
     for prior_sha in prior_revisions:
         if not _git_has_commit(agy_repo, prior_sha):
@@ -1590,18 +1629,29 @@ def _assert_upstream_agy_governance_identity_matrix(
             agy_repo, prior_sha, agy_gov["manifest_path"]
         )
         assert prior_identity["governance_root_tree_sha"] != agy_gov["governance_root_tree_sha"]
-        assert prior_identity["manifest_file_sha256"] != agy_gov["manifest_file_sha256"]
-        assert prior_identity["canonical_root_seal_sha256"] != agy_gov["canonical_root_seal_sha256"]
-        mixture_sets: list[tuple[str, ...]] = [
-            ("manifest_file_sha256",),
-            ("canonical_root_seal_sha256",),
-            ("manifest_file_sha256", "canonical_root_seal_sha256"),
-            ("governance_root_tree_sha",),
-        ]
+        mixture_sets: list[tuple[str, ...]] = [("governance_root_tree_sha",)]
+        if prior_sha in manifest_priors:
+            assert prior_identity["manifest_file_sha256"] == agy_gov["manifest_file_sha256"]
+            assert (
+                prior_identity["canonical_root_seal_sha256"]
+                == agy_gov["canonical_root_seal_sha256"]
+            )
+        else:
+            assert prior_identity["manifest_file_sha256"] != agy_gov["manifest_file_sha256"]
+            assert (
+                prior_identity["canonical_root_seal_sha256"]
+                != agy_gov["canonical_root_seal_sha256"]
+            )
+            mixture_sets.extend(
+                [
+                    ("manifest_file_sha256",),
+                    ("canonical_root_seal_sha256",),
+                    ("manifest_file_sha256", "canonical_root_seal_sha256"),
+                ]
+            )
         if prior_sha in same_plugin_tree_priors:
             assert prior_identity["practice_plugin_tree_sha"] == agy_gov["practice_plugin_tree_sha"]
         else:
-            assert prior_identity["practice_plugin_tree_sha"] == historical_plugin_tree_sha
             assert prior_identity["practice_plugin_tree_sha"] != agy_gov["practice_plugin_tree_sha"]
             mixture_sets.append(("practice_plugin_tree_sha",))
 
@@ -1642,9 +1692,9 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
     """Real signed-upstream governance & plugin-subtree identity control (NO synthetic fallback).
 
     Verifies governance root tree, manifest file SHA-256, and canonical root seal against actual
-    pinned signed AGY PR #87 (`35841188`, `183,196` canonical B) AND independently verifies
-    unchanged plugin subtree (`7ad0d870`) + `dispatch_route.py` SHA-256 (`1edba802...`, mode
-    `100644`) against `practice_plugin_commit_sha` (`53cc7414`, PR #85). When actual pinned AGY
+    pinned signed AGY PR #91 (`afae1dd4`, `183,196` canonical B) AND independently verifies
+    updated plugin subtree (`afc5f844`) + `dispatch_route.py` SHA-256 (`dc62bb32...`, mode
+    `100644`) against `practice_plugin_commit_sha` (`afae1dd4`, PR #91). When actual pinned AGY
     Git objects are unavailable (e.g., hosted CI checking out only `mac-sota-ecosystem`), NEVER
     substitutes synthetic fixture pins — explicitly skips as `unverified` per `AGENTS.md` L9.
     """
@@ -1668,10 +1718,13 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
         pr84_sha="758473c6bc0d11ad018b3eb62090f3b9e08adff5",
         expected_pr83_84_canonical_bytes=179760,
         prior_revisions=PRIOR_SIGNED_AGY_REVISIONS,
-        same_plugin_tree_priors={
-            plugin_commit,
-            "d9281ccddc892c9bacec24273ae73af4c0e3fc97",
+        same_plugin_tree_priors=set(),
+        expected_parent_plugin_tree_sha=PRIOR_PR85_PLUGIN_TREE_SHA,
+        same_manifest_priors={
+            "9891ffed6d2a2d295ddff46c9ecdca1310198315",
+            "ea5f9a76b5b681fd72887f023118ef707fbddbf3",
         },
+        unchanged_plugin_gov_sha="ea5f9a76b5b681fd72887f023118ef707fbddbf3",
     )
 
 

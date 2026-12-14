@@ -8,7 +8,7 @@ Domain-neutral Apple Silicon (`arm64`) local RAG and external research MCP bundl
 |---|---|---|---|---|
 | `rag-context7` | `upstash/context7` | `MIT` | `https://mcp.context7.com/mcp` (`4.9.1`) | Live version-specific library/API docs (keyless free tier) |
 | `rag-docling` | `docling-project/docling-mcp` | `MIT` | `docling-mcp[local]==3.5.1` | Layout-aware PDF, OCR, formula & table parsing (Apple Silicon MPS) |
-| `rag-markitdown` | `microsoft/markitdown` | `MIT` | `markitdown-mcp==0.0.1a8` | Lightweight DOCX/XLSX/PPTX/CSV/EPUB/URI -> Markdown |
+| `rag-markitdown` | `microsoft/markitdown` | `MIT` | `markitdown-mcp==0.0.1a9` | Lightweight DOCX/XLSX/PPTX/CSV/EPUB/URI -> Markdown |
 | `rag-fetch` | `modelcontextprotocol/servers` | `MIT` | `mcp-server-fetch==2026.11.27` | Keyless SSRF-hardened HTML -> Markdown fetch |
 
 ## Local Markdown Vault & Knowledge Search (`XERJ`)

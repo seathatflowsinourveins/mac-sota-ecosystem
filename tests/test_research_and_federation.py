@@ -2791,6 +2791,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert harness_policy["drift_diagnostic_level"] == "WARN"
     assert harness_policy["never_restart_live_sessions"] is True
     assert "promptfoo" not in harness_policy["non_harness_host_waivers"]
+    assert "mise" not in harness_policy["non_harness_host_waivers"]
     assert (
         harness_policy["non_harness_host_waivers"]["uv"]["classification"]
         == "setup-uv-v10.4.2-checksum-pairing-hold"
@@ -2798,8 +2799,8 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert harness_policy["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
     assert harness_policy["recorded_mac_harnesses"] == {
         "orca": "1.4.308",
-        "agy": "1.5.28",
-        "claude": "2.1.341",
+        "agy": "1.5.30",
+        "claude": "2.1.346",
         "codex": "0.177.3",
         "opencode": "2.5.1",
         "gemini-cli": "0.72.0",
@@ -2835,13 +2836,13 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     mac_machine = registry_doc["machines"]["mac-portable"]
     assert mac_machine["recorded_harnesses"]["versions"] == {
         "orca": "1.4.308",
-        "agy": "1.5.28",
-        "claude": "2.1.341",
+        "agy": "1.5.30",
+        "claude": "2.1.346",
         "codex": "0.177.3",
         "opencode": "2.5.1",
         "gemini-cli": "0.72.0",
     }
-    assert mac_machine["non_harness_host_waivers"]["mise"]["repo_pin"] == "2026.12.3"
+    assert "mise" not in mac_machine["non_harness_host_waivers"]
     assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.12"
     assert (
         mac_machine["non_harness_host_waivers"]["uv"]["classification"]

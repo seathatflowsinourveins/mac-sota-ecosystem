@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-13",
+  "as_of": "2026-12-14",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -57,19 +57,13 @@
         "drift_diagnostic_level": "WARN",
         "recorded_mac_harnesses": {
           "orca": "1.4.308",
-          "agy": "1.5.28",
-          "claude": "2.1.341",
+          "agy": "1.5.30",
+          "claude": "2.1.346",
           "codex": "0.177.3",
           "opencode": "2.5.1",
           "gemini-cli": "0.72.0"
         },
         "non_harness_host_waivers": {
-          "mise": {
-            "host_version": "2026.12.4",
-            "repo_pin": "2026.12.3",
-            "classification": "active-7d-cooldown",
-            "cooldown_clears_at_utc": "2026-12-13T11:05:00Z"
-          },
           "uv": {
             "host_version": "0.13.13",
             "repo_pin": "0.13.12",
