@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -494,7 +495,7 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
         "PATH": f"{empty_bin}:/usr/bin:/bin",
     }
     res_default = subprocess.run(
-        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor"],
+        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor", "--skip-uv-sync"],
         env=env_no_agy,
         capture_output=True,
         text=True,
@@ -502,7 +503,8 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
     )
     assert "antigravity.google/cli/install.sh" not in res_default.stdout
     assert "pass --with-agy-cli" in res_default.stdout
-    assert "uv sync --locked --group dev" in res_default.stdout
+    assert "Skipping repo uv sync (--skip-uv-sync" in res_default.stdout
+    assert "uv sync --locked" not in res_default.stdout
 
     # XML-escaping in render_template must produce valid plist XML even when HOME contains '&'
     # and PATH leads with an untrusted/failing mise python3 shim.
@@ -522,8 +524,8 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
         [
             BASH_BIN,
             "-c",
-            f'eval "$(sed -n "/^resolve_python_bin()/,/^}}/p" "{installer}")"; '
-            f'eval "$(sed -n "/^render_template()/,/^}}/p" "{installer}")"; '
+            'eval "$(sed -n "/^resolve_python_bin()/,/^}/p" "$5")"; '
+            'eval "$(sed -n "/^render_template()/,/^}/p" "$5")"; '
             'DRY_RUN=false; ROOT_DIR="$1"; HOME="$2"; backup_if_diff() { :; }; '
             'render_template "$3" "$4" true',
             "--",
@@ -531,6 +533,7 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
             str(amp_home),
             str(src_tpl),
             str(out_plist),
+            str(installer),
         ],
         env={**os.environ, "PATH": f"{hostile_shims}:{os.environ.get('PATH', '/usr/bin:/bin')}"},
         capture_output=True,
@@ -542,7 +545,14 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
     assert str(amp_home) in parsed_plist["ProgramArguments"][0]
 
     res_optin = subprocess.run(
-        [BASH_BIN, str(installer), "--dry-run", "--skip-doctor", "--with-agy-cli"],
+        [
+            BASH_BIN,
+            str(installer),
+            "--dry-run",
+            "--skip-doctor",
+            "--skip-uv-sync",
+            "--with-agy-cli",
+        ],
         env=env_no_agy,
         capture_output=True,
         text=True,
@@ -553,11 +563,296 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
     assert "RETURN" not in installer.read_text(encoding="utf-8")
 
 
+def test_installer_uv_sync_preserves_research_group_deterministically(tmp_path: Path) -> None:
+    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+
+    def run_uv_sync_step(
+        root_dir: Path,
+        *,
+        with_research: bool = False,
+        skip_uv_sync: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
+        harness = (
+            "set -euo pipefail; "
+            'log() { printf "[mac-foundation] %s\\n" "$*"; }; '
+            'run_cmd() { printf "[dry-run] %s\\n" "$*"; }; '
+            'eval "$(sed -n "/^install_uv_tools_and_research()/,/^}/p" "$1")"; '
+            'ROOT_DIR="$2"; DRY_RUN=true; WITH_RESEARCH="$3"; SKIP_UV_SYNC="$4"; '
+            "install_uv_tools_and_research"
+        )
+        controlled_env = {
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+        }
+        return subprocess.run(
+            [
+                BASH_BIN,
+                "-c",
+                harness,
+                "--",
+                str(installer),
+                str(root_dir),
+                "true" if with_research else "false",
+                "true" if skip_uv_sync else "false",
+            ],
+            env=controlled_env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    # 1. No .venv -> default dev-only uv sync.
+    root_no_venv = tmp_path / "no_venv"
+    root_no_venv.mkdir()
+    res_no_venv = run_uv_sync_step(root_no_venv)
+    assert "uv sync --locked --group dev" in res_no_venv.stdout
+    assert "--group research" not in res_no_venv.stdout
+
+    # 2. Dev-only .venv (import mlflow, marimo fails) -> default dev-only uv sync.
+    root_dev_venv = tmp_path / "dev_venv"
+    dev_py = root_dev_venv / ".venv" / "bin" / "python"
+    dev_py.parent.mkdir(parents=True)
+    dev_py.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    dev_py.chmod(0o755)
+    res_dev_venv = run_uv_sync_step(root_dev_venv)
+    assert "uv sync --locked --group dev" in res_dev_venv.stdout
+    assert "--group research" not in res_dev_venv.stdout
+
+    # 3. Research-enabled .venv (import mlflow, marimo succeeds) -> preserves --group research.
+    root_res_venv = tmp_path / "research_venv"
+    res_py = root_res_venv / ".venv" / "bin" / "python"
+    res_py.parent.mkdir(parents=True)
+    res_py.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    res_py.chmod(0o755)
+    res_preserved = run_uv_sync_step(root_res_venv)
+    assert "Detected existing research group packages in .venv" in res_preserved.stdout
+    assert "uv sync --locked --group research --group dev" in res_preserved.stdout
+
+    # 4. --skip-uv-sync skips sync even when research packages are present in .venv.
+    res_skipped = run_uv_sync_step(root_res_venv, skip_uv_sync=True)
+    assert "Skipping repo uv sync (--skip-uv-sync" in res_skipped.stdout
+    assert "uv sync --locked" not in res_skipped.stdout
+
+    # 5. Explicit --with-research syncs research + dev even without an existing .venv.
+    res_explicit = run_uv_sync_step(root_no_venv, with_research=True)
+    assert "uv sync --locked --group research --group dev" in res_explicit.stdout
+
+
 def test_justfile_tunnel_and_plugin_validate_recipes() -> None:
     jf = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
     assert 'noesis-tunnel action="start":' in jf
     assert 'portal-tunnel "{{action}}"' in jf
     assert "bash -euo pipefail -c" in jf
+
+
+def test_justfile_plugins_validate_prefix_warn_and_fail_closed(tmp_path: Path) -> None:
+    jf_lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
+    recipe_idx = next(i for i, ln in enumerate(jf_lines) if ln.strip() == "plugins-validate:")
+    body_lines: list[str] = []
+    for ln in jf_lines[recipe_idx + 1 :]:
+        if ln and not ln[0].isspace():
+            break
+        if ln.strip():
+            body_lines.append(ln.strip())
+    assert len(body_lines) == 1, (
+        f"Expected single-command plugins-validate recipe, got {body_lines!r}"
+    )
+    recipe_cmd = body_lines[0]
+
+    stub_bin = tmp_path / "stub_bin"
+    stub_bin.mkdir()
+    agy_stub = stub_bin / "agy"
+    env = {
+        **os.environ,
+        "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+    }
+
+    def run_recipe_raw(
+        raw_stdout: str, agy_rc: int, agy_stderr: str = ""
+    ) -> subprocess.CompletedProcess[str]:
+        agy_stub.write_text(
+            "#!/usr/bin/env bash\n"
+            f"cat <<'JSON_EOF'\n{raw_stdout}\nJSON_EOF\n"
+            + (f"printf '%s\\n' {shlex.quote(agy_stderr)} >&2\n" if agy_stderr else "")
+            + f"exit {agy_rc}\n",
+            encoding="utf-8",
+        )
+        agy_stub.chmod(0o755)
+        return subprocess.run(
+            [BASH_BIN, "-euo", "pipefail", "-c", recipe_cmd],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def run_recipe(
+        payload: dict[str, Any], agy_rc: int, agy_stderr: str = ""
+    ) -> subprocess.CompletedProcess[str]:
+        return run_recipe_raw(json.dumps(payload), agy_rc, agy_stderr)
+
+    expected_plugin_count = sum(1 for p in (REPO_ROOT / "plugins").iterdir() if p.is_dir())
+    assert expected_plugin_count == 4
+
+    # 1. Clean 0-finding strict pass.
+    res_clean = run_recipe({"name": "stub-plugin", "findings": []}, agy_rc=0)
+    assert res_clean.returncode == 0, res_clean.stderr
+    assert res_clean.stdout.count('"findings": []') == expected_plugin_count
+    assert "WARN:" not in res_clean.stderr
+
+    # 2. agy 1.5.27+ MCP 64-char prefix-length-only warnings pass with explicit WARN on stderr.
+    prefix_warning = {
+        "severity": "warning",
+        "file": "mcp_config.json",
+        "message": (
+            'server "rag-fetch": tools with names longer than 29 characters won\'t load: '
+            'their names start with "mcp_general-research-rag_rag-fetch_" (35 characters), '
+            "and a tool name can have at most 64. Shorten the plugin or server name"
+        ),
+    }
+    res_prefix = run_recipe(
+        {"name": "stub-plugin", "findings": [prefix_warning]},
+        agy_rc=1,
+        agy_stderr="Error: validation failed in strict mode: 1 warning",
+    )
+    assert res_prefix.returncode == 0, res_prefix.stderr
+    assert (
+        res_prefix.stderr.count("MCP 64-char prefix-length warning(s) (0 errors)")
+        == expected_plugin_count
+    )
+    assert "Error: validation failed" not in res_prefix.stderr
+
+    # 3. Real severity=error finding must fail closed and surface agy stderr.
+    res_err = run_recipe(
+        {
+            "name": "stub-plugin",
+            "findings": [
+                {"severity": "error", "file": "plugin.json", "message": "missing required field"}
+            ],
+        },
+        agy_rc=1,
+        agy_stderr="Error: validation failed in strict mode: 1 error",
+    )
+    assert res_err.returncode != 0
+    assert "validation failed in strict mode: 1 error" in res_err.stderr
+
+    # 4. Mixed prefix-length warning + unrelated warning must fail closed.
+    res_mixed = run_recipe(
+        {
+            "name": "stub-plugin",
+            "findings": [
+                prefix_warning,
+                {"severity": "warning", "file": "plugin.json", "message": "deprecated field"},
+            ],
+        },
+        agy_rc=1,
+        agy_stderr="Error: validation failed in strict mode: 2 warnings",
+    )
+    assert res_mixed.returncode != 0
+
+    # 5. Non-zero exit with empty findings must fail closed.
+    res_empty_nonzero = run_recipe(
+        {"name": "stub-plugin", "findings": []},
+        agy_rc=1,
+        agy_stderr="Error: internal validator failure",
+    )
+    assert res_empty_nonzero.returncode != 0
+    assert "internal validator failure" in res_empty_nonzero.stderr
+
+    # 6. Zero exit with an error finding must still fail closed.
+    res_zero_with_err = run_recipe(
+        {
+            "name": "stub-plugin",
+            "findings": [
+                {"severity": "error", "file": "plugin.json", "message": "invalid manifest"}
+            ],
+        },
+        agy_rc=0,
+    )
+    assert res_zero_with_err.returncode != 0
+
+    # 7. Malformed non-JSON stdout must fail closed.
+    res_bad_json = run_recipe_raw("not-valid-json", agy_rc=1, agy_stderr="validator crash")
+    assert res_bad_json.returncode != 0
+    assert "validator crash" in res_bad_json.stderr
+
+    # 8. Prefix warning with exit 1 + unrelated fatal stderr must fail closed (P1).
+    res_fatal_stderr = run_recipe(
+        {"name": "stub-plugin", "findings": [prefix_warning]},
+        agy_rc=1,
+        agy_stderr="Error: internal validator failure",
+    )
+    assert res_fatal_stderr.returncode != 0
+    assert "internal validator failure" in res_fatal_stderr.stderr
+
+    # 9. Prefix warning with exit 1 + mismatched warning-count stderr must fail closed.
+    res_wrong_count_stderr = run_recipe(
+        {"name": "stub-plugin", "findings": [prefix_warning]},
+        agy_rc=1,
+        agy_stderr="Error: validation failed in strict mode: 2 warnings",
+    )
+    assert res_wrong_count_stderr.returncode != 0
+
+    # 10. Clean exit 0 with unexpected or whitespace-only stderr must fail closed.
+    res_clean_unexpected_stderr = run_recipe(
+        {"name": "stub-plugin", "findings": []},
+        agy_rc=0,
+        agy_stderr="WARN: unexpected validator fault",
+    )
+    assert res_clean_unexpected_stderr.returncode != 0
+
+    res_clean_ws_stderr = run_recipe(
+        {"name": "stub-plugin", "findings": []},
+        agy_rc=0,
+        agy_stderr="   ",
+    )
+    assert res_clean_ws_stderr.returncode != 0
+
+    res_padded_prefix_stderr = run_recipe(
+        {"name": "stub-plugin", "findings": [prefix_warning]},
+        agy_rc=1,
+        agy_stderr="  Error: validation failed in strict mode: 1 warning  ",
+    )
+    assert res_padded_prefix_stderr.returncode != 0
+
+    # 11. Lookalike prefix warning ("at most 640") and non-string message must fail closed (P2).
+    lookalike_warning = {
+        "severity": "warning",
+        "file": "mcp_config.json",
+        "message": "unrelated warning mentioning and a tool name can have at most 640 chars",
+    }
+    res_lookalike = run_recipe(
+        {"name": "stub-plugin", "findings": [lookalike_warning]},
+        agy_rc=1,
+        agy_stderr="Error: validation failed in strict mode: 1 warning",
+    )
+    assert res_lookalike.returncode != 0
+
+    non_string_msg_warning = {
+        "severity": "warning",
+        "file": "mcp_config.json",
+        "message": ["and a tool name can have at most 64"],
+    }
+    res_non_str = run_recipe(
+        {"name": "stub-plugin", "findings": [non_string_msg_warning]},
+        agy_rc=1,
+        agy_stderr="Error: validation failed in strict mode: 1 warning",
+    )
+    assert res_non_str.returncode != 0
+
+    # 12. Duplicate JSON keys or nonstandard NaN constants must fail closed (P2).
+    res_dup_keys = run_recipe_raw(
+        '{"name":"stub-plugin","findings":[{"severity":"error"}],"findings":[]}',
+        agy_rc=0,
+    )
+    assert res_dup_keys.returncode != 0
+
+    res_nan_const = run_recipe_raw(
+        '{"name":"stub-plugin","score":NaN,"findings":[]}',
+        agy_rc=0,
+    )
+    assert res_nan_const.returncode != 0
 
 
 def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_path: Path) -> None:
@@ -680,7 +975,7 @@ def test_plane2_shell_hardening_launchagent_git_status_and_probe_timeout(tmp_pat
         check=True,
     )
     assert "Skipping repo uv sync (--skip-uv-sync" in res_skip.stdout
-    assert "uv sync --locked --group dev" not in res_skip.stdout
+    assert "uv sync --locked" not in res_skip.stdout
     assert "mise trust" in res_skip.stdout
 
     # install_launchagent inside `if ! ...` must fail on bootstrap error and never log Loaded.
