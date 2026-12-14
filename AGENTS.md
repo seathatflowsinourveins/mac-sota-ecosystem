@@ -1,6 +1,6 @@
 # Mac SOTA Ecosystem
 
-Apple Silicon foundation, plugins, evals & ADRs. Extends [core/CHARTER.md](core/CHARTER.md) & [AGY guardrails](https://github.com/seathatflowsinourveins/agy-sota-convergence/blob/afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77/plugins/agy-sota-practice/rules/sota-harness-guardrails.md); plugin rules: `plugins/*/rules/AGENTS.md`.
+Apple Silicon foundation, plugins, evals & ADRs. Extends [core/CHARTER.md](core/CHARTER.md) & [AGY guardrails](https://github.com/seathatflowsinourveins/agy-sota-convergence/blob/b6c5f02e3063d4aaf41ae9dfbcc23e3a8e9d5c40/plugins/agy-sota-practice/rules/sota-harness-guardrails.md); plugin rules: `plugins/*/rules/AGENTS.md`.
 
 1. **Upstream-First:** Verified upstream choices ([ADRs](docs/adr/CATALOG.md)); no shims or unpinned installs.
 2. **Delete-to-Add:** One pin per job (`M0`-`M7`: [UPSTREAM_MAP.toml](UPSTREAM_MAP.toml), `mise.toml`, `uv.lock`); retire overlap & seal (`scripts/sync_mac_manifest.py`).
