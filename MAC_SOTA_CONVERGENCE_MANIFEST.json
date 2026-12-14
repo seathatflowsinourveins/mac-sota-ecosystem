@@ -526,8 +526,8 @@
     },
     {
       "path": "justfile",
-      "bytes": 4472,
-      "sha256": "f54be4a73030ac06c31ee7aa53a866206ce469328822838c428961ea1b28b998"
+      "bytes": 6168,
+      "sha256": "7a664bf6bc85345a0a74813a087f0ba6838a6e20a720b41762c81a002e67adc8"
     },
     {
       "path": "launchd/org.bifrost.local.plist.template",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "606d6d2be589e8ee2052c724d9802698ffc579f6ea3536ec6bad8d9d9780d937"
+  "corpus_sha256": "8f8a3bf2a5ab48c76cc4b448b512a5e359e84dfc3c5e6c55237b36acc7a02dd4"
 }
