@@ -96,7 +96,7 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.28; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
@@ -226,7 +226,7 @@ def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path)
 def test_doctor_accepts_kept_omp_and_hermes_baselines(tmp_path: Path) -> None:
     fake_home, mock_bin = _make_clean_home(tmp_path)
     (mock_bin / "omp").write_text(
-        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.4.10"; fi\nexit 0\n',
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.6.0"; fi\nexit 0\n',
         encoding="utf-8",
     )
     (mock_bin / "omp").chmod(0o755)
@@ -483,10 +483,10 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
-    # Settled AGY governance main is 358411886c778914fc09bdf7e881f6321a1dd470 (PR #87);
-    # unchanged agy-sota-practice v3.4.0 plugin-stamp stays pinned at signed AGY PR #85 (7ad0d870).
+    # Settled AGY governance main is afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77 (PR #91);
+    # updated agy-sota-practice v3.4.0 plugin-stamp is pinned at signed AGY PR #91 (afc5f844).
     version = "3.4.0"
-    sha = "53cc7414ac2a1e357ca4ef76d15e99bddde9c608"  # unchanged plugin-stamp commit (AGY PR #85)
+    sha = "afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77"  # updated plugin-stamp commit (AGY PR #91)
     manifest.write_text(json.dumps({"version": version}) + "\n", encoding="utf-8")
     stamp.write_text(sha + "\n", encoding="utf-8")
 
@@ -590,6 +590,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
         "842e961fea7d2dcb97b1e608e450380eed174ff3\n",
         "1b1c88fc90fb3af69f8089ca76a41b8546f3839f\n",
         "d367e1cab8f90563957e62be1bf633452fe106b0\n",  # Historical: superseded PR #80 stamp
+        "53cc7414ac2a1e357ca4ef76d15e99bddde9c608\n",  # Historical: superseded PR #85 stamp
         sha + "\nextra\n",
     ):
         if old is not None:
@@ -614,7 +615,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
 
 
 def test_agy_cli_pin_parity_and_mismatch_warning(tmp_path: Path) -> None:
-    version = "1.5.28"
+    version = "1.5.30"
     for name in (
         "README.md",
         "UPSTREAM.md",
@@ -623,7 +624,7 @@ def test_agy_cli_pin_parity_and_mismatch_warning(tmp_path: Path) -> None:
     ):
         assert version in (REPO_ROOT / name).read_text(encoding="utf-8")
     fake_home, mock_bin = _make_clean_home(tmp_path)
-    (mock_bin / "agy").write_text("#!/bin/sh\necho 1.5.29\n", encoding="utf-8")
+    (mock_bin / "agy").write_text("#!/bin/sh\necho 1.5.31\n", encoding="utf-8")
     (mock_bin / "agy").chmod(0o755)
     rc, data = _run_doctor_json(fake_home, mock_bin)
     assert rc == 0
@@ -637,10 +638,10 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
 ) -> None:
     fake_home, mock_bin = _make_clean_home(tmp_path)
     matching_mocks = {
-        "agy": "1.5.28",
+        "agy": "1.5.30",
         "codex": "codex-cli 0.177.3",
         "opencode": "opencode v2.5.1",
-        "claude": "2.1.341 (Claude Code)",
+        "claude": "2.1.346 (Claude Code)",
         "orca": "1.4.308",
         "gemini": "0.72.0",
     }
@@ -706,7 +707,7 @@ def test_doctor_agy_plugin_validate_prefix_warning_warns_while_errors_fail_close
     agy_bin = mock_bin / "agy"
     agy_bin.write_text(
         "#!/usr/bin/env bash\n"
-        'if [ "${1:-}" = --version ]; then echo 1.5.28; exit 0; fi\n'
+        'if [ "${1:-}" = --version ]; then echo 1.5.30; exit 0; fi\n'
         'if [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
         "  cat <<'JSON_EOF'\n"
         f"{prefix_warn_payload}\n"
@@ -742,7 +743,7 @@ def test_doctor_agy_plugin_validate_prefix_warning_warns_while_errors_fail_close
     )
     agy_bin.write_text(
         "#!/usr/bin/env bash\n"
-        'if [ "${1:-}" = --version ]; then echo 1.5.28; exit 0; fi\n'
+        'if [ "${1:-}" = --version ]; then echo 1.5.30; exit 0; fi\n'
         'if [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
         "  cat <<'JSON_EOF'\n"
         f"{err_payload}\n"

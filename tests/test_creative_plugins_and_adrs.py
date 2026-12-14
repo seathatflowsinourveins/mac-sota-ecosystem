@@ -1864,7 +1864,7 @@ def test_adr_0004_wave4_v344_pin_and_historical_tree_context() -> None:
         agy_gov["practice_plugin_commit_sha"],
         agy_gov["practice_plugin_tree_sha"],
         "25 tracked files",
-        "242,166 bytes",
+        "247,018 bytes",
     ):
         assert token in practice_pin
     for token in (
@@ -2073,7 +2073,7 @@ state_p = pathlib.Path({str(state_file)!r})
 args = sys.argv[1:]
 state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {{}}
 if args == ["--version"]:
-    print("1.5.28")
+    print("1.5.30")
     sys.exit(0)
 if args[:2] == ["plugin", "validate"]:
     print(json.dumps({{"valid": True, "findings": []}}))

@@ -983,7 +983,7 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.28; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
@@ -1183,7 +1183,7 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
     ):
         cli_path = mock_bin / cli_name
         cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.28; fi\n' if cli_name == "agy" else ""
+            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
         )
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
@@ -1229,7 +1229,7 @@ def test_doctor_accepts_kept_omp_and_warns_on_version_drift(tmp_path: Path) -> N
     fake_home, mock_bin = _make_clean_doctor_fixture(tmp_path, curl_code="200")
     omp_path = mock_bin / "omp"
     omp_path.write_text(
-        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.4.10"; fi\nexit 0\n',
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.6.0"; fi\nexit 0\n',
         encoding="utf-8",
     )
     omp_path.chmod(0o755)
@@ -1241,7 +1241,7 @@ def test_doctor_accepts_kept_omp_and_warns_on_version_drift(tmp_path: Path) -> N
         text=True,
         check=False,
     )
-    assert proc.returncode == 0, f"omp 19.4.10 baseline failed: {proc.stdout}"
+    assert proc.returncode == 0, f"omp 19.6.0 baseline failed: {proc.stdout}"
     data = json.loads(proc.stdout)
     assert data["verdict"] == "PASS"
     assert data["fail_count"] == 0
@@ -1249,7 +1249,7 @@ def test_doctor_accepts_kept_omp_and_warns_on_version_drift(tmp_path: Path) -> N
 
     # Upstream-stable newer omp version emits WARN, never FAIL.
     omp_path.write_text(
-        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.5.0"; fi\nexit 0\n',
+        '#!/usr/bin/env bash\nif [ "${1:-}" = --version ]; then echo "omp/19.7.0"; fi\nexit 0\n',
         encoding="utf-8",
     )
     proc_drift = subprocess.run(
@@ -1262,7 +1262,7 @@ def test_doctor_accepts_kept_omp_and_warns_on_version_drift(tmp_path: Path) -> N
     assert proc_drift.returncode == 0
     data_drift = json.loads(proc_drift.stdout)
     assert data_drift["verdict"] == "PASS"
-    assert any("omp CLI" in msg and "19.4.10" in msg for msg in data_drift["warnings"])
+    assert any("omp CLI" in msg and "19.6.0" in msg for msg in data_drift["warnings"])
 
 
 def test_doctor_without_launchd_vs_live_xerj_health(tmp_path: Path) -> None:
