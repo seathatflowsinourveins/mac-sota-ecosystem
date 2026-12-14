@@ -4326,3 +4326,349 @@ def test_r3_cli_and_precheck_guard_end_to_end_matrix(
     doc_st = _run_both("section-true", loc_rf, rem_rf, expect_rc=0)
     assert doc_st["providers"]["claude"]["decision"] == "ROTATE"
     assert doc_st["providers"]["claude"]["target_account"] == "system"
+
+
+_R4_LISTS = {
+    "antigravity": "antigravityAccounts",
+    "claude": "inactiveClaudeAccounts",
+    "codex": "inactiveCodexAccounts",
+}
+_R4_ROUTES = [(provider, "named") for provider in _R4_LISTS] + [
+    (provider, route) for provider in ("claude", "codex") for route in ("system", "legacy")
+]
+
+
+def _r4_pair(
+    provider: str, route: str = "named", spare: int = 10
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    local, remote, _, target, _ = _make_r3_provider_pair(
+        provider, active_used=100, spare_used=spare
+    )
+    root = local["result"]
+    section = root[provider]
+    rows = root["rateLimits"][_R4_LISTS[provider]]
+    row = rows[1 if provider == "antigravity" else 0]
+    rows[:] = [row]
+    account = section["accounts"][1]
+    section["accounts"] = section["accounts"][:2]
+    row.update(email=account["email"], hasAuth=True)
+    if route != "named":
+        target = "system"
+        alias = f"{provider}-system-default"
+        row["accountId"] = alias
+        section["accounts"].pop()
+        if route == "system":
+            section["systemDefault"] = {
+                "provider": provider,
+                "hasAuth": True,
+                "id": alias,
+                "accountId": target,
+                "email": row["email"],
+            }
+        else:
+            section["systemDefaultEmail"] = row["email"]
+            section["systemDefaultOrganizationUuid"] = "synthetic-system-org"
+    return root, remote["result"], target
+
+
+def _r4_orders(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    return payload, json.loads(
+        json.dumps(payload), object_pairs_hook=lambda pairs: dict(reversed(pairs))
+    )
+
+
+def _r4_hold(local: dict[str, Any], peer: dict[str, Any], provider: str) -> None:
+    for ordered in _r4_orders(local):
+        report = mod.evaluate_rotation(ordered, peer, now_ms=NOW_MS)
+        info = report["providers"][provider]
+        assert not report["rotate_needed"] and not report["rotations"]
+        assert info["target_account"] is None
+        assert info["tier1_eligible_count"] == info["tier2_escape_count"] == 0
+
+
+@pytest.mark.parametrize(("provider", "route"), _R4_ROUTES)
+@pytest.mark.parametrize(
+    ("spare", "tier"), [(10, "tier1_healthy"), (90, "tier2_exhaustion_escape")]
+)
+def test_r4_positive_registered_routes(provider: str, route: str, spare: int, tier: str) -> None:
+    local, peer, target = _r4_pair(provider, route, spare)
+    for ordered in _r4_orders(local):
+        info = mod.evaluate_rotation(ordered, peer, now_ms=NOW_MS)["providers"][provider]
+        assert (info["decision"], info["target_account"], info["selection_tier"]) == (
+            "ROTATE",
+            target,
+            tier,
+        )
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("veto", [{"subject": "shared"}, {"extraUsageEnabled": True}])
+def test_r4_monotonic_disputed_spare_cannot_trigger_rotation(
+    provider: str, veto: dict[str, Any]
+) -> None:
+    local, peer, active, _, _ = _make_r3_provider_pair(provider, active_used=10)
+    peer["result"][provider]["accounts"][0]["subject"] = "shared"
+    rows = local["result"]["rateLimits"][_R4_LISTS[provider]]
+    nested = dict(veto)
+    rows.append({"id": "x", "rateLimits": nested})
+    before = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert before["decision"] == "HEALTHY_HOLD"
+    nested["id"] = active
+    for ordered in _r4_orders(local):
+        info = mod.evaluate_rotation(ordered, peer, now_ms=NOW_MS)["providers"][provider]
+        assert not info["rotate_needed"]
+        assert info["active_remote_collision"] or info["active_extra_usage_enabled"]
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+def test_r4_monotonic_peer_nested_provider_cannot_erase_collision(provider: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    local[provider]["accounts"][1]["subject"] = "shared"
+    peer[provider]["accounts"][0].pop("subject", None)
+    nested = {"subject": "shared"}
+    peer["rateLimits"][_R4_LISTS[provider]] = [
+        {"accountId": peer[provider]["activeAccountId"], "rateLimits": nested}
+    ]
+    _r4_hold(local, peer, provider)
+    nested["provider"] = "foreign"
+    _r4_hold(local, peer, provider)
+    assert (
+        mod._hash_identity("subject", "shared")
+        in mod.extract_wsl_active_hashes(peer, NOW_MS)[provider]
+    )
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("carrier", ["outer", "nested"])
+def test_r4_monotonic_provider_conflict_preserves_peer_veto(provider: str, carrier: str) -> None:
+    local, peer, target = _r4_pair(provider)
+    rows = local["rateLimits"][_R4_LISTS[provider]]
+    shared = "shared-synthetic-subject"
+    peer[provider]["accounts"][0]["subject"] = shared
+    disputed: dict[str, Any] = {"accountId": target, "rateLimits": {"subject": shared}}
+    rows.append(disputed)
+    _r4_hold(local, peer, provider)
+    record = disputed if carrier == "outer" else disputed["rateLimits"]
+    record["provider"] = "foreign"
+    _r4_hold(local, peer, provider)
+    snap = next(
+        s
+        for s in mod._extract_provider_accounts_detail(local, provider, NOW_MS).snapshots
+        if s.target == target
+    )
+    assert snap.has_binding_conflict
+    assert mod._hash_identity("subject", shared) in snap.identity_hashes
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("foreign", [False, True])
+def test_r4_negative_outer_x_nested_b_and_disjoint_third(provider: str, foreign: bool) -> None:
+    local, peer, target = _r4_pair(provider)
+    rows = local["rateLimits"][_R4_LISTS[provider]]
+    accounts = local[provider]["accounts"]
+    clean_quota = rows[0]["rateLimits"]
+    accounts.append({"id": "x", "email": "synthetic-x"})
+    rows.append({"id": "x", "rateLimits": clean_quota})
+    nested = {"id": target, "subject": "disputed"}
+    if foreign:
+        nested["provider"] = "foreign"
+    rows.append({"id": "x", "rateLimits": nested})
+    for reverse in (False, True):
+        if reverse:
+            rows.reverse()
+        _r4_hold(local, peer, provider)
+        for active in ("x", target):
+            local[provider]["activeAccountId"] = local[provider]["selectedAccountId"] = active
+            hashes = mod.extract_wsl_active_hashes(local, NOW_MS)
+            assert mod._hash_identity("subject", "disputed") in hashes[provider]
+        local[provider]["activeAccountId"] = local[provider]["selectedAccountId"] = accounts[0][
+            "id"
+        ]
+    accounts.append({"id": "third", "email": "synthetic-third"})
+    rows.append({"id": "third", "rateLimits": clean_quota})
+    info = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert info["target_account"] == "third"
+    assert info["tier1_eligible_count"] == 1
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("id_key", ["accountId", "id"])
+def test_r4_negative_quota_cannot_register_spare(provider: str, id_key: str) -> None:
+    local, peer, target = _r4_pair(provider)
+    row = local["rateLimits"][_R4_LISTS[provider]][0]
+    row.pop("accountId")
+    row[id_key] = target
+    assert (
+        mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]["target_account"]
+        == target
+    )
+    local[provider]["accounts"].pop()
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("alias", [None, "system", "qualified"])
+def test_r4_negative_top_quota_cannot_register_active_system(
+    provider: str, alias: str | None
+) -> None:
+    local, peer, _ = _r4_pair(provider)
+    local[provider].pop("activeAccountId")
+    top = local["rateLimits"][provider]
+    top["email"] = "synthetic-top"
+    if alias:
+        top["id"] = "system" if alias == "system" else f"{provider}-system-default"
+    _r4_hold(local, peer, provider)
+    info = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert info["active_short_id"] is None
+    assert info["decision"] == "PEER_UNVERIFIED_HOLD"
+
+
+@pytest.mark.parametrize(("provider", "route"), _R4_ROUTES)
+@pytest.mark.parametrize("denial", ["hasAuth", "authenticated"])
+def test_r4_negative_section_denial(provider: str, route: str, denial: str) -> None:
+    for spare in (10, 90):
+        local, peer, _ = _r4_pair(provider, route, spare)
+        local[provider][denial] = False
+        _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"provider": "foreign"},
+        {"id": "other", "accountId": "other"},
+        {"id": "other"},
+        {"accountId": "other"},
+        {"id": []},
+        {"accountId": " "},
+    ],
+)
+def test_r4_negative_misbound_system_grant(provider: str, mutation: dict[str, Any]) -> None:
+    local, peer, _ = _r4_pair(provider, "system")
+    local[provider]["systemDefault"].update(mutation)
+    local[provider]["systemDefaultEmail"] = local[provider]["systemDefault"]["email"]
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize(("provider", "route"), _R4_ROUTES)
+def test_r4_monotonic_multiple_defects(provider: str, route: str) -> None:
+    local, peer, _ = _r4_pair(provider, route)
+    row = local["rateLimits"][_R4_LISTS[provider]][0]
+    row["rateLimits"]["subject"] = "shared"
+    peer[provider]["accounts"][0]["subject"] = "shared"
+    _r4_hold(local, peer, provider)
+    if route == "system":
+        grant = local[provider]["systemDefault"]
+        grant["id"] = "other"
+        _r4_hold(local, peer, provider)
+        grant["provider"] = "foreign"
+    elif route == "named":
+        local[provider]["accounts"].pop()
+    else:
+        local[provider].pop("systemDefaultEmail")
+        local[provider].pop("systemDefaultOrganizationUuid")
+    _r4_hold(local, peer, provider)
+    for key in ("hasAuth", "authenticated"):
+        local[provider][key] = False
+        _r4_hold(local, peer, provider)
+    row["rateLimits"].update(provider="foreign", accountId="other")
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("field", ["id", "accountId", "provider"])
+def test_r4_monotonic_invalid_grant_is_not_absence(provider: str, field: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    local[provider].pop("activeAccountId")
+    local["rateLimits"].pop(provider)
+    grant = {"hasAuth": True, "email": "synthetic-active", "provider": provider}
+    local[provider]["systemDefault"] = grant
+    before = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert before["decision"] == "DEGRADED_HOLD"
+    grant[field] = "other"
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("denial", ["hasAuth", "authenticated"])
+def test_r4_negative_peer_section_denial(provider: str, denial: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    peer[provider]["accounts"][0]["hasAuth"] = True
+    peer[provider][denial] = False
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize(("provider", "family"), [("claude", "codex"), ("codex", "opus")])
+@pytest.mark.parametrize("key", ["name", "group", "id", "family"])
+def test_r4_negative_foreign_window_family(provider: str, family: str, key: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    quota = local["rateLimits"][_R4_LISTS[provider]][0]["rateLimits"]
+    quota["weekly"][key] = family
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("container", ["top", "list"])
+def test_r4_negative_contradictory_window_family(provider: str, container: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    quota = local["rateLimits"][_R4_LISTS[provider]][0]["rateLimits"]
+    bad = {
+        "id": "weekly",
+        "group": "Gemini",
+        "name": "Third-party",
+        "usedPercent": 5,
+        "resetsAt": NOW_MS + DAY_MS,
+    }
+    if container == "top":
+        quota["weekly"] = bad
+    else:
+        quota.pop("weekly", None)
+        quota.setdefault("buckets", []).append(bad)
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize(
+    ("decision", "exit_code"),
+    [("HEALTHY_HOLD", 1), ("NO_HEALTHY_ALTERNATE", 1), ("PEER_UNVERIFIED_HOLD", 1), ("ROTATE", 0)],
+)
+def test_r4_quiet_v2_guard_exit(tmp_path: Path, decision: str, exit_code: int) -> None:
+    local, peer, _ = _r4_pair("codex")
+    if decision == "HEALTHY_HOLD":
+        local["rateLimits"]["codex"]["weekly"]["usedPercent"] = 10
+    elif decision == "NO_HEALTHY_ALTERNATE":
+        local["codex"]["authenticated"] = False
+    elif decision == "PEER_UNVERIFIED_HOLD":
+        peer.pop("codex")
+    lp, rp = tmp_path / "local.json", tmp_path / "peer.json"
+    lp.write_text(json.dumps(local))
+    rp.write_text(json.dumps(peer))
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "precheck_guard.py"),
+            "r4",
+            "--",
+            sys.executable,
+            str(PRECHECK_SCRIPT),
+            "--local-json",
+            str(lp),
+            "--remote-json",
+            str(rp),
+            "--now-ms",
+            str(NOW_MS),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "ORCA_PRECHECK_FAULT_DIR": str(tmp_path),
+            "PRECHECK_GUARD_NO_NOTIFY": "1",
+        },
+    )
+    assert proc.returncode == exit_code, proc.stderr
+    report = json.loads(proc.stdout)
+    assert report["schema_version"] == "tier0.mac-account-rotation-precheck.v2"
+    assert report["providers"]["codex"]["decision"] == decision
+    assert not list(tmp_path.glob("precheck-fault*"))

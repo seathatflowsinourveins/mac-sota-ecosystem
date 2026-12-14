@@ -700,15 +700,22 @@ def _bucket_text_fields(name: str, bucket: dict[str, Any]) -> tuple[str, ...]:
     return tuple(fields)
 
 
-def _classify_antigravity_bucket_family(name: str, bucket: dict[str, Any]) -> str | None:
+def _classify_bucket_family(provider: str, name: str, bucket: dict[str, Any]) -> str | None:
     fields = _bucket_text_fields(name, bucket)
+    family = bucket.get("family")
+    if isinstance(family, str):
+        fields += (family.strip().lower(),)
+    if provider in ("claude", "codex"):
+        allowed = _CLAUDE_QUOTA_KEYS if provider == "claude" else _CODEX_QUOTA_KEYS
+        foreign = _KNOWN_TOP_LEVEL_QUOTA_KEYS - allowed
+        if any(_canonical_alias_key(value) in foreign for value in fields):
+            return "conflict"
     if any(_NEGATED_FAMILY_RE.search(val) for val in fields):
-        return None
+        return "conflict"
     has_3p = any(_is_3p_bucket(val) for val in fields)
     has_gemini = any(_is_gemini_bucket(val) for val in fields)
-    if has_3p and has_gemini:
-        # Reject contradictory family metadata across id/group/name.
-        return None
+    if (has_3p and has_gemini) or (provider in ("claude", "codex") and (has_3p or has_gemini)):
+        return "conflict"
     if has_3p:
         return "3p"
     if has_gemini:
@@ -736,8 +743,6 @@ def _is_applicable_top_level_key(provider: str, key_norm: str) -> bool:
 def _is_applicable_non_agy_list_bucket(provider: str, label: str, bucket: dict[str, Any]) -> bool:
     """Validate that a ``buckets`` list entry is applicable to Claude/Codex (P2-A)."""
     if not _provider_field_ok(provider, bucket):
-        return False
-    if _classify_antigravity_bucket_family(label, bucket) is not None:
         return False
     allowed = _CLAUDE_QUOTA_KEYS if provider == "claude" else _CODEX_QUOTA_KEYS
     return _canonical_alias_key(label) in allowed
@@ -1029,6 +1034,14 @@ def _extract_quota_metrics(
             )
             return
 
+        # A contradictory family is not an unlabeled window. Reject it before
+        # aggregation, even alongside valid readings or an explicit paid plan.
+        family = _classify_bucket_family(provider, label, bucket)
+        if family == "conflict":
+            has_invalid_bucket = True
+            stale_reasons.append(f"inapplicable_bucket:{label}")
+            return
+
         used = bucket.get("usedPercent")
         if not _is_finite_number(used) or float(used) < 0.0:
             has_invalid_bucket = True
@@ -1045,7 +1058,7 @@ def _extract_quota_metrics(
                     ),
                     elapsed_unconfirmed=False,
                     stale_unverified=False,
-                    family=_classify_antigravity_bucket_family(label, bucket),
+                    family=family,
                     is_weekly=_is_weekly_bucket(label, bucket),
                     from_buckets_list=from_buckets_list,
                     is_invalid=True,
@@ -1098,7 +1111,7 @@ def _extract_quota_metrics(
                 stale_age=stale_age,
                 elapsed_unconfirmed=elapsed_unconfirmed,
                 stale_unverified=bucket_stale_unverified,
-                family=_classify_antigravity_bucket_family(label, bucket),
+                family=family,
                 is_weekly=_is_weekly_bucket(label, bucket),
                 from_buckets_list=from_buckets_list,
                 is_long=is_long_bucket,
@@ -1589,7 +1602,7 @@ def _extract_provider_accounts_detail(
     extra_usage_by_target: dict[str, bool] = {}
     auth_denied_by_target: dict[str, bool] = {}
     binding_conflict_by_target: dict[str, bool] = {}
-    invalid_provider_quota_by_target: dict[str, bool] = {}
+    foreign_quota_targets: set[str] = set()
     workspace_labels_by_target: dict[str, list[str]] = {}
     list_rl_by_target: dict[str, list[dict[str, Any]]] = {}
     top_rl_by_target: dict[str, dict[str, Any]] = {}
@@ -1628,14 +1641,18 @@ def _extract_provider_accounts_detail(
             if acc_id_conflict or not acc_prov_ok:
                 for vid in acc_valid_ids:
                     binding_conflict_by_target[vid] = True
+                    identity_by_target.setdefault(vid, set()).update(
+                        _extract_identity_hashes_from_dict(acc)
+                    )
                 continue
             if acc_tgt is None:
                 continue
             _merge_target(acc_tgt, acc)
 
-    # Record whether "system" was independently declared in section["accounts"] BEFORE
-    # inspecting quota rows (P1-2: quota rows can NEVER establish system authority).
-    system_in_section_accounts = SYSTEM_ALIAS in accounts_meta
+    # Freeze the registry before joining usage. Observed IDs may carry veto evidence
+    # even when they have no authority to become a rotation target.
+    registered = frozenset(accounts_meta)
+    section_denied = _has_explicit_auth_denial(section)
 
     _, raw_act_id = _validate_optional_id_field(section, "activeAccountId")
     _, raw_sel_id = _validate_optional_id_field(section, "selectedAccountId")
@@ -1643,16 +1660,12 @@ def _extract_provider_accounts_detail(
     norm_sel_id = _normalize_explicit_target(provider, raw_sel_id)
 
     active_target: str | None = None
-    active_target_conflict = False
+    active_target_conflict = is_peer and section_denied
     active_extra_usage_evidence = False
     plausible_active_targets: set[str] = set()
     extra_active_principals: list[_PeerPrincipal] = []
-    system_explicitly_bound = False
-    system_authenticated = False
+    system_authorized = False
     sys_def: dict[str, Any] | None = None
-    system_has_auth_obj = False
-    sys_def_grants_auth = False
-    system_meta_present = False
 
     top_rl_raw = rate_limits_root.get(provider)
     top_rl = (
@@ -1663,14 +1676,11 @@ def _extract_provider_accounts_detail(
         sys_def = (
             section.get("systemDefault") if isinstance(section.get("systemDefault"), dict) else None
         )
-        system_has_auth_obj = sys_def is not None
-        sys_def_grants_auth = (
-            sys_def is not None
-            and not _has_explicit_auth_denial(sys_def)
-            and (
-                sys_def.get("hasAuth") is True
-                or ("hasAuth" not in sys_def and sys_def.get("authenticated") is True)
-            )
+        grant_target, grant_conflict, _ = _extract_consistent_id(provider, sys_def)
+        grant_matches = (
+            _provider_field_ok(provider, sys_def)
+            and not grant_conflict
+            and grant_target in (None, SYSTEM_ALIAS)
         )
         system_meta_present = bool(
             (
@@ -1683,16 +1693,21 @@ def _extract_provider_accounts_detail(
             )
         )
 
-        top_rl_allows_implicit_system = False
-        if top_rl is not None:
-            top_rl_tgt_pre, top_rl_conflict_pre, _ = _extract_consistent_id(provider, top_rl)
-            top_rl_prov_pre = _provider_field_ok(provider, top_rl)
-            top_rl_allows_implicit_system = (
-                not top_rl_conflict_pre
-                and top_rl_prov_pre
-                and top_rl_tgt_pre in (None, SYSTEM_ALIAS)
-                and not _has_explicit_auth_denial(top_rl)
+        # A present grant must itself bind to this provider's system account.
+        # Legacy section aliases or a registered system account suffice only without it.
+        if sys_def is not None:
+            system_authorized = grant_matches and (
+                sys_def.get("hasAuth") is True
+                or ("hasAuth" not in sys_def and sys_def.get("authenticated") is True)
             )
+        else:
+            system_authorized = system_meta_present or SYSTEM_ALIAS in registered
+        if (
+            auth_denied_by_target.get(SYSTEM_ALIAS, False)
+            or _has_explicit_auth_denial(sys_def)
+            or section.get("systemDefaultHasAuth") is False
+        ):
+            system_authorized = False
 
         # Check explicit active/selected pointer agreement.
         if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
@@ -1701,29 +1716,15 @@ def _extract_provider_accounts_detail(
             active_target = norm_act_id
         elif norm_act_id is not None or norm_sel_id is not None:
             active_target = norm_act_id or norm_sel_id
-        else:
-            # activeAccountId is None/absent: binds to "system" ONLY when system is NOT
-            # explicitly unauthenticated/denied and has explicit system auth or live system
-            # metadata (NEVER when top-level rateLimits explicitly names another target!).
-            sys_pre_denied = (
-                auth_denied_by_target.get(SYSTEM_ALIAS, False)
-                or _has_explicit_auth_denial(sys_def)
-                or section.get("systemDefaultHasAuth") is False
-            )
-            if system_has_auth_obj:
-                if sys_def_grants_auth and not sys_pre_denied:
-                    active_target = SYSTEM_ALIAS
-            elif not sys_pre_denied and (
-                system_meta_present or system_in_section_accounts or top_rl_allows_implicit_system
-            ):
-                active_target = SYSTEM_ALIAS
+        elif system_authorized:
+            active_target = SYSTEM_ALIAS
+        elif not grant_matches:
+            # A misbound default is unresolved, not proof that no account is active.
+            active_target_conflict = True
+            plausible_active_targets.add(SYSTEM_ALIAS)
 
         if active_target is not None:
             plausible_active_targets.add(active_target)
-        if active_target == SYSTEM_ALIAS or system_in_section_accounts:
-            system_explicitly_bound = True
-        if sys_def_grants_auth:
-            system_explicitly_bound = True
 
     elif provider == "antigravity":
         if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
@@ -1735,7 +1736,12 @@ def _extract_provider_accounts_detail(
             if active_target is not None:
                 plausible_active_targets.add(active_target)
 
-    if active_target is not None and active_target in binding_conflict_by_target:
+    def _registered(target: str) -> bool:
+        return system_authorized if target == SYSTEM_ALIAS else target in registered
+
+    if active_target is not None and (
+        active_target in binding_conflict_by_target or not _registered(active_target)
+    ):
         active_target_conflict = True
 
     # Process provider account/quota list rows with strict outer + nested ID & provider consistency
@@ -1763,58 +1769,46 @@ def _extract_provider_accounts_detail(
                 )
                 nested_prov_ok = _provider_field_ok(provider, nested_rl)
 
-            # Always retain conservative card-veto & explicit auth-denial evidence across any
-            # asserted target IDs on outer item and nested rateLimits.
-            if _has_extra_usage_enabled(item):
-                for vid in item_valid_ids:
-                    extra_usage_by_target[vid] = True
-            if _has_explicit_auth_denial(item):
-                for vid in item_valid_ids:
-                    auth_denied_by_target[vid] = True
-            if nested_rl is not None:
-                all_row_ids = item_valid_ids | nested_valid_ids
-                if _has_extra_usage_enabled(nested_rl):
-                    for vid in all_row_ids:
-                        extra_usage_by_target[vid] = True
-                if _has_explicit_auth_denial(nested_rl):
-                    for vid in all_row_ids:
-                        auth_denied_by_target[vid] = True
-
-            if item_id_conflict:
-                for vid in item_valid_ids:
+            all_row_ids = item_valid_ids | nested_valid_ids
+            id_conflict = (
+                item_id_conflict
+                or nested_id_conflict
+                or (nested_tgt is not None and nested_tgt != item_tgt)
+            )
+            foreign = not item_prov_ok or not nested_prov_ok
+            if id_conflict or foreign:
+                # Neither side can grant capacity. Both sides retain every veto, even
+                # when a different, well-formed row also names one of these IDs.
+                hashes = _extract_identity_hashes_from_dict(
+                    item
+                ) | _extract_identity_hashes_from_dict(nested_rl)
+                for vid in all_row_ids:
                     binding_conflict_by_target[vid] = True
-                if active_target is not None and active_target in item_valid_ids:
+                    if foreign:
+                        foreign_quota_targets.add(vid)
+                    if _has_extra_usage_enabled(item) or _has_extra_usage_enabled(nested_rl):
+                        extra_usage_by_target[vid] = True
+                    if _has_explicit_auth_denial(item) or _has_explicit_auth_denial(nested_rl):
+                        auth_denied_by_target[vid] = True
+                    if vid == active_target and vid not in item_valid_ids and not is_peer:
+                        # A spare naming the local active ID cannot redefine that
+                        # principal. Retain the disputed identities only for vetoes.
+                        if hashes:
+                            extra_active_principals.append(
+                                _PeerPrincipal("disputed", frozenset(hashes), True)
+                            )
+                    else:
+                        identity_by_target.setdefault(vid, set()).update(hashes)
+                if active_target in all_row_ids and (is_peer or active_target in item_valid_ids):
                     active_target_conflict = True
-                    plausible_active_targets.update(item_valid_ids)
+                    plausible_active_targets.update(all_row_ids)
                 continue
-            if not item_prov_ok:
-                if item_tgt is not None:
-                    invalid_provider_quota_by_target[item_tgt] = True
-                if active_target is not None and item_tgt == active_target:
-                    active_target_conflict = True
-                continue
-            # P1-2 (noIdSystem): NEVER bind missing/blank accountId rows to "system"!
             if item_tgt is None:
                 continue
-
-            if provider in ("claude", "codex") and item_tgt == SYSTEM_ALIAS:
-                system_explicitly_bound = True
             _merge_target(item_tgt, item)
-
             if nested_rl is not None:
-                if nested_id_conflict or (nested_tgt is not None and nested_tgt != item_tgt):
-                    # R3 P1-1 (nestedQuotaWrongId / quotaDifferentBound): reject mismatched
-                    # nested quota binding rather than joining onto outer target.
-                    binding_conflict_by_target[item_tgt] = True
-                    if active_target is not None and item_tgt == active_target:
-                        active_target_conflict = True
-                        plausible_active_targets.update(nested_valid_ids)
-                elif not nested_prov_ok:
-                    # R3 P2-A (wrongProvider): reject foreign-provider nested quota object.
-                    invalid_provider_quota_by_target[item_tgt] = True
-                else:
-                    list_rl_by_target.setdefault(item_tgt, []).append(nested_rl)
-                    _merge_target(item_tgt, nested_rl)
+                list_rl_by_target.setdefault(item_tgt, []).append(nested_rl)
+                _merge_target(item_tgt, nested_rl)
 
     # Unified top-level rateLimits[provider] handling across all 3 providers (R3 P1-1).
     # NEVER discard orphan top-level active quota, peer-collision, or extraUsage/card evidence
@@ -1970,37 +1964,16 @@ def _extract_provider_accounts_detail(
             elif active_target in accounts_meta:
                 _merge_target(active_target, cur_acc)
 
-    if provider in ("claude", "codex"):
-        if system_explicitly_bound:
-            # P1-2 (sysOrg): Align systemDefaultEmail + systemDefaultOrganizationUuid across
-            # BOTH Claude AND Codex!
-            _merge_target(
-                SYSTEM_ALIAS,
-                {
-                    "email": section.get("systemDefaultEmail"),
-                    "organizationUuid": section.get("systemDefaultOrganizationUuid"),
-                },
-            )
-            if sys_def is not None:
-                _merge_target(SYSTEM_ALIAS, sys_def)
-
-        # R3 P1-2: Require independently established authority for "system" (a quota row in
-        # inactive*Accounts can NEVER self-authorize) AND let ANY explicit denial
-        # (hasAuth=false / authenticated=false) on any section, account, row, or nested quota
-        # record unconditionally veto selection.
-        system_explicitly_denied = (
-            auth_denied_by_target.get(SYSTEM_ALIAS, False)
-            or _has_explicit_auth_denial(sys_def)
-            or section.get("systemDefaultHasAuth") is False
+    if provider in ("claude", "codex") and (system_authorized or SYSTEM_ALIAS in accounts_meta):
+        _merge_target(
+            SYSTEM_ALIAS,
+            {
+                "email": section.get("systemDefaultEmail"),
+                "organizationUuid": section.get("systemDefaultOrganizationUuid"),
+            },
         )
-        if system_explicitly_denied:
-            system_authenticated = False
-        elif system_has_auth_obj:
-            system_authenticated = sys_def_grants_auth
-        else:
-            system_authenticated = (
-                system_meta_present or system_in_section_accounts or active_target == SYSTEM_ALIAS
-            )
+        if sys_def is not None:
+            _merge_target(SYSTEM_ALIAS, sys_def)
 
     snapshots: list[AccountSnapshot] = []
     for target in accounts_meta:
@@ -2035,11 +2008,12 @@ def _extract_provider_accounts_detail(
         id_hashes = frozenset(identity_by_target.get(target, set()))
         id_conflict = _has_same_type_conflict(id_hashes)
         binding_conflict = binding_conflict_by_target.get(target, False)
-        has_valid_quota = metrics.has_valid_quota and not invalid_provider_quota_by_target.get(
-            target, False
-        )
-        is_selectable = (not auth_denied_by_target.get(target, False)) and (
-            (system_explicitly_bound and system_authenticated) if target == SYSTEM_ALIAS else True
+        has_valid_quota = metrics.has_valid_quota and target not in foreign_quota_targets
+        is_selectable = (
+            not section_denied
+            and _registered(target)
+            and not auth_denied_by_target.get(target, False)
+            and target not in foreign_quota_targets
         )
         snapshots.append(
             AccountSnapshot(
@@ -2089,7 +2063,7 @@ def _extract_provider_accounts_detail(
                 _PeerPrincipal(
                     label=tgt,
                     identity_hashes=snap.identity_hashes,
-                    has_conflict=snap.has_identity_conflict,
+                    has_conflict=snap.has_identity_conflict or snap.has_binding_conflict,
                 )
             )
         else:
@@ -2399,7 +2373,13 @@ def evaluate_rotation(
                 if active_collides:
                     break
 
-        if extraction.active_target_conflict:
+        # Disputed evidence can veto a candidate, but cannot by itself authorize
+        # failover by manufacturing an active collision or card trigger.
+        if extraction.active_target_conflict or (
+            active is not None
+            and active.has_binding_conflict
+            and (active_collides or effective_active_extra_usage)
+        ):
             active_identity_reasons.append("active_target_conflict")
 
         if active is not None:
@@ -2488,7 +2468,10 @@ def evaluate_rotation(
                     if active is not None
                     else "disjoint"
                 )
-                if active_cmp == "collision":
+                if active_cmp == "collision" or any(
+                    cand.identity_hashes & principal.identity_hashes
+                    for principal in extraction.plausible_active_principals
+                ):
                     continue
 
                 cand_paid_shape_ok = (
