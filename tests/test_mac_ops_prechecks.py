@@ -12,6 +12,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from scripts import mac_account_rotation_precheck, precheck_guard, sota_ecosystem_lead_manifest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -103,7 +104,7 @@ def test_deadman_precheck_fail_closed_env_and_state_transitions(tmp_path: Path) 
     )
     assert p_healthy.returncode == 1
 
-    # 3. Persistent crashing fault triggers FAILING (0), repeat skips (1), recovery reports (0)
+    # 3. Detection and recovery remain visible with notifications disabled and no dispatch.
     now = datetime.now(UTC)
     fault_path = state_dir / "precheck-fault-demo.json"
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -122,19 +123,20 @@ def test_deadman_precheck_fail_closed_env_and_state_transitions(tmp_path: Path) 
     p_fail = subprocess.run(
         [BASH_BIN, str(script)], env=env_ok, capture_output=True, text=True, check=False
     )
-    assert p_fail.returncode == 0
+    assert p_fail.returncode == 1
     assert "FAILING: precheck:demo" in p_fail.stdout
 
     p_dedup = subprocess.run(
         [BASH_BIN, str(script)], env=env_ok, capture_output=True, text=True, check=False
     )
     assert p_dedup.returncode == 1
+    assert "FAILING: precheck:demo" in p_dedup.stdout
 
     fault_path.unlink()
     p_rec = subprocess.run(
         [BASH_BIN, str(script)], env=env_ok, capture_output=True, text=True, check=False
     )
-    assert p_rec.returncode == 0
+    assert p_rec.returncode == 1
     assert "RECOVERED" in p_rec.stdout
 
 
@@ -323,12 +325,12 @@ def _run(argv: list[str], env: dict[str, str], cwd: Path | None = None):
 def test_deadman_marks_down_and_5xx_http_planes_failing(tmp_path: Path) -> None:
     # (a) curl connection failure prints 000 and exits 7 -> both HTTP planes failing
     p_down = _run([BASH_BIN, str(DEADMAN)], _deadman_env(tmp_path, "printf '000'; exit 7"))
-    assert p_down.returncode == 0, p_down.stderr
+    assert p_down.returncode == 1, p_down.stderr
     assert "FAILING: remote-orca viewer-orca" in p_down.stdout
 
     # (b) a live but erroring 503 plane is unhealthy too
     p_503 = _run([BASH_BIN, str(DEADMAN)], _deadman_env(tmp_path / "x", "printf '503'"))
-    assert p_503.returncode == 0, p_503.stderr
+    assert p_503.returncode == 1, p_503.stderr
     assert "FAILING: remote-orca viewer-orca" in p_503.stdout
 
     # 401 (auth-gated but live) is healthy
@@ -596,3 +598,182 @@ def test_preflight_rejects_option_injection_target_and_bad_port(tmp_path: Path) 
     )
     assert "REMOTE_SSH_CONFIG_INVALID" not in doc["hard_failures"]
     assert doc["remote_peer"]["ssh_status"] == "OK"
+
+
+GUARD = [sys.executable, str(REPO_ROOT / "scripts" / "precheck_guard.py"), "sample"]
+
+
+def _boundary_env(tmp_path: Path) -> dict[str, str]:
+    env = _deadman_env(tmp_path, "printf 200")
+    del env["DEADMAN_FAULT_DIR"], env["DEADMAN_NO_NOTIFY"]
+    env["PRECHECK_GUARD_NO_NOTIFY"] = "1"
+    env["XDG_STATE_HOME"] = str(tmp_path)
+    env["DEADMAN_NOTIFY_BIN"] = str(
+        _make_stub_script(tmp_path / "notify", 'echo "$*" >> "$HOME/delivered"')
+    )
+    return env
+
+
+@pytest.mark.parametrize(
+    ("code", "diagnostic"), [(2, ""), (2, "plain"), (2, "prefix ERROR: bad"), (3, "unfamiliar")]
+)
+def test_item475_unrecognized_exit_preserves_fault(
+    tmp_path: Path, code: int, diagnostic: str
+) -> None:
+    env = _boundary_env(tmp_path)
+    fault = tmp_path / "mac-sota/precheck-faults/precheck-fault-sample.json"
+    cmd = [*GUARD, "--", BASH_BIN, "-c", 'echo "$1" >&2; exit "$2"', "-", diagnostic, str(code)]
+    for count in (1, 2):
+        assert _run(cmd, env).returncode != 0
+        assert json.loads(fault.read_text())["count"] == count
+    assert _run([*GUARD, "--", "false"], env).returncode == 1
+    assert not fault.exists()
+
+
+@pytest.mark.parametrize("source", ["env", "cli"])
+@pytest.mark.parametrize(
+    ("command", "allowed"),
+    [
+        (None, False),
+        ("   ", False),
+        ("/missing-admission", False),
+        ("sleep 5", False),
+        ("sh -c 'echo ALLOW; exit 3'", False),
+        ("sh -c 'echo HOLD; exit 0'", True),
+    ],
+)
+def test_item475_admission_outer_exit(
+    tmp_path: Path, source: str, command: str | None, allowed: bool
+) -> None:
+    env = _boundary_env(tmp_path)
+    args = [*GUARD, "--limit", "0.3"]
+    if source == "env":
+        env["ORCA_REQUIRE_PRECALL_ADMISSION"] = "1"
+        if command is not None:
+            env["ORCA_PRECALL_ADMISSION_CMD"] = command
+    else:
+        args.append("--require-admission")
+        if command is not None:
+            args.extend(["--admission-cmd", command])
+    proc = _run([*args, "--", "echo", "ROTATE"], env)
+    assert proc.stdout.strip() == "ROTATE"
+    assert (proc.returncode == 0) is allowed
+
+
+@pytest.mark.parametrize("mode", ["absent", "blank", "manual", "timeout"])
+def test_item475_scheduler_bypass_requires_guarded_child(tmp_path: Path, mode: str) -> None:
+    # Orca v1.4.308 (793dd75a) can reach the child without a scheduled gate.
+    # Exercise that outer boundary with a file as the would-be model invocation.
+    env = _boundary_env(tmp_path)
+    env.update(ORCA_REQUIRE_PRECALL_ADMISSION="1", ORCA_PRECALL_ADMISSION_CMD="false")
+    precheck = {"absent": [], "blank": ["  "], "manual": ["true"], "timeout": ["sleep", "5"]}[mode]
+    args = [*GUARD, "--limit", "0.2", "--", *precheck]
+    proc = _run([BASH_BIN, "-c", '"$@" && touch "$HOME/model"', "-", *args], env)
+    assert proc.returncode != 0
+    assert "precheck_fault" in proc.stderr
+    assert (tmp_path / "mac-sota/precheck-faults/precheck-fault-sample.json").is_file()
+    assert not (tmp_path / "delivered").exists()
+    assert not (tmp_path / "model").exists()
+
+
+def _fault(tmp_path: Path, first_age: int, last_age: int, name: str = "sample") -> Path:
+    path = tmp_path / f"mac-sota/precheck-faults/precheck-fault-{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC)
+    path.write_text(
+        json.dumps(
+            {
+                "name": name,
+                "count": 2,
+                "first_seen_utc": (now - timedelta(seconds=first_age)).isoformat(),
+                "last_seen_utc": (now - timedelta(seconds=last_age)).isoformat(),
+            }
+        )
+    )
+    return path
+
+
+def _deadman_status(env: dict[str, str]) -> dict:
+    proc = _run(
+        [BASH_BIN, "-c", '"$@" && touch "$HOME/model"', "-", BASH_BIN, str(DEADMAN), "--json"], env
+    )
+    assert proc.returncode != 0
+    assert not (Path(env["HOME"]) / "model").exists()
+    doc = json.loads(proc.stdout)
+    assert doc["model_dispatch_allowed"] is False
+    return doc
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "detected"),
+    [(2000, 1799, True), (2000, 1800, False), (600, -60, False), (400, 500, False)],
+)
+def test_item475_deadman_clock_bounds(
+    tmp_path: Path, first: int, last: int, detected: bool
+) -> None:
+    env = _boundary_env(tmp_path)
+    _fault(tmp_path, first, last)
+    doc = _deadman_status(env)
+    assert doc["detected"] is detected
+    assert (tmp_path / "delivered").exists() is detected
+
+
+@pytest.mark.parametrize("failure", ["exit 7", "exec sleep 5", "exit 1"])
+def test_item475_delivery_refusal_retries_before_ack(tmp_path: Path, failure: str) -> None:
+    env = _boundary_env(tmp_path)
+    _fault(tmp_path, 600, 10)
+    env["DEADMAN_NOTIFY_TIMEOUT_SECS"] = "0.2"
+    refusal = _make_stub_script(tmp_path / "refuse", 'echo attempt >> "$HOME/attempts"\n' + failure)
+    state = Path(env["DEADMAN_STATE_DIR"]) / "deadman-state"
+    for _ in range(2):
+        doc = _deadman_status({**env, "DEADMAN_NOTIFY_BIN": str(refusal)})
+        assert doc["detected"] and doc["recorded"] and not doc["delivered"]
+        assert "precheck:sample" in state.read_text()
+        assert not (tmp_path / "delivered").exists()
+    assert len((tmp_path / "attempts").read_text().splitlines()) == 2
+    assert _deadman_status(env)["delivered"]
+    assert not _deadman_status(env)["delivered"]
+    assert len((tmp_path / "delivered").read_text().splitlines()) == 1
+
+
+def test_item475_three_paused_producers_recover_without_model(tmp_path: Path) -> None:
+    env = _boundary_env(tmp_path)
+    names = ("codex", "claude", "antigravity")
+    for name in names:
+        args = [*GUARD[:-1], name, "--", BASH_BIN, "-c", "exit 2"]
+        for _ in range(2):
+            assert _run(args, env).returncode != 0
+        fault = tmp_path / f"mac-sota/precheck-faults/precheck-fault-{name}.json"
+        record = json.loads(fault.read_text())
+        assert record["count"] == 2
+        record["first_seen_utc"] = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+        fault.write_text(json.dumps(record))
+    doc = _deadman_status(env)
+    assert doc["detected"] and doc["recorded"] and doc["delivered"]
+    delivered = tmp_path / "delivered"
+    for name in names:
+        assert f"precheck:{name}" in delivered.read_text()
+    assert not _deadman_status(env)["delivered"]
+    for name in names:
+        assert _run([*GUARD[:-1], name, "--", "false"], env).returncode == 1
+    recovered = _deadman_status(env)
+    assert not recovered["detected"] and recovered["recorded"] and recovered["delivered"]
+    assert "RECOVERED" in delivered.read_text()
+    assert len(delivered.read_text().splitlines()) == 2
+
+
+def test_item475_unconfirmed_legacy_stamp_and_failed_recovery_are_retried(tmp_path: Path) -> None:
+    env = _boundary_env(tmp_path)
+    fault = _fault(tmp_path, 700, 10)
+    state = Path(env["DEADMAN_STATE_DIR"]) / "deadman-state"
+    state.parent.mkdir()
+    # The legacy two-line format wrote the timestamp before trying to deliver.
+    state.write_text(f"precheck:sample\n{int(datetime.now(UTC).timestamp())}\n")
+    assert _deadman_status(env)["delivered"]
+    fault.unlink()
+    refused = _deadman_status({**env, "DEADMAN_NOTIFY_BIN": "/missing-notifier"})
+    assert refused["recorded"] and not refused["delivered"]
+    assert "RECOVERED" in refused["message"]
+    assert _deadman_status(env)["delivered"]
+    assert not _deadman_status(env)["delivered"]
+    assert len((tmp_path / "delivered").read_text().splitlines()) == 2

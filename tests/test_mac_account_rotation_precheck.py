@@ -56,7 +56,10 @@ def _make_payload(
     codex_alt_extra: bool = False,
 ) -> dict[str, Any]:
     def _opt_plan(plan: str | None) -> dict[str, Any]:
-        return {"planType": plan} if plan is not None else {}
+        return {
+            "extraUsage": {"enabled": False},
+            **({"planType": plan} if plan is not None else {}),
+        }
 
     return {
         "ok": True,
@@ -559,11 +562,11 @@ def test_antigravity_dual_gemini_and_3p_bucket_freshness_and_stale_handling() ->
     assert agy_stale["rotate_needed"] is False
     assert agy_stale["tier1_eligible_count"] == 0
     assert agy_stale["stale_alternates_count"] == 1
-    assert agy_stale["tier2_escape_count"] == 1
+    assert agy_stale["tier2_escape_count"] == 0
     assert agy_stale["active_dual_bucket_live"] is True
     assert agy_stale["active_dual_weekly_live"] is True
 
-    # 2. Increasing max_stale_hours=120 makes 96h alt-two fresh and Tier 1 eligible.
+    # 2. Relaxing the stale-unverified threshold cannot bypass the 30-minute hard limit.
     report_relaxed = mod.evaluate_rotation(
         _make_payload(agy_active_3p_wk=85, agy_alt1_wk=100, claude_active=None),
         _make_remote_payload(),
@@ -571,9 +574,9 @@ def test_antigravity_dual_gemini_and_3p_bucket_freshness_and_stale_handling() ->
         now_ms=NOW_MS,
     )
     assert report_relaxed["max_stale_hours"] == 120.0
-    assert report_relaxed["providers"]["antigravity"]["decision"] == "ROTATE"
-    assert report_relaxed["providers"]["antigravity"]["selection_tier"] == "tier1_healthy"
-    assert report_relaxed["providers"]["antigravity"]["target_account"] == "agy-3333-cccc"
+    assert report_relaxed["providers"]["antigravity"]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert report_relaxed["providers"]["antigravity"]["selection_tier"] is None
+    assert report_relaxed["providers"]["antigravity"]["target_account"] is None
 
     # 3. Missing 3p-* bucket on a fresh Antigravity alternate excludes it from Tier 1.
     payload_no_3p = _make_payload(agy_active_3p_wk=85, claude_active=None)
@@ -649,10 +652,10 @@ def test_antigravity_dual_gemini_and_3p_bucket_freshness_and_stale_handling() ->
     assert report_err["providers"]["antigravity"]["active_dual_weekly_live"] is False
 
 
-def test_tier2_escape_activates_only_on_hard_trigger_and_prefers_fresh_over_stale() -> None:
-    # Active hard-exhausted (100%), alt1 fresh at 90% (Tier 2), alt2 stale measured 76% (Tier 2).
+def test_tier2_escape_activates_only_on_hard_trigger_and_rejects_stale() -> None:
+    # Active hard-exhausted (100%), alt1 fresh at the 20% floor, alt2 stale measured 76%.
     report_fresh_t2 = mod.evaluate_rotation(
-        _make_payload(agy_active_3p_wk=100, agy_alt1_wk=90, agy_alt1_3p_wk=40, claude_active=None),
+        _make_payload(agy_active_3p_wk=100, agy_alt1_wk=80, agy_alt1_3p_wk=40, claude_active=None),
         _make_remote_payload(),
         now_ms=NOW_MS,
     )
@@ -660,22 +663,22 @@ def test_tier2_escape_activates_only_on_hard_trigger_and_prefers_fresh_over_stal
     assert agy_t2["decision"] == "ROTATE"
     assert agy_t2["selection_tier"] == "tier2_exhaustion_escape"
     assert agy_t2["tier1_eligible_count"] == 0
-    assert agy_t2["tier2_escape_count"] == 2
+    assert agy_t2["tier2_escape_count"] == 1
     assert agy_t2["target_account"] == "agy-2222-bbbb"
     assert agy_t2["target_is_stale"] is False
     assert "tier2_escape_selected" in agy_t2["reasons"]
 
-    # Active hard-exhausted (100%), alt1 also 100%, only stale non-exhausted alt2 remains -> Tier 2.
+    # Active hard-exhausted (100%), alt1 also 100%, only stale alt2 remains -> hold.
     report_stale_t2 = mod.evaluate_rotation(
         _make_payload(agy_active_3p_wk=100, agy_alt1_wk=100, claude_active=None),
         _make_remote_payload(),
         now_ms=NOW_MS,
     )
     agy_st2 = report_stale_t2["providers"]["antigravity"]
-    assert agy_st2["decision"] == "ROTATE"
-    assert agy_st2["selection_tier"] == "tier2_exhaustion_escape"
-    assert agy_st2["target_account"] == "agy-3333-cccc"
-    assert agy_st2["target_is_stale"] is True
+    assert agy_st2["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert agy_st2["selection_tier"] is None
+    assert agy_st2["target_account"] is None
+    assert agy_st2["target_is_stale"] is None
 
     # Soft trigger (85% < 100%) MUST NOT activate Tier 2 escape.
     report_soft = mod.evaluate_rotation(
@@ -1491,12 +1494,12 @@ def test_p1_4_stale_unverified_classified_before_reset_and_companion_controls() 
 
     # Companion Control 2: future-reset 100% Codex active (truly exhausted, NOT stale_unverified)
     # MUST STILL exercise legitimate tier2_exhaustion_escape onto eligible measured spare.
-    p_live100 = _make_payload(claude_active=None, codex_active_wk=20, codex_alt_wk=90)
+    p_live100 = _make_payload(claude_active=None, codex_active_wk=20, codex_alt_wk=80)
     p_live100["result"]["rateLimits"]["codex"] = {
         "provider": "codex",
         "status": "ok",
         "planType": "pro",
-        "updatedAt": NOW_MS - 30 * HOUR_MS,
+        "updatedAt": NOW_MS - 1000,
         "session": {"usedPercent": 100, "resetsAt": NOW_MS + 2 * HOUR_MS},
         "weekly": {"usedPercent": 20, "resetsAt": NOW_MS + 4 * DAY_MS},
         "extraUsage": {"enabled": False},
@@ -1511,7 +1514,7 @@ def test_p1_4_stale_unverified_classified_before_reset_and_companion_controls() 
     assert rep_live100["rotations"][0]["selection_tier"] == "tier2_exhaustion_escape"
 
     # 73h weekly past-reset high spare (> 72h) is stale_unverified -> excluded from BOTH Tier 1
-    # and Tier 2 even on 100% future-reset hard trigger (whereas ordinary-stale 76% spare stays).
+    # and Tier 2 even on 100% future-reset hard trigger.
     p_73h_spare = _make_payload(claude_active=None, codex_active_wk=100)
     p_73h_spare["result"]["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"] = {
         "status": "ok",
@@ -1694,10 +1697,10 @@ def test_p2_2_astra_usage_health_controls_compact_pretty_and_both_remote_flags(
         _run_kind("empty")[2]["active_max_used_pct"] != _run_kind("zero")[2]["active_max_used_pct"]
     )
 
-    # Untouched policy boundaries (Hard Boundary #4): +5d future timestamp and 2-decimal rounding.
+    # Future timestamps hold. Preserve two-decimal trigger rounding.
     rc_fut, doc_fut, row_fut = _run_kind("future")
-    assert rc_fut == 1 and row_fut["active_dual_bucket_live"] is True
-    assert doc_fut["overall_status"] == "ALL_HEALTHY_IDLE"
+    assert rc_fut == 1 and row_fut["active_dual_bucket_live"] is False
+    assert doc_fut["overall_status"] == "DEGRADED_HOLD"
 
     prec = [_run_kind(k) for k in ("lower", "near", "boundary")]
     assert [row["active_max_used_pct"] for _, _, row in prec] == [81.99, 82.0, 82.0]
@@ -1750,6 +1753,7 @@ def _make_live_orca_14308_antigravity_payload(
     ) -> dict[str, Any]:
         return {
             "provider": "antigravity",
+            "extraUsage": {"enabled": False},
             "status": "ok",
             "updatedAt": NOW_MS - 5000,
             "session": {"usedPercent": max(gem_5h, tp_5h), "resetsAt": NOW_MS + 3 * HOUR_MS},
@@ -1938,7 +1942,7 @@ def test_p2_3_strict_paid_eligibility_all_providers_including_antigravity_and_ex
         assert rep_cc["providers"]["codex"]["tier1_eligible_count"] == 0, bad_plan
         assert rep_cc["providers"]["codex"]["tier2_escape_count"] == 0, bad_plan
 
-    # 6. Verified explicit paid Antigravity plans succeed when extraUsage is absent/False.
+    # 6. Verified explicit paid Antigravity plans succeed when extraUsage is explicitly off.
     for paid_plan in ("ai_pro", "ai_ultra", "pro", "ultra", "g1-pro-tier"):
         p_ok = _make_payload(
             agy_active_3p_wk=90,
@@ -2113,7 +2117,7 @@ def test_precheck_guard_wrapper_end_to_end_controls_and_invalid_local(
     t2_p.write_text(
         json.dumps(
             _make_payload(
-                agy_active_3p_wk=100, agy_alt1_wk=90, agy_alt1_3p_wk=40, claude_active=None
+                agy_active_3p_wk=100, agy_alt1_wk=80, agy_alt1_3p_wk=40, claude_active=None
             )
         ),
         encoding="utf-8",
@@ -2710,7 +2714,7 @@ def test_r2_p1_3_past_no_date_elapsed_unconfirmed_and_astra_item3() -> None:
 
     # 4. Positive control: verified measured-spare Tier-2 hard-trigger escape still succeeds.
     p_t2_ok = _make_live_orca_14308_antigravity_payload(
-        active_3p_wk=100, alt1_gem_wk=90, alt1_3p_wk=85
+        active_3p_wk=100, alt1_gem_wk=80, alt1_3p_wk=75
     )
     rep_t2_ok = mod.evaluate_rotation(p_t2_ok, remote_live, now_ms=NOW_MS)
     assert rep_t2_ok["providers"]["antigravity"]["decision"] == "ROTATE"
@@ -3069,7 +3073,7 @@ def test_r2_p2_4_duplicate_labels_equal_ts_quota_arbitrary_used_and_astra_1_2() 
         agy_a2 = rep_a2["providers"]["antigravity"]
         assert agy_a2["decision"] == "NO_HEALTHY_ALTERNATE", order
         assert agy_a2["tier1_eligible_count"] == 0, order
-        assert agy_a2["tier2_escape_count"] == 1, order
+        assert agy_a2["tier2_escape_count"] == 0, order
         cand_results.append(agy_a2)
     assert cand_results[0] == cand_results[1]
 
@@ -3711,6 +3715,7 @@ def test_r3_p1_1_competing_top_ids_nested_wrong_id_outer_two_ids_and_positives()
         )
         clean_rl = (
             {
+                "extraUsage": {"enabled": False},
                 "status": "ok",
                 "planType": "pro",
                 "updatedAt": NOW_MS - 1000,
@@ -3916,7 +3921,9 @@ def test_r3_p2_a_reject_foreign_and_arbitrary_list_buckets_on_claude_and_codex()
                     else local["result"]["rateLimits"][list_key][0]["rateLimits"]
                 )
                 target_rl.clear()
-                target_rl.update(status="ok", planType="pro", updatedAt=NOW_MS - 1000)
+                target_rl.update(
+                    status="ok", planType="pro", updatedAt=NOW_MS - 1000, extraUsageEnabled=False
+                )
                 if shape in ("foreignPair", "foreign100"):
                     pct = 100 if shape == "foreign100" else 0
                     target_rl["buckets"] = [
@@ -3951,7 +3958,9 @@ def test_r3_p2_a_reject_foreign_and_arbitrary_list_buckets_on_claude_and_codex()
             )
             sp_rl = local_ok["result"]["rateLimits"][list_key][0]["rateLimits"]
             sp_rl.clear()
-            sp_rl.update(status="ok", planType="pro", updatedAt=NOW_MS - 1000)
+            sp_rl.update(
+                status="ok", planType="pro", updatedAt=NOW_MS - 1000, extraUsageEnabled=False
+            )
             if container == "top_weekly":
                 sp_rl["weekly"] = {"usedPercent": 10, "resetsAt": NOW_MS + 3 * DAY_MS}
             else:
@@ -3978,7 +3987,7 @@ def test_r3_p2_b_no_borrowed_reset_for_stale_100_across_all_providers_and_orders
             results: list[dict[str, Any]] = []
             for rev in (False, True):
                 local, remote, _, b_id, _ = _make_r3_provider_pair(
-                    prov, active_used=0, spare_used=90
+                    prov, active_used=0, spare_used=80
                 )
                 high: dict[str, Any] = {
                     "id": label,
@@ -3993,6 +4002,7 @@ def test_r3_p2_b_no_borrowed_reset_for_stale_100_across_all_providers_and_orders
                     "resetsAt": NOW_MS + HOUR_MS,
                 }
                 if kind == "genuine":
+                    high["updatedAt"] = NOW_MS - 1000
                     high["resetsAt"] = low["resetsAt"]
                 elif kind == "noFuture":
                     low["resetsAt"] = None
@@ -4164,7 +4174,7 @@ def test_r3_p2_d_and_nb1_documented_clock_policy_and_rounding_preserved() -> Non
         (99.99, False, None),
         (99.999, True, "tier2_exhaustion_escape"),
     ):
-        spare_used = 85.0 if used > 90.0 else 10.0
+        spare_used = 80.0 if used > 90.0 else 10.0
         local, remote, _, _, _ = _make_r3_provider_pair(
             "codex", active_used=used, spare_used=spare_used
         )
@@ -4246,7 +4256,7 @@ def test_r3_cli_and_precheck_guard_end_to_end_matrix(
 
     # 3. Failing negative (both input orders): joinEpoch-mixed (exit 1, DEGRADED_HOLD).
     for rev in (False, True):
-        loc_m, rem_m, _, _, _ = _make_r3_provider_pair("claude", active_used=0, spare_used=90)
+        loc_m, rem_m, _, _, _ = _make_r3_provider_pair("claude", active_used=0, spare_used=80)
         high = {
             "id": "weekly",
             "usedPercent": 100,
@@ -4272,11 +4282,11 @@ def test_r3_cli_and_precheck_guard_end_to_end_matrix(
 
     # 4. Genuine Tier-2 positive (both input orders): joinEpoch-genuine -> tier2_exhaustion_escape!
     for rev in (False, True):
-        loc_g, rem_g, _, b_g, _ = _make_r3_provider_pair("claude", active_used=0, spare_used=90)
+        loc_g, rem_g, _, b_g, _ = _make_r3_provider_pair("claude", active_used=0, spare_used=80)
         high_g = {
             "id": "weekly",
             "usedPercent": 100,
-            "updatedAt": NOW_MS - 96 * HOUR_MS,
+            "updatedAt": NOW_MS - 1000,
             "resetsAt": NOW_MS + HOUR_MS,
         }
         low_g = {
@@ -4388,7 +4398,7 @@ def _r4_hold(local: dict[str, Any], peer: dict[str, Any], provider: str) -> None
 
 @pytest.mark.parametrize(("provider", "route"), _R4_ROUTES)
 @pytest.mark.parametrize(
-    ("spare", "tier"), [(10, "tier1_healthy"), (90, "tier2_exhaustion_escape")]
+    ("spare", "tier"), [(10, "tier1_healthy"), (80, "tier2_exhaustion_escape")]
 )
 def test_r4_positive_registered_routes(provider: str, route: str, spare: int, tier: str) -> None:
     local, peer, target = _r4_pair(provider, route, spare)
@@ -4526,7 +4536,7 @@ def test_r4_negative_top_quota_cannot_register_active_system(
 @pytest.mark.parametrize(("provider", "route"), _R4_ROUTES)
 @pytest.mark.parametrize("denial", ["hasAuth", "authenticated"])
 def test_r4_negative_section_denial(provider: str, route: str, denial: str) -> None:
-    for spare in (10, 90):
+    for spare in (10, 80, 90):
         local, peer, _ = _r4_pair(provider, route, spare)
         local[provider][denial] = False
         _r4_hold(local, peer, provider)
@@ -4672,3 +4682,150 @@ def test_r4_quiet_v2_guard_exit(tmp_path: Path, decision: str, exit_code: int) -
     assert report["schema_version"] == "tier0.mac-account-rotation-precheck.v2"
     assert report["providers"]["codex"]["decision"] == decision
     assert not list(tmp_path.glob("precheck-fault*"))
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize(
+    ("signals", "state"),
+    [
+        ({}, "unknown"),
+        ({"extraUsage": None}, "unknown"),
+        ({"extraUsage": False}, "unknown"),
+        ({"extraUsage": []}, "unknown"),
+        ({"extraUsage": {"enabled": "false"}}, "unknown"),
+        ({"extraUsage": {"enabled": 0}}, "unknown"),
+        ({"extraUsage": {"enabled": 1}}, "unknown"),
+        ({"extraUsage": {}, "extraUsageEnabled": False}, "unknown"),
+        ({"extraUsage": {"enabled": False}}, "explicitly_disabled"),
+        ({"extraUsageEnabled": False}, "explicitly_disabled"),
+        ({"extraUsageEnabled": False, "extraUsage": {"enabled": True}}, "enabled"),
+    ],
+)
+def test_item475_card_evidence(provider: str, signals: dict, state: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    quota = local["rateLimits"][_R4_LISTS[provider]][0]["rateLimits"]
+    quota.pop("extraUsage", None)
+    quota.update(signals)
+    report = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert report["rotate_needed"] is (state == "explicitly_disabled")
+    info = report["providers"][provider]
+    assert info["candidates"][0]["extra_usage_state"] == state
+    assert info["extra_usage_state"] == "explicitly_disabled"
+    assert report["first_turn_authorized"] is False
+    assert report["admission_required"] is True
+
+
+@pytest.mark.parametrize(
+    ("signals", "state"),
+    [
+        ({"spend": {"balance": 1}}, "unknown"),
+        ({"extra_usage": {"monthly_limit": 50}}, "unknown"),
+        ({"spend": {"enabled": False}, "extra_usage": None}, "unknown"),
+        ({"spend": {}, "extra_usage": {"is_enabled": False}}, "unknown"),
+        ({"spend": {"enabled": False}, "extra_usage": {"is_enabled": True}}, "enabled"),
+        ({"spend": {"enabled": True}, "extra_usage": {"is_enabled": False}}, "enabled"),
+        ({"spend": {"enabled": False, "balance": 1}}, "explicitly_disabled"),
+        ({"extra_usage": {"is_enabled": False, "monthly_limit": 50}}, "explicitly_disabled"),
+        (
+            {"spend": {"enabled": False}, "extra_usage": {"is_enabled": False}},
+            "explicitly_disabled",
+        ),
+    ],
+)
+def test_item475_claude_card_branches(signals: dict, state: str) -> None:
+    local, peer, _ = _r4_pair("claude")
+    quota = local["rateLimits"]["inactiveClaudeAccounts"][0]["rateLimits"]
+    quota.pop("extraUsage")
+    quota.update(signals)
+    info = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"]["claude"]
+    assert info["rotate_needed"] is (state == "explicitly_disabled")
+    assert info["candidates"][0]["extra_usage_state"] == state
+    # A separate account-level assertion cannot launder a malformed quota branch.
+    local["claude"]["accounts"][1]["extraUsageEnabled"] = False
+    info = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"]["claude"]
+    assert info["candidates"][0]["extra_usage_state"] == state
+
+
+@pytest.mark.parametrize("charge", [4, -1, float("inf"), float("nan"), "bad", True, None])
+def test_item475_reservation_hold(charge: Any) -> None:
+    local, peer, _ = _r4_pair("codex")
+    local["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["weekly"]["usedPercent"] = 78.01
+    local["active_reservations_pct"] = charge
+    report = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert not report["rotate_needed"]
+    if charge == 4:
+        candidate = report["providers"]["codex"]["candidates"][0]
+        assert candidate["effective_remaining_pct"] == pytest.approx(17.99)
+    json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("source", ["cli", "env", "payload"])
+def test_item475_reserved_points(tmp_path: Path, source: str, monkeypatch, capsys) -> None:
+    local, peer, _ = _r4_pair("codex", spare=76)
+    lp, rp = tmp_path / "local", tmp_path / "peer"
+    rp.write_text(json.dumps(peer))
+    args = ["--local-json", str(lp), "--remote-json", str(rp), "--now-ms", str(NOW_MS)]
+    for charge, expected in [(4, 0), (5, 1)]:
+        extra = []
+        if source == "cli":
+            extra = ["--reserved-points", str(charge)]
+        elif source == "env":
+            monkeypatch.setenv("ORCA_ACTIVE_RESERVATIONS_PCT", str(charge))
+        else:
+            local["reserved_points"] = charge
+        lp.write_text(json.dumps(local))
+        assert mod.main(args + extra) == expected
+        doc = json.loads(capsys.readouterr().out)
+        assert doc["first_turn_authorized"] is False and doc["admission_required"] is True
+
+
+@pytest.mark.parametrize("where", ["active", "spare", "active_bucket", "spare_bucket"])
+@pytest.mark.parametrize("age", [-1, 1800001, 73 * HOUR_MS, None, "bad"])
+def test_item475_reading_age(where: str, age: int | str | None) -> None:
+    local, peer, _ = _r4_pair("codex", spare=76)
+    rl = local["rateLimits"]
+    row = (
+        rl["codex"] if where.startswith("active") else rl["inactiveCodexAccounts"][0]["rateLimits"]
+    )
+    if where.endswith("bucket"):
+        row = row["weekly"]
+    if age is None and not where.endswith("bucket"):
+        row.pop("updatedAt")
+    else:
+        row["updatedAt"] = NOW_MS - age if isinstance(age, int) else age
+    assert not mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["rotate_needed"]
+
+
+def test_item475_freshness_and_reserve_boundaries() -> None:
+    local, peer, _ = _r4_pair("codex", spare=80)
+    quota = local["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]
+    quota["updatedAt"] = NOW_MS - 1800000
+    assert mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["rotate_needed"]
+    quota["weekly"]["usedPercent"] = 80.01
+    assert not mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["rotate_needed"]
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+def test_item475_invalid_active_clock_is_not_rescued_by_card_trigger(provider: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    active = local["rateLimits"][provider]
+    active.update(updatedAt=NOW_MS + 1, extraUsageEnabled=True)
+    info = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert not info["rotate_needed"]
+    assert info["extra_usage_state"] == "enabled"
+
+
+@pytest.mark.parametrize("provider", ["codex", "antigravity"])
+def test_item475_claude_spend_cannot_grant_foreign_card_clearance(provider: str) -> None:
+    local, peer, _ = _r4_pair(provider)
+    quota = local["rateLimits"][_R4_LISTS[provider]][0]["rateLimits"]
+    quota.pop("extraUsage")
+    quota["spend"] = {"enabled": False}
+    assert not mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["rotate_needed"]
+
+
+def test_item475_null_charge_is_not_an_omission() -> None:
+    local, peer, _ = _r4_pair("codex")
+    assert not mod.evaluate_rotation(local, peer, now_ms=NOW_MS, reserved_points=None)[
+        "rotate_needed"
+    ]

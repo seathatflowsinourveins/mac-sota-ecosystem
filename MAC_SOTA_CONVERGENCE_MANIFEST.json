@@ -299,7 +299,7 @@
     },
     {
       "path": "scripts/deadman_precheck.sh",
-      "sha256": "19ddecd3d83e164d65dd64c822015acb400b2c68bfefc94956c6c00dc5357b18"
+      "sha256": "537692a64b7fb48e65449c9522ac39e339a014f5183817a8a95b838da874dcd1"
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
@@ -716,8 +716,8 @@
     },
     {
       "path": "scripts/deadman_precheck.sh",
-      "bytes": 7108,
-      "sha256": "19ddecd3d83e164d65dd64c822015acb400b2c68bfefc94956c6c00dc5357b18"
+      "bytes": 8808,
+      "sha256": "537692a64b7fb48e65449c9522ac39e339a014f5183817a8a95b838da874dcd1"
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
@@ -746,8 +746,8 @@
     },
     {
       "path": "scripts/mac_account_rotation_precheck.py",
-      "bytes": 124670,
-      "sha256": "c2dc6cf479abc3ba06a01795ab0a06d2549bb8b19496c404de133d3e7f64e0cb"
+      "bytes": 125972,
+      "sha256": "606638ac8034512a9f1964f15666f01ff30c8c7f235f8ba494a68f39c41e4b14"
     },
     {
       "path": "scripts/migrate_omniroute.py",
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/precheck_guard.py",
-      "bytes": 7241,
-      "sha256": "50c97fc94e8547e8955ce2ba590c2f0eb96f45433df2e40221678c7332ba76a7"
+      "bytes": 8905,
+      "sha256": "8093df32e2e3e0c797247b6db45b7eeff6dbc2c165d9b40e4aa25b526104c657"
     },
     {
       "path": "scripts/research_portals.sh",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "c074e04cfd35d410cf7703fd4c84d1bd91cbb2685e5acb4aaf88a272e9623d83"
+  "corpus_sha256": "810833cda4a71610a68b1f611100adc0fd9f8e5e68346666c9d2fdcafeec4af9"
 }

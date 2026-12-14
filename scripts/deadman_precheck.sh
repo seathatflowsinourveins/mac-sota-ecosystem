@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Dead-man precheck for a remote headless hub and paired thin-client viewer, run by an Orca automation.
-# Exit 0 = something changed that a run should report (a new failure, a persistent failure after
-#          DEADMAN_ALERT_INTERVAL_SECS, or a recovery).
-# Exit 1 = healthy, or already reported. No LLM run happens on exit 1.
-# Exit 2 = misconfigured required environment variables (fail-closed).
+# Notification only. Exit 1 suppresses model dispatch on failures, recovery and idle.
+# Exit 2 indicates misconfiguration. Only a successful notifier acknowledges an alert.
 #
 # Notes: SSH and Orca HTTP probes run at the application level (an SSH login and HTTP status check),
 # never a bare TCP port test, because tailscale serve / port proxies can accept TCP while the
@@ -12,7 +10,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: deadman_precheck.sh [--help]
+Usage: deadman_precheck.sh [--help | --json]
 
 Required environment variables (fail-closed if unset or empty):
   DEADMAN_HOST                  Remote peer hostname or Tailnet IP (no hardcoded default)
@@ -23,11 +21,13 @@ Optional environment variables:
   DEADMAN_REMOTE_ORCA_PORT      Remote headless Orca HTTP port (default: 6768)
   DEADMAN_VIEWER_ORCA_PORT      Paired viewer Orca HTTP port (default: 6770)
   DEADMAN_STATE_DIR             State directory (default: ${XDG_STATE_HOME:-$HOME/.local/state}/mac-sota/deadman)
-  DEADMAN_FAULT_DIR             Fault-record directory from precheck_guard.py (default: ${ORCA_PRECHECK_FAULT_DIR:-$DEADMAN_STATE_DIR})
+  DEADMAN_FAULT_DIR             Fault-record directory from precheck_guard.py (default: ORCA_PRECHECK_FAULT_DIR or XDG mac-sota/precheck-faults)
   DEADMAN_STATE                 State file path (default: $DEADMAN_STATE_DIR/deadman-state)
   DEADMAN_RETRY_SLEEP_SECS      Seconds to wait before retry probe on failure (default: 20)
   DEADMAN_ALERT_INTERVAL_SECS   Repeat-alert interval in seconds (default: 3600)
-  DEADMAN_NO_NOTIFY             Non-empty disables macOS osascript notifications
+  DEADMAN_NO_NOTIFY             Non-empty disables delivery (does not acknowledge)
+  DEADMAN_NOTIFY_BIN            Executable receiving the message as argv[1], exit 0 confirms delivery
+  DEADMAN_NOTIFY_TIMEOUT_SECS   Delivery timeout in seconds (default: 10)
 EOF
 }
 
@@ -51,7 +51,7 @@ SSH_PORT="${DEADMAN_SSH_PORT:-2222}"
 REMOTE_ORCA_PORT="${DEADMAN_REMOTE_ORCA_PORT:-6768}"
 VIEWER_ORCA_PORT="${DEADMAN_VIEWER_ORCA_PORT:-6770}"
 STATE_DIR="${DEADMAN_STATE_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/mac-sota/deadman}"
-FAULT_DIR="${DEADMAN_FAULT_DIR:-${ORCA_PRECHECK_FAULT_DIR:-${STATE_DIR}}}"
+FAULT_DIR="${DEADMAN_FAULT_DIR:-${ORCA_PRECHECK_FAULT_DIR:-${PRECHECK_GUARD_DIR:-${XDG_STATE_HOME:-${HOME}/.local/state}/mac-sota/precheck-faults}}}"
 STATE="${DEADMAN_STATE:-${STATE_DIR}/deadman-state}"
 RETRY_SLEEP_SECS="${DEADMAN_RETRY_SLEEP_SECS:-20}"
 ALERT_INTERVAL_SECS="${DEADMAN_ALERT_INTERVAL_SECS:-3600}"
@@ -105,58 +105,93 @@ if [[ -n "${fails}" && "${RETRY_SLEEP_SECS}" -gt 0 ]]; then
   fails="$(probe)"
 fi
 
-# A crashing precheck leaves a fault record (precheck_guard.py writes precheck-fault-<name>.json).
-# A clean run removes it. Report one that has crashed at least twice, for more than 5 minutes,
-# and was seen in the last 30 minutes (avoids stale weekend alarms).
-if [[ -d "${FAULT_DIR}" ]]; then
-  for rec in "${FAULT_DIR}"/precheck-fault-*.json; do
-    [[ -f "${rec}" ]] || continue
-    hit="$("${PYTHON_BIN}" -I -c 'import datetime, json, sys
-with open(sys.argv[1], encoding="utf-8") as fh:
-    d = json.load(fh)
+# A pending event survives failure, timeout or interruption. Only a confirmed
+# delivery starts the repeat interval, including when reporting recovery.
+"${PYTHON_BIN}" -I - "${fails}" "${FAULT_DIR}" "${STATE}" "${ALERT_INTERVAL_SECS}" "${1:-}" <<'PY'
+import datetime
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+probes, directory, filename, interval, mode = sys.argv[1:]
+state = Path(filename).expanduser()
+state.parent.mkdir(parents=True, exist_ok=True)
+lock = state.with_name(state.name + ".lock").open("a")
+fcntl.flock(lock, fcntl.LOCK_EX)
 now = datetime.datetime.now(datetime.timezone.utc)
-first = datetime.datetime.fromisoformat(d["first_seen_utc"])
-last = datetime.datetime.fromisoformat(d["last_seen_utc"])
-ok = int(d.get("count") or 0) >= 2 and (now - first).total_seconds() > 300 and (now - last).total_seconds() < 1800
-print(("precheck:" + str(d.get("name") or "unknown")) if ok else "")' "${rec}" 2>/dev/null || true)"
-    if [[ -n "${hit}" ]]; then
-      fails="${fails} ${hit}"
-    fi
-  done
-fi
+faults = probes.split()
+invalid = 0
+for path in sorted(Path(directory).expanduser().glob("precheck-fault-*.json")):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        first = datetime.datetime.fromisoformat(data["first_seen_utc"])
+        last = datetime.datetime.fromisoformat(data["last_seen_utc"])
+        if not first <= last <= now:
+            invalid += 1
+            continue
+        if (int(data["count"]) >= 2 and (now - first).total_seconds() > 300
+                and (now - last).total_seconds() < 1800):
+            faults.append("precheck:" + (data["name"] or "unknown"))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        invalid += 1
 
-fails="$(printf '%s\n' "${fails}" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/ $//')"
+def record(current, acknowledged, previous):
+    with tempfile.NamedTemporaryFile(mode="w", dir=state.parent, delete=False) as out:
+        out.write(f"{current}\n{acknowledged}\n{previous}\n")
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, state)
 
-now="$(date +%s)"
-last=""
-last_at=0
-if [[ -f "${STATE}" ]]; then
-  last="$(sed -n '1p' "${STATE}")"
-  last_at="$(sed -n '2p' "${STATE}")"
-fi
-case "${last_at}" in ''|*[!0-9]*) last_at=0 ;; esac
+def notify(message):
+    if os.environ.get("DEADMAN_NO_NOTIFY"):
+        return False
+    executable = os.environ.get("DEADMAN_NOTIFY_BIN")
+    if executable:
+        cmd = [executable, message]
+    elif sys.platform == "darwin":
+        cmd = ["/usr/bin/osascript", "-e", "on run argv", "-e",
+               'display notification (item 1 of argv) with title "SOTA dead-man"',
+               "-e", "end run", "--", message]
+    else:
+        return False
+    try:
+        timeout = float(os.environ.get("DEADMAN_NOTIFY_TIMEOUT_SECS", "10"))
+        if not math.isfinite(timeout) or timeout <= 0:
+            return False
+        return subprocess.run(cmd, capture_output=True, timeout=timeout, check=False).returncode == 0
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
 
-mkdir -p "$(dirname "${STATE}")"
+current = " ".join(dict.fromkeys(faults))
+lines = state.read_text().splitlines() if state.exists() else []
+last, stamp, previous = (lines + ["", "", ""])[:3]
+# Legacy two-line state was written before delivery, so it cannot acknowledge.
+ack = int(stamp) if len(lines) == 3 and stamp.isdecimal() else 0
+elapsed = now.timestamp() - ack
+message = ""
+if current:
+    if current != last or not ack or not 0 <= elapsed < int(interval):
+        message = "FAILING: " + current
+elif not invalid and (last or previous):
+    message = "RECOVERED (was: " + (last or previous) + ")"
 
-if [[ -z "${fails}" ]]; then
-  if [[ -n "${last}" ]]; then
-    printf '\n%s\n' "${now}" > "${STATE}"
-    printf 'RECOVERED (was: %s)\n' "${last}"
-    exit 0
-  fi
-  exit 1
-fi
-
-if [[ "${fails}" != "${last}" ]] || [[ $((now - last_at)) -ge "${ALERT_INTERVAL_SECS}" ]]; then
-  printf '%s\n%s\n' "${fails}" "${now}" > "${STATE}"
-  if [[ -z "${DEADMAN_NO_NOTIFY:-}" && "$(uname -s)" == "Darwin" && -x /usr/bin/osascript ]]; then
-    /usr/bin/osascript \
-      -e 'on run argv' \
-      -e 'display notification (item 2 of argv) with title (item 1 of argv)' \
-      -e 'end run' \
-      -- "SOTA dead-man: not answering" "${fails}" >/dev/null 2>&1 || true
-  fi
-  printf 'FAILING: %s\n' "${fails}"
-  exit 0
-fi
+delivered = False
+if message:
+    previous = "" if current else last or previous
+    record(current, 0, previous)
+    delivered = notify(message)
+    if delivered:
+        record(current, int(datetime.datetime.now(datetime.timezone.utc).timestamp()), "")
+if mode == "--json":
+    print(json.dumps({"detected": bool(current), "invalid_records": invalid,
+                      "recorded": bool(message), "delivered": delivered,
+                      "model_dispatch_allowed": False, "message": message}))
+elif message:
+    print(message)
+PY
 exit 1

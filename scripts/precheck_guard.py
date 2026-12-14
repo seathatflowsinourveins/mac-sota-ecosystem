@@ -9,31 +9,40 @@ Python exception, a signal, a command that cannot start, or the time limit), it 
 macOS notification per new signature. A run that decides normally removes the record. The dead-man
 precheck reports a record that persists.
 
-Usage: precheck_guard.py <name> [--limit SECONDS] -- <command> [args...]
+Usage: precheck_guard.py <name> [options] -- <command> [args...]
 
+Use --require-admission and --admission-cmd CMD, or set ORCA_REQUIRE_PRECALL_ADMISSION=1
+and ORCA_PRECALL_ADMISSION_CMD.
+The admission shell command shares the timeout and only its exit status authorizes dispatch.
 Keep --limit below the automation's own precheck timeout, or Orca stops this wrapper first.
 Standard library only.
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_LIMIT = 55.0
-USAGE_LINE = "Usage: precheck_guard.py <name> [--limit SECONDS] -- <command> [args...]"
+USAGE_LINE = "Usage: precheck_guard.py <name> [options] -- <command> [args...]"
 
 
 def resolve_fault_dir() -> Path:
     """Resolve the fault state directory from environment or XDG state default."""
     env_dir = (
-        os.environ.get("ORCA_PRECHECK_FAULT_DIR") or os.environ.get("PRECHECK_GUARD_DIR") or ""
+        os.environ.get("DEADMAN_FAULT_DIR")
+        or os.environ.get("ORCA_PRECHECK_FAULT_DIR")
+        or os.environ.get("PRECHECK_GUARD_DIR")
+        or ""
     ).strip()
     if env_dir:
         return Path(env_dir).expanduser()
@@ -134,21 +143,24 @@ def main(argv: list[str]) -> int:
         return _usage()
     split = argv.index("--")
     head, cmd = argv[:split], argv[split + 1 :]
-    if not head or not cmd or not re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", head[0]):
+    if not head or not re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", head[0]):
         return _usage()
-    name, limit = head[0], DEFAULT_LIMIT
-    if len(head) == 3 and head[1] == "--limit":
-        try:
-            limit = float(head[2])
-        except ValueError:
-            return _usage()
-        if limit <= 0:
-            return _usage()
-    elif len(head) != 1:
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--limit", type=float, default=DEFAULT_LIMIT)
+    parser.add_argument("--require-admission", action="store_true")
+    parser.add_argument("--admission-cmd", default=os.environ.get("ORCA_PRECALL_ADMISSION_CMD"))
+    try:
+        options = parser.parse_args(head[1:])
+    except SystemExit:
         return _usage()
-
+    name, limit = head[0], options.limit
+    if not math.isfinite(limit) or limit <= 0:
+        return _usage()
     fault_dir = resolve_fault_dir()
-
+    if not cmd or not cmd[0].strip():
+        _record_fault(name, "missing precheck command", fault_dir)
+        return 1
+    deadline = time.monotonic() + limit
     try:
         done = subprocess.run(
             cmd,
@@ -188,6 +200,26 @@ def main(argv: list[str]) -> int:
         elif rc == 2 and config_errors:
             # Fail-closed misconfiguration (exit 2 + "ERROR:") must not silently vanish.
             signature = f"misconfigured (exit 2): {config_errors[0]}"[:300]
+        elif rc != 1:
+            signature = f"unrecognized precheck result (exit {rc})"
+    elif options.require_admission or os.environ.get("ORCA_REQUIRE_PRECALL_ADMISSION") == "1":
+        admission = (options.admission_cmd or "").strip()
+        if not admission:
+            signature = "missing pre-call admission command"
+        else:
+            try:
+                result = subprocess.run(
+                    ["/bin/sh", "-c", admission],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=max(0, deadline - time.monotonic()),
+                    check=False,
+                )
+                if result.returncode != 0:
+                    signature = f"pre-call admission refused (exit {result.returncode})"
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                signature = f"pre-call admission failed ({type(exc).__name__})"
     if signature:
         _record_fault(name, signature, fault_dir=fault_dir)
         return 1

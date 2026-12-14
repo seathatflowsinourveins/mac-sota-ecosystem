@@ -23,8 +23,7 @@ eligibility across ``antigravity``, ``claude``, and ``codex``:
   * Quota ``updatedAt`` reflects quota-snapshot observation age only; ``updatedAt`` age
     alone cannot prove when account identity metadata was captured.
   * Bucket provenance ``"measured"`` denotes a supplied non-elapsed/post-reset quota sample
-    under the accepted clock policy (which checks only the upper staleness age bound
-    ``now_ms - updatedAt > max_stale_ms`` and accepts future-dated observation timestamps).
+    whose headroom is usable only at ages 0 through 1800 seconds inclusive.
     It makes NO producer/consumer as-of-evaluation-instant (``as-of-T``) attestation claim.
   * Bucket usage percentages use the internal 2-decimal rounding convention
     (``round(float(used), 2)``) uniformly across both live trigger threshold checks AND
@@ -43,13 +42,8 @@ eligibility across ``antigravity``, ``claude``, and ``codex``:
   (B) The active account is genuinely absent (``no_active_account`` with no
       conflicting ``currentAccount`` and no orphan top-level active quota
       evidence) OR has a verified live trigger:
-      * any fresh (within ``max_stale_hours``) measured (non-``elapsed_unconfirmed``,
-        non-``stale_unverified``, non-conflicting-reset) applicable quota bucket >=
-        threshold (default 82% used / < 18% remaining), OR a single qualifying
-        measured observation >= 100% carrying its own freshness or dated future
-        reset (hard exhaustion — never borrowing another observation's future
-        reset; ordinary stale high soft readings such as 96h-old 82% and
-        elapsed-unconfirmed windows hold degraded/quiet without waking rotation), OR
+      * a fresh measured quota bucket >= threshold (default 82% used), with
+        no stale, missing, or future observation timestamps, OR
       * explicit error status (``status`` not in ``{"ok", "unknown"}``), OR
       * ``extraUsage.enabled == True`` or ``extraUsageEnabled == True`` ($0 card guard), OR
       * cross-host pool collision with the remote peer's active account for the
@@ -60,29 +54,20 @@ eligibility across ``antigravity``, ``claude``, and ``codex``:
       requiring explicit system binding AND independently established authority —
       a quota row can never authorize itself, and any explicit ``hasAuth=false`` /
       ``authenticated=false`` denial on any section, account, row, or nested quota
-      record vetoes selection), verified-paid, ``$0``-card (``extraUsage != true`` /
-      ``extraUsageEnabled != true``), valid provider-applicable non-elapsed
+      record vetoes selection), verified-paid, extra usage explicitly disabled,
+      valid provider-applicable non-elapsed
       measured-quota (preserving raw readings and per-window provenance ``measured``
       / ``elapsed_unconfirmed`` / ``unknown``, never certifying expired/elapsed
       capacity without post-reset confirmation ``updatedAt > resetsAt``, enforcing
       known Gemini/3p families and 10080-minute weekly consistency when Orca omits
       ``planType`` on Antigravity), non-``stale_unverified``, binding/identity
       conflict-free, comparably identity-disjoint alternate exists:
-      * Tier 1 (``tier1_healthy``): fresh (within ``max_stale_hours``, including dual
-        Gemini and ``3p-*`` bucket freshness for Antigravity) measured capacity
-        with max used% < threshold (earliest positive future reset tie-breaker,
-        then lowest max used%); OR
-      * Tier 2 escape (``tier2_exhaustion_escape``): only when the active account is
-        hard-blocked (verified live exhaustion >= 100%, explicit error status,
-        extraUsage enabled, colliding, or missing) and no Tier 1 alternate exists,
-        choosing a non-exhausted (< 100%) verified-paid ``$0``-card valid-measured-quota
-        (non-``elapsed_unconfirmed``, non-``unknown``, non-conflicting-reset,
-        non-``stale_unverified``) comparably-disjoint fallback (preferring fresh
-        over ordinary stale).
+      * Both tiers require at least 20% remaining after concurrent reservations.
+        Tier 1 requires more than that floor and usage below threshold. Tier 2
+        requires a hard trigger and no Tier 1 spare.
 
 Exit codes (Orca ``--precheck`` / ``precheck_guard.py`` contract):
-  - ``0``: Actionable verified safe rotation needed for >= 1 provider
-           (wakes automation to run ``orca account select``).
+  - ``0``: Rotation recommendation only. First-turn admission remains required.
   - ``1``: Quiet / no rotation executed (``ALL_HEALTHY_IDLE``, ``NO_VIABLE_BACKUP``,
            ``PEER_UNVERIFIED_HOLD``, ``DEGRADED_HOLD``, or ``LOCAL_DATA_INVALID`` —
            clearly distinguished in structured JSON without causing alert storms).
@@ -102,12 +87,16 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, TypeIs
 
 SCHEMA_VERSION = "tier0.mac-account-rotation-precheck.v2"
 PROVIDERS: tuple[str, ...] = ("antigravity", "claude", "codex")
 DEFAULT_THRESHOLD_PCT = 82.0
+RESERVE_FLOOR_PCT = 20.0
+_OMITTED = object()
+MAX_READING_AGE_MS = 1_800_000
 DEFAULT_MAX_STALE_HOURS = 72.0
 SHORT_STALE_UNVERIFIED_HOURS = 24.0
 DEFAULT_WSL_PORT = 2222
@@ -324,7 +313,8 @@ class AccountSnapshot:
     status: str
     plan_type: str | None
     is_paid: bool
-    extra_usage_enabled: bool
+    extra_usage_state: str
+    remaining_pct: float | None
     max_used_pct: float | None
     earliest_resets_at_ms: int | None
     identity_hashes: frozenset[IdentityHash] = field(default_factory=frozenset)
@@ -562,13 +552,32 @@ def _extract_plan_evidence(obj: Any) -> tuple[list[str], bool]:
     return (plans, has_invalid)
 
 
-def _has_extra_usage_enabled(obj: Any) -> bool:
+def _extra_usage_signals(obj: Any, provider: str) -> list[Any]:
+    """Preserve invalid present branches separately from absent metadata."""
     if not isinstance(obj, dict):
-        return False
-    if obj.get("extraUsageEnabled") is True:
-        return True
-    extra_raw = obj.get("extraUsage")
-    return extra_raw is True or (isinstance(extra_raw, dict) and extra_raw.get("enabled") is True)
+        return []
+    signals = [obj["extraUsageEnabled"]] if "extraUsageEnabled" in obj else []
+    for key, flag in (
+        ("extraUsage", "enabled"),
+        ("spend", "enabled"),
+        ("extra_usage", "is_enabled"),
+    ):
+        if key in obj:
+            branch = obj[key]
+            value = branch.get(flag) if isinstance(branch, dict) else None
+            # Foreign spend formats can veto, but cannot certify a different provider.
+            if key != "extraUsage" and provider != "claude" and value is False:
+                value = None
+            signals.append(value)
+    return signals
+
+
+def _extra_usage_state(signals: list[Any]) -> str:
+    if any(value is True for value in signals):
+        return "enabled"
+    if signals and all(value is False for value in signals):
+        return "explicitly_disabled"
+    return "unknown"
 
 
 def _has_explicit_auth_denial(obj: Any) -> bool:
@@ -866,7 +875,7 @@ class _QuotaMetrics:
     status: str
     plan_type: str | None
     has_invalid_explicit_plan: bool
-    extra_usage_enabled: bool
+    remaining_pct: float | None
     max_used_pct: float | None
     verified_max_used_pct: float | None
     verified_hard_exhausted: bool
@@ -931,7 +940,7 @@ def _extract_quota_metrics(
             status="unknown",
             plan_type=None,
             has_invalid_explicit_plan=False,
-            extra_usage_enabled=False,
+            remaining_pct=None,
             max_used_pct=None,
             verified_max_used_pct=None,
             verified_hard_exhausted=False,
@@ -968,10 +977,11 @@ def _extract_quota_metrics(
 
     all_rl_plans: list[str] = []
     has_invalid_explicit_plan = False
-    extra_usage_enabled = False
+    raw_usage: list[float] = []
     row_updated_values: list[int] = []
     any_row_missing_updated = False
     max_stale_ms = int(round(max_stale_hours * HOUR_MS))
+    age_limit = min(max_stale_ms, MAX_READING_AGE_MS)
     stale_reasons: list[str] = []
     stale_unverified_reasons: list[str] = []
     elapsed_unconfirmed_reasons: list[str] = []
@@ -983,8 +993,6 @@ def _extract_quota_metrics(
                 all_rl_plans.append(p_tok)
         if r_invalid:
             has_invalid_explicit_plan = True
-        if _has_extra_usage_enabled(r):
-            extra_usage_enabled = True
         r_upd = _parse_epoch_ms(r.get("updatedAt"))
         if r_upd is None:
             any_row_missing_updated = True
@@ -997,7 +1005,7 @@ def _extract_quota_metrics(
     updated_at_ms = min(row_updated_values) if row_updated_values else None
     if any_row_missing_updated or updated_at_ms is None:
         stale_reasons.append("missing_updated_at")
-    if updated_at_ms is not None and (now_ms - updated_at_ms) > max_stale_ms:
+    if any(not 0 <= now_ms - stamp <= age_limit for stamp in row_updated_values):
         stale_reasons.append("snapshot_stale")
 
     bucket_obs_by_label: dict[str, list[_BucketObservation]] = {}
@@ -1067,21 +1075,21 @@ def _extract_quota_metrics(
             return
 
         resets_ms, has_invalid_reset = _parse_reset_field(bucket)
-        # P2-D (Clock policy): prefers explicit per-bucket updatedAt over row updatedAt (null
-        # treated as missing) and checks only an upper age bound (now_ms - updatedAt > max_stale_ms)
-        # plus strict post-reset confirmation (updatedAt > resetsAt). Future-dated observations are
-        # accepted under the pinned clock policy; "measured" makes no as-of-T attestation claim.
+        # An explicit bucket timestamp must itself be valid, even on a fresh row.
         has_explicit_bucket_upd = "updatedAt" in bucket
         bucket_updated_raw = bucket.get("updatedAt")
         bucket_updated_ms = (
             _parse_epoch_ms(bucket_updated_raw) if has_explicit_bucket_upd else row_updated_ms
         )
         missing_updated = bucket_updated_ms is None
-        stale_age = bucket_updated_ms is not None and (now_ms - bucket_updated_ms) > max_stale_ms
+        stale_age = (
+            bucket_updated_ms is not None and not 0 <= now_ms - bucket_updated_ms <= age_limit
+        )
 
         # Internal 2-decimal rounding policy (NB-1): applied uniformly across triggers AND
         # stale_unverified / stale_unverified_count (81.99 -> 81.99 < 82.0; 81.999 -> 82.0 >= 82.0).
         # Does not claim exact parity with an unrounded per-observation external predicate.
+        raw_usage.append(float(used))
         raw_rounded = round(float(used), 2)
         is_long_bucket = _is_long_bucket(label, bucket)
         unverified_age_limit_ms = max_stale_ms if is_long_bucket else SHORT_STALE_UNVERIFIED_MS
@@ -1276,34 +1284,11 @@ def _extract_quota_metrics(
 
         agg_fresh = (not agg_missing_updated) and (not agg_stale_age)
 
-        # P1-3, P2-2 & R3 P2-B: Only fresh measured (non-elapsed, non-stale-unverified,
-        # non-conflicting) buckets trigger soft thresholds; hard exhaustion (>= 100%) and its
-        # freshness or dated future reset MUST come from ONE single qualifying observation
-        # (never borrow a future reset from another low-usage observation in the same label group).
-        if (
-            prov == PROVENANCE_MEASURED
-            and not agg_stale_unverified
-            and not agg_conflicting_resets
-            and not any(o.is_invalid for o in obs_group)
-        ):
-            if agg_fresh:
-                verified_fresh_values.append(agg_used)
-                if agg_used >= 100.0:
-                    verified_hard_values.append(agg_used)
-            else:
-                qualifying_hard_obs = [
-                    o.raw_rounded
-                    for o in valid_obs
-                    if o.raw_rounded is not None
-                    and o.raw_rounded >= 100.0
-                    and not o.missing_updated
-                    and not o.elapsed_unconfirmed
-                    and not o.stale_unverified
-                    and not o.has_invalid_reset
-                    and ((not o.stale_age) or (o.resets_ms is not None and o.resets_ms > now_ms))
-                ]
-                if qualifying_hard_obs:
-                    verified_hard_values.append(max(qualifying_hard_obs))
+        # A future reset cannot make an old or future observation fresh.
+        if agg_fresh and prov == PROVENANCE_MEASURED and not agg_stale_unverified:
+            verified_fresh_values.append(agg_used)
+            if agg_used >= 100.0:
+                verified_hard_values.append(agg_used)
 
         is_live = (
             status == "ok"
@@ -1382,7 +1367,7 @@ def _extract_quota_metrics(
         status=status,
         plan_type=plan_type,
         has_invalid_explicit_plan=has_invalid_explicit_plan,
-        extra_usage_enabled=extra_usage_enabled,
+        remaining_pct=float(100 - Decimal(str(max(raw_usage)))) if raw_usage else None,
         max_used_pct=max_used,
         verified_max_used_pct=verified_max_used,
         verified_hard_exhausted=verified_hard_exhausted,
@@ -1599,7 +1584,7 @@ def _extract_provider_accounts_detail(
     identity_by_target: dict[str, set[IdentityHash]] = {}
     plans_by_target: dict[str, list[str]] = {}
     invalid_plan_by_target: dict[str, bool] = {}
-    extra_usage_by_target: dict[str, bool] = {}
+    extra_usage_by_target: dict[str, list[Any]] = {}
     auth_denied_by_target: dict[str, bool] = {}
     binding_conflict_by_target: dict[str, bool] = {}
     foreign_quota_targets: set[str] = set()
@@ -1607,13 +1592,15 @@ def _extract_provider_accounts_detail(
     list_rl_by_target: dict[str, list[dict[str, Any]]] = {}
     top_rl_by_target: dict[str, dict[str, Any]] = {}
 
+    def _has_extra_usage_enabled(obj: Any) -> bool:
+        return _extra_usage_state(_extra_usage_signals(obj, provider)) == "enabled"
+
     def _merge_target(target: str, obj: Any) -> None:
         accounts_meta.setdefault(target, {"id": target})
         identity_by_target.setdefault(target, set()).update(_extract_identity_hashes_from_dict(obj))
         if not isinstance(obj, dict):
             return
-        if _has_extra_usage_enabled(obj):
-            extra_usage_by_target[target] = True
+        extra_usage_by_target.setdefault(target, []).extend(_extra_usage_signals(obj, provider))
         if _has_explicit_auth_denial(obj):
             auth_denied_by_target[target] = True
         row_plans, row_invalid = _extract_plan_evidence(obj)
@@ -1634,7 +1621,7 @@ def _extract_provider_accounts_detail(
             acc_prov_ok = _provider_field_ok(provider, acc)
             if _has_extra_usage_enabled(acc):
                 for vid in acc_valid_ids:
-                    extra_usage_by_target[vid] = True
+                    extra_usage_by_target.setdefault(vid, []).append(True)
             if _has_explicit_auth_denial(acc):
                 for vid in acc_valid_ids:
                     auth_denied_by_target[vid] = True
@@ -1787,7 +1774,7 @@ def _extract_provider_accounts_detail(
                     if foreign:
                         foreign_quota_targets.add(vid)
                     if _has_extra_usage_enabled(item) or _has_extra_usage_enabled(nested_rl):
-                        extra_usage_by_target[vid] = True
+                        extra_usage_by_target.setdefault(vid, []).append(True)
                     if _has_explicit_auth_denial(item) or _has_explicit_auth_denial(nested_rl):
                         auth_denied_by_target[vid] = True
                     if vid == active_target and vid not in item_valid_ids and not is_peer:
@@ -1823,7 +1810,7 @@ def _extract_provider_accounts_detail(
         if _has_extra_usage_enabled(top_rl):
             active_extra_usage_evidence = True
             for vid in rl_valid_ids:
-                extra_usage_by_target[vid] = True
+                extra_usage_by_target.setdefault(vid, []).append(True)
         if _has_explicit_auth_denial(top_rl):
             if rl_valid_ids:
                 for vid in rl_valid_ids:
@@ -1895,7 +1882,7 @@ def _extract_provider_accounts_detail(
         if _has_extra_usage_enabled(cur_acc):
             active_extra_usage_evidence = True
             for vid in cur_valid_ids:
-                extra_usage_by_target[vid] = True
+                extra_usage_by_target.setdefault(vid, []).append(True)
         if _has_explicit_auth_denial(cur_acc):
             if cur_valid_ids:
                 for vid in cur_valid_ids:
@@ -1991,9 +1978,6 @@ def _extract_provider_accounts_detail(
         has_invalid_plan = metrics.has_invalid_explicit_plan or invalid_plan_by_target.get(
             target, False
         )
-        extra_usage_enabled = metrics.extra_usage_enabled or extra_usage_by_target.get(
-            target, False
-        )
         ws_labels = workspace_labels_by_target.get(target, ())
         free_ws_label = next((lbl for lbl in ws_labels if "(free)" in lbl.lower()), None)
         ws_label = free_ws_label or (ws_labels[0] if ws_labels else None)
@@ -2024,7 +2008,8 @@ def _extract_provider_accounts_detail(
                 status=metrics.status,
                 plan_type=effective_plan,
                 is_paid=is_paid,
-                extra_usage_enabled=extra_usage_enabled,
+                extra_usage_state=_extra_usage_state(extra_usage_by_target.get(target, [])),
+                remaining_pct=metrics.remaining_pct,
                 max_used_pct=metrics.max_used_pct,
                 verified_max_used_pct=metrics.verified_max_used_pct,
                 verified_hard_exhausted=metrics.verified_hard_exhausted,
@@ -2258,6 +2243,24 @@ def _inspect_remote_peer(
     return (True, principals_by_provider, reasons)
 
 
+def _reservation_charge(payload: Any, *charges: Any) -> float | None:
+    """Charge one aggregate amount. Reject inconsistent or malformed sources."""
+    values = [value for value in charges if value is not _OMITTED]
+    if isinstance(payload, dict):
+        for source in (payload, _unwrap_result(payload)):
+            values.extend(
+                source[k] for k in ("reserved_points", "active_reservations_pct") if k in source
+            )
+    try:
+        if any(isinstance(v, bool) for v in values):
+            return None
+        amounts = {float(v) for v in values}
+    except (ValueError, TypeError, OverflowError):
+        return None
+    amount = next(iter(amounts), 0.0)
+    return amount if len(amounts) <= 1 and math.isfinite(amount) and amount >= 0 else None
+
+
 def evaluate_rotation(
     local_payload: dict[str, Any] | None,
     wsl_payload: dict[str, Any] | None,
@@ -2268,7 +2271,10 @@ def evaluate_rotation(
     wsl_reachable: bool | None = None,
     wsl_error: str | None = None,
     local_error: str | None = None,
+    reserved_points: object = _OMITTED,
+    active_reservations_pct: object = _OMITTED,
 ) -> dict[str, Any]:
+    reserved = _reservation_charge(local_payload, reserved_points, active_reservations_pct)
     if not math.isfinite(threshold_pct) or not (0.0 < threshold_pct <= 100.0):
         raise ValueError(f"threshold_pct must be in (0, 100], got {threshold_pct!r}")
     if not math.isfinite(max_stale_hours) or max_stale_hours <= 0.0:
@@ -2318,6 +2324,8 @@ def evaluate_rotation(
                 "active_bucket_provenance": {},
                 "active_buckets_fresh": False,
                 "active_extra_usage_enabled": False,
+                "extra_usage_state": "unknown",
+                "candidates": [],
                 "active_wsl_collision": False,
                 "active_remote_collision": False,
                 "eligible_alternates_count": 0,
@@ -2354,9 +2362,17 @@ def evaluate_rotation(
         error_accounts_count = sum(1 for snap in snaps if snap.status != "ok")
 
         active = next((s for s in snaps if s.is_active), None)
-        effective_active_extra_usage = (
-            active.extra_usage_enabled if active is not None else False
-        ) or extraction.active_extra_usage_evidence
+        active_state = active.extra_usage_state if active else "unknown"
+        if extraction.active_extra_usage_evidence:
+            active_state = "enabled"
+        effective_active_extra_usage = active_state == "enabled"
+        headroom = {
+            s.target: float(Decimal(str(s.remaining_pct)) - Decimal(str(reserved)))
+            if s.remaining_pct is not None and reserved is not None and not s.is_stale
+            else None
+            for s in snaps
+            if not s.is_active
+        }
 
         # P1-1: Validate active account identity & target pointers BEFORE entering Tier 1/Tier 2.
         # Always preserve explicit collision evidence across EVERY plausible active principal vs
@@ -2412,9 +2428,10 @@ def evaluate_rotation(
                 triggers.append(f"active_status_{active.status}")
             if effective_active_extra_usage:
                 triggers.append("active_extra_usage_enabled")
-            # P1-3 & P2-2: Only fresh measured readings (or dated future-reset >= 100%) trigger.
+            # Require a fresh snapshot as well as a measured triggering bucket.
             if (
-                active.verified_max_used_pct is not None
+                not active.is_stale
+                and active.verified_max_used_pct is not None
                 and active.verified_max_used_pct >= threshold_pct
             ):
                 triggers.append(
@@ -2449,13 +2466,11 @@ def evaluate_rotation(
                 # Exclude unauthenticated / explicitly denied / unbound system targets (P1-2).
                 if not cand.is_selectable:
                     continue
-                if cand.extra_usage_enabled:
-                    continue
                 if cand.has_binding_conflict:
                     unverified_candidates_count += 1
                     conflicting_id_candidates_count += 1
                     continue
-                if cand.status != "ok":
+                if cand.extra_usage_state != "explicitly_disabled" or cand.status != "ok":
                     continue
                 if not cand.is_paid:
                     continue
@@ -2479,8 +2494,11 @@ def evaluate_rotation(
                     or cand.plan_type is not None
                     or cand.antigravity_paid_shape
                 )
+                remaining = headroom[cand.target]
                 cand_measured_ok = (
-                    cand.has_valid_quota
+                    remaining is not None
+                    and remaining >= RESERVE_FLOOR_PCT
+                    and cand.has_valid_quota
                     and cand_paid_shape_ok
                     and not cand.stale_unverified
                     and not cand.has_elapsed_unconfirmed
@@ -2533,7 +2551,11 @@ def evaluate_rotation(
                 if not cand_measured_ok or cand.max_used_pct is None:
                     continue
 
-                if not cand.is_stale and cand.max_used_pct < threshold_pct:
+                if (
+                    remaining is not None
+                    and remaining > RESERVE_FLOOR_PCT
+                    and cand.max_used_pct < threshold_pct
+                ):
                     tier1.append(cand)
                 elif cand.max_used_pct < 100.0:
                     tier2.append(cand)
@@ -2557,6 +2579,8 @@ def evaluate_rotation(
         )
 
         reasons = list(triggers)
+        if reserved is None:
+            reasons.append("invalid_reservation_charge")
         rotate_needed = False
         selection_tier: str | None = None
         target_account: str | None = None
@@ -2590,7 +2614,10 @@ def evaluate_rotation(
             decision = "PEER_UNVERIFIED_HOLD"
             reasons.extend(active_identity_reasons)
             eligible_count = 0
-        elif triggers:
+        elif reserved is None:
+            decision = "DEGRADED_HOLD"
+            eligible_count = 0
+        elif triggers and not (active is not None and active.is_stale):
             if tier1:
                 any_rotate = True
                 rotate_needed = True
@@ -2685,6 +2712,17 @@ def evaluate_rotation(
                 else False
             ),
             "active_extra_usage_enabled": effective_active_extra_usage,
+            "extra_usage_state": active_state,
+            "candidates": [
+                {
+                    "short_id": snap.short_id,
+                    "extra_usage_state": snap.extra_usage_state,
+                    "remaining_pct": snap.remaining_pct,
+                    "effective_remaining_pct": headroom[snap.target],
+                }
+                for snap in snaps
+                if not snap.is_active
+            ],
             "active_wsl_collision": active_collides,
             "active_remote_collision": active_collides,
             "eligible_alternates_count": eligible_count,
@@ -2773,6 +2811,9 @@ def evaluate_rotation(
     return {
         "schema_version": SCHEMA_VERSION,
         "evaluated_at_ms": ts_ms,
+        "first_turn_authorized": False,
+        "admission_required": True,
+        "reserved_points": reserved,
         "threshold_pct": threshold_pct,
         "max_stale_hours": max_stale_hours,
         "local_ok": local_ok,
@@ -2878,6 +2919,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         description="Mac multi-account rotation precheck (0-token idle, fail-closed isolation)."
     )
     parser.add_argument(
+        "--reserved-points",
+        "--active-reservations-pct",
+        default=_OMITTED,
+        help="Concurrent reservation in points (also ORCA_ACTIVE_RESERVATIONS_PCT).",
+    )
+    parser.add_argument(
         "--threshold",
         type=float,
         default=DEFAULT_THRESHOLD_PCT,
@@ -2887,7 +2934,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--max-stale-hours",
         type=float,
         default=DEFAULT_MAX_STALE_HOURS,
-        help="Max quota snapshot age in hours before marking stale (default 72).",
+        help="Long-window stale classification in hours. Headroom expires after 30 minutes.",
     )
     parser.add_argument(
         "--remote-target",
@@ -3014,6 +3061,8 @@ def main(argv: list[str] | None = None) -> int:
         local_payload,
         remote_payload,
         threshold_pct=args.threshold,
+        reserved_points=args.reserved_points,
+        active_reservations_pct=os.environ.get("ORCA_ACTIVE_RESERVATIONS_PCT", _OMITTED),
         max_stale_hours=args.max_stale_hours,
         now_ms=args.now_ms,
         wsl_reachable=(remote_payload is not None),
