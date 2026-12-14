@@ -103,7 +103,7 @@
         },
         {
           "lane": "foundation",
-          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), loopback sshd :2222, and headless user-space Orca server on 127.0.0.1:6768 (target 1.4.295; Mac-SOTA observed live at 1.4.288 with its graph ready on 2026-12-04; WSL headless cutover awaits owner verification as of 2026-12-04; legacy OmniRoute :20128 retired per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007)"
+          "detail": "Unified 9/9 native upstream cockpit (FINOS :1420 + 52/52 OpenBB widgets across 8 tabs, zero custom HTML/JS), Wave 0/3A observability (Prometheus :9090, Alertmanager :9093, ntfy :8090, loopback Loki :3100 via Grafana :3001, OTel :9464, Valkey tier0:live:execution), loopback sshd :2222, and headless user-space Orca server on 127.0.0.1:6768 (target 1.4.295; Mac-SOTA observed live at 1.4.288 with its graph ready on 2026-12-04; WSL headless cutover awaits owner verification as of 2026-12-04; OmniRoute :20128 stays loopback-only API-key-only omniroute-direct per ADR-0004 & agy-sota-convergence ADR-0003/ADR-0006/ADR-0007; never Tailscale-exposed or consumer-OAuth proxied)"
         }
       ],
       "owner": "noesis-owner",

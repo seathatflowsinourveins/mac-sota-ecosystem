@@ -1513,9 +1513,10 @@ home = pathlib.Path(sys.argv[1])
 
 # Retired global shims matching upstream agy-sota-convergence scripts/audit_ecosystem_hygiene.py
 # (RETIRED_SHIM_NAMES, including rtk parity from Manifest v3.4.4).
-# ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-0007,
-# while retaining omp 19.6.0 among the 7 kept runtimes (2026-12-10/2026-12-14 amendment).
-retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk", "omniroute")
+# Per ADR-0004 (2026-12-14 Owner Directive), API-key-only loopback omniroute-direct is admitted
+# on demand for Lane-2 banked_api workloads while consumer-OAuth proxying and retired
+# org.omniroute.local.plist remain hard-banned, and omp 19.6.0 stays among the 7 kept runtimes.
+retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
 retired_names = frozenset(retired_order)
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
 forbidden_filenames = frozenset((

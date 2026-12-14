@@ -76,7 +76,7 @@ CORE_PERSISTENT_SOTA_COMPONENTS: tuple[str, ...] = (
 )
 
 OPTIONAL_BATCH_SOTA_COMPONENTS: tuple[str, ...] = ("inspect_ai",)
-RETIRED_OVERLAP_COMPONENTS: tuple[str, ...] = ("harbor", "omniroute")
+RETIRED_OVERLAP_COMPONENTS: tuple[str, ...] = ("harbor",)
 
 DEFAULT_LEAD_GROUP_METADATA: list[dict[str, str]] = [
     {
@@ -716,9 +716,13 @@ def _build_framework_wiring_matrix(
         },
         {
             "component_id": "omniroute",
-            "wiring_state": "RETIRED_REMOVED",
+            "wiring_state": "STAGED_STOPPED",
             "persistent_required": False,
-            "live_proof_or_gap": "Retired under ADR-0004 (native signed-in clients / Bifrost held)",
+            "live_proof_or_gap": (
+                "Admitted on demand for Lane-2 API-key-only loopback omniroute-direct "
+                "(:20128, OMNIROUTE_EMERGENCY_FALLBACK=false); consumer-OAuth proxying "
+                "remains hard-banned per ADR-0004"
+            ),
         },
     ]
 

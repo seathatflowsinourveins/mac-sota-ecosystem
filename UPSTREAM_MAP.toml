@@ -48,7 +48,6 @@ banned_packages = [
   "wandb",
   "clearml",
   "neptune",
-  "omniroute",
 ]
 spdx_license_firewall = [
   { repo = "strudel-mcp-bridge", license = "NOASSERTION", reason = "No OSI license file; rejected under strict SPDX firewall" },

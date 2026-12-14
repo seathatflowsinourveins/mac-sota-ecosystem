@@ -123,7 +123,7 @@ if missing_research_lock:
 
 # Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon or excluded peer harness pins
 pins = upstream_cfg.get("pins", {})
-for retired_pin in ("qmd", "omniroute"):
+for retired_pin in ("qmd",):
     if retired_pin in pins:
         errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
 for excluded_pin in ("oh-my-pi", "omp"):
@@ -192,7 +192,7 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
     errors.append(
         f'M1/M2: scripts/doctor-mac-foundation.sh missing pin token: readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"'
     )
-for banned_install in ("@tobilu/qmd", "com.mac-sota.", "npm:omniroute"):
+for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
 if any("org.omniroute.local" in line and
