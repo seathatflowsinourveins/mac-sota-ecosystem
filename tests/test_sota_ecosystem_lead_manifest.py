@@ -347,3 +347,8 @@ def test_secret_redaction_and_fail_soft_empty_offline(
     assert doc["schema_version"] == mod.SCHEMA_VERSION
     assert doc["summary"]["overall_verdict"] == "DEGRADED"
     assert doc["invariants"]["mac_broker_ports"] == 0
+
+    matrix = doc["lanes"]["sota_frameworks_eval"]["framework_wiring_matrix"]
+    omni = next(row for row in matrix if row["component_id"] == "omniroute")
+    assert omni["wiring_state"] == "RETIRED_REMOVED"
+    assert "Mac binding held" in omni["live_proof_or_gap"]

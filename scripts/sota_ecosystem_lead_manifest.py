@@ -716,12 +716,11 @@ def _build_framework_wiring_matrix(
         },
         {
             "component_id": "omniroute",
-            "wiring_state": "STAGED_STOPPED",
+            "wiring_state": "RETIRED_REMOVED",
             "persistent_required": False,
             "live_proof_or_gap": (
-                "Admitted on demand for Lane-2 API-key-only loopback omniroute-direct "
-                "(:20128, OMNIROUTE_EMERGENCY_FALLBACK=false); consumer-OAuth proxying "
-                "remains hard-banned per ADR-0004"
+                "Mac binding held under ADR-0004. Removed from the managed stack. "
+                "Host installation, runtime and authorization are unverified."
             ),
         },
     ]

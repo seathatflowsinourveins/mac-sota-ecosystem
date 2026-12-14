@@ -163,9 +163,8 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     )
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
     assert local_models["routing"]["consumer_oauth_proxy_banned"] is True
-    assert local_models["routing"]["banked_api_transport_switch"] == ["direct", "omniroute-direct"]
-    assert local_models["routing"]["omniroute_direct_api_key_only"] is True
-    assert local_models["routing"]["omniroute_emergency_fallback_required_false"] is True
+    assert "banked_api_transport_switch" not in local_models["routing"]
+    assert not any("omniroute" in key for key in local_models["routing"])
     assert local_models["endpoints"]["local_bifrost"]["loopback_only"] is True
     assert local_models["endpoints"]["local_bifrost"]["launch_admitted"] is False
     assert local_models["endpoints"]["local_bifrost"]["admitted_gateway_inference"] is False
@@ -392,21 +391,20 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     assert probe_data["interactive_native_oauth_preserved"] is True
     assert probe_data["consumer_oauth_proxy_banned"] is True
 
-    # Non-default base URLs must be honored (loopback Bifrost, Ollama & omniroute-direct).
+    # Non-default base URLs must be honored (loopback Bifrost and Ollama).
     res_probe_custom = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "model_router_probe.sh"), "--dry-run"],
         env={
             **os.environ,
             "LOCAL_BIFROST_URL": "http://127.0.0.1:18080/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434",
-            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:20128/v1",
         },
         capture_output=True,
         text=True,
         check=True,
     )
     custom_data = json.loads(res_probe_custom.stdout)
-    assert custom_data["banked_api_transport_switch"] == ["direct", "omniroute-direct"]
+    assert "banked_api_transport_switch" not in custom_data
     assert sorted(custom_data["probes"].keys()) == [
         "local_bifrost",
         "local_ollama",
@@ -417,14 +415,9 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     assert custom_data["probes"]["local_bifrost"]["base_url"] == "http://127.0.0.1:18080/v1"
     assert custom_data["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
     assert custom_data["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
-    assert (
-        custom_data["probes"]["omniroute_direct"]["health_url"]
-        == "http://127.0.0.1:20128/api/health"
-    )
-    assert custom_data["probes"]["omniroute_direct"]["base_url"] == "http://127.0.0.1:20128/v1"
-    assert custom_data["probes"]["omniroute_direct"]["api_key_only"] is True
-    assert custom_data["probes"]["omniroute_direct"]["interactive_oauth_admitted"] is False
-    assert custom_data["probes"]["omniroute_direct"]["emergency_fallback_required_false"] is True
+    assert custom_data["probes"]["omniroute_direct"] == probe_data["probes"]["omniroute_direct"]
+    assert probe_data["probes"]["omniroute_direct"]["status"] == "held"
+    assert probe_data["probes"]["native_oauth"]["status"] == "unchecked"
 
     res_sync = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh"), "--dry-run"],
@@ -445,6 +438,82 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     assert "VERIFY_CLEAN_INSTALL_LAYERS_OK=1" in res_layers.stdout
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "http://127.0.0.1",
+        "http://127.0.0.1:20128/v1",
+        "http://localhost:20129",
+        "http://127.0.0.1:11434",
+        "http://127.0.0.1:9200",
+        "http://[::1]:8080",
+        "http://127.0.0.1:7000",
+    ],
+)
+def test_model_router_probe_rejects_held_override(url: str) -> None:
+    result = subprocess.run(
+        [BASH_BIN, str(REPO_ROOT / "scripts/model_router_probe.sh"), "--dry-run"],
+        env={**os.environ, "LOCAL_OMNIROUTE_URL": url},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 78
+    assert "FAIL-CLOSED" in result.stderr and not result.stdout
+
+
+@pytest.mark.parametrize(
+    ("path", "addition"),
+    [
+        ("scripts/install-mac-foundation.sh", "mise use -g npm:omniroute"),
+        ("UPSTREAM_MAP.toml", '[pins.omniroute]\nversion = "latest"'),
+        ("UPSTREAM_MAP.toml", '[pins.omniroute]\nversion = "3.8.54"'),
+        ("UPSTREAM_MAP.toml", '[pins.proxy]\nnpm_package = "omniroute"\nversion = "latest"'),
+        ("mise.toml", '[tools."npm:omniroute"]\nversion = "latest"'),
+        ("pyproject.toml", '[project.optional-dependencies]\nproxy = ["omniroute>=1"]'),
+        ("uv.lock", '[[package]]\nname = "omniroute"\nversion = "3.8.54"'),
+    ],
+)
+def test_clean_layers_refuse_omniroute(tmp_path: Path, path: str, addition: str) -> None:
+    # Copy only the mutated file and verifier. Share read-only source fixtures.
+    for item in (
+        "AGENTS.md",
+        "README.md",
+        "UPSTREAM_MAP.toml",
+        "mise.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "core",
+        "plugins",
+        "launchd",
+        "templates",
+        "docs",
+        "evals",
+    ):
+        if item == "core" and path == "mise.toml":
+            (tmp_path / item).mkdir()
+            (tmp_path / item / "mise.config.toml").symlink_to(tmp_path / path)
+        elif item != path:
+            (tmp_path / item).symlink_to(REPO_ROOT / item)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    verifier = scripts / "verify_clean_install_layers.sh"
+    shutil.copy2(REPO_ROOT / "scripts" / verifier.name, verifier)
+    for item in (REPO_ROOT / "scripts").iterdir():
+        if item.name != verifier.name and str(item.relative_to(REPO_ROOT)) != path:
+            (scripts / item.name).symlink_to(item)
+    target = tmp_path / path
+    shutil.copy2(REPO_ROOT / path, target)
+    env = {"HOME": str(tmp_path), "PYTHON_BIN": sys.executable, "PATH": os.defpath}
+    clean = subprocess.run([BASH_BIN, str(verifier)], env=env, capture_output=True, text=True)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    with target.open("a") as stream:
+        stream.write(f"\n{addition}\n")
+    bad = subprocess.run([BASH_BIN, str(verifier)], env=env, capture_output=True, text=True)
+    assert bad.returncode != 0
+    assert "omniroute" in bad.stdout + bad.stderr
+
+
 def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     probe_script = REPO_ROOT / "scripts" / "model_router_probe.sh"
     bad_cases = [
@@ -457,6 +526,10 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         {"LOCAL_OMNIROUTE_URL": "http://user@127.0.0.1:20128/v1"},
         {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:4002/v1"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:5000"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:20128"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1"},
+        {"LOCAL_BIFROST_URL": "http://127.0.0.1:9200"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:8080"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:9223"},
         {"LOCAL_OLLAMA_URL": "ftp://127.0.0.1:11434"},
     ]
@@ -470,24 +543,6 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         )
         assert proc.returncode == 78, f"Expected exit 78 for {override}, got {proc.returncode}"
         assert "FAIL-CLOSED" in proc.stderr
-
-    # Non-dry-run with offline loopback endpoints falls back cleanly to native_oauth.
-    proc_offline = subprocess.run(
-        [BASH_BIN, str(probe_script)],
-        env={
-            **os.environ,
-            "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
-            "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
-            "PROBE_TIMEOUT_SECS": "0.5",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    pdata = json.loads(proc_offline.stdout)
-    assert pdata["active_route"] == "native_oauth"
-    assert pdata["probes"]["local_bifrost"]["status"] == "down"
-    assert pdata["probes"]["local_ollama"]["status"] == "down"
 
     # Every loopback/tailnet curl probe must set --noproxy so ambient proxy env cannot hijack it.
     for rel_script in (

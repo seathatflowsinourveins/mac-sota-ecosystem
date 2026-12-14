@@ -93,6 +93,21 @@ for pkg in uv_lock_cfg.get("package", []):
         locked_versions[name] = ver
 
 banned = {str(b).strip().lower().replace("_", "-") for b in upstream_cfg["rules"]["banned_packages"]}
+if "omniroute" not in banned:
+    errors.append("M0: omniroute must remain banned on Mac (ADR-0004)")
+for config in (mise_root, mise_core):
+    if any(tool.lower().split(":")[-1] == "omniroute" for tool in config.get("tools", {})):
+        errors.append("M0: ungoverned omniroute tool in mise configuration")
+
+project = pyproject_cfg.get("project", {})
+for group in (
+    project.get("dependencies", []),
+    *project.get("optional-dependencies", {}).values(),
+    *pyproject_cfg.get("dependency-groups", {}).values(),
+    pyproject_cfg.get("build-system", {}).get("requires", []),
+):
+    if any(isinstance(spec, str) and re.match(r"^\s*omniroute(?![\w.-])", spec, re.I) for spec in group):
+        errors.append("M0: omniroute dependency forbidden in pyproject.toml")
 banned_hits = sorted(banned & set(locked_versions.keys()))
 if banned_hits:
     errors.append(f"M0/M3: banned package(s) present in uv.lock: {banned_hits}")
@@ -123,9 +138,13 @@ if missing_research_lock:
 
 # Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon or excluded peer harness pins
 pins = upstream_cfg.get("pins", {})
-for retired_pin in ("qmd",):
-    if retired_pin in pins:
-        errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
+for name, pin in pins.items():
+    identities = (name, pin.get("npm_package", ""), pin.get("pypi_package", ""), pin.get("repo", ""))
+    for identity in identities:
+        retired_pin = identity.lower().split(":")[-1].split("/")[-1]
+        if retired_pin in {"qmd", "omniroute"}:
+            errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
+            break
 for excluded_pin in ("oh-my-pi", "omp"):
     if excluded_pin in pins:
         errors.append(
@@ -192,7 +211,7 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
     errors.append(
         f'M1/M2: scripts/doctor-mac-foundation.sh missing pin token: readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"'
     )
-for banned_install in ("@tobilu/qmd", "com.mac-sota."):
+for banned_install in ("@tobilu/qmd", "com.mac-sota.", "npm:omniroute"):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
 if any("org.omniroute.local" in line and

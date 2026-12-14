@@ -2550,9 +2550,7 @@ migrate_legacy_gateway() {
   BIFROST_MIGRATED=false
   if [[ "${DRY_RUN}" == true ]]; then return; fi
   local base="${HOME}/.local/share/mise" file present=false
-  # Only detect retired LaunchAgent/3.8.54 gateway artifacts; an admitted on-demand
-  # API-key-only ~/.local/share/mise/shims/omniroute shim without org.omniroute.local.plist
-  # or retired npm-omniroute/3.8.54 is allowed under ADR-0004 (2026-12-14 Owner Directive).
+  # A shim alone proves neither legacy ownership nor admission. Leave it untouched.
   for file in "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" \
     "${base}/installs/npm-omniroute/3.8.54"; do
     if [[ -e "${file}" || -L "${file}" ]]; then present=true; fi

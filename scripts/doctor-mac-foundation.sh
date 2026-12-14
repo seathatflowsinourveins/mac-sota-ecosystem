@@ -1513,9 +1513,7 @@ home = pathlib.Path(sys.argv[1])
 
 # Retired global shims matching upstream agy-sota-convergence scripts/audit_ecosystem_hygiene.py
 # (RETIRED_SHIM_NAMES, including rtk parity from Manifest v3.4.4).
-# Per ADR-0004 (2026-12-14 Owner Directive), API-key-only loopback omniroute-direct is admitted
-# on demand for Lane-2 banked_api workloads while consumer-OAuth proxying and retired
-# org.omniroute.local.plist remain hard-banned, and omp 19.6.0 stays among the 7 kept runtimes.
+# A shim alone is inert. Check retired Mac artifacts separately (ADR-0004).
 retired_order = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
 retired_names = frozenset(retired_order)
 exec_suffixes = frozenset(("", ".cmd", ".ps1", ".exe", ".bat", ".sh"))
@@ -1705,8 +1703,12 @@ check_core_bins() {
       fail "Retired custom LaunchAgent present: ${rogue_plist}"
     fi
   done
+  local retired_store="${HOME}/.local/share/mise/installs/npm-omniroute/3.8.54"
+  if [[ -e "${retired_store}" || -L "${retired_store}" ]]; then
+    fail "Retired OmniRoute store present (Mac binding held per ADR-0004): ${retired_store}"
+  fi
   if [[ -e "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" || -L "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" ]]; then
-    fail "Retired OmniRoute LaunchAgent present (converge to org.bifrost.local.plist per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007): ${HOME}/Library/LaunchAgents/org.omniroute.local.plist"
+    fail "Retired OmniRoute LaunchAgent present (Mac binding held per ADR-0004): ${HOME}/Library/LaunchAgents/org.omniroute.local.plist"
   fi
 }
 

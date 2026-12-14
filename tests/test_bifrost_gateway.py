@@ -99,12 +99,11 @@ def test_probe_requires_health_and_launcher_admission(
         text=True,
     )
     doc = json.loads(out)
-    assert doc["probes"]["local_bifrost"]["status"] == ("up" if health == "200" else "down")
+    admitted = release == "admitted-fixture"
+    expected_status = ("up" if health == "200" else "down") if admitted else "unchecked"
+    assert doc["probes"]["local_bifrost"]["status"] == expected_status
     assert doc["active_route"] == expected_route
-    admission = "admitted" if release == "admitted-fixture" else "refused"
-    assert doc["probes"]["local_bifrost"]["admission"] == (
-        admission if health == "200" else "unchecked"
-    )
+    assert doc["probes"]["local_bifrost"]["admission"] == ("admitted" if admitted else "refused")
 
 
 def _setup_legacy_omniroute_home(tmp_path):
@@ -440,18 +439,28 @@ def test_denied_codex_relay_install_restart_and_direct_local_backend_offline(tmp
     ollama_up = tmp_path / "ollama-up"
     (probe_bin / "curl").write_text(
         "#!/bin/sh\n"
+        'test "$1" = --disable || exit 98\n'
         "for last; do :; done\n"
         f'printf "%s\\n" "$last" >> "{probe_urls}"\n'
         'case "$last" in\n'
         "  http://127.0.0.1:11434/api/tags)\n"
         f'    if [ -f "{ollama_up}" ]; then printf "200"; else printf "000"; fi;;\n'
         '  http://127.0.0.1:8080/health) printf "000";;\n'
-        '  http://127.0.0.1:20128/api/health) printf "000";;\n'
+        '  http://127.0.0.1:20128/api/health) printf "200";;\n'
         '  *) echo "unexpected outbound URL: $last" >&2; exit 99;;\n'
         "esac\n"
     )
     (probe_bin / "curl").chmod(0o755)
     probe_env = {"HOME": str(tmp_path), "PATH": f"{probe_bin}:{os.defpath}"}
+
+    refused = subprocess.run(
+        ["/bin/bash", str(ROUTER_PROBE)],
+        env={**probe_env, "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:20128"},
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode == 78 and not refused.stdout
+    assert not probe_urls.exists()
 
     ollama_up.touch()
     res_ollama = subprocess.run(
@@ -480,12 +489,24 @@ def test_denied_codex_relay_install_restart_and_direct_local_backend_offline(tmp
     assert doc_native["active_endpoint"] is None
     assert doc_native["interactive_native_oauth_preserved"] is True
 
-    seen_urls = set(probe_urls.read_text().splitlines())
-    assert seen_urls == {
-        "http://127.0.0.1:8080/health",
-        "http://127.0.0.1:11434/api/tags",
-        "http://127.0.0.1:20128/api/health",
-    }
+    assert probe_urls.read_text().splitlines() == ["http://127.0.0.1:11434/api/tags"] * 2
+    for doc in (doc_native, doc_ollama):
+        assert "banked_api_transport_switch" not in doc
+        assert doc["probes"]["omniroute_direct"] == {
+            "status": "held",
+            "requirements": {
+                "credential_mode": "api-key",
+                "emergency_fallback": False,
+                "combo": False,
+            },
+            "observations": {
+                "credential_mode": None,
+                "emergency_fallback": None,
+                "combo": None,
+                "authorization": None,
+                "funding": None,
+            },
+        }
 
 
 def test_migrate_refuses_unadmitted_replacement_even_with_healthy_endpoint(tmp_path):
@@ -626,8 +647,8 @@ def test_migrate_managed_job_only_after_replacement_is_ready(tmp_path):
     assert migrate().returncode == 0
 
 
-def test_migrate_allows_admitted_on_demand_omniroute_shim_without_legacy_gateway(tmp_path):
-    """ADR-0004 (2026-12-14): on-demand omniroute shim alone must not block foundation updates."""
+def test_migrate_ignores_shim_alone_and_refuses_legacy_gateway(tmp_path):
+    """A shim alone neither triggers legacy migration nor proves route admission."""
     shim = tmp_path / ".local/share/mise/shims/omniroute"
     shim.parent.mkdir(parents=True)
     shim.write_text("#!/bin/sh\nexit 0\n")
