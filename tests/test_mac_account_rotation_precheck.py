@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import subprocess
@@ -4672,3 +4673,539 @@ def test_r4_quiet_v2_guard_exit(tmp_path: Path, decision: str, exit_code: int) -
     assert report["schema_version"] == "tier0.mac-account-rotation-precheck.v2"
     assert report["providers"]["codex"]["decision"] == decision
     assert not list(tmp_path.glob("precheck-fault*"))
+
+
+# ---------------------------------------------------------------------------
+# R5 Regression Controls (4 P1 + 3 P2 from independent Codex R5 review)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+def test_r5_p1_1_malformed_peer_quota_container_holds_unverified(provider: str, spare: int) -> None:
+    local, peer, _ = _r4_pair(provider, spare=spare)
+    list_key = _R4_LISTS[provider]
+    peer_active_id = peer[provider].get("activeAccountId") or peer[provider].get(
+        "selectedAccountId"
+    )
+    peer[provider]["accounts"][0].pop("subject", None)
+    shared_subject = "shared-peer-spare-sub"
+    local["rateLimits"][list_key][0]["rateLimits"]["subject"] = shared_subject
+    collision_row = {
+        "accountId": peer_active_id,
+        "subject": shared_subject,
+        "rateLimits": {"status": "ok", "updatedAt": NOW_MS - 1000},
+    }
+
+    # Well-formed list preserves shared-subject collision veto -> NO_HEALTHY_ALTERNATE.
+    peer["rateLimits"][list_key] = [collision_row]
+    rep_list = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_list["providers"][provider]["peer_verified"] is True
+    assert rep_list["providers"][provider]["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert rep_list["providers"][provider]["rotate_needed"] is False
+
+    # Malformed non-list quota container (single dict) MUST hold PEER_UNVERIFIED_HOLD.
+    peer["rateLimits"][list_key] = collision_row
+    rep_bad = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row_bad = rep_bad["providers"][provider]
+    assert row_bad["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert row_bad["peer_verified"] is False
+    assert row_bad["rotate_needed"] is False
+    assert row_bad["target_account"] is None
+
+    # Malformed non-dict top-level provider rateLimits container also holds PEER_UNVERIFIED_HOLD.
+    peer["rateLimits"][list_key] = []
+    peer["rateLimits"][provider] = ["not-a-dict"]
+    rep_bad_top = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_bad_top["providers"][provider]["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert rep_bad_top["providers"][provider]["peer_verified"] is False
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+@pytest.mark.parametrize("veto_kind", ["denied", "shared_subject", "extra_usage"])
+def test_r5_p1_2_misbound_system_grant_retains_named_account_vetoes(
+    provider: str, spare: int, veto_kind: str
+) -> None:
+    local, peer, target = _r4_pair(provider, spare=spare)
+    grant: dict[str, Any] = {"id": "system", "accountId": target}
+    if veto_kind == "denied":
+        grant["hasAuth"] = False
+    elif veto_kind == "shared_subject":
+        grant["subject"] = "shared-peer-sub"
+        peer[provider]["accounts"][0]["subject"] = "shared-peer-sub"
+    else:
+        grant["extraUsageEnabled"] = True
+    local[provider]["systemDefault"] = grant
+
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"][provider]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] in ("NO_HEALTHY_ALTERNATE", "PEER_UNVERIFIED_HOLD")
+
+    # An unrelated third registered disjoint spare remains selectable.
+    third_id = f"{provider[:3]}-3333-cccc"
+    local[provider]["accounts"].append(
+        {"id": third_id, "email": f"{provider}-third@example.invalid", "hasAuth": True}
+    )
+    spare_row = copy.deepcopy(local["rateLimits"][_R4_LISTS[provider]][0])
+    spare_row["accountId"] = third_id
+    spare_row["email"] = f"{provider}-third@example.invalid"
+    local["rateLimits"][_R4_LISTS[provider]].append(spare_row)
+    rep_third = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_third["providers"][provider]["decision"] == "ROTATE"
+    assert rep_third["providers"][provider]["target_account"] == third_id
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+@pytest.mark.parametrize("variant", ["string_has_auth", "empty_grant_with_legacy"])
+def test_r5_p1_3_unresolved_system_auth_does_not_manufacture_absence(
+    provider: str, spare: int, variant: str
+) -> None:
+    local, peer, _ = _r4_pair(provider, spare=spare)
+    local[provider].pop("activeAccountId", None)
+    local["rateLimits"].pop(provider, None)
+    spare_email = local[provider]["accounts"][1]["email"]
+    if variant == "string_has_auth":
+        local[provider]["systemDefault"] = {"hasAuth": "true", "email": spare_email}
+    else:
+        local[provider]["systemDefault"] = {}
+        local[provider]["systemDefaultEmail"] = spare_email
+
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"][provider]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] in ("DEGRADED_HOLD", "PEER_UNVERIFIED_HOLD")
+    assert "active_target_conflict" in row["reasons"]
+    assert "no_active_account" not in row["reasons"]
+
+    # Positive control: explicit boolean denial (hasAuth=False) with no active pointer is absence.
+    local[provider]["systemDefault"] = {"hasAuth": False}
+    local[provider].pop("systemDefaultEmail", None)
+    rep_pos = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_pos["providers"][provider]["decision"] == "ROTATE"
+    assert "no_active_account" in rep_pos["providers"][provider]["reasons"]
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+@pytest.mark.parametrize("container", ["top", "list"])
+def test_r5_p1_4_quota_window_account_binding_validated(
+    provider: str, spare: int, container: str
+) -> None:
+    local, peer, target = _r4_pair(provider, spare=spare)
+    active_id = local[provider].get("activeAccountId") or local[provider].get("selectedAccountId")
+    quota = local["rateLimits"][_R4_LISTS[provider]][0]["rateLimits"]
+
+    if container == "top":
+        if provider == "antigravity":
+            # Antigravity buckets live in buckets[]; test top-level weekly with foreign accountId.
+            quota["weekly"] = {
+                "usedPercent": spare,
+                "resetsAt": NOW_MS + DAY_MS,
+                "family": "gemini",
+                "accountId": active_id,
+            }
+        else:
+            quota["weekly"]["accountId"] = active_id
+    else:
+        if provider == "antigravity":
+            quota["buckets"][0]["accountId"] = active_id
+        else:
+            win = dict(quota.pop("weekly"))
+            win["id"] = "weekly"
+            win["accountId"] = active_id
+            quota["buckets"] = [win]
+
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"][provider]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] in ("NO_HEALTHY_ALTERNATE", "PEER_UNVERIFIED_HOLD")
+
+    # Positive control: window accountId matching spare target (preserving bucket id) succeeds.
+    if container == "top":
+        quota["weekly"]["accountId"] = target
+    elif provider == "antigravity":
+        quota["buckets"][0]["accountId"] = target
+    else:
+        quota["buckets"][0]["accountId"] = target
+    rep_ok = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_ok["providers"][provider]["decision"] == "ROTATE"
+    assert rep_ok["providers"][provider]["target_account"] == target
+
+
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+def test_r5_p2_1_contradictory_weekly_family_metadata_rejected(spare: int) -> None:
+    local, peer, _ = _r4_pair("antigravity", spare=spare)
+    quota = local["rateLimits"]["antigravityAccounts"][0]["rateLimits"]
+    quota.pop("planType", None)
+    quota.pop("buckets", None)
+    quota["weekly"] = {
+        "usedPercent": spare,
+        "resetsAt": NOW_MS + DAY_MS,
+        "family": "gemini-daily",
+    }
+    quota["secondaryWeekly"] = {
+        "usedPercent": spare,
+        "resetsAt": NOW_MS + DAY_MS,
+        "family": "3p-daily",
+    }
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"]["antigravity"]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] == "NO_HEALTHY_ALTERNATE"
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+def test_r5_p2_2_malformed_status_does_not_manufacture_hard_trigger(provider: str) -> None:
+    local, peer, _ = _r4_pair(provider, spare=10)
+    top_rl = local["rateLimits"][provider]
+    top_rl["status"] = ["ok"]
+    for val in top_rl.values():
+        if isinstance(val, dict) and "usedPercent" in val:
+            val["usedPercent"] = 10
+    for b in top_rl.get("buckets", []):
+        if isinstance(b, dict) and "usedPercent" in b:
+            b["usedPercent"] = 10
+
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"][provider]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] == "DEGRADED_HOLD"
+    assert row["active_status"] == "unknown"
+
+
+def test_r5_p2_3_corrupt_utf8_and_overflow_int_preserve_structured_quiet_v2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    local, peer, _ = _r4_pair("codex", spare=10)
+    bad_utf8 = tmp_path / "bad_utf8.json"
+    bad_utf8.write_bytes(b"\xff\xfe\xfd")
+    good_peer = tmp_path / "peer.json"
+    good_peer.write_text(json.dumps(peer), encoding="utf-8")
+
+    # 1. Invalid UTF-8 in local JSON returns exit 1 + structured v2 LOCAL_DATA_INVALID.
+    rc_utf8 = mod.main(
+        ["--local-json", str(bad_utf8), "--remote-json", str(good_peer), "--now-ms", str(NOW_MS)]
+    )
+    out_utf8 = capsys.readouterr().out
+    assert rc_utf8 == 1
+    doc_utf8 = json.loads(out_utf8)
+    assert doc_utf8["schema_version"] == "tier0.mac-account-rotation-precheck.v2"
+    assert doc_utf8["overall_status"] == "LOCAL_DATA_INVALID"
+
+    # 2. Invalid UTF-8 in remote JSON returns exit 1 + structured v2 PEER_UNVERIFIED_HOLD.
+    good_local = tmp_path / "local.json"
+    good_local.write_text(json.dumps(local), encoding="utf-8")
+    rc_rem = mod.main(
+        ["--local-json", str(good_local), "--remote-json", str(bad_utf8), "--now-ms", str(NOW_MS)]
+    )
+    out_rem = capsys.readouterr().out
+    assert rc_rem == 1
+    doc_rem = json.loads(out_rem)
+    assert doc_rem["overall_status"] == "PEER_UNVERIFIED_HOLD"
+
+    # 3. Overflow integer (10**400) in usedPercent returns exit 1 + structured v2 quiet JSON.
+    overflow_local = copy.deepcopy(local)
+    overflow_local["rateLimits"]["codex"]["weekly"]["usedPercent"] = 10**400
+    ov_path = tmp_path / "overflow.json"
+    ov_path.write_text(json.dumps(overflow_local), encoding="utf-8")
+    rc_ov = mod.main(
+        ["--local-json", str(ov_path), "--remote-json", str(good_peer), "--now-ms", str(NOW_MS)]
+    )
+    out_ov = capsys.readouterr().out
+    assert rc_ov == 1
+    doc_ov = json.loads(out_ov)
+    assert doc_ov["schema_version"] == "tier0.mac-account-rotation-precheck.v2"
+    assert doc_ov["rotate_needed"] is False
+    assert doc_ov["providers"]["codex"]["decision"] == "DEGRADED_HOLD"
+
+
+# ---------------------------------------------------------------------------
+# R6 Regression Controls (5 residual edge cases from independent Codex R6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+def test_r6_p1_1_malformed_nested_peer_rate_limits_holds_unverified(
+    provider: str, spare: int
+) -> None:
+    local, peer, _ = _r4_pair(provider, spare=spare)
+    list_key = _R4_LISTS[provider]
+    peer_active_id = peer[provider].get("activeAccountId") or peer[provider].get(
+        "selectedAccountId"
+    )
+    peer[provider]["accounts"][0].pop("subject", None)
+    shared_subject = "nested-peer-shared-sub"
+    local["rateLimits"][list_key][0]["rateLimits"]["subject"] = shared_subject
+
+    # Well-formed nested dict preserves collision veto -> NO_HEALTHY_ALTERNATE.
+    peer["rateLimits"][list_key] = [
+        {"accountId": peer_active_id, "rateLimits": {"subject": shared_subject}}
+    ]
+    rep_ok = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_ok["providers"][provider]["peer_verified"] is True
+    assert rep_ok["providers"][provider]["decision"] == "NO_HEALTHY_ALTERNATE"
+
+    # Malformed nested list MUST hold PEER_UNVERIFIED_HOLD (never rotate!).
+    peer["rateLimits"][list_key] = [
+        {"accountId": peer_active_id, "rateLimits": [{"subject": shared_subject}]}
+    ]
+    rep_bad = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row_bad = rep_bad["providers"][provider]
+    assert row_bad["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert row_bad["peer_verified"] is False
+    assert row_bad["rotate_needed"] is False
+    assert row_bad["target_account"] is None
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+def test_r6_p1_2_misbound_system_grant_snake_case_account_id_veto(
+    provider: str, spare: int
+) -> None:
+    local, peer, target = _r4_pair(provider, spare=spare)
+    local[provider]["systemDefault"] = {
+        "id": "system",
+        "account_id": target,
+        "hasAuth": False,
+        "extraUsageEnabled": True,
+    }
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"][provider]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] in ("NO_HEALTHY_ALTERNATE", "PEER_UNVERIFIED_HOLD")
+
+    # Unrelated third disjoint spare remains selectable.
+    third_id = f"{provider[:3]}-4444-dddd"
+    local[provider]["accounts"].append(
+        {"id": third_id, "email": f"{provider}-third-r6@example.invalid", "hasAuth": True}
+    )
+    spare_row = copy.deepcopy(local["rateLimits"][_R4_LISTS[provider]][0])
+    spare_row["accountId"] = third_id
+    spare_row["email"] = f"{provider}-third-r6@example.invalid"
+    local["rateLimits"][_R4_LISTS[provider]].append(spare_row)
+    rep_third = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_third["providers"][provider]["decision"] == "ROTATE"
+    assert rep_third["providers"][provider]["target_account"] == third_id
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+@pytest.mark.parametrize("flag_val", [True, None], ids=["true_no_id", "null_flag"])
+def test_r6_p1_3_section_level_system_default_has_auth_holds_without_absence(
+    provider: str, spare: int, flag_val: Any
+) -> None:
+    local, peer, _ = _r4_pair(provider, spare=spare)
+    local[provider].pop("activeAccountId", None)
+    local[provider].pop("systemDefault", None)
+    local[provider].pop("systemDefaultEmail", None)
+    local[provider].pop("systemDefaultOrganizationUuid", None)
+    local["rateLimits"].pop(provider, None)
+    local[provider]["systemDefaultHasAuth"] = flag_val
+
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"][provider]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert "no_active_account" not in row["reasons"]
+
+    # Positive control: explicit boolean denial (False) remains valid absence.
+    local[provider]["systemDefaultHasAuth"] = False
+    rep_pos = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_pos["providers"][provider]["decision"] == "ROTATE"
+    assert "no_active_account" in rep_pos["providers"][provider]["reasons"]
+
+
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+@pytest.mark.parametrize("mode", ["alongside_valid_buckets", "explicit_paid_plan", "active_100"])
+def test_r6_p2_1_contradictory_weekly_family_rejected_before_aggregation(
+    spare: int, mode: str
+) -> None:
+    local, peer, _ = _r4_pair("antigravity", spare=spare)
+    if mode == "active_100":
+        # Active has healthy buckets plus a contradictory 100% weekly window -> MUST NOT rotate.
+        top_rl = local["rateLimits"]["antigravity"]
+        for b in top_rl.get("buckets", []):
+            b["usedPercent"] = 10
+        top_rl["weekly"] = {
+            "usedPercent": 100,
+            "resetsAt": NOW_MS + DAY_MS,
+            "family": "gemini-daily",
+        }
+        rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+        row = rep["providers"]["antigravity"]
+        assert row["rotate_needed"] is False
+        assert row["target_account"] is None
+        assert row["decision"] == "DEGRADED_HOLD"
+        return
+
+    quota = local["rateLimits"]["antigravityAccounts"][0]["rateLimits"]
+    if mode == "alongside_valid_buckets":
+        quota.pop("planType", None)
+    else:
+        quota["planType"] = "pro"
+        quota.pop("buckets", None)
+    quota["weekly"] = {
+        "usedPercent": spare,
+        "resetsAt": NOW_MS + DAY_MS,
+        "family": "gemini-daily",
+    }
+    quota["secondaryWeekly"] = {
+        "usedPercent": spare,
+        "resetsAt": NOW_MS + DAY_MS,
+        "family": "3p-daily",
+    }
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"]["antigravity"]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] == "NO_HEALTHY_ALTERNATE"
+
+
+def test_r6_p2_3_live_acquisition_decode_errors_and_unpaired_surrogate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Live local acquisition UnicodeDecodeError -> structured local_json_decode_error.
+    def _raise_utf8(*_args: Any, **_kwargs: Any) -> Any:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
+
+    monkeypatch.setattr(mod.subprocess, "run", _raise_utf8)
+    loc_p, loc_err = mod._acquire_local_orca(5)
+    assert loc_p is None
+    assert loc_err == "local_json_decode_error"
+
+    rem_p, rem_err = mod._fetch_wsl_orca("user@100.64.0.1", 22, 5, 5)
+    assert rem_p is None
+    assert rem_err == "remote_json_decode_error"
+
+    # 2. Oversized int string (>4300 digits) in live stdout -> structured decode error.
+    huge_json = '{"ok": true, "x": ' + ("9" * 5000) + "}"
+    fake_proc = subprocess.CompletedProcess(
+        args=["orca"], returncode=0, stdout=huge_json, stderr=""
+    )
+    monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_kw: fake_proc)
+    loc_p2, loc_err2 = mod._acquire_local_orca(5)
+    assert loc_p2 is None
+    assert loc_err2 == "local_json_decode_error"
+
+    rem_p2, rem_err2 = mod._fetch_wsl_orca("user@100.64.0.1", 22, 5, 5)
+    assert rem_p2 is None
+    assert rem_err2 == "remote_json_decode_error"
+
+    # 3. Escaped unpaired surrogate in identity field never raises UnicodeEncodeError.
+    local, peer, _ = _r4_pair("codex", spare=10)
+    local["codex"]["accounts"][1]["subject"] = "surrogate-\ud800-id"
+    peer["codex"]["accounts"][0]["subject"] = "surrogate-\ud800-id"
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep["providers"]["codex"]["rotate_needed"] is False
+    assert rep["providers"]["codex"]["decision"] == "NO_HEALTHY_ALTERNATE"
+
+
+# ---------------------------------------------------------------------------
+# R7 Regression Controls (bidirectional system auth, numeric weekly & currentAccount)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+def test_r7_p1_bidirectional_contradictory_system_auth_holds(provider: str, spare: int) -> None:
+    local, peer, _ = _r4_pair(provider, spare=spare)
+    local[provider].pop("activeAccountId", None)
+    local[provider].pop("systemDefaultEmail", None)
+    local[provider].pop("systemDefaultOrganizationUuid", None)
+    local["rateLimits"].pop(provider, None)
+    spare_email = local[provider]["accounts"][1]["email"]
+
+    # Direction A: section False vs grant hasAuth=True -> MUST hold (no_active_account blocked).
+    local[provider]["systemDefaultHasAuth"] = False
+    local[provider]["systemDefault"] = {"hasAuth": True, "email": spare_email}
+    rep_a = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row_a = rep_a["providers"][provider]
+    assert row_a["rotate_needed"] is False
+    assert row_a["target_account"] is None
+    assert "no_active_account" not in row_a["reasons"]
+
+    # Direction B: grant hasAuth=True vs grant authenticated=False -> MUST hold.
+    local[provider].pop("systemDefaultHasAuth", None)
+    local[provider]["systemDefault"] = {
+        "hasAuth": True,
+        "authenticated": False,
+        "email": spare_email,
+    }
+    rep_b = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_b["providers"][provider]["rotate_needed"] is False
+    assert "no_active_account" not in rep_b["providers"][provider]["reasons"]
+
+    # Positive control: standalone systemDefaultHasAuth=False without grant -> genuine absence.
+    local[provider].pop("systemDefault", None)
+    local[provider]["systemDefaultHasAuth"] = False
+    rep_pos = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    assert rep_pos["providers"][provider]["decision"] == "ROTATE"
+    assert "no_active_account" in rep_pos["providers"][provider]["reasons"]
+
+
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+@pytest.mark.parametrize("mode", ["alongside_valid_buckets", "explicit_paid_plan", "active_100"])
+@pytest.mark.parametrize(
+    "bad_id",
+    ["gemini-daily", "gemini-not-7d", "gemini-short", "gemini-5-hour", "gemini-30-days"],
+)
+@pytest.mark.parametrize(
+    ("unit_key", "unit_val"),
+    [("windowMinutes", 10080), ("windowSeconds", 604800)],
+)
+def test_r7_p2_numeric_weekly_contradicting_daily_text_rejected(
+    spare: int, mode: str, bad_id: str, unit_key: str, unit_val: int
+) -> None:
+    local, peer, _ = _r4_pair("antigravity", spare=spare)
+    bad_bucket = {
+        "id": bad_id,
+        "group": "Gemini",
+        unit_key: unit_val,
+        "usedPercent": 100 if mode == "active_100" else spare,
+        "resetsAt": NOW_MS + DAY_MS,
+    }
+    if mode == "active_100":
+        top_rl = local["rateLimits"]["antigravity"]
+        for b in top_rl.get("buckets", []):
+            b["usedPercent"] = 10
+        top_rl.setdefault("buckets", []).append(bad_bucket)
+        rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+        row = rep["providers"]["antigravity"]
+        assert row["rotate_needed"] is False
+        assert row["target_account"] is None
+        assert row["decision"] == "DEGRADED_HOLD"
+        return
+
+    quota = local["rateLimits"]["antigravityAccounts"][0]["rateLimits"]
+    if mode == "alongside_valid_buckets":
+        quota.pop("planType", None)
+    else:
+        quota["planType"] = "pro"
+    quota.setdefault("buckets", []).append(bad_bucket)
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"]["antigravity"]
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None
+    assert row["decision"] == "NO_HEALTHY_ALTERNATE"
+
+
+@pytest.mark.parametrize("provider", _R4_LISTS)
+def test_r7_nb_malformed_peer_current_account_holds_unverified(provider: str) -> None:
+    local, peer, _ = _r4_pair(provider, spare=10)
+    peer[provider]["currentAccount"] = ["not-a-dict"]
+    rep = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    row = rep["providers"][provider]
+    assert row["decision"] == "PEER_UNVERIFIED_HOLD"
+    assert row["peer_verified"] is False
+    assert row["rotate_needed"] is False
+    assert row["target_account"] is None

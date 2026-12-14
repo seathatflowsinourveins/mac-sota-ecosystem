@@ -375,7 +375,11 @@ def _hash_identity(id_type: str, raw: Any) -> IdentityHash | None:
     norm = raw.strip().lower()
     if not norm:
         return None
-    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+    try:
+        encoded = norm.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = norm.encode("utf-8", errors="surrogatepass")
+    digest = hashlib.sha256(encoded).hexdigest()
     return (id_type, digest)
 
 
@@ -591,22 +595,26 @@ def _provider_field_ok(provider: str, obj: Any) -> bool:
 
 
 def _extract_consistent_id(provider: str, obj: Any) -> tuple[str | None, bool, frozenset[str]]:
-    """Inspect optional ``accountId`` and ``id`` fields and require full agreement.
+    """Inspect optional ``accountId``, ``account_id``, and ``id`` and require full agreement.
 
     Returns ``(canonical_target, has_conflict_or_malformed, all_valid_targets)``.
     """
     if not isinstance(obj, dict):
         return (None, False, frozenset())
-    ok_acc, raw_acc = _validate_optional_id_field(obj, "accountId")
-    ok_id, raw_id = _validate_optional_id_field(obj, "id")
-    t_acc = _normalize_explicit_target(provider, raw_acc) if ok_acc else None
-    t_id = _normalize_explicit_target(provider, raw_id) if ok_id else None
-    valid = frozenset(t for t in (t_acc, t_id) if t is not None)
-    if not ok_acc or not ok_id:
+    has_bad = False
+    valid_list: list[str] = []
+    for key_name in ("accountId", "account_id", "id"):
+        ok_field, raw_field = _validate_optional_id_field(obj, key_name)
+        if not ok_field:
+            has_bad = True
+            continue
+        norm_tgt = _normalize_explicit_target(provider, raw_field)
+        if norm_tgt is not None:
+            valid_list.append(norm_tgt)
+    valid = frozenset(valid_list)
+    if has_bad or len(valid) > 1:
         return (None, True, valid)
-    if t_acc is not None and t_id is not None and t_acc != t_id:
-        return (None, True, valid)
-    tgt = t_acc or t_id
+    tgt = next(iter(valid), None)
     return (tgt, False, valid)
 
 
@@ -670,12 +678,17 @@ _WEEKLY_TOKEN_RE = re.compile(
     r"(?:^|[^a-z0-9])(?:(?:secondary[-_\s]?)?weekly|7d|7[-_\s]?day(?:s)?|seven[-_\s]?day(?:s)?|1w)(?:$|[^a-z0-9])"
 )
 _NEGATED_WEEKLY_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:bi|non|not|semi|sub)[-_\s]?weekly(?:$|[^a-z0-9])"
+    r"(?:^|[^a-z0-9])(?:bi|non|not|semi|sub)[-_\s]?"
+    r"(?:weekly|7d|7[-_\s]?day(?:s)?|seven[-_\s]?day(?:s)?|1w)(?:$|[^a-z0-9])"
 )
 _SHORT_WINDOW_TOKEN_RE = re.compile(
-    r"(?:^|[^a-z0-9])(?:5h|five[-_\s]?hour(?:s)?|session|hourly|daily|1d|24h|2d|48h)(?:$|[^a-z0-9])"
+    r"(?:^|[^a-z0-9])(?:5h|5[-_\s]?hour(?:s)?|five[-_\s]?hour(?:s)?|"
+    r"session|short|hourly|daily|1d|1[-_\s]?day|"
+    r"24h|24[-_\s]?hour(?:s)?|2d|2[-_\s]?day(?:s)?|48h|48[-_\s]?hour(?:s)?)(?:$|[^a-z0-9])"
 )
-_LONG_EXTRA_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])(?:monthly|30d|long)(?:$|[^a-z0-9])")
+_LONG_EXTRA_TOKEN_RE = re.compile(
+    r"(?:^|[^a-z0-9])(?:monthly|30d|30[-_\s]?day(?:s)?|long)(?:$|[^a-z0-9])"
+)
 
 
 def _is_3p_bucket(label: str) -> bool:
@@ -692,9 +705,34 @@ def _is_gemini_bucket(label: str) -> bool:
     return bool(_TOKEN_GEMINI_RE.search(low))
 
 
+def _window_account_ok(provider: str, bucket: dict[str, Any], expected_target: str | None) -> bool:
+    """Validate optional ``accountId`` / ``account_id`` on a quota window against expected_target.
+
+    Explicitly preserves bucket ``id`` as the window label (e.g., ``5h``, ``weekly``).
+    """
+    for key_name in ("accountId", "account_id"):
+        if key_name not in bucket or bucket[key_name] is None:
+            continue
+        ok_id, raw_id = _validate_optional_id_field(bucket, key_name)
+        if not ok_id:
+            return False
+        win_tgt = _normalize_explicit_target(provider, raw_id)
+        if win_tgt is None:
+            return False
+        if expected_target is not None and win_tgt != expected_target:
+            return False
+    return True
+
+
 def _bucket_text_fields(name: str, bucket: dict[str, Any]) -> tuple[str, ...]:
     fields: list[str] = []
-    for raw in (name, bucket.get("id"), bucket.get("group"), bucket.get("name")):
+    for raw in (
+        name,
+        bucket.get("id"),
+        bucket.get("group"),
+        bucket.get("name"),
+        bucket.get("family"),
+    ):
         if isinstance(raw, str) and raw.strip():
             fields.append(raw.strip().lower())
     return tuple(fields)
@@ -702,9 +740,6 @@ def _bucket_text_fields(name: str, bucket: dict[str, Any]) -> tuple[str, ...]:
 
 def _classify_bucket_family(provider: str, name: str, bucket: dict[str, Any]) -> str | None:
     fields = _bucket_text_fields(name, bucket)
-    family = bucket.get("family")
-    if isinstance(family, str):
-        fields += (family.strip().lower(),)
     if provider in ("claude", "codex"):
         allowed = _CLAUDE_QUOTA_KEYS if provider == "claude" else _CODEX_QUOTA_KEYS
         foreign = _KNOWN_TOP_LEVEL_QUOTA_KEYS - allowed
@@ -724,7 +759,12 @@ def _classify_bucket_family(provider: str, name: str, bucket: dict[str, Any]) ->
 
 
 def _is_finite_number(raw: Any) -> TypeIs[int | float]:
-    return isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw)
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+        return False
+    try:
+        return math.isfinite(float(raw))
+    except OverflowError:
+        return False
 
 
 def _canonical_alias_key(raw: str) -> str:
@@ -792,7 +832,7 @@ def _is_weekly_bucket(name: str, bucket: dict[str, Any]) -> bool:
 
 
 def _has_contradictory_weekly_window(name: str, bucket: dict[str, Any]) -> bool:
-    """Return True when bucket text asserts weekly yet explicit window metadata disagrees."""
+    """Return True when textual or numeric weekly assertions disagree with window metadata."""
     fields = _bucket_text_fields(name, bucket)
     canon_fields = tuple(_canonical_alias_key(low) for low in fields)
     claims_weekly = any(
@@ -800,19 +840,36 @@ def _has_contradictory_weekly_window(name: str, bucket: dict[str, Any]) -> bool:
         and not _NEGATED_WEEKLY_RE.search(low)
         for low, c in zip(fields, canon_fields, strict=True)
     )
-    if not claims_weekly:
-        return False
+    has_short_contradiction = any(
+        c in _RECOGNIZED_SHORT_ALIASES or _SHORT_WINDOW_TOKEN_RE.search(low)
+        for low, c in zip(fields, canon_fields, strict=True)
+    )
+    has_negated_weekly = any(_NEGATED_WEEKLY_RE.search(low) for low in fields)
+    has_long_contradiction = any(
+        c in _RECOGNIZED_LONG_EXTRA_ALIASES or _LONG_EXTRA_TOKEN_RE.search(low)
+        for low, c in zip(fields, canon_fields, strict=True)
+    )
     has_win_mins = "windowMinutes" in bucket and bucket["windowMinutes"] is not None
     has_win_secs = "windowSeconds" in bucket and bucket["windowSeconds"] is not None
-    if has_win_mins:
-        win_mins = bucket["windowMinutes"]
-        if not _is_finite_number(win_mins) or abs(float(win_mins) - WEEKLY_WINDOW_MINUTES) > 1e-6:
-            return True
-    if has_win_secs:
-        win_secs = bucket["windowSeconds"]
-        if not _is_finite_number(win_secs) or abs(float(win_secs) - WEEKLY_WINDOW_SECONDS) > 1e-3:
-            return True
-    return False
+    win_mins_is_weekly = (
+        has_win_mins
+        and _is_finite_number(bucket["windowMinutes"])
+        and abs(float(bucket["windowMinutes"]) - WEEKLY_WINDOW_MINUTES) <= 1e-6
+    )
+    win_secs_is_weekly = (
+        has_win_secs
+        and _is_finite_number(bucket["windowSeconds"])
+        and abs(float(bucket["windowSeconds"]) - WEEKLY_WINDOW_SECONDS) <= 1e-3
+    )
+    numeric_claims_weekly = win_mins_is_weekly or win_secs_is_weekly
+
+    if not claims_weekly and not numeric_claims_weekly:
+        return False
+    if has_short_contradiction or has_negated_weekly or has_long_contradiction:
+        return True
+    if has_win_mins and not win_mins_is_weekly:
+        return True
+    return bool(has_win_secs and not win_secs_is_weekly)
 
 
 def _is_long_bucket(name: str, bucket: dict[str, Any]) -> bool:
@@ -833,12 +890,7 @@ def _is_long_bucket(name: str, bucket: dict[str, Any]) -> bool:
 
 
 def _parse_epoch_ms(raw: Any) -> int | None:
-    if (
-        isinstance(raw, (int, float))
-        and not isinstance(raw, bool)
-        and math.isfinite(raw)
-        and raw > 0
-    ):
+    if _is_finite_number(raw) and raw > 0:
         return int(raw)
     return None
 
@@ -895,7 +947,7 @@ def _parse_reset_field(bucket: dict[str, Any]) -> tuple[int | None, bool]:
     if "resetsAt" not in bucket or bucket["resetsAt"] is None:
         return (None, False)
     raw = bucket["resetsAt"]
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+    if _is_finite_number(raw):
         if raw == 0:
             return (None, False)
         if raw > 0:
@@ -915,6 +967,7 @@ def _extract_quota_metrics(
     now_ms: int,
     *,
     provider: str = "",
+    expected_target: str | None = None,
     threshold_pct: float = DEFAULT_THRESHOLD_PCT,
     max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
 ) -> _QuotaMetrics:
@@ -956,8 +1009,21 @@ def _extract_quota_metrics(
         )
 
     # Order-independent status aggregation across merged quota rows:
-    # explicit error statuses beat "unknown", which beats "ok".
-    row_statuses = [str(r.get("status") or "unknown").strip().lower() for r in rows]
+    # explicit valid string error statuses beat "unknown", which beats "ok".
+    # Malformed non-string statuses (e.g., ["ok"]) fail closed as unverified/unknown
+    # rather than manufacturing a hard error-triggered rotation (R5 P2).
+    row_statuses: list[str] = []
+    has_malformed_status = False
+    for r in rows:
+        raw_status = r.get("status")
+        if raw_status is None:
+            row_statuses.append("unknown")
+        elif isinstance(raw_status, str):
+            norm_status = raw_status.strip().lower()
+            row_statuses.append(norm_status if norm_status else "unknown")
+        else:
+            has_malformed_status = True
+            row_statuses.append("unknown")
     explicit_errors = sorted({s for s in row_statuses if s not in ("ok", "unknown")})
     if explicit_errors:
         status = explicit_errors[0]
@@ -972,7 +1038,7 @@ def _extract_quota_metrics(
     row_updated_values: list[int] = []
     any_row_missing_updated = False
     max_stale_ms = int(round(max_stale_hours * HOUR_MS))
-    stale_reasons: list[str] = []
+    stale_reasons: list[str] = ["invalid_status_type"] if has_malformed_status else []
     stale_unverified_reasons: list[str] = []
     elapsed_unconfirmed_reasons: list[str] = []
 
@@ -1040,6 +1106,10 @@ def _extract_quota_metrics(
         if family == "conflict":
             has_invalid_bucket = True
             stale_reasons.append(f"inapplicable_bucket:{label}")
+            return
+        if _has_contradictory_weekly_window(label, bucket):
+            has_invalid_bucket = True
+            stale_reasons.append(f"contradictory_weekly_bucket:{label}")
             return
 
         used = bucket.get("usedPercent")
@@ -1142,6 +1212,10 @@ def _extract_quota_metrics(
                 has_invalid_bucket = True
                 stale_reasons.append(f"quota_provider_mismatch:{key_norm}")
                 continue
+            if not _window_account_ok(provider, val, expected_target):
+                has_invalid_bucket = True
+                stale_reasons.append(f"quota_account_mismatch:{key_norm}")
+                continue
             if "usedPercent" in val:
                 _collect_bucket(key_norm, val, row_upd, from_buckets_list=False)
             else:
@@ -1174,6 +1248,10 @@ def _extract_quota_metrics(
                     elif provider == "antigravity" and not _provider_field_ok(provider, item):
                         has_invalid_bucket = True
                         stale_reasons.append(f"quota_provider_mismatch:{label}")
+                        continue
+                    if not _window_account_ok(provider, item, expected_target):
+                        has_invalid_bucket = True
+                        stale_reasons.append(f"quota_account_mismatch:{label}")
                         continue
                     _collect_bucket(label, item, row_upd, from_buckets_list=True)
 
@@ -1357,7 +1435,8 @@ def _extract_quota_metrics(
     verified_max_used: float | None = max(all_verified_triggers) if all_verified_triggers else None
     verified_hard_exhausted = bool(verified_hard_values)
     has_valid_quota = (
-        (not has_invalid_bucket)
+        (not has_malformed_status)
+        and (not has_invalid_bucket)
         and (not has_conflicting_resets)
         and (
             (bool(gemini_used) and bool(third_party_used))
@@ -1672,16 +1751,32 @@ def _extract_provider_accounts_detail(
         top_rl_raw if isinstance(top_rl_raw, dict) and _has_top_rl_evidence(top_rl_raw) else None
     )
 
+    grant_matches = True
     if provider in ("claude", "codex"):
         sys_def = (
             section.get("systemDefault") if isinstance(section.get("systemDefault"), dict) else None
         )
-        grant_target, grant_conflict, _ = _extract_consistent_id(provider, sys_def)
+        grant_target, grant_conflict, grant_valid_ids = _extract_consistent_id(provider, sys_def)
         grant_matches = (
             _provider_field_ok(provider, sys_def)
             and not grant_conflict
             and grant_target in (None, SYSTEM_ALIAS)
         )
+        # Retain explicit veto evidence (denial, extra-usage, shared-subject, binding conflict)
+        # against every named ID asserted on a systemDefault grant without granting authority.
+        if sys_def is not None:
+            if _has_extra_usage_enabled(sys_def):
+                for vid in grant_valid_ids:
+                    extra_usage_by_target[vid] = True
+            if _has_explicit_auth_denial(sys_def):
+                for vid in grant_valid_ids:
+                    auth_denied_by_target[vid] = True
+            if not grant_matches:
+                sys_def_hashes = _extract_identity_hashes_from_dict(sys_def)
+                for vid in grant_valid_ids:
+                    binding_conflict_by_target[vid] = True
+                    identity_by_target.setdefault(vid, set()).update(sys_def_hashes)
+
         system_meta_present = bool(
             (
                 isinstance(section.get("systemDefaultEmail"), str)
@@ -1692,22 +1787,60 @@ def _extract_provider_accounts_detail(
                 and section["systemDefaultOrganizationUuid"].strip()
             )
         )
-
-        # A present grant must itself bind to this provider's system account.
-        # Legacy section aliases or a registered system account suffice only without it.
-        if sys_def is not None:
-            system_authorized = grant_matches and (
-                sys_def.get("hasAuth") is True
-                or ("hasAuth" not in sys_def and sys_def.get("authenticated") is True)
+        sec_sys_has_auth_raw = section.get("systemDefaultHasAuth")
+        system_auth_malformed = (
+            (
+                sys_def is not None
+                and "hasAuth" in sys_def
+                and not isinstance(sys_def["hasAuth"], bool)
             )
-        else:
-            system_authorized = system_meta_present or SYSTEM_ALIAS in registered
-        if (
+            or (
+                sys_def is not None
+                and "authenticated" in sys_def
+                and not isinstance(sys_def["authenticated"], bool)
+            )
+            or ("systemDefaultHasAuth" in section and not isinstance(sec_sys_has_auth_raw, bool))
+        )
+        system_explicitly_denied = (
             auth_denied_by_target.get(SYSTEM_ALIAS, False)
             or _has_explicit_auth_denial(sys_def)
-            or section.get("systemDefaultHasAuth") is False
-        ):
+            or sec_sys_has_auth_raw is False
+        )
+        sys_grant_claims_auth = sys_def is not None and (
+            sys_def.get("hasAuth") is True or sys_def.get("authenticated") is True
+        )
+        system_section_conflict = (
+            sec_sys_has_auth_raw is True or sys_grant_claims_auth
+        ) and system_explicitly_denied
+
+        # A present grant must bind to this provider's system account with valid boolean auth.
+        # Legacy section aliases, section-level affirmative auth, or registered system suffice
+        # only when systemDefault is absent.
+        if sys_def is not None:
+            system_authorized = (
+                grant_matches
+                and not system_auth_malformed
+                and (
+                    sys_def.get("hasAuth") is True
+                    or ("hasAuth" not in sys_def and sys_def.get("authenticated") is True)
+                )
+            )
+        else:
+            system_authorized = not system_auth_malformed and (
+                system_meta_present or sec_sys_has_auth_raw is True or SYSTEM_ALIAS in registered
+            )
+        if system_explicitly_denied:
             system_authorized = False
+
+        # A present systemDefault grant that is neither validly authorized nor explicitly denied
+        # (e.g., hasAuth="true", empty {}, or null/contradictory section auth) is unresolved auth,
+        # NOT proof of genuine absence.
+        system_auth_unresolved = (
+            not grant_matches
+            or system_auth_malformed
+            or system_section_conflict
+            or (sys_def is not None and not system_authorized and not system_explicitly_denied)
+        )
 
         # Check explicit active/selected pointer agreement.
         if norm_sel_id is not None and norm_act_id is not None and norm_sel_id != norm_act_id:
@@ -1718,10 +1851,29 @@ def _extract_provider_accounts_detail(
             active_target = norm_act_id or norm_sel_id
         elif system_authorized:
             active_target = SYSTEM_ALIAS
-        elif not grant_matches:
-            # A misbound default is unresolved, not proof that no account is active.
+        elif system_auth_unresolved:
+            # Misbound, malformed, or unconfirmed systemDefault auth is unresolved,
+            # not proof that no account is active (R5 P1-3).
             active_target_conflict = True
             plausible_active_targets.add(SYSTEM_ALIAS)
+            unresolved_sys_hashes = set(
+                _extract_identity_hashes_from_dict(
+                    {
+                        "email": section.get("systemDefaultEmail"),
+                        "organizationUuid": section.get("systemDefaultOrganizationUuid"),
+                    }
+                )
+            )
+            if sys_def is not None:
+                unresolved_sys_hashes.update(_extract_identity_hashes_from_dict(sys_def))
+            if unresolved_sys_hashes:
+                extra_active_principals.append(
+                    _PeerPrincipal(
+                        label="systemDefault:unresolved",
+                        identity_hashes=frozenset(unresolved_sys_hashes),
+                        has_conflict=True,
+                    )
+                )
 
         if active_target is not None:
             plausible_active_targets.add(active_target)
@@ -1752,13 +1904,30 @@ def _extract_provider_accounts_detail(
         "codex": "inactiveCodexAccounts",
     }
     raw_list_items = rate_limits_root.get(list_key_by_provider[provider])
+    if raw_list_items is not None and (
+        not isinstance(raw_list_items, list)
+        or any(not isinstance(item, dict) for item in raw_list_items)
+    ):
+        active_target_conflict = True
     if isinstance(raw_list_items, list):
         for item in raw_list_items:
             if not isinstance(item, dict):
                 continue
             item_tgt, item_id_conflict, item_valid_ids = _extract_consistent_id(provider, item)
             item_prov_ok = _provider_field_ok(provider, item)
-            nested_rl = item.get("rateLimits") if isinstance(item.get("rateLimits"), dict) else None
+            raw_nested_rl = item.get("rateLimits")
+            nested_rl_malformed = (
+                "rateLimits" in item
+                and raw_nested_rl is not None
+                and not isinstance(raw_nested_rl, dict)
+            )
+            if nested_rl_malformed:
+                active_target_conflict = True
+                item_hashes = _extract_identity_hashes_from_dict(item)
+                for vid in item_valid_ids:
+                    binding_conflict_by_target[vid] = True
+                    identity_by_target.setdefault(vid, set()).update(item_hashes)
+            nested_rl = raw_nested_rl if isinstance(raw_nested_rl, dict) else None
             nested_tgt: str | None = None
             nested_id_conflict = False
             nested_valid_ids: frozenset[str] = frozenset()
@@ -1972,7 +2141,7 @@ def _extract_provider_accounts_detail(
                 "organizationUuid": section.get("systemDefaultOrganizationUuid"),
             },
         )
-        if sys_def is not None:
+        if sys_def is not None and grant_matches:
             _merge_target(SYSTEM_ALIAS, sys_def)
 
     snapshots: list[AccountSnapshot] = []
@@ -1984,6 +2153,7 @@ def _extract_provider_accounts_detail(
             rl_rows,
             now_ms,
             provider=provider,
+            expected_target=target,
             threshold_pct=threshold_pct,
             max_stale_hours=max_stale_hours,
         )
@@ -2220,10 +2390,23 @@ def _inspect_remote_peer(
     principals_by_provider, conflict_by_provider = _extract_remote_peer_principals(
         wsl_payload, now_ms
     )
+    rl_list_keys: dict[str, str] = {
+        "antigravity": "antigravityAccounts",
+        "claude": "inactiveClaudeAccounts",
+        "codex": "inactiveCodexAccounts",
+    }
+    raw_rl_root = root.get("rateLimits")
+    rl_root_malformed = (
+        "rateLimits" in root and raw_rl_root is not None and not isinstance(raw_rl_root, dict)
+    )
+    rl_root = raw_rl_root if isinstance(raw_rl_root, dict) else {}
     reasons: dict[str, str | None] = {}
     for provider in PROVIDERS:
         section = root.get(provider)
         principals = principals_by_provider[provider]
+        if rl_root_malformed:
+            reasons[provider] = "remote_peer_payload_malformed"
+            continue
         if not isinstance(section, dict) or not section:
             reasons[provider] = "remote_peer_payload_empty"
         elif (
@@ -2241,11 +2424,35 @@ def _inspect_remote_peer(
             reasons[provider] = "remote_peer_payload_malformed"
         else:
             sec_id_err = _validate_section_active_fields(section)
-            raw_rl_root = root.get("rateLimits")
-            rl_root = raw_rl_root if isinstance(raw_rl_root, dict) else {}
-            if sec_id_err == "active_id_malformed" or not _validate_rl_active_id(
-                rl_root.get(provider)
-            ):
+            prov_rl = rl_root.get(provider)
+            list_key = rl_list_keys[provider]
+            rl_list = rl_root.get(list_key)
+            bad_prov_rl = (
+                provider in rl_root and prov_rl is not None and not isinstance(prov_rl, dict)
+            )
+            bad_rl_list = (
+                list_key in rl_root
+                and rl_list is not None
+                and (
+                    not isinstance(rl_list, list)
+                    or any(not isinstance(item, dict) for item in rl_list)
+                )
+            )
+            bad_nested_rl = isinstance(rl_list, list) and any(
+                isinstance(item, dict)
+                and "rateLimits" in item
+                and item["rateLimits"] is not None
+                and not isinstance(item["rateLimits"], dict)
+                for item in rl_list
+            )
+            bad_current = (
+                "currentAccount" in section
+                and section["currentAccount"] is not None
+                and not isinstance(section["currentAccount"], dict)
+            )
+            if bad_prov_rl or bad_rl_list or bad_nested_rl or bad_current:
+                reasons[provider] = "remote_peer_payload_malformed"
+            elif sec_id_err == "active_id_malformed" or not _validate_rl_active_id(prov_rl):
                 reasons[provider] = "remote_peer_active_id_malformed"
             elif sec_id_err is not None:
                 reasons[provider] = "remote_peer_payload_malformed"
@@ -2814,7 +3021,7 @@ def _acquire_local_orca(timeout_secs: int) -> tuple[dict[str, Any] | None, str |
         return (None, f"local_cli_timeout_{timeout_secs}s")
     except OSError as exc:
         return (None, f"local_cli_os_error:{type(exc).__name__}")
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return (None, "local_json_decode_error")
     except RuntimeError as exc:
         match = re.search(r"rc=(-?\d+)", str(exc))
@@ -2862,11 +3069,13 @@ def _fetch_wsl_orca(
         return (None, f"remote_ssh_timeout_{cmd_timeout}s")
     except OSError as exc:
         return (None, f"remote_ssh_os_error:{type(exc).__name__}")
+    except UnicodeDecodeError:
+        return (None, "remote_json_decode_error")
     if proc.returncode != 0:
         return (None, f"remote_ssh_rc_{proc.returncode}")
     try:
         parsed = json.loads(proc.stdout)
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return (None, "remote_json_decode_error")
     if not isinstance(parsed, dict):
         return (None, "remote_json_not_object")
@@ -2956,7 +3165,7 @@ def _load_local_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
         return (None, f"local_json_os_error:{type(exc).__name__}")
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return (None, "local_json_decode_error")
     if not isinstance(loaded, dict):
         return (None, "local_json_not_object")
@@ -2968,7 +3177,7 @@ def _load_remote_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except OSError as exc:
         return (None, f"remote_json_os_error:{type(exc).__name__}")
-    except json.JSONDecodeError:
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         return (None, "remote_json_decode_error")
     if not isinstance(loaded, dict):
         return (None, "remote_json_not_object")
