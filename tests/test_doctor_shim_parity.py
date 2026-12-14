@@ -487,7 +487,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
-    # Settled AGY governance main is b6c5f02e3063d4aaf41ae9dfbcc23e3a8e9d5c40 (PR #97);
+    # Settled AGY governance main is bbdfa49d89daa6b7f0b7bf8b3965211cd23aed4d (PR #98);
     # unchanged agy-sota-practice v3.4.0 plugin-stamp stays pinned at signed AGY PR #91 (afc5f844).
     version = "3.4.0"
     sha = "afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77"  # unchanged plugin-stamp commit (AGY PR #91)
@@ -645,7 +645,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
         "agy": "1.5.30",
         "codex": "codex-cli 0.177.3",
         "opencode": "opencode v2.5.1",
-        "claude": "2.1.346 (Claude Code)",
+        "claude": "2.1.347 (Claude Code)",
         "orca": "1.4.308",
         "gemini": "0.72.0",
     }

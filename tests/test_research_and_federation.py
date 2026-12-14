@@ -2800,7 +2800,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert harness_policy["recorded_mac_harnesses"] == {
         "orca": "1.4.308",
         "agy": "1.5.30",
-        "claude": "2.1.346",
+        "claude": "2.1.347",
         "codex": "0.177.3",
         "opencode": "2.5.1",
         "gemini-cli": "0.72.0",
@@ -2837,7 +2837,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert mac_machine["recorded_harnesses"]["versions"] == {
         "orca": "1.4.308",
         "agy": "1.5.30",
-        "claude": "2.1.346",
+        "claude": "2.1.347",
         "codex": "0.177.3",
         "opencode": "2.5.1",
         "gemini-cli": "0.72.0",

@@ -111,7 +111,7 @@
       "layer": "M0",
       "path": "docs/adr/ADR-0001.md",
       "bytes": 32227,
-      "sha256": "5864c3d5204a8771bddee58d3244accf65132a9cdcb35dfa6cf41aced32d105a"
+      "sha256": "00ec77ce888fabf01ef970cacd79b2dc023c7659ce31b5189031cbac5b031510"
     },
     {
       "id": "ADR-0002",
@@ -121,8 +121,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 26025,
-      "sha256": "010091b0de832bd5b108bb16f674622bcc3bfeb1a19c134c6c4e59c4b5b06e66"
+      "bytes": 26162,
+      "sha256": "c3a3313226bdc384f3e1b4d7a01a6dfad216d29a03ddd332e76ea8dc74d3673b"
     },
     {
       "id": "ADR-0003",
@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 58993,
-      "sha256": "3217de54382607c5c28305e33b89353051b24b0efb13dca2e586de913bad29f8"
+      "bytes": 59160,
+      "sha256": "f003a7c086843f8bf962a8490a1f16b24626fa2a294aa56970675ff08bba64aa"
     },
     {
       "id": "ADR-0005",
@@ -155,7 +155,7 @@
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
       "bytes": 19891,
-      "sha256": "cba8a8d89ba6b406c28643ee1a2181ed1df17fded2b6c6984fd714d03363b696"
+      "sha256": "9e0a8584ea18d6fb532f8dd2acb09434387ea1d23a00b44b235cc8898dfce147"
     },
     {
       "id": "ADR-0006",
@@ -177,7 +177,7 @@
       "layer": "M5",
       "path": "docs/adr/ADR-0007.md",
       "bytes": 25029,
-      "sha256": "494a4895ea2f74ba564d45e16e533cbd625536b747bc0f7cf307e80b310cf47c"
+      "sha256": "cc2d6c4d17a08113b297918029f3ee487c94ec3af998380e5c98cfe9c29437e3"
     },
     {
       "id": "ADR-0008",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28142,
-      "sha256": "545dc858ce117d26d25f5b7e412c797a891191444403c115d62a3a2f50ce08b7"
+      "bytes": 28277,
+      "sha256": "1dc9f831a15ee4a9dbabb94cf1a2571614fb14660d73866e5a26db3556b40b74"
     }
   ],
   "plugins": [
@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "7b5e00ef9d2756405c3e532d62af4d40900f183407247c4d7fc0748b55e1e14a"
+      "sha256": "9bfac01d0467325ee7cb657626a28d3352f7591e8aecde431dc30fe3663ccb90"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -315,7 +315,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "aa5d9db42e1fbf2c27f8eb278040556651d50d988aeff2c5f8ed9246ccc5a205"
+      "sha256": "aeb040a262c88ca5c80b98851df1fc9ac46b74cd2680fd8d11214af5faa79848"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -461,23 +461,23 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 18497,
-      "sha256": "d7b14d3208f2dad0aab08b3e5adb1c06550b01b2702c4442ca231a575ce11415"
+      "bytes": 18508,
+      "sha256": "843444baa368e3e5843eab2b72644be9ee96cc437877efeec2af0b4a7331bf50"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 19956,
-      "sha256": "f8016e831e87ef5730f517db3b530888e0e985ae0caa3db828f8aee8cc12e3f2"
+      "sha256": "c7f1e3c87e37115cd3f645d510f6f9bfad15c91aeb0b642ed808a009c9bdd065"
     },
     {
       "path": "docs/adr/ADR-0001.md",
       "bytes": 32227,
-      "sha256": "5864c3d5204a8771bddee58d3244accf65132a9cdcb35dfa6cf41aced32d105a"
+      "sha256": "00ec77ce888fabf01ef970cacd79b2dc023c7659ce31b5189031cbac5b031510"
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 26025,
-      "sha256": "010091b0de832bd5b108bb16f674622bcc3bfeb1a19c134c6c4e59c4b5b06e66"
+      "bytes": 26162,
+      "sha256": "c3a3313226bdc384f3e1b4d7a01a6dfad216d29a03ddd332e76ea8dc74d3673b"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -486,13 +486,13 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 58993,
-      "sha256": "3217de54382607c5c28305e33b89353051b24b0efb13dca2e586de913bad29f8"
+      "bytes": 59160,
+      "sha256": "f003a7c086843f8bf962a8490a1f16b24626fa2a294aa56970675ff08bba64aa"
     },
     {
       "path": "docs/adr/ADR-0005.md",
       "bytes": 19891,
-      "sha256": "cba8a8d89ba6b406c28643ee1a2181ed1df17fded2b6c6984fd714d03363b696"
+      "sha256": "9e0a8584ea18d6fb532f8dd2acb09434387ea1d23a00b44b235cc8898dfce147"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -502,12 +502,12 @@
     {
       "path": "docs/adr/ADR-0007.md",
       "bytes": 25029,
-      "sha256": "494a4895ea2f74ba564d45e16e533cbd625536b747bc0f7cf307e80b310cf47c"
+      "sha256": "cc2d6c4d17a08113b297918029f3ee487c94ec3af998380e5c98cfe9c29437e3"
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28142,
-      "sha256": "545dc858ce117d26d25f5b7e412c797a891191444403c115d62a3a2f50ce08b7"
+      "bytes": 28277,
+      "sha256": "1dc9f831a15ee4a9dbabb94cf1a2571614fb14660d73866e5a26db3556b40b74"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -722,7 +722,7 @@
     {
       "path": "scripts/doctor-mac-foundation.sh",
       "bytes": 77174,
-      "sha256": "7b5e00ef9d2756405c3e532d62af4d40900f183407247c4d7fc0748b55e1e14a"
+      "sha256": "9bfac01d0467325ee7cb657626a28d3352f7591e8aecde431dc30fe3663ccb90"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -736,8 +736,8 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "bytes": 164972,
-      "sha256": "aa5d9db42e1fbf2c27f8eb278040556651d50d988aeff2c5f8ed9246ccc5a205"
+      "bytes": 164981,
+      "sha256": "aeb040a262c88ca5c80b98851df1fc9ac46b74cd2680fd8d11214af5faa79848"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -827,12 +827,12 @@
     {
       "path": "templates/host_registry.dual_machine.json",
       "bytes": 15823,
-      "sha256": "3552f8a31deed647166dd6e72b076e66da04431d090be859caf311391dc9ff1b"
+      "sha256": "6c040d21ded893be204194b6c2f9595964c8f82ba3afe02c5e4e18eec43ec739"
     },
     {
       "path": "templates/noesis_federation_contract.json",
       "bytes": 10486,
-      "sha256": "3d6163d80b81df2c5e7ed402cbcb05f8e23c33af3160c01a0a35a62da4222dfc"
+      "sha256": "6d3b8356ffa3d8111c9d2ab1fd621146567a255993beced721cd8c12cb7bf12c"
     },
     {
       "path": "templates/ssh_config.noesis",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "56a1aea7ad05e3b3b1fa349ac7e2a8ad23c021dd37537709edb64a7a5ca29169"
+  "corpus_sha256": "eb1620536cba9f8e92e836bcf37a8cef98e8de4a032f552450a947cd72c2f59d"
 }
