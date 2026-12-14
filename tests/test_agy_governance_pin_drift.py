@@ -1528,6 +1528,7 @@ def _assert_upstream_agy_governance_identity_matrix(
     expected_pr83_84_canonical_bytes: int,
     prior_revisions: tuple[str, ...],
     same_plugin_tree_priors: set[str],
+    expected_prior_plugin_trees: Mapping[str, str] | None = None,
     expected_parent_plugin_tree_sha: str | None = None,
     same_manifest_priors: set[str] | None = None,
     unchanged_plugin_gov_sha: str | None = None,
@@ -1620,6 +1621,21 @@ def _assert_upstream_agy_governance_identity_matrix(
     assert any("did not change plugins/agy-sota-practice" in err for err in res_eq_pr84.errors)
 
     # 3. All cross-revision mixtures against prior signed AGY revisions.
+    prior_tree_map = (
+        dict(expected_prior_plugin_trees)
+        if expected_prior_plugin_trees is not None
+        else {
+            sha: (
+                agy_gov["practice_plugin_tree_sha"]
+                if sha in same_plugin_tree_priors
+                else historical_plugin_tree_sha
+            )
+            for sha in prior_revisions
+        }
+    )
+    assert set(prior_tree_map.keys()) == set(prior_revisions), (
+        "expected_prior_plugin_trees must cover every prior revision exactly"
+    )
     checked_priors = 0
     for prior_sha in prior_revisions:
         if not _git_has_commit(agy_repo, prior_sha):
@@ -1649,6 +1665,11 @@ def _assert_upstream_agy_governance_identity_matrix(
                     ("manifest_file_sha256", "canonical_root_seal_sha256"),
                 ]
             )
+        expected_prior_tree = prior_tree_map[prior_sha]
+        assert prior_identity["practice_plugin_tree_sha"] == expected_prior_tree, (
+            f"Prior revision {prior_sha[:8]} plugin tree mismatch: "
+            f"got {prior_identity['practice_plugin_tree_sha']!r}, expected {expected_prior_tree!r}"
+        )
         if prior_sha in same_plugin_tree_priors:
             assert prior_identity["practice_plugin_tree_sha"] == agy_gov["practice_plugin_tree_sha"]
         else:
@@ -1719,6 +1740,16 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
         expected_pr83_84_canonical_bytes=179760,
         prior_revisions=PRIOR_SIGNED_AGY_REVISIONS,
         same_plugin_tree_priors=set(),
+        expected_prior_plugin_trees={
+            "6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad": HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
+            "aa4c02c8cf17a4a5cf6e1309d48f870668313c1d": HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
+            "758473c6bc0d11ad018b3eb62090f3b9e08adff5": HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
+            "53cc7414ac2a1e357ca4ef76d15e99bddde9c608": PRIOR_PR85_PLUGIN_TREE_SHA,
+            "d9281ccddc892c9bacec24273ae73af4c0e3fc97": PRIOR_PR85_PLUGIN_TREE_SHA,
+            "358411886c778914fc09bdf7e881f6321a1dd470": PRIOR_PR85_PLUGIN_TREE_SHA,
+            "9891ffed6d2a2d295ddff46c9ecdca1310198315": PRIOR_PR85_PLUGIN_TREE_SHA,
+            "ea5f9a76b5b681fd72887f023118ef707fbddbf3": PRIOR_PR85_PLUGIN_TREE_SHA,
+        },
         expected_parent_plugin_tree_sha=PRIOR_PR85_PLUGIN_TREE_SHA,
         same_manifest_priors={
             "9891ffed6d2a2d295ddff46c9ecdca1310198315",
