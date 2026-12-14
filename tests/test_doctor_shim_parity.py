@@ -3,7 +3,8 @@
 Verifies alignment with agy-sota-convergence scripts/audit_ecosystem_hygiene.py
 (RETIRED_SHIM_NAMES including rtk, EXCLUDED_HARNESS_BINS, SHIM_EXEC_SUFFIXES,
 directory skipping, and dangling symlink detection).
-ADR-0004 also retires the Mac omniroute shim under upstream ADR-0006 and ADR-0007.
+Per ADR-0004 (2026-12-14 Owner Directive), API-key-only loopback omniroute-direct is
+admitted on demand while retired org.omniroute.local.plist remains banned.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCTOR_SCRIPT = REPO_ROOT / "scripts" / "doctor-mac-foundation.sh"
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 UPSTREAM_RETIRED_SHIMS = ("qmd", "omc", "omx", "muse", "dsh", "rtk")
-MAC_EXTENSION_RETIRED_SHIMS = ("omniroute",)
+MAC_EXTENSION_RETIRED_SHIMS: tuple[str, ...] = ()
 ALL_RETIRED_SHIMS = (*UPSTREAM_RETIRED_SHIMS, *MAC_EXTENSION_RETIRED_SHIMS)
 
 
@@ -199,12 +200,15 @@ def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path)
     (fake_home / ".local" / "share" / "mise" / "shims" / "bifrost").write_text(
         "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
     )
+    (fake_home / ".local" / "share" / "mise" / "shims" / "omniroute").write_text(
+        "#!/usr/bin/env bash\nexit 0\n", encoding="utf-8"
+    )
     la_dir = fake_home / "Library" / "LaunchAgents"
     la_dir.mkdir(parents=True, exist_ok=True)
     (la_dir / "org.bifrost.local.plist").write_text("<plist/>", encoding="utf-8")
 
     rc_ok, data_ok = _run_doctor_json(fake_home, mock_bin)
-    assert rc_ok == 0, f"Approved bifrost shim/plist failed: {data_ok}"
+    assert rc_ok == 0, f"Approved bifrost/on-demand omniroute shim or plist failed: {data_ok}"
     assert data_ok["verdict"] == "PASS"
 
     omni_plist = la_dir / "org.omniroute.local.plist"

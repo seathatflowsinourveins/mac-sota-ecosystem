@@ -7,7 +7,8 @@
 #      - Configured local Ollama/vLLM backends in ~/.config/bifrost/config.json are validated offline only; direct cloud providers (openai/anthropic) are disabled.
 #      - Zero gateway inference is admitted on transports/v2.7.0 (d979e72f205e5ae445002af5cd60d37ee09d22da) because it unconditionally registers /chatgpt_passthrough/backend-api/codex/responses (WSCodexPassthroughHandler) without a release-supported disablement control or pre-dial provider allowlist check.
 #      - Reopening launch requires an upstream maximhq/bifrost release adding a supported control to disable the Codex relay while retaining local-only inference.
-#      - Hard-bans consumer-OAuth proxying (CLIProxyAPI, OAuth-mode OmniRoute) per ADR-0004 & agy-sota-convergence ADR-0006/ADR-0007.
+#      - Hard-bans consumer-OAuth proxying (CLIProxyAPI, OAuth/stealth-mode OmniRoute) per ADR-0004 & agy-sota-convergence ADR-0003/ADR-0006/ADR-0007.
+#      - Lane-2 banked_api workloads admit seamless switching between direct official provider SDKs and loopback API-key-only omniroute-direct (http://127.0.0.1:20128, OMNIROUTE_EMERGENCY_FALLBACK=false, zero combo routing).
 #   2. Active Direct Local On-Device Apple Silicon Inference (Zero-Network Air-Gapped):
 #      - Direct Ollama (Metal GPU, 127.0.0.1:11434) for local embeddings & offline inference
 #      - Direct mlx-lm (127.0.0.1:11435) for offline reasoning/coding. An approved workload may use direct vLLM only when a compatible
@@ -20,6 +21,10 @@ priority = ["local_bifrost", "local_ollama", "native_oauth"]
 probe_timeout_seconds = 1.5
 interactive_native_oauth_preserved = true
 consumer_oauth_proxy_banned = true
+banked_api_transport_switch = ["direct", "omniroute-direct"]
+omniroute_direct_loopback_url = "http://127.0.0.1:20128"
+omniroute_direct_api_key_only = true
+omniroute_emergency_fallback_required_false = true
 
 [endpoints.local_bifrost]
 base_url = "http://127.0.0.1:8080/v1"

@@ -163,6 +163,9 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     )
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
     assert local_models["routing"]["consumer_oauth_proxy_banned"] is True
+    assert local_models["routing"]["banked_api_transport_switch"] == ["direct", "omniroute-direct"]
+    assert local_models["routing"]["omniroute_direct_api_key_only"] is True
+    assert local_models["routing"]["omniroute_emergency_fallback_required_false"] is True
     assert local_models["endpoints"]["local_bifrost"]["loopback_only"] is True
     assert local_models["endpoints"]["local_bifrost"]["launch_admitted"] is False
     assert local_models["endpoints"]["local_bifrost"]["admitted_gateway_inference"] is False
@@ -367,7 +370,7 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     assert "org.xerj.local.plist" in res_install.stdout
     assert "org.bifrost.local.plist" in res_install.stdout
     assert "github:DeusData/codebase-memory-mcp@v0.12.1" in res_install.stdout
-    for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "omniroute", "org.omniroute.local"):
+    for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "org.omniroute.local"):
         assert retired_tok not in res_install.stdout
     for excluded_tok in ("@oh-my-pi/pi-coding-agent",):
         assert excluded_tok not in res_install.stdout
@@ -389,28 +392,39 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     assert probe_data["interactive_native_oauth_preserved"] is True
     assert probe_data["consumer_oauth_proxy_banned"] is True
 
-    # Non-default base URLs must be honored consistently (loopback Bifrost & Ollama).
+    # Non-default base URLs must be honored (loopback Bifrost, Ollama & omniroute-direct).
     res_probe_custom = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "model_router_probe.sh"), "--dry-run"],
         env={
             **os.environ,
             "LOCAL_BIFROST_URL": "http://127.0.0.1:18080/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:12434",
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:20128/v1",
         },
         capture_output=True,
         text=True,
         check=True,
     )
     custom_data = json.loads(res_probe_custom.stdout)
+    assert custom_data["banked_api_transport_switch"] == ["direct", "omniroute-direct"]
     assert sorted(custom_data["probes"].keys()) == [
         "local_bifrost",
         "local_ollama",
         "native_oauth",
+        "omniroute_direct",
     ]
     assert custom_data["probes"]["local_bifrost"]["health_url"] == "http://127.0.0.1:18080/health"
     assert custom_data["probes"]["local_bifrost"]["base_url"] == "http://127.0.0.1:18080/v1"
     assert custom_data["probes"]["local_ollama"]["health_url"] == "http://127.0.0.1:12434/api/tags"
     assert custom_data["probes"]["local_ollama"]["base_url"] == "http://127.0.0.1:12434"
+    assert (
+        custom_data["probes"]["omniroute_direct"]["health_url"]
+        == "http://127.0.0.1:20128/api/health"
+    )
+    assert custom_data["probes"]["omniroute_direct"]["base_url"] == "http://127.0.0.1:20128/v1"
+    assert custom_data["probes"]["omniroute_direct"]["api_key_only"] is True
+    assert custom_data["probes"]["omniroute_direct"]["interactive_oauth_admitted"] is False
+    assert custom_data["probes"]["omniroute_direct"]["emergency_fallback_required_false"] is True
 
     res_sync = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh"), "--dry-run"],
@@ -439,7 +453,9 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         {"LOCAL_BIFROST_URL": "http://user@127.0.0.1:8080/v1"},
         {"LOCAL_BIFROST_URL": "http://127.0.0.1:4002/v1"},
         {"LOCAL_BIFROST_URL": "http://127.0.0.1:20128/v1"},
-        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:20128/v1"},
+        {"LOCAL_OMNIROUTE_URL": "https://public.example.com:20128/v1"},
+        {"LOCAL_OMNIROUTE_URL": "http://user@127.0.0.1:20128/v1"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:4002/v1"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:5000"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:9223"},
         {"LOCAL_OLLAMA_URL": "ftp://127.0.0.1:11434"},

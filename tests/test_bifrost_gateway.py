@@ -446,6 +446,7 @@ def test_denied_codex_relay_install_restart_and_direct_local_backend_offline(tmp
         "  http://127.0.0.1:11434/api/tags)\n"
         f'    if [ -f "{ollama_up}" ]; then printf "200"; else printf "000"; fi;;\n'
         '  http://127.0.0.1:8080/health) printf "000";;\n'
+        '  http://127.0.0.1:20128/api/health) printf "000";;\n'
         '  *) echo "unexpected outbound URL: $last" >&2; exit 99;;\n'
         "esac\n"
     )
@@ -480,7 +481,11 @@ def test_denied_codex_relay_install_restart_and_direct_local_backend_offline(tmp
     assert doc_native["interactive_native_oauth_preserved"] is True
 
     seen_urls = set(probe_urls.read_text().splitlines())
-    assert seen_urls == {"http://127.0.0.1:8080/health", "http://127.0.0.1:11434/api/tags"}
+    assert seen_urls == {
+        "http://127.0.0.1:8080/health",
+        "http://127.0.0.1:11434/api/tags",
+        "http://127.0.0.1:20128/api/health",
+    }
 
 
 def test_migrate_refuses_unadmitted_replacement_even_with_healthy_endpoint(tmp_path):
