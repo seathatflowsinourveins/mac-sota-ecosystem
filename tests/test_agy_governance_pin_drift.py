@@ -55,6 +55,8 @@ STALE_AGY_GOVERNANCE_FULL_SHAS: tuple[str, ...] = (
     "358411886c778914fc09bdf7e881f6321a1dd470",  # AGY PR #87 (superseded)
     "9891ffed6d2a2d295ddff46c9ecdca1310198315",  # AGY PR #88 (superseded)
     "ea5f9a76b5b681fd72887f023118ef707fbddbf3",  # AGY PR #89 (superseded)
+    "afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77",  # AGY PR #91 (superseded; unchanged plugin-stamp)
+    "820a5e180dd85badc6891844366ba4a6c563af58",  # AGY PR #90 (superseded)
 )
 STALE_AGY_GOVERNANCE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_GOVERNANCE_FULL_SHAS
@@ -69,6 +71,8 @@ STALE_AGY_ROOT_TREE_FULL_SHAS: tuple[str, ...] = (
     "c26129d54a6360b01ac28e54ba5791a9406acf56",  # AGY PR #87 root tree
     "79a4307127f34d2dc77558c63f194bac7211a148",  # AGY PR #88 root tree
     "6cb7ba7fa186f804029589b03ef1e09a57af049a",  # AGY PR #89 root tree
+    "646328592eb25d0d12f842768471b71bc145b7ca",  # AGY PR #91 root tree
+    "761e22369b71ffa455e8958f37454018302e678c",  # AGY PR #90 root tree
 )
 STALE_AGY_ROOT_TREE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_ROOT_TREE_FULL_SHAS
@@ -85,8 +89,10 @@ PRIOR_SIGNED_AGY_REVISIONS: tuple[str, ...] = (
     "53cc7414ac2a1e357ca4ef76d15e99bddde9c608",  # AGY PR #85 (plugin tree 7ad0d870)
     "d9281ccddc892c9bacec24273ae73af4c0e3fc97",  # AGY PR #86 (plugin tree 7ad0d870)
     "358411886c778914fc09bdf7e881f6321a1dd470",  # AGY PR #87 (plugin tree 7ad0d870)
-    "9891ffed6d2a2d295ddff46c9ecdca1310198315",  # AGY PR #88 (plugin tree 7ad0d870, same manifest)
-    "ea5f9a76b5b681fd72887f023118ef707fbddbf3",  # AGY PR #89 (plugin tree 7ad0d870, same manifest)
+    "9891ffed6d2a2d295ddff46c9ecdca1310198315",  # AGY PR #88 (plugin tree 7ad0d870)
+    "ea5f9a76b5b681fd72887f023118ef707fbddbf3",  # AGY PR #89 (plugin tree 7ad0d870)
+    "afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77",  # AGY PR #91 (plugin tree afc5f844)
+    "820a5e180dd85badc6891844366ba4a6c563af58",  # AGY PR #90 (plugin tree afc5f844)
 )
 
 # Minimum required governing consumers that must never silently disappear from dynamic discovery.
@@ -1713,8 +1719,8 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
     """Real signed-upstream governance & plugin-subtree identity control (NO synthetic fallback).
 
     Verifies governance root tree, manifest file SHA-256, and canonical root seal against actual
-    pinned signed AGY PR #91 (`afae1dd4`, `183,196` canonical B) AND independently verifies
-    updated plugin subtree (`afc5f844`) + `dispatch_route.py` SHA-256 (`dc62bb32...`, mode
+    pinned signed AGY PR #97 (`b6c5f02e`, `183,519` canonical B) AND independently verifies
+    unchanged plugin subtree (`afc5f844`) + `dispatch_route.py` SHA-256 (`dc62bb32...`, mode
     `100644`) against `practice_plugin_commit_sha` (`afae1dd4`, PR #91). When actual pinned AGY
     Git objects are unavailable (e.g., hosted CI checking out only `mac-sota-ecosystem`), NEVER
     substitutes synthetic fixture pins — explicitly skips as `unverified` per `AGENTS.md` L9.
@@ -1731,7 +1737,7 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
     _assert_upstream_agy_governance_identity_matrix(
         agy_repo=agy_repo,
         agy_gov=agy_gov,
-        expected_canonical_bytes=183196,
+        expected_canonical_bytes=183519,
         historical_plugin_tree_sha=HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
         historical_route_sha256=HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256,
         pr80_sha="d367e1cab8f90563957e62be1bf633452fe106b0",
@@ -1739,7 +1745,10 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
         pr84_sha="758473c6bc0d11ad018b3eb62090f3b9e08adff5",
         expected_pr83_84_canonical_bytes=179760,
         prior_revisions=PRIOR_SIGNED_AGY_REVISIONS,
-        same_plugin_tree_priors=set(),
+        same_plugin_tree_priors={
+            "afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77",
+            "820a5e180dd85badc6891844366ba4a6c563af58",
+        },
         expected_prior_plugin_trees={
             "6b0d3ace6fa8c01ab03cfb1cccac2f82bc2c6aad": HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
             "aa4c02c8cf17a4a5cf6e1309d48f870668313c1d": HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
@@ -1749,13 +1758,12 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
             "358411886c778914fc09bdf7e881f6321a1dd470": PRIOR_PR85_PLUGIN_TREE_SHA,
             "9891ffed6d2a2d295ddff46c9ecdca1310198315": PRIOR_PR85_PLUGIN_TREE_SHA,
             "ea5f9a76b5b681fd72887f023118ef707fbddbf3": PRIOR_PR85_PLUGIN_TREE_SHA,
+            "afae1dd418af1ddb517aa5fc8e32f2c8f33d0a77": agy_gov["practice_plugin_tree_sha"],
+            "820a5e180dd85badc6891844366ba4a6c563af58": agy_gov["practice_plugin_tree_sha"],
         },
         expected_parent_plugin_tree_sha=PRIOR_PR85_PLUGIN_TREE_SHA,
-        same_manifest_priors={
-            "9891ffed6d2a2d295ddff46c9ecdca1310198315",
-            "ea5f9a76b5b681fd72887f023118ef707fbddbf3",
-        },
-        unchanged_plugin_gov_sha="ea5f9a76b5b681fd72887f023118ef707fbddbf3",
+        same_manifest_priors=set(),
+        unchanged_plugin_gov_sha=None,
     )
 
 
