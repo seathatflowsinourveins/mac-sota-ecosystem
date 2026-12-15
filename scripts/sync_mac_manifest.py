@@ -298,6 +298,7 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
             "justfile",
             "zensical.toml",
             "README.md",
+            "REVIEW.md",
             "SECURITY.md",
         ),
     )
@@ -342,6 +343,7 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
     for fixed in (
         "UPSTREAM_MAP.toml",
         "UPSTREAM.md",
+        "REVIEW.md",
         "SECURITY.md",
         "mise.toml",
         "pyproject.toml",

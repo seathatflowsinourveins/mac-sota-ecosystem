@@ -334,6 +334,7 @@ def test_sync_mac_manifest_repo_check() -> None:
     assert "justfile" in tracked_paths
     assert "uv.lock" in tracked_paths
     assert "UPSTREAM.md" in tracked_paths
+    assert "REVIEW.md" in tracked_paths
     assert "SECURITY.md" in tracked_paths
     assert "scripts/check_upstream_drift.py" in tracked_paths
 
@@ -341,6 +342,24 @@ def test_sync_mac_manifest_repo_check() -> None:
     assert "GitHub Private Vulnerability Reporting" in security_md
     assert "MAC_BROKER_PORTS=0" in security_md
     assert "CodeQL" in security_md
+
+    review_md = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+    for tok in (
+        "MAC_BROKER_PORTS=0",
+        "127.0.0.1:20128",
+        "banked_api",
+        "combo_routing_permitted: false",
+        "BMAD-METHOD",
+        "verify_clean_install_layers.sh",
+        "8/8",
+        "ADR-0009",
+        "Gemini 4 Neon",
+        "GPT-6.3-Astra",
+        "<= 50%",
+        "gitleaks",
+        "zizmor --strict-collection --offline --persona=pedantic",
+    ):
+        assert tok in review_md, f"REVIEW.md missing required invariant {tok!r}"
 
 
 def test_ast_grep_ruleset_valid_and_enforces_bans(tmp_path: Path) -> None:
