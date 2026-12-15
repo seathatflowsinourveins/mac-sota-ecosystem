@@ -422,7 +422,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 86,
+  "tracked_input_count": 87,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -453,6 +453,11 @@
       "path": ".gitleaks.toml",
       "bytes": 1503,
       "sha256": "2ded36281c1eb3de478af85acfc03f41ab50085b33438303d53a0e2513be2db9"
+    },
+    {
+      "path": "REVIEW.md",
+      "bytes": 5277,
+      "sha256": "530b5d5d13900b6eaea7546213d234653a95d21932c02b04baa1ab97d78e4d44"
     },
     {
       "path": "SECURITY.md",
@@ -806,8 +811,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 22286,
-      "sha256": "b4979bed6cf34849089bae8fc26831a5e245f25ca98ff02409f959e43731b8a3"
+      "bytes": 22332,
+      "sha256": "41398db06fcd3f7c66db6d4ce3e57721e813c26242ea3682e95ad53e4cdeaeff"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -855,5 +860,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "0c22f6b5c9afe2e7fb521a394046e53eb58e6be70cea089d172d6d044b2b98e0"
+  "corpus_sha256": "134790e5461b84b5c5bc52b9d97a3c32b12219a20605799fa85ade717caf272c"
 }
