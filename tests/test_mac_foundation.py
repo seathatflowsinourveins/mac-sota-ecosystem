@@ -566,6 +566,224 @@ def test_clean_layers_refuse_retired_qmd_pin_aliases(tmp_path: Path, addition: s
     assert "qmd" in bad.stdout + bad.stderr
 
 
+@pytest.mark.parametrize(
+    ("mut_kind", "rel_path", "payload"),
+    [
+        ("append", "UPSTREAM_MAP.toml", '[pins.bmad-method]\nversion = "6.0.0"'),
+        (
+            "append",
+            "UPSTREAM_MAP.toml",
+            '[pins.alias_bmad]\nnpm_package = "@bmad/core"\nversion = "6.0.0"',
+        ),
+        (
+            "append",
+            "UPSTREAM_MAP.toml",
+            '[pins.alias_bmad_repo]\nrepo = "bmad-code-org/BMAD-METHOD"\nversion = "6.0.0"',
+        ),
+        ("append", "mise.toml", '[tools."npm:bmad-method"]\nversion = "6.0.0"'),
+        (
+            "append",
+            "mise.toml",
+            '[tools.custom_alias]\nbackend = "npm:@bmad/core"\nversion = "6.0.0"',
+        ),
+        ("append", "scripts/install-mac-foundation.sh", "npx bmad-method install"),
+        ("append", "scripts/install-mac-foundation.sh", "npx @bmad/core init"),
+        ("append", "scripts/install-mac-foundation.sh", "npm install bmad"),
+        ("append", "scripts/install-mac-foundation.sh", "bmad install"),
+        (
+            "append",
+            "scripts/install-mac-foundation.sh",
+            'echo "step #1" && npx bmad-method install',
+        ),
+        ("append", "uv.lock", '[[package]]\nname = "BMAD_Method"\nversion = "6.0.0"'),
+        ("append", "uv.lock", '[[package]]\nname = "bmad.method"\nversion = "6.0.0"'),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "BMAD_Method>=6.0.0",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            " bmad-method>=6.0.0",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "bmad-method(>=6.0.0)",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "bmad.method @ https://user:secret-tok-999@example.com/bmad.whl",
+        ),
+        ("create_file", "package.json", r'{"devDependencies": {"bmad\u002dmethod": "6.0.0"}}'),
+        ("create_file", "package.json", '{"dependencies": {"@bmad/core": "6.0.0"}}'),
+        ("create_file", "package.json", '{"scripts": {"setup": "npx bmad install"}}'),
+        ("escape_symlink", "package.json", ""),
+        ("create_dir", "_bmad", ""),
+        ("create_dir", ".bmad-method", ""),
+        ("create_dir", ".bmad-core", ""),
+        ("create_dir", "_bmad-output", ""),
+        ("create_dir", "BMAD", ""),
+    ],
+)
+def test_clean_layers_refuse_bmad_method_pins_and_npx_artifacts(
+    tmp_path: Path, mut_kind: str, rel_path: str, payload: str
+) -> None:
+    """Close #168 C11: reject BMAD-METHOD / bmad-method pins, bypasses, and npx root artifacts."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for item in (
+        "AGENTS.md",
+        "README.md",
+        "UPSTREAM_MAP.toml",
+        "mise.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "core",
+        "plugins",
+        "launchd",
+        "templates",
+        "docs",
+        "evals",
+    ):
+        if item == "core" and rel_path == "mise.toml":
+            (repo / item).mkdir()
+            (repo / item / "mise.config.toml").symlink_to(repo / rel_path)
+        elif item != rel_path:
+            (repo / item).symlink_to(REPO_ROOT / item)
+    scripts = repo / "scripts"
+    scripts.mkdir()
+    verifier = scripts / "verify_clean_install_layers.sh"
+    shutil.copy2(REPO_ROOT / "scripts" / verifier.name, verifier)
+    for item in (REPO_ROOT / "scripts").iterdir():
+        if item.name != verifier.name and str(item.relative_to(REPO_ROOT)) != rel_path:
+            (scripts / item.name).symlink_to(item)
+    if mut_kind in {"append", "pyproject_dep"}:
+        target = repo / rel_path
+        shutil.copy2(REPO_ROOT / rel_path, target)
+    env = {"HOME": str(tmp_path), "PYTHON_BIN": sys.executable, "PATH": os.defpath}
+    clean = subprocess.run([BASH_BIN, str(verifier)], env=env, capture_output=True, text=True)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+
+    if mut_kind == "append":
+        with (repo / rel_path).open("a", encoding="utf-8") as stream:
+            stream.write(f"\n{payload}\n")
+    elif mut_kind == "pyproject_dep":
+        text = (repo / rel_path).read_text(encoding="utf-8")
+        mutated = text.replace("dependencies = [", f'dependencies = [\n  "{payload}",', 1)
+        assert mutated != text
+        (repo / rel_path).write_text(mutated, encoding="utf-8")
+    elif mut_kind == "create_file":
+        (repo / rel_path).write_text(payload + "\n", encoding="utf-8")
+    elif mut_kind == "escape_symlink":
+        outside = tmp_path / "outside-package.json"
+        outside.write_text('{"name": "outside"}\n', encoding="utf-8")
+        (repo / rel_path).symlink_to(outside)
+    elif mut_kind == "create_dir":
+        (repo / rel_path).mkdir()
+    bad = subprocess.run([BASH_BIN, str(verifier)], env=env, capture_output=True, text=True)
+    assert bad.returncode != 0
+    combined = bad.stdout + bad.stderr
+    assert "secret-tok-999" not in combined
+    if mut_kind == "escape_symlink":
+        assert "escapes repository root" in combined
+    else:
+        assert "bmad" in combined.lower()
+
+
+def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) -> None:
+    """Verify C11 BMAD guard produces zero false positives on non-bmad names and policy comments."""
+    for item in (
+        "AGENTS.md",
+        "README.md",
+        "UPSTREAM_MAP.toml",
+        "mise.toml",
+        "uv.lock",
+        "core",
+        "plugins",
+        "launchd",
+        "templates",
+        "docs",
+        "evals",
+    ):
+        (tmp_path / item).symlink_to(REPO_ROOT / item)
+    shutil.copy2(REPO_ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+    py_text = (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        py_text.replace("dependencies = [", 'dependencies = [\n  "non-bmad-tools>=1.0.0",', 1),
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "benign-fixture",
+                "description": "Policy note: bmad-method is explicitly banned",
+                "dependencies": {"non-bmad-tools": "1.0.0"},
+                "scripts": {"test": "npx non-bmad-tools --check"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "non-bmad-note.txt").write_text("ok\n", encoding="utf-8")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    verifier = scripts / "verify_clean_install_layers.sh"
+    shutil.copy2(REPO_ROOT / "scripts" / verifier.name, verifier)
+    installer = scripts / "install-mac-foundation.sh"
+    shutil.copy2(REPO_ROOT / "scripts" / installer.name, installer)
+    with installer.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "\n# Policy comment: bmad-method and @bmad/core are banned.\n"
+            "echo ok # bmad-method inline comment\n"
+            "npx non-bmad-tools --help\n"
+        )
+    for item in (REPO_ROOT / "scripts").iterdir():
+        if item.name not in {verifier.name, installer.name}:
+            (scripts / item.name).symlink_to(item)
+    env = {"HOME": str(tmp_path), "PYTHON_BIN": sys.executable, "PATH": os.defpath}
+    res = subprocess.run([BASH_BIN, str(verifier)], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_owner_rule4_dual_workhorse_bmad_ban_and_runtime_pin_parity() -> None:
+    """Wave 14: verify 8/8 ADRs, Owner Rule #4 dual workhorses, <=50% Claude cap, and BMAD ban."""
+    adr_files = sorted((REPO_ROOT / "docs" / "adr").glob("ADR-*.md"))
+    assert len(adr_files) == 8
+    assert not any("ADR-0009" in p.name for p in adr_files)
+
+    upstream_cfg = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+    banned = {b.lower() for b in upstream_cfg["rules"]["banned_packages"]}
+    assert "bmad-method" in banned
+    assert "omniroute" not in banned
+
+    adr4 = (REPO_ROOT / "docs" / "adr" / "ADR-0004.md").read_text(encoding="utf-8")
+    adr8 = (REPO_ROOT / "docs" / "adr" / "ADR-0008.md").read_text(encoding="utf-8")
+    for tok in (
+        "multi_model_workhorse_routing",
+        "Gemini 4 Neon",
+        "GPT-6.3-Astra",
+        "<= 50%",
+        "bmad-method",
+        "127.0.0.1:20128",
+    ):
+        assert tok in adr4, f"ADR-0004 missing {tok!r}"
+    for tok in (
+        "2.1.347",
+        "0.177.3",
+        "1.5.30",
+        "1.4.308",
+        "2.5.1",
+        "19.6.0",
+        "1.9.0",
+        "0.72.0",
+        "<= 50%",
+        "bmad-method",
+    ):
+        assert tok in adr8, f"ADR-0008 missing {tok!r}"
+
+
 def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Path) -> None:
     installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
     empty_bin = tmp_path / "empty_bin"

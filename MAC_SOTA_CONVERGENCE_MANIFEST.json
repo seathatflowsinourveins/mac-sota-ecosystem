@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 59160,
-      "sha256": "e975de858af1b6c80940a6e6edbb8f6b08f27c0188b9c9601b43104b0916ad25"
+      "bytes": 59935,
+      "sha256": "6841616a580fd0a42a220a57c5e5d4e37d68fb1d3d93ec814ce43bc9bb60468d"
     },
     {
       "id": "ADR-0005",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28277,
-      "sha256": "a911468f9d2b71e187c3ecf80720722cda9ced7abd0590e9f4a69cf744506a86"
+      "bytes": 28564,
+      "sha256": "8e23a8be5d4173bd1a2317570cc18596daa7e7f5e64aba51fbf02225896f64c8"
     }
   ],
   "plugins": [
@@ -347,7 +347,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "cd36be606d0532524a0721d218cf9c208c080f567c5c5b6b4cc8fa9e2265be2d"
+      "sha256": "b3b4665abdc0d2379901f48b890452dfe95cb01f5bde4b5a87fe5698ee64bf3c"
     }
   ],
   "mise_tools": {
@@ -466,8 +466,8 @@
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 19956,
-      "sha256": "aea006f9e7ca348e9cbfb0847d1c2815c25fbad8c732178d930ce49fc8e50d6a"
+      "bytes": 19973,
+      "sha256": "c4dddd452f97b9d85ee2e3d216d0798c4593783167087244785d70448b5a76e3"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -486,8 +486,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 59160,
-      "sha256": "e975de858af1b6c80940a6e6edbb8f6b08f27c0188b9c9601b43104b0916ad25"
+      "bytes": 59935,
+      "sha256": "6841616a580fd0a42a220a57c5e5d4e37d68fb1d3d93ec814ce43bc9bb60468d"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -506,8 +506,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28277,
-      "sha256": "a911468f9d2b71e187c3ecf80720722cda9ced7abd0590e9f4a69cf744506a86"
+      "bytes": 28564,
+      "sha256": "8e23a8be5d4173bd1a2317570cc18596daa7e7f5e64aba51fbf02225896f64c8"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -811,8 +811,8 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 17071,
-      "sha256": "cd36be606d0532524a0721d218cf9c208c080f567c5c5b6b4cc8fa9e2265be2d"
+      "bytes": 23083,
+      "sha256": "b3b4665abdc0d2379901f48b890452dfe95cb01f5bde4b5a87fe5698ee64bf3c"
     },
     {
       "path": "scripts/xerj_scope_guard.py",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "88ec2c7de9eefb60de75140e4cd024307046c13cd4dc39b0d02a13c702072a29"
+  "corpus_sha256": "0c22f6b5c9afe2e7fb521a394046e53eb58e6be70cea089d172d6d044b2b98e0"
 }
