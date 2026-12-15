@@ -118,7 +118,11 @@ def _iter_strings(obj: object):
 
 
 _BMAD_EXEC_RE = re.compile(
-    r"bmad[-_.]?method|bmad[-_.]?core|@bmad/|bmad-code-org|\b(?:npx|bunx|pnpx|npm\s+exec|pnpm\s+dlx|yarn\s+dlx)\b[^\n]*\bbmad\b",
+    r"(?<![A-Za-z0-9_-])bmad[-_.]?(?:method|core)\b"
+    r"|@bmad/"
+    r"|bmad-code-org"
+    r"|\b(?:npx|bunx|pnpx|(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|dlx|exec))\b[^\n]*(?<![A-Za-z0-9._-])bmad(?![A-Za-z0-9._-])"
+    r"|(?:^|[;&|]\s*)bmad(?:\s|$)",
     re.IGNORECASE,
 )
 
@@ -148,7 +152,7 @@ for dep_group in (
     for spec in dep_group:
         if not isinstance(spec, str):
             continue
-        req_name = _pep503_norm(re.split(r"[<>=!~;\s\[@]", spec, maxsplit=1)[0])
+        req_name = _pep503_norm(re.split(r"[<>=!~;\s\[@(]", spec.strip(), maxsplit=1)[0])
         url_tail = spec.split("@", 1)[1] if "@" in spec else ""
         if req_name in {"bmad", "bmad-method", "bmad-core"} or (
             url_tail and _is_banned_bmad_token(url_tail)
@@ -324,7 +328,7 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
 for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
-if any(_BMAD_EXEC_RE.search(line) for line in exec_lines):
+if any(_BMAD_EXEC_RE.search(re.sub(r"(?:^|\s)#.*$", "", line)) for line in exec_lines):
     errors.append("M1/M2: scripts/install-mac-foundation.sh must not execute or install banned BMAD-METHOD / bmad-method")
 if any("org.omniroute.local" in line and
        re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):

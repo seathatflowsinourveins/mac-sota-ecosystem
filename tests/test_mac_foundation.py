@@ -588,12 +588,24 @@ def test_clean_layers_refuse_retired_qmd_pin_aliases(tmp_path: Path, addition: s
         ),
         ("append", "scripts/install-mac-foundation.sh", "npx bmad-method install"),
         ("append", "scripts/install-mac-foundation.sh", "npx @bmad/core init"),
+        ("append", "scripts/install-mac-foundation.sh", "npm install bmad"),
+        ("append", "scripts/install-mac-foundation.sh", "bmad install"),
         ("append", "uv.lock", '[[package]]\nname = "BMAD_Method"\nversion = "6.0.0"'),
         ("append", "uv.lock", '[[package]]\nname = "bmad.method"\nversion = "6.0.0"'),
         (
             "pyproject_dep",
             "pyproject.toml",
             "BMAD_Method>=6.0.0",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            " bmad-method>=6.0.0",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "bmad-method(>=6.0.0)",
         ),
         (
             "pyproject_dep",
@@ -704,7 +716,7 @@ def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) 
                 "name": "benign-fixture",
                 "description": "Policy note: bmad-method is explicitly banned",
                 "dependencies": {"non-bmad-tools": "1.0.0"},
-                "scripts": {"test": "echo ok"},
+                "scripts": {"test": "npx non-bmad-tools --check"},
             }
         ),
         encoding="utf-8",
@@ -717,7 +729,11 @@ def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) 
     installer = scripts / "install-mac-foundation.sh"
     shutil.copy2(REPO_ROOT / "scripts" / installer.name, installer)
     with installer.open("a", encoding="utf-8") as stream:
-        stream.write("\n# Policy comment: bmad-method and @bmad/core are banned.\n")
+        stream.write(
+            "\n# Policy comment: bmad-method and @bmad/core are banned.\n"
+            "echo ok # bmad-method inline comment\n"
+            "npx non-bmad-tools --help\n"
+        )
     for item in (REPO_ROOT / "scripts").iterdir():
         if item.name not in {verifier.name, installer.name}:
             (scripts / item.name).symlink_to(item)
