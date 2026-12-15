@@ -5209,3 +5209,96 @@ def test_r7_nb_malformed_peer_current_account_holds_unverified(provider: str) ->
     assert row["peer_verified"] is False
     assert row["rotate_needed"] is False
     assert row["target_account"] is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "foreign"), [("antigravity", "claude"), ("claude", "codex"), ("codex", "claude")]
+)
+@pytest.mark.parametrize(
+    ("spare", "tier"), [(10, "tier1_healthy"), (90, "tier2_exhaustion_escape")]
+)
+@pytest.mark.parametrize("side", ["local", "peer"])
+def test_item472_foreign_section(
+    provider: str,
+    foreign: str,
+    spare: int,
+    tier: str,
+    side: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    local, peer, target = _r4_pair(provider, spare=spare)
+    local[provider]["provider"] = peer[provider]["provider"] = provider
+
+    def run() -> tuple[int, dict[str, Any]]:
+        args = ["--now-ms", str(NOW_MS)]
+        for name, payload in (("local", local), ("remote", peer)):
+            path = tmp_path / f"{name}.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            args.extend([f"--{name}-json", str(path)])
+        rc = mod.main(args)
+        return rc, json.loads(capsys.readouterr().out)
+
+    rc, report = run()
+    info = report["providers"][provider]
+    assert (rc, info["decision"], info["selection_tier"]) == (0, "ROTATE", tier)
+    assert info["target_account"] == target
+
+    section = local[provider] if side == "local" else peer[provider]
+    section["provider"] = foreign
+    rc, report = run()
+    info = report["providers"][provider]
+    expected = "LOCAL_DATA_INVALID" if side == "local" else "PEER_UNVERIFIED_HOLD"
+    assert (rc, info["decision"]) == (1, expected)
+    assert info["target_account"] is None
+    assert not report["rotate_needed"] and not report["rotations"]
+
+
+@pytest.mark.parametrize(
+    ("provider", "native", "foreign"),
+    [
+        ("claude", "opus", "codex"),
+        ("claude", "sonnet", "spark"),
+        ("codex", "codex", "opus"),
+        ("codex", "spark", "sonnet"),
+        ("codex", "codex", "haiku"),
+        ("antigravity", "weekly", "codex"),
+        ("antigravity", "weekly", "opus"),
+    ],
+)
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+def test_item472_foreign_quota_key(provider: str, native: str, foreign: str, spare: int) -> None:
+    local, peer, target = _r4_pair(provider, spare=spare)
+    quota = local["rateLimits"][_R4_LISTS[provider]][0]["rateLimits"]
+    quota[native] = {"usedPercent": spare, "resetsAt": NOW_MS + DAY_MS}
+    control = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert control["target_account"] == target
+
+    quota[foreign] = dict(quota[native])
+    info = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert info["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert f"foreign_quota_key:{foreign}" in info["reasons"]
+    _r4_hold(local, peer, provider)
+
+
+@pytest.mark.parametrize(
+    ("provider", "alias"),
+    [
+        ("claude", "codex-system-default"),
+        ("codex", "claude-system-default"),
+        ("antigravity", "claude-system-default"),
+        ("antigravity", "codex-system-default"),
+    ],
+)
+@pytest.mark.parametrize("spare", [10, 90], ids=["tier1", "tier2"])
+def test_item472_foreign_system_alias(provider: str, alias: str, spare: int) -> None:
+    local, peer, target = _r4_pair(provider, spare=spare)
+    control = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert control["target_account"] == target
+
+    local[provider]["accounts"][1]["id"] = alias
+    local["rateLimits"][_R4_LISTS[provider]][0]["accountId"] = alias
+    info = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"][provider]
+    assert info["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert "foreign_system_alias" in info["reasons"]
+    _r4_hold(local, peer, provider)

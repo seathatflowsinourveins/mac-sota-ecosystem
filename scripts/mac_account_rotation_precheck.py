@@ -517,6 +517,13 @@ def _normalize_explicit_target(provider: str, account_id: str | None) -> str | N
     return cleaned
 
 
+def _is_foreign_system_alias(provider: str, target: str) -> bool:
+    # Keep the original ID for conflict checks, but never grant it named-account authority.
+    return target in SYSTEM_ACCOUNT_IDS and target not in _SYSTEM_IDS_BY_PROVIDER.get(
+        provider, frozenset()
+    )
+
+
 def _validate_payload_ok(payload: dict[str, Any]) -> str | None:
     """Validate optional top-level ``ok`` field strictly (boolean ``True`` or omitted only)."""
     if "ok" not in payload:
@@ -771,13 +778,14 @@ def _canonical_alias_key(raw: str) -> str:
     return raw.strip().lower().replace("-", "_").replace(" ", "_")
 
 
-def _is_applicable_top_level_key(provider: str, key_norm: str) -> bool:
-    norm = _canonical_alias_key(key_norm)
+def _top_level_quota_keys(provider: str) -> frozenset[str]:
     if provider == "claude":
-        return norm in _CLAUDE_QUOTA_KEYS
+        return _CLAUDE_QUOTA_KEYS
     if provider == "codex":
-        return norm in _CODEX_QUOTA_KEYS
-    return norm in _KNOWN_TOP_LEVEL_QUOTA_KEYS
+        return _CODEX_QUOTA_KEYS
+    if provider == "antigravity":
+        return _COMMON_QUOTA_KEYS
+    return _KNOWN_TOP_LEVEL_QUOTA_KEYS
 
 
 def _is_applicable_non_agy_list_bucket(provider: str, label: str, bucket: dict[str, Any]) -> bool:
@@ -1190,17 +1198,22 @@ def _extract_quota_metrics(
             )
         )
 
+    applicable_keys = _top_level_quota_keys(provider)
     for r in rows:
         if provider and not _provider_field_ok(provider, r):
             has_invalid_bucket = True
             stale_reasons.append("quota_provider_mismatch")
             continue
         row_upd = _parse_epoch_ms(r.get("updatedAt"))
-        # Record ONLY provider-applicable known top-level quota keys (rejecting arbitrary objects
-        # carrying usedPercent and cross-provider keys; P2-A).
+        # Ignore unrelated metadata, but retain known foreign keys as veto evidence.
         for key, val in r.items():
             key_norm = str(key).strip().lower().replace(" ", "_")
-            if not _is_applicable_top_level_key(provider, key_norm):
+            canonical = _canonical_alias_key(key_norm)
+            if canonical not in _KNOWN_TOP_LEVEL_QUOTA_KEYS:
+                continue
+            if canonical not in applicable_keys:
+                has_invalid_bucket = True
+                stale_reasons.append(f"foreign_quota_key:{canonical}")
                 continue
             if val is None:
                 continue
@@ -1506,8 +1519,10 @@ def _validate_rl_active_id(prov_rl: Any) -> bool:
     return True
 
 
-def _validate_section_active_fields(section: dict[str, Any]) -> str | None:
-    """Validate optional active/selected/currentAccount IDs & shapes strictly (P2-3)."""
+def _validate_provider_section(provider: str, section: dict[str, Any]) -> str | None:
+    """Validate the optional provider tag and active/selected/currentAccount fields."""
+    if not _provider_field_ok(provider, section):
+        return "section_malformed"
     for id_key in ("activeAccountId", "selectedAccountId"):
         ok_id, _ = _validate_optional_id_field(section, id_key)
         if not ok_id:
@@ -1596,7 +1611,7 @@ def _inspect_local_payload(
         ):
             provider_reasons[provider] = "local_provider_malformed"
         else:
-            sec_id_err = _validate_section_active_fields(section)
+            sec_id_err = _validate_provider_section(provider, section)
             if sec_id_err == "active_id_malformed":
                 provider_reasons[provider] = "local_active_id_malformed"
                 continue
@@ -1666,7 +1681,7 @@ def _extract_provider_accounts_detail(
         return _ProviderExtraction([], None, frozenset(), (), False)
     root = _unwrap_result(payload)
     section = root.get(provider)
-    if not isinstance(section, dict) or _validate_section_active_fields(section) is not None:
+    if not isinstance(section, dict) or _validate_provider_section(provider, section) is not None:
         return _ProviderExtraction([], None, frozenset(), (), False)
     rate_limits_root = root.get("rateLimits")
     if not isinstance(rate_limits_root, dict):
@@ -1889,6 +1904,8 @@ def _extract_provider_accounts_detail(
                 plausible_active_targets.add(active_target)
 
     def _registered(target: str) -> bool:
+        if _is_foreign_system_alias(provider, target):
+            return False
         return system_authorized if target == SYSTEM_ALIAS else target in registered
 
     if active_target is not None and (
@@ -2423,7 +2440,7 @@ def _inspect_remote_peer(
         ):
             reasons[provider] = "remote_peer_payload_malformed"
         else:
-            sec_id_err = _validate_section_active_fields(section)
+            sec_id_err = _validate_provider_section(provider, section)
             prov_rl = rl_root.get(provider)
             list_key = rl_list_keys[provider]
             rl_list = rl_root.get(list_key)
@@ -2764,6 +2781,10 @@ def evaluate_rotation(
         )
 
         reasons = list(triggers)
+        for snap in snaps:
+            if _is_foreign_system_alias(provider, snap.target):
+                reasons.append("foreign_system_alias")
+            reasons.extend(r for r in snap.stale_reasons if r.startswith("foreign_quota_key:"))
         rotate_needed = False
         selection_tier: str | None = None
         target_account: str | None = None
