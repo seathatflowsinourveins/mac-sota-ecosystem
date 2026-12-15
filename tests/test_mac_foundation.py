@@ -590,6 +590,11 @@ def test_clean_layers_refuse_retired_qmd_pin_aliases(tmp_path: Path, addition: s
         ("append", "scripts/install-mac-foundation.sh", "npx @bmad/core init"),
         ("append", "scripts/install-mac-foundation.sh", "npm install bmad"),
         ("append", "scripts/install-mac-foundation.sh", "bmad install"),
+        (
+            "append",
+            "scripts/install-mac-foundation.sh",
+            'echo "step #1" && npx bmad-method install',
+        ),
         ("append", "uv.lock", '[[package]]\nname = "BMAD_Method"\nversion = "6.0.0"'),
         ("append", "uv.lock", '[[package]]\nname = "bmad.method"\nversion = "6.0.0"'),
         (

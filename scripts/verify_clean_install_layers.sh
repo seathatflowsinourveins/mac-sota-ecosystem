@@ -117,6 +117,22 @@ def _iter_strings(obj: object):
             yield from _iter_strings(item)
 
 
+def _strip_shell_comment(line: str) -> str:
+    in_single = in_double = escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and not in_single:
+            escaped = True
+        elif ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx]
+    return line
+
+
 _BMAD_EXEC_RE = re.compile(
     r"(?<![A-Za-z0-9_-])bmad[-_.]?(?:method|core)\b"
     r"|@bmad/"
@@ -328,7 +344,7 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
 for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
-if any(_BMAD_EXEC_RE.search(re.sub(r"(?:^|\s)#.*$", "", line)) for line in exec_lines):
+if any(_BMAD_EXEC_RE.search(_strip_shell_comment(line)) for line in exec_lines):
     errors.append("M1/M2: scripts/install-mac-foundation.sh must not execute or install banned BMAD-METHOD / bmad-method")
 if any("org.omniroute.local" in line and
        re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):

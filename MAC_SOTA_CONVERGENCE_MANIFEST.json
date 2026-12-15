@@ -347,7 +347,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "9bc84bb72ff2caf284bc6ccdb2f6f5e74f9cd4ca6e69c8dc3b5c15d191b1ab58"
+      "sha256": "b3b4665abdc0d2379901f48b890452dfe95cb01f5bde4b5a87fe5698ee64bf3c"
     }
   ],
   "mise_tools": {
@@ -811,8 +811,8 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 22538,
-      "sha256": "9bc84bb72ff2caf284bc6ccdb2f6f5e74f9cd4ca6e69c8dc3b5c15d191b1ab58"
+      "bytes": 23083,
+      "sha256": "b3b4665abdc0d2379901f48b890452dfe95cb01f5bde4b5a87fe5698ee64bf3c"
     },
     {
       "path": "scripts/xerj_scope_guard.py",
@@ -855,5 +855,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "d043f5aa3abbff197e8c643cad316f32b00a11cf0b3d5a6b1b6399095b3c23a2"
+  "corpus_sha256": "0c22f6b5c9afe2e7fb521a394046e53eb58e6be70cea089d172d6d044b2b98e0"
 }
