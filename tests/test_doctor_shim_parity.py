@@ -194,6 +194,25 @@ def test_doctor_flags_retired_shims_across_all_bin_dirs(
     assert f"Retired global shim present: {shim_name}" in data["failures"]
 
 
+@pytest.mark.parametrize(
+    ("address", "failure"),
+    [("*:20128", "Non-loopback listener"), ("127.0.0.1:4002", "MAC_BROKER_PORTS=0 violated")],
+)
+def test_doctor_rejects_exposed_gateway_and_broker(
+    tmp_path: Path, address: str, failure: str
+) -> None:
+    home, mock_bin = _make_clean_home(tmp_path)
+    lsof_mock = mock_bin / "lsof"
+    lsof_mock.write_text(
+        f"#!/bin/sh\necho 'fixture TCP {address} (LISTEN)'\n",
+        encoding="utf-8",
+    )
+    lsof_mock.chmod(0o755)
+    rc, data = _run_doctor_json(home, mock_bin)
+    assert rc != 0
+    assert any(failure in msg for msg in data["failures"])
+
+
 def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path) -> None:
     fake_home, mock_bin = _make_clean_home(tmp_path)
     (fake_home / ".local" / "share" / "mise" / "shims").mkdir(parents=True, exist_ok=True)
@@ -210,6 +229,26 @@ def test_doctor_flags_retired_omniroute_plist_and_allows_bifrost(tmp_path: Path)
     rc_ok, data_ok = _run_doctor_json(fake_home, mock_bin)
     assert rc_ok == 0, f"Approved bifrost/on-demand omniroute shim or plist failed: {data_ok}"
     assert data_ok["verdict"] == "PASS"
+
+    # Legacy npm-omniroute/3.8.54 store must fail closed (matching install-mac-foundation.sh),
+    # while keeping the on-demand API-key-only shim allowed once legacy 3.8.54 is absent.
+    store = fake_home / ".local" / "share" / "mise" / "installs" / "npm-omniroute" / "3.8.54"
+    store.mkdir(parents=True)
+    rc_store, data_store = _run_doctor_json(fake_home, mock_bin)
+    assert rc_store != 0
+    assert data_store["verdict"] == "FAIL"
+    assert any(
+        "Retired legacy OmniRoute 3.8.54 store present" in msg for msg in data_store["failures"]
+    )
+    store.rmdir()
+    store.symlink_to(tmp_path / "missing-omniroute-3.8.54")
+    rc_store_link, data_store_link = _run_doctor_json(fake_home, mock_bin)
+    assert rc_store_link != 0
+    assert any(
+        "Retired legacy OmniRoute 3.8.54 store present" in msg
+        for msg in data_store_link["failures"]
+    )
+    store.unlink()
 
     omni_plist = la_dir / "org.omniroute.local.plist"
     omni_plist.write_text("<plist/>", encoding="utf-8")

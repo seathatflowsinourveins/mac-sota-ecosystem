@@ -123,9 +123,20 @@ if missing_research_lock:
 
 # Verify UPSTREAM_MAP [pins.*] has synced Python pins and zero retired daemon or excluded peer harness pins
 pins = upstream_cfg.get("pins", {})
-for retired_pin in ("qmd",):
-    if retired_pin in pins:
-        errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
+for name, pin in pins.items():
+    if not isinstance(pin, dict):
+        continue
+    identities = (
+        name,
+        str(pin.get("npm_package", "")),
+        str(pin.get("pypi_package", "")),
+        str(pin.get("repo", "")),
+    )
+    for identity in identities:
+        retired_pin = identity.strip().lower().split(":")[-1].split("/")[-1]
+        if retired_pin in {"qmd"}:
+            errors.append(f"M1/M2: retired pin `{retired_pin}` must not appear in UPSTREAM_MAP.toml [pins.*]")
+            break
 for excluded_pin in ("oh-my-pi", "omp"):
     if excluded_pin in pins:
         errors.append(

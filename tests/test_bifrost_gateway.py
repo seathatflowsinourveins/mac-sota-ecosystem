@@ -88,9 +88,21 @@ def test_probe_requires_health_and_launcher_admission(
         launcher.write_text(f'#!/bin/sh\nexec "{policy}" "$@" "{release}"\n')
     launcher.chmod(0o755)
     curl = tmp_path / "curl"
+    admitted = release == "admitted-fixture"
+    bifrost_case = (
+        f"http://127.0.0.1:8080/health) printf %s {health};;"
+        if admitted
+        else 'http://127.0.0.1:8080/health) echo "unexpected bifrost dial" >&2; exit 97;;'
+    )
     curl.write_text(
-        '#!/bin/sh\nfor url do :; done\ncase "$url" in\n'
-        f"*/health) printf %s {health};;\n*/api/tags) printf %s {ollama};;\n*) exit 1;; esac\n"
+        "#!/bin/sh\n"
+        'test "$1" = --disable || exit 98\n'
+        "for url do :; done\n"
+        'case "$url" in\n'
+        f"{bifrost_case}\n"
+        f"http://127.0.0.1:20128/api/health) printf %s 000;;\n"
+        f"*/api/tags) printf %s {ollama};;\n"
+        "*) exit 1;; esac\n"
     )
     curl.chmod(0o755)
     out = subprocess.check_output(
@@ -99,12 +111,11 @@ def test_probe_requires_health_and_launcher_admission(
         text=True,
     )
     doc = json.loads(out)
-    assert doc["probes"]["local_bifrost"]["status"] == ("up" if health == "200" else "down")
+    expected_status = ("up" if health == "200" else "down") if admitted else "unchecked"
+    assert doc["probes"]["local_bifrost"]["status"] == expected_status
     assert doc["active_route"] == expected_route
-    admission = "admitted" if release == "admitted-fixture" else "refused"
-    assert doc["probes"]["local_bifrost"]["admission"] == (
-        admission if health == "200" else "unchecked"
-    )
+    assert doc["probes"]["local_bifrost"]["admission"] == ("admitted" if admitted else "refused")
+    assert doc["probes"]["native_oauth"]["status"] == "unchecked"
 
 
 def _setup_legacy_omniroute_home(tmp_path):
@@ -440,12 +451,13 @@ def test_denied_codex_relay_install_restart_and_direct_local_backend_offline(tmp
     ollama_up = tmp_path / "ollama-up"
     (probe_bin / "curl").write_text(
         "#!/bin/sh\n"
+        'test "$1" = --disable || exit 98\n'
         "for last; do :; done\n"
         f'printf "%s\\n" "$last" >> "{probe_urls}"\n'
         'case "$last" in\n'
         "  http://127.0.0.1:11434/api/tags)\n"
         f'    if [ -f "{ollama_up}" ]; then printf "200"; else printf "000"; fi;;\n'
-        '  http://127.0.0.1:8080/health) printf "000";;\n'
+        '  http://127.0.0.1:8080/health) echo "unexpected bifrost dial" >&2; exit 97;;\n'
         '  http://127.0.0.1:20128/api/health) printf "000";;\n'
         '  *) echo "unexpected outbound URL: $last" >&2; exit 99;;\n'
         "esac\n"
@@ -480,9 +492,17 @@ def test_denied_codex_relay_install_restart_and_direct_local_backend_offline(tmp
     assert doc_native["active_endpoint"] is None
     assert doc_native["interactive_native_oauth_preserved"] is True
 
+    for doc in (doc_ollama, doc_native):
+        assert doc["probes"]["local_bifrost"]["status"] == "unchecked"
+        assert doc["probes"]["local_bifrost"]["admission"] == "refused"
+        assert doc["probes"]["native_oauth"]["status"] == "unchecked"
+        assert doc["banked_api_transport_switch"] == ["direct", "omniroute-direct"]
+        assert doc["probes"]["omniroute_direct"]["api_key_only"] is True
+        assert doc["probes"]["omniroute_direct"]["interactive_oauth_admitted"] is False
+
     seen_urls = set(probe_urls.read_text().splitlines())
+    assert "http://127.0.0.1:8080/health" not in seen_urls
     assert seen_urls == {
-        "http://127.0.0.1:8080/health",
         "http://127.0.0.1:11434/api/tags",
         "http://127.0.0.1:20128/api/health",
     }

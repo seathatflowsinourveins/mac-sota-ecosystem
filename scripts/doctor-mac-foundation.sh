@@ -1705,6 +1705,10 @@ check_core_bins() {
       fail "Retired custom LaunchAgent present: ${rogue_plist}"
     fi
   done
+  local retired_store="${HOME}/.local/share/mise/installs/npm-omniroute/3.8.54"
+  if [[ -e "${retired_store}" || -L "${retired_store}" ]]; then
+    fail "Retired legacy OmniRoute 3.8.54 store present (remove legacy 3.8.54 install; on-demand API-key-only shim remains admitted per ADR-0004): ${retired_store}"
+  fi
   if [[ -e "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" || -L "${HOME}/Library/LaunchAgents/org.omniroute.local.plist" ]]; then
     fail "Retired OmniRoute LaunchAgent present (converge to org.bifrost.local.plist per ADR-0004 / agy-sota-convergence ADR-0006 & ADR-0007): ${HOME}/Library/LaunchAgents/org.omniroute.local.plist"
   fi
