@@ -2,7 +2,7 @@
 # Native Apple Silicon Local Inference, Staged-Disabled Bifrost Gateway & Direct First-Party OAuth Routing Configuration
 # Strictly post-2026-11-30 frontier & local models only (zero retiring model slugs, zero consumer-OAuth proxies).
 #
-# Failover cascade (inspected read-only by scripts/model_router_probe.sh):
+# Routing example only. scripts/model_router_probe.sh does not load this file.
 #   1. Loopback Maxim Bifrost Gateway (Apache-2.0, transports/v2.7.0, 127.0.0.1:8080 — STAGED DISABLED BEFORE LAUNCH):
 #      - Configured local Ollama/vLLM backends in ~/.config/bifrost/config.json are validated offline only; direct cloud providers (openai/anthropic) are disabled.
 #      - Zero gateway inference is admitted on transports/v2.7.0 (d979e72f205e5ae445002af5cd60d37ee09d22da) because it unconditionally registers /chatgpt_passthrough/backend-api/codex/responses (WSCodexPassthroughHandler) without a release-supported disablement control or pre-dial provider allowlist check.

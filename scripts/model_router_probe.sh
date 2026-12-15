@@ -49,6 +49,7 @@ loopback_hosts = {"127.0.0.1", "localhost", "::1"}
 forbidden_loopback_ports = {
     4001, 4002, 5000, 7000, 7496, 7497, 8796, 8798, 9223,
     9981, 9870, 9876, 13316, 9877, 57120, 57110,
+    9200, 8181, 8210, 5250, 8280, 7775, 2918,
 }
 
 def parse_checked(label: str, url: str, extra_forbidden=None) -> str:
@@ -63,10 +64,10 @@ def parse_checked(label: str, url: str, extra_forbidden=None) -> str:
     if not (scheme == "http" and host in loopback_hosts):
         raise ValueError(f"{label} must be loopback http://127.0.0.1|localhost")
     blocked = forbidden_loopback_ports | (extra_forbidden or set())
-    if port in blocked:
-        raise ValueError(f"{label} uses forbidden broker/CDP/AirPlay/studio/reserved port {port}")
+    if not port or port in blocked:
+        raise ValueError(f"{label} uses missing or forbidden broker/CDP/AirPlay/studio/reserved port {port}")
     host_netloc = f"[{host}]" if ":" in host else host
-    netloc = f"{host_netloc}:{port}" if port is not None else host_netloc
+    netloc = f"{host_netloc}:{port}"
     return urlunsplit((scheme, netloc, "", "", ""))
 
 try:
@@ -77,9 +78,9 @@ try:
     if not math.isfinite(timeout_val) or timeout_val <= 0.0 or timeout_val > 1.5:
         raise ValueError(f"PROBE_TIMEOUT_SECS must be in (0, 1.5] per ADR-0004: {timeout_raw!r}")
 
-    bifrost_origin = parse_checked("LOCAL_BIFROST_URL", local_bifrost_u, extra_forbidden={20128})
-    ollama_origin = parse_checked("LOCAL_OLLAMA_URL", local_ollama_u, extra_forbidden={20128})
-    omniroute_origin = parse_checked("LOCAL_OMNIROUTE_URL", local_omniroute_u)
+    bifrost_origin = parse_checked("LOCAL_BIFROST_URL", local_bifrost_u, extra_forbidden={20128, 11434})
+    ollama_origin = parse_checked("LOCAL_OLLAMA_URL", local_ollama_u, extra_forbidden={20128, 8080})
+    omniroute_origin = parse_checked("LOCAL_OMNIROUTE_URL", local_omniroute_u, extra_forbidden={8080, 11434})
     print(bifrost_origin)
     print(ollama_origin)
     print(omniroute_origin)
@@ -116,7 +117,7 @@ probe_http() {
     return 0
   fi
   local code
-  code="$(curl -sS --noproxy '*' --max-time "${PROBE_TIMEOUT}" -o /dev/null -w '%{http_code}' "${url}" 2>/dev/null || echo "000")"
+  code="$(curl --disable -sS --noproxy '*' --max-time "${PROBE_TIMEOUT}" -o /dev/null -w '%{http_code}' "${url}" 2>/dev/null || echo "000")"
   if [[ "${code}" == "200" ]]; then
     printf 'up'
   else
@@ -124,21 +125,22 @@ probe_http() {
   fi
 }
 
-local_bifrost_state="$(probe_http "${LOCAL_BIFROST_HEALTH_URL}")"
+admission="unchecked"
+local_bifrost_state="unchecked"
+if [[ "${DRY_RUN}" == true ]]; then
+  local_bifrost_state="dry-run"
+elif "$(dirname "${BASH_SOURCE[0]}")/launch_bifrost.py" --check-admission >/dev/null 2>&1; then
+  admission="admitted"
+  local_bifrost_state="$(probe_http "${LOCAL_BIFROST_HEALTH_URL}")"
+else
+  admission="refused"
+fi
 local_ollama_state="$(probe_http "${LOCAL_OLLAMA_HEALTH_URL}")"
 omniroute_direct_state="$(probe_http "${LOCAL_OMNIROUTE_HEALTH_URL}")"
-admission="unchecked"
-if [[ "${local_bifrost_state}" == "up" ]]; then
-  if "$(dirname "${BASH_SOURCE[0]}")/launch_bifrost.py" --check-admission >/dev/null 2>&1; then
-    admission="admitted"
-  else
-    admission="refused"
-  fi
-fi
 
 active_route="native_oauth"
 active_endpoint=""
-if [[ "${admission}" == "admitted" ]]; then
+if [[ "${admission}" == "admitted" && "${local_bifrost_state}" == "up" ]]; then
   active_route="local_bifrost"
   active_endpoint="${LOCAL_BIFROST_BASE}"
 elif [[ "${local_ollama_state}" == "up" ]]; then
@@ -199,7 +201,7 @@ print(json.dumps({
             "health_url": local_omniroute_health,
             "base_url": local_omniroute_base,
         },
-        "native_oauth": {"status": "available", "note": "AGY App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi interactive default"},
+        "native_oauth": {"status": "unchecked", "note": "AGY App/CLI, Claude Code, Codex, Gemini CLI, OpenCode, Pi interactive default"},
     },
 }, indent=2))
 PY

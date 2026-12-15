@@ -425,6 +425,8 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     assert custom_data["probes"]["omniroute_direct"]["api_key_only"] is True
     assert custom_data["probes"]["omniroute_direct"]["interactive_oauth_admitted"] is False
     assert custom_data["probes"]["omniroute_direct"]["emergency_fallback_required_false"] is True
+    assert probe_data["probes"]["native_oauth"]["status"] == "unchecked"
+    assert custom_data["probes"]["native_oauth"]["status"] == "unchecked"
 
     res_sync = subprocess.run(
         [BASH_BIN, str(REPO_ROOT / "scripts" / "sync_and_doctor_launchd.sh"), "--dry-run"],
@@ -456,7 +458,17 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         {"LOCAL_OMNIROUTE_URL": "https://public.example.com:20128/v1"},
         {"LOCAL_OMNIROUTE_URL": "http://user@127.0.0.1:20128/v1"},
         {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:4002/v1"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:8080/v1"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:11434"},
+        {"LOCAL_OMNIROUTE_URL": "http://127.0.0.1:9200"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:5000"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:20128"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1"},
+        {"LOCAL_OLLAMA_URL": "http://127.0.0.1:8080"},
+        {"LOCAL_BIFROST_URL": "http://127.0.0.1"},
+        {"LOCAL_BIFROST_URL": "http://127.0.0.1:9200"},
+        {"LOCAL_BIFROST_URL": "http://127.0.0.1:11434"},
         {"LOCAL_OLLAMA_URL": "http://127.0.0.1:9223"},
         {"LOCAL_OLLAMA_URL": "ftp://127.0.0.1:11434"},
     ]
@@ -472,12 +484,14 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         assert "FAIL-CLOSED" in proc.stderr
 
     # Non-dry-run with offline loopback endpoints falls back cleanly to native_oauth.
+    # Held Bifrost is refused before dialing :8080/health (status="unchecked", admission="refused").
     proc_offline = subprocess.run(
         [BASH_BIN, str(probe_script)],
         env={
             **os.environ,
             "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
             "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+            "LOCAL_OMNIROUTE_URL": "http://127.0.0.1:1",
             "PROBE_TIMEOUT_SECS": "0.5",
         },
         capture_output=True,
@@ -486,8 +500,14 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
     )
     pdata = json.loads(proc_offline.stdout)
     assert pdata["active_route"] == "native_oauth"
-    assert pdata["probes"]["local_bifrost"]["status"] == "down"
+    assert pdata["probes"]["local_bifrost"]["status"] == "unchecked"
+    assert pdata["probes"]["local_bifrost"]["admission"] == "refused"
     assert pdata["probes"]["local_ollama"]["status"] == "down"
+    assert pdata["probes"]["omniroute_direct"]["status"] == "down"
+    assert pdata["probes"]["native_oauth"]["status"] == "unchecked"
+    assert pdata["banked_api_transport_switch"] == ["direct", "omniroute-direct"]
+
+    assert "curl --disable " in probe_script.read_text(encoding="utf-8")
 
     # Every loopback/tailnet curl probe must set --noproxy so ambient proxy env cannot hijack it.
     for rel_script in (
@@ -500,6 +520,50 @@ def test_model_router_probe_enforces_fail_closed_url_policy() -> None:
         assert "--noproxy" in (REPO_ROOT / rel_script).read_text(encoding="utf-8"), (
             f"Missing --noproxy on curl probe in {rel_script}"
         )
+
+
+@pytest.mark.parametrize(
+    "addition",
+    [
+        '[pins.qmd]\nversion = "2.0.1"',
+        '[pins.alias_npm]\nnpm_package = "@tobilu/qmd"\nversion = "2.0.1"',
+        '[pins.alias_pypi]\npypi_package = "qmd"\nversion = "2.0.1"',
+        '[pins.alias_repo]\nrepo = "tobi/qmd"\nversion = "2.0.1"',
+    ],
+)
+def test_clean_layers_refuse_retired_qmd_pin_aliases(tmp_path: Path, addition: str) -> None:
+    """UPSTREAM_MAP [pins.*] alias scan rejects retired qmd via key, npm/pypi package, or repo."""
+    for item in (
+        "AGENTS.md",
+        "README.md",
+        "mise.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "core",
+        "plugins",
+        "launchd",
+        "templates",
+        "docs",
+        "evals",
+    ):
+        (tmp_path / item).symlink_to(REPO_ROOT / item)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    verifier = scripts / "verify_clean_install_layers.sh"
+    shutil.copy2(REPO_ROOT / "scripts" / verifier.name, verifier)
+    for item in (REPO_ROOT / "scripts").iterdir():
+        if item.name != verifier.name:
+            (scripts / item.name).symlink_to(item)
+    target = tmp_path / "UPSTREAM_MAP.toml"
+    shutil.copy2(REPO_ROOT / "UPSTREAM_MAP.toml", target)
+    env = {"HOME": str(tmp_path), "PYTHON_BIN": sys.executable, "PATH": os.defpath}
+    clean = subprocess.run([BASH_BIN, str(verifier)], env=env, capture_output=True, text=True)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    with target.open("a", encoding="utf-8") as stream:
+        stream.write(f"\n{addition}\n")
+    bad = subprocess.run([BASH_BIN, str(verifier)], env=env, capture_output=True, text=True)
+    assert bad.returncode != 0
+    assert "qmd" in bad.stdout + bad.stderr
 
 
 def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Path) -> None:
