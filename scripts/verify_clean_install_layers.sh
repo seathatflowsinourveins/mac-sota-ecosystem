@@ -84,21 +84,59 @@ for tool in expected_mise_cli_winners:
     if tool not in mise_root.get("tools", {}):
         errors.append(f"M0: missing CLI pin `{tool}` in mise.toml")
 
-# 2. M0/M3: uv.lock zero banned packages (incl. bandit & trading libs) & research parity
+# 2. M0/M3: uv.lock zero banned packages (incl. bandit, trading libs & bmad-method) & research parity
+def _pep503_norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
+def _is_banned_bmad_token(raw: str) -> bool:
+    s = raw.strip().lower()
+    if not s:
+        return False
+    norm = re.sub(r"[-_.]+", "-", s)
+    if (
+        "@bmad/" in s
+        or "bmad-method" in norm
+        or "bmad-core" in norm
+        or "bmad-code-org" in norm
+    ):
+        return True
+    tail = norm.split(":")[-1].split("/")[-1].split("@")[0]
+    return tail in {"bmad", "bmad-method", "bmad-core"}
+
+
+def _iter_strings(obj: object):
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield str(k)
+            yield from _iter_strings(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _iter_strings(item)
+
+
+_BMAD_EXEC_RE = re.compile(
+    r"bmad[-_.]?method|bmad[-_.]?core|@bmad/|bmad-code-org|\b(?:npx|bunx|pnpx|npm\s+exec|pnpm\s+dlx|yarn\s+dlx)\b[^\n]*\bbmad\b",
+    re.IGNORECASE,
+)
+
 locked_versions: dict[str, str] = {}
 for pkg in uv_lock_cfg.get("package", []):
-    name = str(pkg.get("name", "")).strip().lower().replace("_", "-")
+    name = _pep503_norm(str(pkg.get("name", "")))
     ver = str(pkg.get("version", "")).strip()
     if name:
         locked_versions[name] = ver
 
-banned = {str(b).strip().lower().replace("_", "-") for b in upstream_cfg["rules"]["banned_packages"]}
+banned = {_pep503_norm(str(b)) for b in upstream_cfg["rules"]["banned_packages"]}
 if "bmad-method" not in banned:
     errors.append("M0/M2: `bmad-method` must remain in UPSTREAM_MAP.toml [rules].banned_packages")
 for cfg_label, mise_cfg in (("mise.toml", mise_root), ("core/mise.config.toml", mise_core)):
-    for tool_key in mise_cfg.get("tools", {}):
-        tool_norm = str(tool_key).strip().lower().replace("_", "-")
-        if "bmad-method" in tool_norm or tool_norm.split(":")[-1].split("/")[-1] == "bmad":
+    for tool_key, tool_val in mise_cfg.get("tools", {}).items():
+        if _is_banned_bmad_token(str(tool_key)) or any(
+            _is_banned_bmad_token(tok) for tok in _iter_strings(tool_val)
+        ):
             errors.append(f"M0/M2: banned BMAD-METHOD tool `{tool_key}` must not appear in {cfg_label}")
 project_cfg = pyproject_cfg.get("project", {})
 for dep_group in (
@@ -108,19 +146,62 @@ for dep_group in (
     pyproject_cfg.get("build-system", {}).get("requires", []),
 ):
     for spec in dep_group:
-        if isinstance(spec, str) and re.search(r"\bbmad(?:-method)?\b", spec, re.IGNORECASE):
-            errors.append(f"M0/M2: banned BMAD-METHOD dependency `{spec}` must not appear in pyproject.toml")
-for bmad_artifact in ("_bmad", ".bmad", ".bmad-core", "_bmad-output", "bmad"):
-    if (repo_root / bmad_artifact).exists() or (repo_root / bmad_artifact).is_symlink():
+        if not isinstance(spec, str):
+            continue
+        req_name = _pep503_norm(re.split(r"[<>=!~;\s\[@]", spec, maxsplit=1)[0])
+        url_tail = spec.split("@", 1)[1] if "@" in spec else ""
+        if req_name in {"bmad", "bmad-method", "bmad-core"} or (
+            url_tail and _is_banned_bmad_token(url_tail)
+        ):
+            errors.append(
+                f"M0/M2: banned BMAD-METHOD dependency `{req_name or 'unnamed'}` must not appear in pyproject.toml"
+            )
+for entry in sorted(repo_root.iterdir(), key=lambda p: p.name):
+    low = entry.name.lower()
+    if low == "bmad" or low.startswith((".bmad", "_bmad", "bmad-")):
         errors.append(
-            f"M0/M2: banned BMAD-METHOD npx project-install artifact `{bmad_artifact}` present in repo root"
+            f"M0/M2: banned BMAD-METHOD npx project-install artifact `{entry.name}` present in repo root"
         )
 pkg_json_path = repo_root / "package.json"
-if pkg_json_path.is_file():
-    pkg_json_raw = pkg_json_path.read_text(encoding="utf-8")
-    if re.search(r"bmad-method", pkg_json_raw, re.IGNORECASE):
-        errors.append("M0/M2: banned `bmad-method` reference must not appear in package.json")
-banned_hits = sorted(banned & set(locked_versions.keys()))
+if pkg_json_path.exists() or pkg_json_path.is_symlink():
+    try:
+        resolved_pkg = pkg_json_path.resolve(strict=True)
+        resolved_pkg.relative_to(repo_root)
+    except (OSError, ValueError):
+        errors.append("M0/M2: package.json symlink escapes repository root or is broken")
+    else:
+        if resolved_pkg.is_file():
+            try:
+                pkg_data = json.loads(resolved_pkg.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"M0/M2: unreadable or invalid package.json: {exc}")
+            else:
+                if not isinstance(pkg_data, dict):
+                    errors.append("M0/M2: package.json top-level value must be a JSON object")
+                else:
+                    for dep_section in (
+                        "dependencies",
+                        "devDependencies",
+                        "optionalDependencies",
+                        "peerDependencies",
+                    ):
+                        sec = pkg_data.get(dep_section)
+                        if isinstance(sec, dict):
+                            for dep_name, dep_spec in sec.items():
+                                if _is_banned_bmad_token(str(dep_name)) or (
+                                    isinstance(dep_spec, str) and _is_banned_bmad_token(dep_spec)
+                                ):
+                                    errors.append(
+                                        f"M0/M2: banned BMAD-METHOD npm dependency `{dep_name}` in package.json ({dep_section})"
+                                    )
+                    scripts_sec = pkg_data.get("scripts")
+                    if isinstance(scripts_sec, dict):
+                        for script_name, script_cmd in scripts_sec.items():
+                            if isinstance(script_cmd, str) and _BMAD_EXEC_RE.search(script_cmd):
+                                errors.append(
+                                    f"M0/M2: banned BMAD-METHOD invocation in package.json script `{script_name}`"
+                                )
+banned_hits = sorted((banned | {"bmad", "bmad-method", "bmad-core"}) & set(locked_versions.keys()))
 if banned_hits:
     errors.append(f"M0/M3: banned package(s) present in uv.lock: {banned_hits}")
 
@@ -158,12 +239,21 @@ for name, pin in pins.items():
         str(pin.get("npm_package", "")),
         str(pin.get("pypi_package", "")),
         str(pin.get("repo", "")),
+        str(pin.get("package", "")),
+        str(pin.get("url", "")),
     )
     for identity in identities:
-        norm_id = identity.strip().lower().replace("_", "-")
+        norm_id = _pep503_norm(identity)
         retired_pin = norm_id.split(":")[-1].split("/")[-1]
-        if retired_pin in {"qmd", "bmad-method", "bmad"} or "bmad-method" in norm_id or "bmad-code-org" in norm_id:
-            errors.append(f"M1/M2: retired/banned pin `{retired_pin or norm_id}` must not appear in UPSTREAM_MAP.toml [pins.*]")
+        if retired_pin == "qmd":
+            errors.append(
+                f"M1/M2: retired pin `qmd` (`{name}`) must not appear in UPSTREAM_MAP.toml [pins.*]"
+            )
+            break
+        if _is_banned_bmad_token(identity):
+            errors.append(
+                f"M1/M2: banned BMAD-METHOD pin `{name}` must not appear in UPSTREAM_MAP.toml [pins.*]"
+            )
             break
 for excluded_pin in ("oh-my-pi", "omp"):
     if excluded_pin in pins:
@@ -234,8 +324,8 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
 for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
-if re.search(r"bmad-method", installer_text, re.IGNORECASE):
-    errors.append("M1/M2: scripts/install-mac-foundation.sh must not reference or install banned BMAD-METHOD / bmad-method")
+if any(_BMAD_EXEC_RE.search(line) for line in exec_lines):
+    errors.append("M1/M2: scripts/install-mac-foundation.sh must not execute or install banned BMAD-METHOD / bmad-method")
 if any("org.omniroute.local" in line and
        re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):
     errors.append("M2: installer may only inspect or retire the legacy LaunchAgent")
