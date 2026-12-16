@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -176,12 +177,13 @@ def _iter_strings(obj: Any) -> list[str]:
     return out
 
 
-def test_zero_legacy_models_and_retired_wrappers_across_repo_and_manifest_seals() -> None:
+def scan_repo_legacy_models(repo_root: Path) -> list[str]:
+    """Scan tracked + non-ignored files under repo_root, skipping Python bytecode caches cleanly."""
     ls_proc = subprocess.run(
         [
             GIT_BIN,
             "-C",
-            str(REPO_ROOT),
+            str(repo_root),
             "ls-files",
             "-co",
             "--exclude-standard",
@@ -198,31 +200,74 @@ def test_zero_legacy_models_and_retired_wrappers_across_repo_and_manifest_seals(
         text=True,
         check=True,
     )
+    errors: list[str] = []
     for rel in ls_proc.stdout.splitlines():
-        path = REPO_ROOT / rel
-        if not path.is_file() or path.suffix.lower() in {".png", ".svg", ".ico", ".woff2"}:
+        path = repo_root / rel
+        if (
+            not path.is_file()
+            or "__pycache__" in path.parts
+            or path.suffix.lower() in {".pyc", ".pyo", ".png", ".svg", ".ico", ".woff2"}
+        ):
             continue
         raw = path.read_bytes()
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
+            errors.append(f"Non-UTF-8 unexpected file in scan: {rel}")
             continue
-        assert not LEGACY_MODEL_RE.search(text), f"Legacy model found in {rel}"
-        assert not sync_mac_manifest._RETIRING_MODEL_RE.search(text), (
-            f"Retiring model matched in {rel}"
-        )
+        if LEGACY_MODEL_RE.search(text):
+            errors.append(f"Legacy model found in {rel}")
+        if sync_mac_manifest._RETIRING_MODEL_RE.search(text):
+            errors.append(f"Retiring model matched in {rel}")
         if rel != "UPSTREAM_MAP.toml" and path.suffix in {".json", ".toml"}:
             parsed: Any = json.loads(text) if path.suffix == ".json" else tomllib.loads(text)
             for kp, s_val in sync_mac_manifest._iter_structured_strings(
                 parsed, skip_tui_nux=(path.suffix == ".toml")
             ):
-                assert not sync_mac_manifest._RETIRING_MODEL_RE.search(s_val), (
-                    f"Decoded retiring model in {rel}:{kp}"
-                )
-                if any(k in {"hooks", "mcpServers", "mcp_servers"} for k in kp):
-                    assert not LEGACY_WRAPPER_RE.search(s_val), (
-                        f"Retired wrapper hook/MCP in {rel}:{kp}"
-                    )
+                if sync_mac_manifest._RETIRING_MODEL_RE.search(s_val):
+                    errors.append(f"Decoded retiring model in {rel}:{kp}")
+                if any(
+                    k in {"hooks", "mcpServers", "mcp_servers"} for k in kp
+                ) and LEGACY_WRAPPER_RE.search(s_val):
+                    errors.append(f"Retired wrapper hook/MCP in {rel}:{kp}")
+    return errors
+
+
+_FORBIDDEN_FABLE_COMBINED_OR_HARD_TWO_RE = re.compile(
+    r"fable\s*/\s*max"
+    r"|claude-fable-5-2\s*/\s*claude-opus-5-5"
+    r"|50%\s+(?:cap\s+)?(?:applies?\s+(?:to|across)|across|on|for)\s+(?:fable\s+and\s+opus|opus\s+and\s+fable)\s+together"
+    r"|fable\s+and\s+opus\s+(?:combined|together)[^.\n]{0,60}<=\s*50%"
+    r"|capping\s+claude\s*\([^)]*claude-opus-5-5[^)]*\)\s*at[^.\n]{0,30}50%"
+    r"|(?<!not\san\sunconditional\s)max(?:imum)?\s+2\s+active\s+claude\s+accounts",
+    re.IGNORECASE,
+)
+
+
+def validate_fable_only_cap_wording(texts_by_name: dict[str, str]) -> list[str]:
+    """Verify Fable-alone <=50% cap and operational-default active-account doc wording."""
+    errors: list[str] = []
+    for rel, text in texts_by_name.items():
+        if _FORBIDDEN_FABLE_COMBINED_OR_HARD_TWO_RE.search(text):
+            errors.append(
+                f"Combined Opus+Fable cap or unconditional max-2 account wording in {rel}"
+            )
+        low = text.lower()
+        if (
+            rel in {"docs/adr/ADR-0004.md", "docs/adr/ADR-0008.md", "REVIEW.md", "UPSTREAM.md"}
+            and "fable alone" not in low
+            and "claude-fable-5-2` alone" not in low
+            and "claude-fable-5-2 alone" not in low
+        ):
+            errors.append(f"Missing explicit Fable-only cap wording in {rel}")
+        if rel in {"docs/adr/ADR-0004.md", "UPSTREAM.md"} and "operational default" not in low:
+            errors.append(f"Missing operational default active-account wording in {rel}")
+    return errors
+
+
+def test_zero_legacy_models_and_retired_wrappers_across_repo() -> None:
+    errors = scan_repo_legacy_models(REPO_ROOT)
+    assert not errors, "; ".join(errors)
 
     upstream = _load_upstream_cfg()
     banned = {str(p).lower() for p in upstream["rules"]["banned_packages"]}
@@ -255,6 +300,79 @@ def test_zero_legacy_models_and_retired_wrappers_across_repo_and_manifest_seals(
         "core/runtime-configs/opencode.json.template",
     ):
         assert required_core in tracked_paths, f"{required_core} unsealed in convergence manifest"
+
+
+def test_tracked_file_scan_ignores_bytecode_and_catches_retired_alias_in_temp_repo(
+    tmp_path: Path,
+) -> None:
+    tmp_repo = tmp_path / "repo"
+    (tmp_repo / "core").mkdir(parents=True)
+    (tmp_repo / "launchd").mkdir()
+    (tmp_repo / "plugins").mkdir()
+    (tmp_repo / "templates").mkdir()
+    (tmp_repo / "evals").mkdir()
+    (tmp_repo / "evals" / "clean_eval.py").write_text("MODEL = 'claude-opus-5-5'\n", "utf-8")
+    (tmp_repo / "UPSTREAM_MAP.toml").write_text("[rules]\nmac_broker_ports = 0\n", "utf-8")
+    (tmp_repo / "mise.toml").write_text("[tools]\n", "utf-8")
+    (tmp_repo / "pyproject.toml").write_text("[project]\nname = 'tmp'\n", "utf-8")
+
+    subprocess.run([GIT_BIN, "init", "-q", str(tmp_repo)], check=True)
+    subprocess.run(
+        [GIT_BIN, "-C", str(tmp_repo), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(
+        [
+            GIT_BIN,
+            "-C",
+            str(tmp_repo),
+            "add",
+            "evals/clean_eval.py",
+            "UPSTREAM_MAP.toml",
+            "mise.toml",
+            "pyproject.toml",
+        ],
+        check=True,
+    )
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "commit", "-q", "-m", "init"], check=True)
+
+    # Positive control: compiled .pyc inside evals/__pycache__ must not fail or crash the scan.
+    subprocess.run([sys.executable, "-m", "compileall", "-q", str(tmp_repo / "evals")], check=True)
+    assert list((tmp_repo / "evals" / "__pycache__").glob("*.pyc"))
+    assert scan_repo_legacy_models(tmp_repo) == []
+
+    # Negative control: tracked text file containing a retired alias must be caught cleanly.
+    (tmp_repo / "evals" / "retired_alias.py").write_text("MODEL = 'gemini-2.5-pro'\n", "utf-8")
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "add", "evals/retired_alias.py"], check=True)
+    neg_errors = scan_repo_legacy_models(tmp_repo)
+    assert any("evals/retired_alias.py" in err for err in neg_errors), neg_errors
+
+
+def test_fable_only_cap_and_operational_account_wording_controls() -> None:
+    doc_paths = [
+        "docs/adr/ADR-0004.md",
+        "docs/adr/ADR-0008.md",
+        "REVIEW.md",
+        "UPSTREAM.md",
+        "README.md",
+    ]
+    texts = {rel: (REPO_ROOT / rel).read_text(encoding="utf-8") for rel in doc_paths}
+    # Positive control: live docs conform strictly to Fable-only cap & 2-account default.
+    assert validate_fable_only_cap_wording(texts) == []
+
+    # Negative control 1: mutating ADR-0004 so 50% applies to Fable and Opus together MUST fail.
+    mutated_combined = dict(texts)
+    mutated_combined["docs/adr/ADR-0004.md"] += (
+        "\nNote: 50% cap applies to Fable and Opus together.\n"
+    )
+    err_combined = validate_fable_only_cap_wording(mutated_combined)
+    assert any("docs/adr/ADR-0004.md" in err for err in err_combined), err_combined
+
+    # Negative control 2: mutating ADR-0004 to an unconditional max-2 account hard cap MUST fail.
+    mutated_max2 = dict(texts)
+    mutated_max2["docs/adr/ADR-0004.md"] += "\nPolicy: max 2 active Claude accounts allowed.\n"
+    err_max2 = validate_fable_only_cap_wording(mutated_max2)
+    assert any("docs/adr/ADR-0004.md" in err for err in err_max2), err_max2
 
 
 @pytest.mark.parametrize(
@@ -543,6 +661,10 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     assert gov["codex_0_177_3"]["commands"] == ["codex review", "codex exec", "codex doctor"]
     assert gov["claude_2_1_348"]["workflows"] == ["/code-review", "/eval-builder"]
     assert gov["claude_2_1_348"]["isolation_flag"] == "--bare"
+    assert gov["claude_2_1_348"]["fable_weekly_cap_scope"] == "fable_only"
+    assert gov["claude_2_1_348"]["fable_weekly_cap_pct"] == 50
+    assert gov["claude_2_1_348"]["active_accounts_operational_default"] == 2
+    assert gov["claude_2_1_348"]["active_accounts_source"] == "AGY 91a41447 #73"
     agy_gem = gov["agy_1_5_30_and_gemini_cli_0_72_0"]
     assert agy_gem["agy_version"] == "1.5.30"
     assert agy_gem["agy_swarm_coordination"] == "/swarm"
@@ -606,8 +728,9 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
     rules = upstream["rules"]
     assert rules["claude_default_model"] == "claude-opus-5-5"
     assert rules["claude_fable_model"] == "claude-fable-5-2"
+    assert rules["claude_fable_weekly_cap_scope"] == "fable_only"
     assert rules["claude_fable_weekly_cap_pct"] == 50
-    assert rules["claude_fable_active_accounts_max"] == 2
+    assert rules["claude_active_accounts_operational_default"] == 2
     assert rules["orca_managed_account_pools"] == EXPECTED_ORCA_POOLS
 
     fnox_tpl = tomllib.loads((REPO_ROOT / "core" / "fnox.toml.template").read_text("utf-8"))
@@ -685,47 +808,58 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
     res_def = run_loop()
     assert res_def.returncode == 0, res_def.stdout + res_def.stderr
 
-    # 2. Unverified claude-fable-5-2 override (without admission/weekly_pct) fails closed (78).
+    # 2. High Opus weekly usage on default claude-opus-5-5 SUCCEEDS (cap is Fable-only).
+    res_opus_high_pct = run_loop({"MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT": "85"})
+    assert res_opus_high_pct.returncode == 0, res_opus_high_pct.stdout + res_opus_high_pct.stderr
+
+    # 3. Unverified claude-fable-5-2 override (without admission/weekly_pct) fails closed (78).
     res_unverified = run_loop({"MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2"})
     assert res_unverified.returncode == 78, res_unverified.stdout + res_unverified.stderr
 
-    # 3. Fable weekly cap > 50% OR > 2 active accounts fails closed (78).
+    # 4. Fable weekly cap > 50% fails closed (78).
     res_over_pct = run_loop(
         {
             "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
             "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "51",
-            "MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS": "2",
+            "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "2",
         }
     )
     assert res_over_pct.returncode == 78
 
-    res_over_accts = run_loop(
+    # 5. Accounts > 2 operational default fail closed unless expanded (<=8 Orca pool).
+    res_over_default_accts = run_loop({"MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "3"})
+    assert res_over_default_accts.returncode == 78
+    res_expanded_accts = run_loop(
         {
-            "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
-            "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "25",
-            "MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS": "3",
+            "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "3",
+            "MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS": "1",
         }
     )
-    assert res_over_accts.returncode == 78
+    assert res_expanded_accts.returncode == 0, res_expanded_accts.stdout + res_expanded_accts.stderr
+    res_over_pool = run_loop(
+        {
+            "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "9",
+            "MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS": "1",
+        }
+    )
+    assert res_over_pool.returncode == 78
 
-    # 4. General Claude/Max weekly cap > 50% even on default claude-opus-5-5 fails closed (78).
-    res_opus_over = run_loop({"MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT": "55"})
-    assert res_opus_over.returncode == 78
-
-    # 5. Verified claude-fable-5-2 within <= 50% and <= 2 active accounts succeeds.
+    # 6. Verified claude-fable-5-2 within <= 50% and 2-account operational default succeeds.
     res_ok_fable = run_loop(
         {
             "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
             "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "40",
-            "MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS": "2",
+            "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "2",
         }
     )
     assert res_ok_fable.returncode == 0, res_ok_fable.stdout + res_ok_fable.stderr
 
     calls = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
-    assert len(calls) == 2
+    assert len(calls) == 4
     assert calls[0][calls[0].index("--model") + 1] == "claude-opus-5-5"
-    assert calls[1][calls[1].index("--model") + 1] == "claude-fable-5-2"
+    assert calls[1][calls[1].index("--model") + 1] == "claude-opus-5-5"
+    assert calls[2][calls[2].index("--model") + 1] == "claude-opus-5-5"
+    assert calls[3][calls[3].index("--model") + 1] == "claude-fable-5-2"
 
 
 def test_loopback_zero_broker_and_bounded_adr_invariants() -> None:

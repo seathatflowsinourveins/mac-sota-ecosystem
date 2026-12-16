@@ -152,7 +152,7 @@ if [ -n "${MAC_CONVERGENCE_CLAUDE_MODEL:-}" ]; then
 elif [ "${ROLE}" = "audit" ]; then
   CLAUDE_MODEL="sonnet"
 else
-  # Default routine Claude authoring to Opus 5.5 so Fable 5.2 remains strictly <= 50% weekly cap.
+  # Default routine Claude authoring to Opus 5.5; <= 50% weekly budget cap governs Fable 5.2 alone.
   CLAUDE_MODEL="claude-opus-5-5"
 fi
 
@@ -278,8 +278,10 @@ PYTHON_BIN="$(resolve_python)"
 
 GOVERNED_CLAUDE_DEFAULT_MODEL="claude-opus-5-5"
 GOVERNED_CLAUDE_FABLE_MODEL="claude-fable-5-2"
+GOVERNED_FABLE_CAP_SCOPE="fable_only"
 GOVERNED_FABLE_WEEKLY_CAP_PCT="50"
-GOVERNED_FABLE_ACTIVE_ACCOUNTS_MAX="2"
+GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT="2"
+GOVERNED_CLAUDE_ORCA_POOL_MAX="8"
 if [ -f "${REPO_ROOT}/UPSTREAM_MAP.toml" ]; then
   GOVERNED_RULES_PARSED="$("${PYTHON_BIN}" - "${REPO_ROOT}/UPSTREAM_MAP.toml" <<'PY'
 import sys, tomllib
@@ -288,25 +290,40 @@ try:
         rules = tomllib.load(fh).get("rules", {})
     default_m = str(rules.get("claude_default_model") or "")
     fable_m = str(rules.get("claude_fable_model") or "")
+    cap_scope = str(rules.get("claude_fable_weekly_cap_scope") or "")
     cap_pct = int(rules.get("claude_fable_weekly_cap_pct", 0))
-    max_accts = int(rules.get("claude_fable_active_accounts_max", 0))
+    op_accts = int(rules.get("claude_active_accounts_operational_default", 0))
+    pools = rules.get("orca_managed_account_pools") or {}
+    orca_claude_max = int(pools.get("claude", 0))
 except Exception as exc:
     print(f"ERR:{type(exc).__name__}")
     sys.exit(2)
-if not default_m or default_m == "claude-fable-5-2" or not fable_m or not (0 < cap_pct <= 50) or not (1 <= max_accts <= 2):
+if (
+    not default_m
+    or default_m == "claude-fable-5-2"
+    or not fable_m
+    or cap_scope != "fable_only"
+    or not (0 < cap_pct <= 50)
+    or orca_claude_max < 1
+    or not (1 <= op_accts <= orca_claude_max)
+):
     print("ERR:POLICY_VIOLATION")
     sys.exit(78)
 print(default_m)
 print(fable_m)
+print(cap_scope)
 print(cap_pct)
-print(max_accts)
+print(op_accts)
+print(orca_claude_max)
 PY
 )" || exit $?
   {
     IFS= read -r GOVERNED_CLAUDE_DEFAULT_MODEL || true
     IFS= read -r GOVERNED_CLAUDE_FABLE_MODEL || true
+    IFS= read -r GOVERNED_FABLE_CAP_SCOPE || true
     IFS= read -r GOVERNED_FABLE_WEEKLY_CAP_PCT || true
-    IFS= read -r GOVERNED_FABLE_ACTIVE_ACCOUNTS_MAX || true
+    IFS= read -r GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT || true
+    IFS= read -r GOVERNED_CLAUDE_ORCA_POOL_MAX || true
   } <<EOF
 ${GOVERNED_RULES_PARSED}
 EOF
@@ -374,7 +391,53 @@ resolve_router_selection() {
   printf '%s' "${raw_probe}"
 }
 
+enforce_claude_budget_guardrail() {
+  local claude_selected=0
+  if [ "${AGENT_SELECT}" = "claude" ]; then
+    claude_selected=1
+  elif [ "${ROLE}" = "audit" ] && [ "${AGENT_SELECT}" = "auto" ]; then
+    claude_selected=1
+  fi
+  if [ "${claude_selected}" -ne 1 ] || [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    return 0
+  fi
+
+  local weekly_pct="${MAC_CONVERGENCE_FABLE_WEEKLY_PCT:-}"
+  local active_accts="${MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS:-${MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS:-}}"
+  local is_fable=0
+
+  if [[ "${CLAUDE_MODEL}" == *[Ff][Aa][Bb][Ll][Ee]* ]] || [ "${CLAUDE_MODEL}" = "${GOVERNED_CLAUDE_FABLE_MODEL}" ]; then
+    is_fable=1
+  fi
+
+  if [ -n "${active_accts}" ]; then
+    if ! [[ "${active_accts}" =~ ^[0-9]+$ ]] || [ "${active_accts}" -lt 1 ] || [ "${active_accts}" -gt "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" ]; then
+      printf 'FAIL-CLOSED: active Claude accounts out of Orca pool bounds (%s; allowed 1..%s)\n' "${active_accts}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" >&2
+      exit 78
+    fi
+    if [ "${active_accts}" -gt "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" ] && [ "${MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS:-0}" != "1" ]; then
+      printf 'FAIL-CLOSED: current operational default is %s active Claude accounts until more are needed (got %s; set MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS=1 within 1..%s Orca pool to expand)\n' "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" "${active_accts}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" >&2
+      exit 78
+    fi
+  fi
+
+  # <= 50% weekly budget cap applies strictly to Fable (claude-fable-5-2 alone), NOT claude-opus-5-5.
+  if [ "${is_fable}" -eq 1 ]; then
+    if [ -n "${weekly_pct}" ]; then
+      if ! [[ "${weekly_pct}" =~ ^[0-9]+$ ]] || [ "${weekly_pct}" -gt "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" ]; then
+        printf 'FAIL-CLOSED: %s weekly budget cap exceeded (%s%% > %s%% limit; scope=%s per UPSTREAM_MAP.toml / ADR-0004)\n' "${CLAUDE_MODEL}" "${weekly_pct}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GOVERNED_FABLE_CAP_SCOPE}" >&2
+        exit 78
+      fi
+    fi
+    if [ -z "${ADMISSION_CMD}" ] && [ -z "${MAC_CONVERGENCE_FABLE_WEEKLY_PCT:-}" ]; then
+      printf 'FAIL-CLOSED: %s requires verified <= %s%% weekly budget headroom (set MAC_CONVERGENCE_FABLE_WEEKLY_PCT or --admission-cmd)\n' "${CLAUDE_MODEL}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" >&2
+      exit 78
+    fi
+  fi
+}
+
 if [ "${DRY_RUN}" = "1" ]; then
+  enforce_claude_budget_guardrail
   DRY_ROUTER_JSON="$(resolve_router_selection "--dry-run")"
   "${PYTHON_BIN}" - \
     "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" \
@@ -596,41 +659,6 @@ PY
 } <<EOF
 ${ROUTER_SELECTION}
 EOF
-
-enforce_claude_budget_guardrail() {
-  local claude_selected=0
-  if [ "${AGENT_SELECT}" = "claude" ]; then
-    claude_selected=1
-  elif [ "${ROLE}" = "audit" ] && [ "${AGENT_SELECT}" = "auto" ]; then
-    claude_selected=1
-  fi
-  if [ "${claude_selected}" -ne 1 ] || [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
-    return 0
-  fi
-
-  local weekly_pct="${MAC_CONVERGENCE_FABLE_WEEKLY_PCT:-${MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT:-}}"
-  local active_accts="${MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS:-}"
-
-  if [ -n "${weekly_pct}" ]; then
-    if ! [[ "${weekly_pct}" =~ ^[0-9]+$ ]] || [ "${weekly_pct}" -gt "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" ]; then
-      printf 'FAIL-CLOSED: Claude/Fable weekly budget cap exceeded (%s%% > %s%% limit per UPSTREAM_MAP.toml / ADR-0004)\n' "${weekly_pct}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" >&2
-      exit 78
-    fi
-  fi
-  if [ -n "${active_accts}" ]; then
-    if ! [[ "${active_accts}" =~ ^[0-9]+$ ]] || [ "${active_accts}" -lt 1 ] || [ "${active_accts}" -gt "${GOVERNED_FABLE_ACTIVE_ACCOUNTS_MAX}" ]; then
-      printf 'FAIL-CLOSED: Fable active account count exceeded (%s; allowed 1..%s)\n' "${active_accts}" "${GOVERNED_FABLE_ACTIVE_ACCOUNTS_MAX}" >&2
-      exit 78
-    fi
-  fi
-
-  if [[ "${CLAUDE_MODEL}" == *[Ff][Aa][Bb][Ll][Ee]* ]] || [ "${CLAUDE_MODEL}" = "${GOVERNED_CLAUDE_FABLE_MODEL}" ]; then
-    if [ -z "${ADMISSION_CMD}" ] && [ -z "${MAC_CONVERGENCE_FABLE_WEEKLY_PCT:-}" ]; then
-      printf 'FAIL-CLOSED: %s requires verified <= %s%% weekly budget headroom (set MAC_CONVERGENCE_FABLE_WEEKLY_PCT or --admission-cmd)\n' "${CLAUDE_MODEL}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" >&2
-      exit 78
-    fi
-  fi
-}
 
 run_admission_gate() {
   enforce_claude_budget_guardrail

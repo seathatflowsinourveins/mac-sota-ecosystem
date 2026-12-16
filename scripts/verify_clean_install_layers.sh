@@ -485,12 +485,24 @@ if (repo_root / "core" / "runtime-configs").is_dir() or claude_tpl_path.exists()
         errors.append("M2: core/runtime-configs/claude-settings.json fastMode must be false")
 if rules_cfg.get("claude_default_model") != "claude-opus-5-5":
     errors.append("M2: UPSTREAM_MAP.toml rules.claude_default_model must be 'claude-opus-5-5'")
+fable_scope = rules_cfg.get("claude_fable_weekly_cap_scope")
+if fable_scope != "fable_only":
+    errors.append(
+        f"M2: UPSTREAM_MAP.toml rules.claude_fable_weekly_cap_scope must be 'fable_only' (got {fable_scope!r})"
+    )
 fable_cap = rules_cfg.get("claude_fable_weekly_cap_pct")
 if not isinstance(fable_cap, int) or isinstance(fable_cap, bool) or not (0 < fable_cap <= 50):
     errors.append(f"M2: UPSTREAM_MAP.toml rules.claude_fable_weekly_cap_pct must stay <= 50 (got {fable_cap!r})")
-fable_accts = rules_cfg.get("claude_fable_active_accounts_max")
-if not isinstance(fable_accts, int) or isinstance(fable_accts, bool) or not (1 <= fable_accts <= 2):
-    errors.append(f"M2: UPSTREAM_MAP.toml rules.claude_fable_active_accounts_max must stay 1..2 (got {fable_accts!r})")
+orca_pools = rules_cfg.get("orca_managed_account_pools", {})
+claude_pool_max = orca_pools.get("claude") if isinstance(orca_pools, dict) else None
+if not isinstance(claude_pool_max, int) or isinstance(claude_pool_max, bool) or claude_pool_max < 1:
+    errors.append(f"M2: UPSTREAM_MAP.toml rules.orca_managed_account_pools.claude invalid ({claude_pool_max!r})")
+    claude_pool_max = 8
+op_accts = rules_cfg.get("claude_active_accounts_operational_default")
+if not isinstance(op_accts, int) or isinstance(op_accts, bool) or not (1 <= op_accts <= claude_pool_max):
+    errors.append(
+        f"M2: UPSTREAM_MAP.toml rules.claude_active_accounts_operational_default must stay 1..{claude_pool_max} (got {op_accts!r})"
+    )
 if rules_cfg.get("omniroute_loopback_url") != "http://127.0.0.1:20128" or rules_cfg.get("omniroute_emergency_fallback") is not False or rules_cfg.get("omniroute_combo_routing_permitted") is not False:
     errors.append("M2: UPSTREAM_MAP.toml omniroute loopback / emergency_fallback / combo_routing invariants violated")
 contract_ports = sorted(contract["peers"]["mac"]["invariants"]["forbidden_broker_ports"])

@@ -63,8 +63,10 @@
         "claude_2_1_348": {
           "default_model": "claude-opus-5-5",
           "capped_model": "claude-fable-5-2",
+          "fable_weekly_cap_scope": "fable_only",
           "fable_weekly_cap_pct": 50,
-          "fable_active_accounts_max": 2,
+          "active_accounts_operational_default": 2,
+          "active_accounts_source": "AGY 91a41447 #73",
           "fast_mode": false,
           "workflows": ["/code-review", "/eval-builder"],
           "isolation_flag": "--bare"
