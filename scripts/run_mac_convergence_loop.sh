@@ -152,7 +152,8 @@ if [ -n "${MAC_CONVERGENCE_CLAUDE_MODEL:-}" ]; then
 elif [ "${ROLE}" = "audit" ]; then
   CLAUDE_MODEL="sonnet"
 else
-  CLAUDE_MODEL="claude-fable-5-2"
+  # Default routine Claude authoring to Opus 5.5 so Fable 5.2 remains strictly <= 50% weekly cap.
+  CLAUDE_MODEL="claude-opus-5-5"
 fi
 
 # Fail-closed speed-tier, effort, and 2026-11-30 sunset model guards (ADR-0004).
@@ -203,7 +204,7 @@ case "${CODEX_NATIVE_MODEL}" in
     ;;
 esac
 
-SUNSET_MODEL_REGEX='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
+SUNSET_MODEL_REGEX='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gemini[-_ ]?2[._-]5([._-][[:alnum:]]+)*|gpt[-_ ]?oss[-_ ]?120b|gpt[-_ ]?6[._-]2([._-][[:alnum:]]+)*|(claude[-_ ]?)?(sonnet|opus|haiku)[-_ ]?4([._-][[:alnum:]]+)*|claude[-_ ]?4([._-][[:alnum:]]+)*|(claude[-_ ]?)?fable[-_ ]?5[._-]1([._-][[:alnum:]]+)*)([^[:alnum:]]|$)'
 for _model_cand in "${AGY_MODEL}" "${CODEX_NATIVE_MODEL}" "${CODEX_OLLAMA_MODEL}" "${CLAUDE_MODEL}"; do
   if grep -qiE "${SUNSET_MODEL_REGEX}" <<< "${_model_cand}"; then
     printf 'FAIL-CLOSED: retiring 2026-11-30 sunset model slug refused (%s)\n' "${_model_cand}" >&2

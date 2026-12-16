@@ -10,6 +10,14 @@ mac_broker_ports = 0
 forbidden_broker_ports = [4001, 4002, 7496, 7497, 8796, 8798, 9223]
 forbidden_airplay_ports = [5000, 7000]
 forbidden_broker_hosts = ["api.alpaca.markets", "paper-api.alpaca.markets"]
+claude_default_model = "claude-opus-5-5"
+claude_fable_model = "claude-fable-5-2"
+claude_fable_weekly_cap_pct = 50
+claude_fable_active_accounts_max = 2
+omniroute_loopback_url = "http://127.0.0.1:20128"
+omniroute_emergency_fallback = false
+omniroute_combo_routing_permitted = false
+orca_managed_account_pools = { claude = 8, codex = 7, antigravity = 5, opencode = 3 }
 banned_packages = [
   "yfinance",
   "quantstats",
@@ -86,9 +94,9 @@ boundary = "Interactive macOS GUI & CLI host governed as an upstream-stable per-
 [[non_osi_opt_in_boundaries.entries]]
 name = "Claude Code"
 kind = "first-party-cli"
-version = "2.1.337 (Mac live 2.1.347)"
+version = "2.1.337 (Mac live 2.1.348)"
 license_class = "First-Party Proprietary"
-boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching settled signed AGY PR #99 (c5e42eff / unchanged plugin tree afc5f844) with verified live Mac 2.1.347 (2026-12-14); zero non-foundation domain MCPs."
+boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching settled signed AGY PR #99 (c5e42eff / unchanged plugin tree afc5f844) with verified live Mac 2.1.348 (2026-12-16), native /code-review & /eval-builder historical-PR eval workflows, --bare isolation, claude-opus-5-5 default, and claude-fable-5-2 strictly capped at <= 50% weekly budget across 2 active accounts within Orca managed account pools; zero non-foundation domain MCPs."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "TouchDesigner/TDMCP"

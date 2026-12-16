@@ -62,11 +62,14 @@ _WILDCARD_BIND_RE = re.compile(r"(?:^|[\s=\"'(>])0\.0\.0\.0(?:[\s\"'/<,:)]|$)")
 _RETIRING_MODEL_RE = re.compile(
     r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
     r"argon[-_ ]?(?:low|medium|high|xhigh)|"
-    r"(?:gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"(?:gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|"
     r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gemini[-_ ]?2[._-]5(?:[._-][a-z0-9]+)*|"
     r"gpt[-_ ]?oss[-_ ]?120b|"
-    r"(?:claude[-_ ]?)?(?:sonnet|opus)[-_ ]?4[._-]6|"
-    r"claude[-_ ]?4[._-]6)(?:\b|_)",
+    r"gpt[-_ ]?6[._-]2(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus|haiku)[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"claude[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?fable[-_ ]?5[._-]1(?:[._-][a-z0-9]+)*)(?:\b|_)",
     re.IGNORECASE,
 )
 

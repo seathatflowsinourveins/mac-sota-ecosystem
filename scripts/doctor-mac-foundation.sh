@@ -34,12 +34,12 @@ readonly OLLAMA_NUM_PARALLEL_CAP="1"
 readonly CODEX_DEFAULT_MODEL="gpt-6.3-astra"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
-# Recorded Mac upstream-stable interactive harness baselines (2026-12-14; 7-kept-runtime parity, ADR-0004).
+# Recorded Mac upstream-stable interactive harness baselines (2026-12-16; 7-kept-runtime parity, ADR-0004).
 # Harnesses follow upstream stable per machine (NOT 7-day lockfile promotions); drift emits WARN (never fatal FAIL).
 readonly RECORDED_MAC_AGY_VERSION="1.5.30"
 readonly RECORDED_MAC_CODEX_VERSION="0.177.3"
 readonly RECORDED_MAC_OPENCODE_VERSION="2.5.1"
-readonly RECORDED_MAC_CLAUDE_VERSION="2.1.347"
+readonly RECORDED_MAC_CLAUDE_VERSION="2.1.348"
 readonly RECORDED_MAC_ORCA_VERSION="1.4.308"
 readonly RECORDED_MAC_OMP_VERSION="19.6.0"
 readonly RECORDED_MAC_HERMES_VERSION="1.0.0"
@@ -452,7 +452,7 @@ check_charter_and_hygiene() {
   fi
 
   local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|(^|[^A-Za-z0-9_.-])/home/[A-Za-z0-9._-]+/'
-  local sunset_regex='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
+  local sunset_regex='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gemini[-_ ]?2[._-]5([._-][[:alnum:]]+)*|gpt[-_ ]?oss[-_ ]?120b|gpt[-_ ]?6[._-]2([._-][[:alnum:]]+)*|(claude[-_ ]?)?(sonnet|opus|haiku)[-_ ]?4([._-][[:alnum:]]+)*|claude[-_ ]?4([._-][[:alnum:]]+)*|(claude[-_ ]?)?fable[-_ ]?5[._-]1([._-][[:alnum:]]+)*)([^[:alnum:]]|$)'
 
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
   if [[ ! -f "${global_mcp}" ]]; then

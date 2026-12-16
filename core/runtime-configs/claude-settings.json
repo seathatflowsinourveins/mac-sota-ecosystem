@@ -29,7 +29,7 @@
     ]
   },
   "skipDangerousModePermissionPrompt": true,
-  "model": "claude-fable-5-2",
+  "model": "claude-opus-5-5",
   "fastMode": false,
   "fallbackModel": [
     "opus",
@@ -41,6 +41,10 @@
   "subagentPromptCacheTtl": "1h",
   "effortLevel": "xhigh",
   "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "high",
+      "autoCompactWindow": 600000
+    },
     "claude-fable-5-2": {
       "effortLevel": "xhigh",
       "autoCompactWindow": 600000

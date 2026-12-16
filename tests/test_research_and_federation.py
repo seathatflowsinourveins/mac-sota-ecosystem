@@ -2800,7 +2800,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert harness_policy["recorded_mac_harnesses"] == {
         "orca": "1.4.308",
         "agy": "1.5.30",
-        "claude": "2.1.347",
+        "claude": "2.1.348",
         "codex": "0.177.3",
         "opencode": "2.5.1",
         "gemini-cli": "0.72.0",
@@ -2837,7 +2837,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert mac_machine["recorded_harnesses"]["versions"] == {
         "orca": "1.4.308",
         "agy": "1.5.30",
-        "claude": "2.1.347",
+        "claude": "2.1.348",
         "codex": "0.177.3",
         "opencode": "2.5.1",
         "gemini-cli": "0.72.0",
@@ -4248,7 +4248,7 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
     cl_rec = json.loads(claude_log.read_text(encoding="utf-8").splitlines()[-1])
     assert "-p" in cl_rec["argv"]
     assert json.loads(cl_rec["argv"][cl_rec["argv"].index("--settings") + 1]) == {"fastMode": False}
-    assert cl_rec["argv"][cl_rec["argv"].index("--model") + 1] == "claude-fable-5-2"
+    assert cl_rec["argv"][cl_rec["argv"].index("--model") + 1] == "claude-opus-5-5"
 
     # 6. Offline routine authoring falls back cleanly to local Ollama without calling cloud agy.
     class _OllamaHandler(http.server.BaseHTTPRequestHandler):

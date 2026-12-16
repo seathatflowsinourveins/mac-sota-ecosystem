@@ -770,7 +770,7 @@ def test_owner_rule4_dual_workhorse_bmad_ban_and_runtime_pin_parity() -> None:
     ):
         assert tok in adr4, f"ADR-0004 missing {tok!r}"
     for tok in (
-        "2.1.347",
+        "2.1.348",
         "0.177.3",
         "1.5.30",
         "1.4.308",
@@ -7053,7 +7053,7 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert codex_doc1["features"]["fast_mode"] is False
     assert "hooks" not in codex_doc1["features"]
     assert claude_doc1["fastMode"] is False
-    assert claude_doc1["model"] == "claude-fable-5-2"
+    assert claude_doc1["model"] == "claude-opus-5-5"
     assert claude_doc1["effortLevel"] == "xhigh"
     assert agy_doc1["model"] == "Gemini 4 Neon (XHigh)"
     assert not list(fresh_codex.parent.glob("config.toml.bak.*"))

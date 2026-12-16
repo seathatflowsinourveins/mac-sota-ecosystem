@@ -122,7 +122,7 @@
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
       "bytes": 26162,
-      "sha256": "68c2544741de522f9d3ae352e522417c935df815db7b9af482f2c342cdf6f1d5"
+      "sha256": "aec6bd4ce8d0713242bddfc98a5df2e4c656e98a273fc48745925e22cb66017a"
     },
     {
       "id": "ADR-0003",
@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 59935,
-      "sha256": "6841616a580fd0a42a220a57c5e5d4e37d68fb1d3d93ec814ce43bc9bb60468d"
+      "bytes": 63354,
+      "sha256": "9ed069128c313d04c7a0b7300967a8e0923349814a0a3ec629f3d2491a3ae270"
     },
     {
       "id": "ADR-0005",
@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 19891,
-      "sha256": "a05906ac7c237bd9f2265051d6ef06db41010e98ca6a482779d27d8cd0c5930e"
+      "bytes": 21080,
+      "sha256": "0a0bde9fef47a3b963d0215f1fda110893c9209d0e38079b3c1fc71010c5d954"
     },
     {
       "id": "ADR-0006",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28564,
-      "sha256": "8e23a8be5d4173bd1a2317570cc18596daa7e7f5e64aba51fbf02225896f64c8"
+      "bytes": 28757,
+      "sha256": "073b4544e8461ab51a76596d1b019c1358ce5da02c9a05b7f1a256e94b21d4a0"
     }
   ],
   "plugins": [
@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "5c077f2c4cc38950a65f81c520789eb5880c91de12f0cfae0c56171598ed86e4"
+      "sha256": "517f14afb021876b499c83353daa42738c85c4afc61e7b7e06bc87c9489aa2e4"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -335,7 +335,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "ffe1220ddcaaf2dc7ea07fc1c4e0fd303b2db23c52ed82cc8654ea5aede19a76"
+      "sha256": "a64a2645d0f7dfd6325cd1c8040ddd113551606f1226610d254594107a482315"
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
@@ -456,8 +456,8 @@
     },
     {
       "path": "REVIEW.md",
-      "bytes": 5277,
-      "sha256": "530b5d5d13900b6eaea7546213d234653a95d21932c02b04baa1ab97d78e4d44"
+      "bytes": 6485,
+      "sha256": "e7037d19137bdacc0d8b5d50c62f386b6dec6924911db6c8789e8d13d40c78c1"
     },
     {
       "path": "SECURITY.md",
@@ -466,13 +466,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 18508,
-      "sha256": "3c42ded34be0651231e46317d75cb2b464f908d781d250e5fd09c4440ec54366"
+      "bytes": 18666,
+      "sha256": "38276144a7d553eec3b17b6a7e5b7eefd621832a05cde492ba715a81911cd8f6"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 19973,
-      "sha256": "c4dddd452f97b9d85ee2e3d216d0798c4593783167087244785d70448b5a76e3"
+      "bytes": 20569,
+      "sha256": "191c244f14e1e4c6f71a8ad4ee471bf5927a909fe9fac28d43f092ef5d7ef6ed"
     },
     {
       "path": "docs/adr/ADR-0001.md",
@@ -482,7 +482,7 @@
     {
       "path": "docs/adr/ADR-0002.md",
       "bytes": 26162,
-      "sha256": "68c2544741de522f9d3ae352e522417c935df815db7b9af482f2c342cdf6f1d5"
+      "sha256": "aec6bd4ce8d0713242bddfc98a5df2e4c656e98a273fc48745925e22cb66017a"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -491,13 +491,13 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 59935,
-      "sha256": "6841616a580fd0a42a220a57c5e5d4e37d68fb1d3d93ec814ce43bc9bb60468d"
+      "bytes": 63354,
+      "sha256": "9ed069128c313d04c7a0b7300967a8e0923349814a0a3ec629f3d2491a3ae270"
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 19891,
-      "sha256": "a05906ac7c237bd9f2265051d6ef06db41010e98ca6a482779d27d8cd0c5930e"
+      "bytes": 21080,
+      "sha256": "0a0bde9fef47a3b963d0215f1fda110893c9209d0e38079b3c1fc71010c5d954"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -511,8 +511,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28564,
-      "sha256": "8e23a8be5d4173bd1a2317570cc18596daa7e7f5e64aba51fbf02225896f64c8"
+      "bytes": 28757,
+      "sha256": "073b4544e8461ab51a76596d1b019c1358ce5da02c9a05b7f1a256e94b21d4a0"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -726,8 +726,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 77488,
-      "sha256": "5c077f2c4cc38950a65f81c520789eb5880c91de12f0cfae0c56171598ed86e4"
+      "bytes": 77655,
+      "sha256": "517f14afb021876b499c83353daa42738c85c4afc61e7b7e06bc87c9489aa2e4"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -786,8 +786,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 36944,
-      "sha256": "ffe1220ddcaaf2dc7ea07fc1c4e0fd303b2db23c52ed82cc8654ea5aede19a76"
+      "bytes": 37208,
+      "sha256": "a64a2645d0f7dfd6325cd1c8040ddd113551606f1226610d254594107a482315"
     },
     {
       "path": "scripts/sota_ecosystem_lead_manifest.py",
@@ -811,8 +811,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 22332,
-      "sha256": "41398db06fcd3f7c66db6d4ce3e57721e813c26242ea3682e95ad53e4cdeaeff"
+      "bytes": 22520,
+      "sha256": "7796fe94761193d6ccdd7b4cf0550ffd8201e1b80e3807f7b162dc38f2c5bdc9"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -831,13 +831,13 @@
     },
     {
       "path": "templates/host_registry.dual_machine.json",
-      "bytes": 15823,
-      "sha256": "5439afa5f30d721be8fe1d40990aa85b1da601bb8ad966b8c2e0957420424dd0"
+      "bytes": 16115,
+      "sha256": "6c8dae22624eb3359b298460a22afc6fd1ee07ddd7852745ba3e1691e45b6120"
     },
     {
       "path": "templates/noesis_federation_contract.json",
-      "bytes": 10486,
-      "sha256": "6d3b8356ffa3d8111c9d2ab1fd621146567a255993beced721cd8c12cb7bf12c"
+      "bytes": 11963,
+      "sha256": "dabb036dd0a5ee5602c9f631c43cd1ed6887cfd95a35f9aef2b41ce1eefef656"
     },
     {
       "path": "templates/ssh_config.noesis",
@@ -860,5 +860,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "9ff63cbdd400d03c842e1dd85c1468094fe5b165028c1491528b9f3ec59ffb8e"
+  "corpus_sha256": "1d41af1effa25db08fa6f9200a4130f28f317fd1df74e4d6e1f4884674b0075d"
 }
