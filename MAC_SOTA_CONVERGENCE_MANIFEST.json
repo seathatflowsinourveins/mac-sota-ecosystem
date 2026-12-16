@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 65974,
-      "sha256": "3258830a43715e885d5e79f6b4af672afb12a21e1237f25bc125cc0cee8bffde"
+      "bytes": 68122,
+      "sha256": "cc13e8c1dd8271175d0d85b5424c76046c9df303341b859ad257ffb35e2ee23e"
     },
     {
       "id": "ADR-0005",
@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "8fe6df5bdbc2c8e27c44cbb24f33634e4e108a95f2a01d943b11efc9fd5059c8"
+      "sha256": "05253065cace61ee93cb221850d5a720bfc113a608b4095f49f131450b13ff1b"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -335,7 +335,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "127797d7e9d2c16d5519402d41d8af499f3008be20a515e2d102c7fb36870ba5"
+      "sha256": "b965502e6dbc748973346f09f4c58b38020c14cef67ed1642c8be6202be13108"
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
@@ -347,7 +347,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "62d96ec2eb4630cef61197eb218c5902ec16759559a9a0e4fd8216cc5296162c"
+      "sha256": "24dfdae4abbfad693fd75d59b49838143ff0015312359210980190c8c3269eb9"
     }
   ],
   "mise_tools": {
@@ -456,8 +456,8 @@
     },
     {
       "path": "REVIEW.md",
-      "bytes": 6825,
-      "sha256": "35b63668034085ce848db3f409fdf3b98396206cbbc25ead4a38c81b4294cdf5"
+      "bytes": 8279,
+      "sha256": "b8275bb40ac9784098d7f0886d1d95796a518acbc43b8733e0b6f8e9fdec659d"
     },
     {
       "path": "SECURITY.md",
@@ -536,8 +536,8 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 65974,
-      "sha256": "3258830a43715e885d5e79f6b4af672afb12a21e1237f25bc125cc0cee8bffde"
+      "bytes": 68122,
+      "sha256": "cc13e8c1dd8271175d0d85b5424c76046c9df303341b859ad257ffb35e2ee23e"
     },
     {
       "path": "docs/adr/ADR-0005.md",
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 84915,
-      "sha256": "8fe6df5bdbc2c8e27c44cbb24f33634e4e108a95f2a01d943b11efc9fd5059c8"
+      "bytes": 91437,
+      "sha256": "05253065cace61ee93cb221850d5a720bfc113a608b4095f49f131450b13ff1b"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -831,8 +831,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 41531,
-      "sha256": "127797d7e9d2c16d5519402d41d8af499f3008be20a515e2d102c7fb36870ba5"
+      "bytes": 51757,
+      "sha256": "b965502e6dbc748973346f09f4c58b38020c14cef67ed1642c8be6202be13108"
     },
     {
       "path": "scripts/sota_ecosystem_lead_manifest.py",
@@ -856,13 +856,13 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 25262,
-      "sha256": "a6c093e681277f18e107f7412ea26540237f00564fbca8fe84eb8410925c1912"
+      "bytes": 34935,
+      "sha256": "b4b06dd58820b2e849b6cd8a24a6d75f3d0fc9546d2eb1d962faa6a1a6730574"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 25468,
-      "sha256": "62d96ec2eb4630cef61197eb218c5902ec16759559a9a0e4fd8216cc5296162c"
+      "bytes": 37219,
+      "sha256": "24dfdae4abbfad693fd75d59b49838143ff0015312359210980190c8c3269eb9"
     },
     {
       "path": "scripts/xerj_scope_guard.py",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "f1a6779bd3cfd84934b7cbe21514e09832cd5515b2100851a28ad9ccd4b80004"
+  "corpus_sha256": "759b14067706169a80c2c8d2ea126eb2b3bb8b78c8745bd7e1504b89419c439a"
 }

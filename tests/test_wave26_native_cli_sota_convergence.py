@@ -36,8 +36,8 @@ LEGACY_MODEL_RE = re.compile(
 )
 
 LEGACY_WRAPPER_RE = re.compile(
-    r"(?:^|[/\s\"'=])(?:omc|omx|openclaw|oh-my-claudecode|oh-my-codex|bmad-method)"
-    r"(?:\.(?:sh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1))?(?:$|[\s\"':])",
+    r"(?:^|[/\s\"'=;|&()])(?:omc|omx|omo|openclaw|oh-my-claudecode|oh-my-codex|oh-my-opencode|bmad-method)"
+    r"(?:\.(?:sh|bash|zsh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1))?(?:$|[\s\"':;|&()])",
     re.IGNORECASE,
 )
 
@@ -215,21 +215,43 @@ def scan_repo_legacy_models(repo_root: Path) -> list[str]:
         except UnicodeDecodeError:
             errors.append(f"Non-UTF-8 unexpected file in scan: {rel}")
             continue
-        if LEGACY_MODEL_RE.search(text):
-            errors.append(f"Legacy model found in {rel}")
-        if sync_mac_manifest._RETIRING_MODEL_RE.search(text):
-            errors.append(f"Retiring model matched in {rel}")
-        if rel != "UPSTREAM_MAP.toml" and path.suffix in {".json", ".toml"}:
-            parsed: Any = json.loads(text) if path.suffix == ".json" else tomllib.loads(text)
+        is_json = path.name.endswith((".json", ".json.template"))
+        is_toml = path.name.endswith((".toml", ".toml.template"))
+        parsed: Any = None
+        if is_json:
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = None
+        elif is_toml:
+            try:
+                parsed = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                parsed = None
+
+        if parsed is not None:
+            is_hooks_file = path.name in {"hooks.json", "hooks.json.template"}
             for kp, s_val in sync_mac_manifest._iter_structured_strings(
-                parsed, skip_tui_nux=(path.suffix == ".toml")
+                parsed, skip_tui_nux=is_toml
             ):
-                if sync_mac_manifest._RETIRING_MODEL_RE.search(s_val):
+                if LEGACY_MODEL_RE.search(s_val) or sync_mac_manifest._RETIRING_MODEL_RE.search(
+                    s_val
+                ):
                     errors.append(f"Decoded retiring model in {rel}:{kp}")
-                if any(
-                    k in {"hooks", "mcpServers", "mcp_servers"} for k in kp
-                ) and LEGACY_WRAPPER_RE.search(s_val):
+                if (
+                    rel != "UPSTREAM_MAP.toml"
+                    and (
+                        is_hooks_file
+                        or any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp)
+                    )
+                    and sync_mac_manifest.contains_retired_hook_command(s_val)
+                ):
                     errors.append(f"Retired wrapper hook/MCP in {rel}:{kp}")
+        else:
+            if LEGACY_MODEL_RE.search(text):
+                errors.append(f"Legacy model found in {rel}")
+            if sync_mac_manifest._RETIRING_MODEL_RE.search(text):
+                errors.append(f"Retiring model matched in {rel}")
     return errors
 
 
@@ -921,3 +943,594 @@ def test_loopback_zero_broker_and_bounded_adr_invariants() -> None:
     charter_text = (REPO_ROOT / "core" / "CHARTER.md").read_text(encoding="utf-8")
     assert len(agents_text.splitlines()) <= 45 and len(agents_text) <= 1600
     assert len(charter_text.splitlines()) <= 30 and len(charter_text) <= 1200
+
+
+def _make_mini_loop_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """Build a minimal isolated target repo + fake claude bin for convergence loop tests."""
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    capture = tmp_path / "claude_calls.jsonl"
+    fake_claude = fake_bin / "claude"
+    fake_claude.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('2.1.348 (Claude Code)')\n"
+        "    sys.exit(0)\n"
+        "with open(os.environ['CAPTURE_FILE'], 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "print(json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'ok'}))\n",
+        encoding="utf-8",
+    )
+    fake_claude.chmod(0o755)
+    lsof_stub = fake_bin / "lsof"
+    lsof_stub.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    lsof_stub.chmod(0o755)
+
+    target_repo = tmp_path / "target_repo"
+    target_repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run([GIT_BIN, "init", "-q", str(target_repo)], check=True)
+    subprocess.run(
+        [GIT_BIN, "-C", str(target_repo), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run([GIT_BIN, "-C", str(target_repo), "config", "user.name", "Test"], check=True)
+    (target_repo / "README.md").write_text("# Target\n", encoding="utf-8")
+    subprocess.run([GIT_BIN, "-C", str(target_repo), "add", "README.md"], check=True)
+    subprocess.run([GIT_BIN, "-C", str(target_repo), "commit", "-q", "-m", "init"], check=True)
+
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": f"{fake_bin}:/opt/homebrew/bin:/usr/bin:/bin",
+        "PYTHON_BIN": sys.executable,
+        "CAPTURE_FILE": str(capture),
+        "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+        "MAC_CONVERGENCE_SKIP_ROUTER_PROBE": "1",
+    }
+    return target_repo, capture, env
+
+
+def test_p1a_bounded_numeric_validation_and_nb_admission_cmd_fable_cap(tmp_path: Path) -> None:
+    """Validate bounded numerics (P1-A) and Fable pct with admission cmd (NB)."""
+    target_repo, capture, base_env = _make_mini_loop_fixture(tmp_path)
+    loop_script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+
+    def run_cmd(mode_flag: str, extra_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                BASH_BIN,
+                str(loop_script),
+                mode_flag,
+                "--role",
+                "author",
+                "--agent",
+                "claude",
+                "--prompt",
+                "Check P1-A and NB",
+                "--target-repo",
+                str(target_repo),
+            ],
+            env={**base_env, **extra_env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # P1-A: Oversized 64-bit-overflow, negative, leading-sign, non-numeric, out-of-range, empty.
+    bad_fable_pcts = (
+        "99999999999999999999",
+        "-1",
+        "+50",
+        "abc",
+        "50%",
+        "101",
+        "",
+        "51",
+    )
+    for bad_pct in bad_fable_pcts:
+        res = run_cmd(
+            "--dry-run",
+            {
+                "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+                "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": bad_pct,
+                "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "2",
+            },
+        )
+        assert res.returncode == 78, (
+            f"Fable pct {bad_pct!r} must fail closed: {res.stdout}{res.stderr}"
+        )
+        assert "FAIL-CLOSED:" in res.stderr, res.stderr
+
+    bad_accounts = (
+        "99999999999999999999",
+        "-1",
+        "+2",
+        "0",
+        "abc",
+        "",
+        "3",
+        "9",
+    )
+    for bad_acct in bad_accounts:
+        res = run_cmd("--dry-run", {"MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": bad_acct})
+        assert res.returncode == 78, (
+            f"Accounts {bad_acct!r} must fail closed: {res.stdout}{res.stderr}"
+        )
+        assert "FAIL-CLOSED:" in res.stderr, res.stderr
+
+    # Ordinary boundaries: Fable 0 & 50 pass; accounts 2 pass; 3..8 expanded pass, 9 fails.
+    for ok_pct in ("0", "50"):
+        res_ok = run_cmd(
+            "--dry-run",
+            {
+                "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+                "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": ok_pct,
+                "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "2",
+            },
+        )
+        assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
+        assert json.loads(res_ok.stdout)["verdict"] == "DRY_RUN_OK"
+
+    for ok_expanded in ("3", "8"):
+        res_exp = run_cmd(
+            "--dry-run",
+            {
+                "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": ok_expanded,
+                "MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS": "1",
+            },
+        )
+        assert res_exp.returncode == 0, res_exp.stdout + res_exp.stderr
+        doc_exp = json.loads(res_exp.stdout)
+        assert doc_exp["verdict"] == "DRY_RUN_OK"
+        guard = doc_exp["claude_budget_guardrail"]
+        assert guard["operational_default_accounts"] == 2
+        assert guard["active_accounts"] == int(ok_expanded)
+        assert guard["orca_pool_max_accounts"] == 8
+        assert guard["expansion_enabled"] is True
+        assert guard["expansion_active"] is True
+        assert guard["account_pool_state"] == f"expanded_2_to_{ok_expanded}"
+
+    res_exp_9 = run_cmd(
+        "--dry-run",
+        {
+            "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "9",
+            "MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS": "1",
+        },
+    )
+    assert res_exp_9.returncode == 78
+
+    # P2-1: Successful 2-to-8 expansion cleanly reflected in final --once status output as well.
+    res_once_8 = run_cmd(
+        "--once",
+        {
+            "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "8",
+            "MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS": "1",
+        },
+    )
+    assert res_once_8.returncode == 0, res_once_8.stdout + res_once_8.stderr
+    once_8_doc = json.loads(res_once_8.stdout)
+    assert once_8_doc["verdict"] == "PASS"
+    assert once_8_doc["claude_budget_guardrail"]["account_pool_state"] == "expanded_2_to_8"
+    assert once_8_doc["claude_budget_guardrail"]["active_accounts"] == 8
+    assert once_8_doc["claude_budget_guardrail"]["expansion_active"] is True
+
+    # NB: Explicit Fable weekly pct check STILL applies when MAC_CONVERGENCE_ADMISSION_CMD is set.
+    for mode_flag in ("--dry-run", "--once"):
+        res_adm_missing_pct = run_cmd(
+            mode_flag,
+            {
+                "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+                "MAC_CONVERGENCE_ADMISSION_CMD": "true",
+            },
+        )
+        assert res_adm_missing_pct.returncode == 78, (
+            f"{mode_flag} must refuse Fable without MAC_CONVERGENCE_FABLE_WEEKLY_PCT "
+            "even when admission cmd is set"
+        )
+        assert "missing_fable_weekly_pct" in res_adm_missing_pct.stderr
+
+        res_adm_over_pct = run_cmd(
+            mode_flag,
+            {
+                "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+                "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "51",
+                "MAC_CONVERGENCE_ADMISSION_CMD": "true",
+            },
+        )
+        assert res_adm_over_pct.returncode == 78
+        assert "fable_weekly_cap_exceeded" in res_adm_over_pct.stderr
+
+    # When Fable pct <= 50 AND admission cmd fails (exit 3), admission gate holds.
+    res_adm_hold = run_cmd(
+        "--once",
+        {
+            "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+            "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "40",
+            "MAC_CONVERGENCE_ADMISSION_CMD": "exit 3",
+        },
+    )
+    assert res_adm_hold.returncode == 3
+    assert "HOLD:" in res_adm_hold.stderr
+
+    # When Fable pct <= 50 and admission cmd exits 0, record admission result in status output.
+    res_adm_pass = run_cmd(
+        "--once",
+        {
+            "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+            "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "40",
+            "MAC_CONVERGENCE_ADMISSION_CMD": "true",
+        },
+    )
+    assert res_adm_pass.returncode == 0, res_adm_pass.stdout + res_adm_pass.stderr
+    adm_pass_doc = json.loads(res_adm_pass.stdout)
+    assert adm_pass_doc["verdict"] == "PASS"
+    assert adm_pass_doc["admission_gate"] == {
+        "configured": True,
+        "executed": True,
+        "exit_code": 0,
+        "status": "passed",
+        "fable_weekly_pct_still_required": True,
+    }
+    assert capture.is_file()
+
+
+def test_p2_1_upstream_map_revalidation_rejects_retired_default_and_pool_9(
+    tmp_path: Path,
+) -> None:
+    """Retired UPSTREAM_MAP default must not reach dry plan; pool 9 must fail both layers."""
+    tmp_repo = tmp_path / "repo_copy"
+    shutil.copytree(
+        REPO_ROOT,
+        tmp_repo,
+        ignore=shutil.ignore_patterns(
+            ".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"
+        ),
+    )
+    upstream_p = tmp_repo / "UPSTREAM_MAP.toml"
+    orig_map = upstream_p.read_text(encoding="utf-8")
+    loop_copy = tmp_repo / "scripts" / "run_mac_convergence_loop.sh"
+    layer_copy = tmp_repo / "scripts" / "verify_clean_install_layers.sh"
+    env = {
+        **os.environ,
+        "PYTHON_BIN": sys.executable,
+        "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+        "MAC_CONVERGENCE_SKIP_ROUTER_PROBE": "1",
+    }
+
+    # 1. Retired claude_default_model in UPSTREAM_MAP.toml fails both loop dry-run and layer gate.
+    upstream_p.write_text(
+        orig_map.replace(
+            'claude_default_model = "claude-opus-5-5"',
+            'claude_default_model = "claude-opus-4-6"',
+        ),
+        encoding="utf-8",
+    )
+    r_loop_ret = subprocess.run(
+        [
+            BASH_BIN,
+            str(loop_copy),
+            "--dry-run",
+            "--role",
+            "author",
+            "--agent",
+            "claude",
+            "--target-repo",
+            str(tmp_repo),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_loop_ret.returncode == 78, r_loop_ret.stdout + r_loop_ret.stderr
+    assert "DRY_RUN_OK" not in r_loop_ret.stdout
+    r_layer_ret = subprocess.run(
+        [BASH_BIN, str(layer_copy)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_layer_ret.returncode != 0
+
+    # 2. orca_managed_account_pools.claude = 9 fails BOTH layers.
+    upstream_p.write_text(
+        orig_map.replace(
+            "orca_managed_account_pools = { claude = 8,",
+            "orca_managed_account_pools = { claude = 9,",
+        ),
+        encoding="utf-8",
+    )
+    r_loop_p9 = subprocess.run(
+        [
+            BASH_BIN,
+            str(loop_copy),
+            "--dry-run",
+            "--role",
+            "author",
+            "--agent",
+            "claude",
+            "--target-repo",
+            str(tmp_repo),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_loop_p9.returncode == 78, r_loop_p9.stdout + r_loop_p9.stderr
+    assert "DRY_RUN_OK" not in r_loop_p9.stdout
+    r_layer_p9 = subprocess.run(
+        [BASH_BIN, str(layer_copy)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_layer_p9.returncode != 0
+    assert "orca_managed_account_pools.claude" in r_layer_p9.stderr
+
+
+def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_command(
+    tmp_path: Path,
+) -> None:
+    """All 6 separators + 8 retired wrappers fail all 4 checks; permitted cmd passes all 4."""
+    # Unit verify all 8 retired wrappers directly through tokenizer.
+    for retired in (
+        "omx",
+        "omc",
+        "omo",
+        "openclaw",
+        "oh-my-claudecode",
+        "oh-my-codex",
+        "oh-my-opencode",
+        "bmad-method",
+    ):
+        assert sync_mac_manifest.contains_retired_hook_command(f"{retired}; true"), retired
+        assert sync_mac_manifest.contains_retired_hook_command(f"echo ok && {retired}"), retired
+        assert sync_mac_manifest.contains_retired_hook_command(f"bash -c '{retired}; true'"), (
+            retired
+        )
+    assert not sync_mac_manifest.contains_retired_hook_command('echo "ok" && git status --short')
+    assert not sync_mac_manifest.contains_retired_hook_command("echo autonomous promo tomography")
+
+    separator_payloads = {
+        "semicolon": "omx; true",
+        "and": "echo ok && omx",
+        "or": "false || omx",
+        "pipe": "echo ok | omx",
+        "newline": "echo ok\nomx",
+        "subshell": "(omx; true)",
+        "cmdsub": "echo $(omx)",
+    }
+    permitted_cmd = 'echo "ok" && git status --short'
+
+    # Prepare clean doctor fake home + isolated git repo copy for sync/verify/w26 checks.
+    fake_home, mock_bin = _make_clean_doctor_home(tmp_path / "doc")
+    doc_env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/opt/homebrew/bin:/usr/bin:/bin",
+        "PYTHON_BIN": sys.executable,
+    }
+    doctor_script = SCRIPTS_DIR / "doctor-mac-foundation.sh"
+    doctor_claude = fake_home / ".claude" / "settings.json"
+
+    tmp_repo = tmp_path / "repo"
+    shutil.copytree(
+        REPO_ROOT,
+        tmp_repo,
+        ignore=shutil.ignore_patterns(
+            ".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"
+        ),
+    )
+    subprocess.run([GIT_BIN, "init", "-q", str(tmp_repo)], check=True)
+    subprocess.run(
+        [GIT_BIN, "-C", str(tmp_repo), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "config", "user.name", "Test"], check=True)
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "add", "-A"], check=True)
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "commit", "-q", "-m", "init"], check=True)
+
+    repo_claude = tmp_repo / "core" / "runtime-configs" / "claude-settings.json"
+    orig_claude_doc = json.loads(repo_claude.read_text(encoding="utf-8"))
+    verify_env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/opt/homebrew/bin:/usr/bin:/bin",
+        "PYTHON_BIN": sys.executable,
+    }
+    layer_script = tmp_repo / "scripts" / "verify_clean_install_layers.sh"
+
+    for label, cmd in separator_payloads.items():
+        # 1. doctor-mac-foundation.sh --json
+        doctor_claude.write_text(
+            json.dumps(
+                {
+                    "fastMode": False,
+                    "model": "claude-opus-5-5",
+                    "hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd}]}]},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        r_doc = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=doc_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_doc.returncode != 0, f"doctor missed {label}: {r_doc.stdout}"
+        assert any("Retired wrapper hook" in f for f in json.loads(r_doc.stdout)["failures"]), label
+
+        # 2, 3, 4: sync_mac_manifest, verify_clean_install_layers, test_wave26 scan.
+        mut_doc = dict(orig_claude_doc)
+        mut_doc["hooks"] = {"Stop": [{"hooks": [{"type": "command", "command": cmd}]}]}
+        repo_claude.write_text(json.dumps(mut_doc, indent=2) + "\n", encoding="utf-8")
+
+        hyg = sync_mac_manifest._scan_hygiene(tmp_repo)
+        assert hyg["retiring_model_hits"] >= 1, f"sync_mac_manifest missed {label}"
+        assert "core/runtime-configs/claude-settings.json" in hyg["retiring_model_files"]
+
+        r_ver = subprocess.run(
+            [BASH_BIN, str(layer_script)],
+            env=verify_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_ver.returncode != 0, f"verify_clean_install_layers missed {label}: {r_ver.stdout}"
+        assert "retired wrapper hook/MCP command" in r_ver.stderr
+
+        w26_errs = scan_repo_legacy_models(tmp_repo)
+        assert any("Retired wrapper hook/MCP" in e for e in w26_errs), (
+            f"w26 missed {label}: {w26_errs}"
+        )
+
+    # Positive control: genuine permitted command MUST PASS all 4 checks.
+    doctor_claude.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-opus-5-5",
+                "hooks": {"Stop": [{"hooks": [{"type": "command", "command": permitted_cmd}]}]},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    r_doc_ok = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=doc_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_doc_ok.returncode == 0, r_doc_ok.stdout + r_doc_ok.stderr
+    assert json.loads(r_doc_ok.stdout)["verdict"] == "PASS"
+
+    ok_doc = dict(orig_claude_doc)
+    ok_doc["hooks"] = {"Stop": [{"hooks": [{"type": "command", "command": permitted_cmd}]}]}
+    repo_claude.write_text(json.dumps(ok_doc, indent=2) + "\n", encoding="utf-8")
+    assert sync_mac_manifest._scan_hygiene(tmp_repo)["retiring_model_hits"] == 0
+    r_ver_ok = subprocess.run(
+        [BASH_BIN, str(layer_script)],
+        env=verify_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ver_ok.returncode == 0, r_ver_ok.stdout + r_ver_ok.stderr
+    assert scan_repo_legacy_models(tmp_repo) == []
+
+
+def test_p2_3_toml_tui_nux_zero_false_positive_and_template_decoded_branches(
+    tmp_path: Path,
+) -> None:
+    """TOML [tui.model_availability_nux] yields 0 hits; .toml/.json.template decode escapes."""
+    tmp_repo = tmp_path / "repo"
+    shutil.copytree(
+        REPO_ROOT,
+        tmp_repo,
+        ignore=shutil.ignore_patterns(
+            ".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"
+        ),
+    )
+    subprocess.run([GIT_BIN, "init", "-q", str(tmp_repo)], check=True)
+    subprocess.run(
+        [GIT_BIN, "-C", str(tmp_repo), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "config", "user.name", "Test"], check=True)
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "add", "-A"], check=True)
+    subprocess.run([GIT_BIN, "-C", str(tmp_repo), "commit", "-q", "-m", "init"], check=True)
+
+    fake_home, mock_bin = _make_clean_doctor_home(tmp_path / "doc")
+    verify_env = {
+        "HOME": str(fake_home),
+        "PATH": f"{mock_bin}:/opt/homebrew/bin:/usr/bin:/bin",
+        "PYTHON_BIN": sys.executable,
+    }
+    layer_script = tmp_repo / "scripts" / "verify_clean_install_layers.sh"
+
+    # 1. TOML [tui.model_availability_nux] in .toml and .toml.template MUST NOT false-positive.
+    codex_tpl = tmp_repo / "core" / "runtime-configs" / "codex-config.toml.template"
+    orig_codex = codex_tpl.read_text(encoding="utf-8")
+    codex_tpl.write_text(
+        orig_codex + '\n[tui.model_availability_nux]\n"gpt-6.2-sol" = 4\n',
+        encoding="utf-8",
+    )
+    local_toml = tmp_repo / "core" / "runtime-configs" / "local-models.example.toml"
+    orig_local = local_toml.read_text(encoding="utf-8")
+    local_toml.write_text(
+        orig_local + '\n[tui.model_availability_nux]\n"gpt-6.2-sol" = 4\n',
+        encoding="utf-8",
+    )
+    hyg_nux = sync_mac_manifest._scan_hygiene(tmp_repo)
+    assert hyg_nux["retiring_model_hits"] == 0, hyg_nux
+    assert scan_repo_legacy_models(tmp_repo) == []
+    r_ver_nux = subprocess.run(
+        [BASH_BIN, str(layer_script)],
+        env=verify_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ver_nux.returncode == 0, r_ver_nux.stdout + r_ver_nux.stderr
+    local_toml.write_text(orig_local, encoding="utf-8")
+    codex_tpl.write_text(orig_codex, encoding="utf-8")
+
+    # 2. Escaped retiring model in .toml.template MUST be caught via decoded branch.
+    codex_tpl.write_text(
+        orig_codex + '\n[profiles.escaped]\nmodel = "gpt-6.\\u0032-sol"\n',
+        encoding="utf-8",
+    )
+    hyg_toml_esc = sync_mac_manifest._scan_hygiene(tmp_repo)
+    assert hyg_toml_esc["retiring_model_hits"] >= 1
+    assert "core/runtime-configs/codex-config.toml.template" in hyg_toml_esc["retiring_model_files"]
+    assert any("codex-config.toml.template" in e for e in scan_repo_legacy_models(tmp_repo))
+    r_ver_toml_esc = subprocess.run(
+        [BASH_BIN, str(layer_script)],
+        env=verify_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ver_toml_esc.returncode != 0
+    codex_tpl.write_text(orig_codex, encoding="utf-8")
+
+    # 3. Escaped retiring model and retired wrapper hook in .json.template MUST be caught.
+    oc_tpl = tmp_repo / "core" / "runtime-configs" / "opencode.json.template"
+    orig_oc = oc_tpl.read_text(encoding="utf-8")
+    oc_tpl.write_text('{"model": "claude-opus-\\u0034-5"}\n', encoding="utf-8")
+    hyg_json_esc = sync_mac_manifest._scan_hygiene(tmp_repo)
+    assert hyg_json_esc["retiring_model_hits"] >= 1
+    assert "core/runtime-configs/opencode.json.template" in hyg_json_esc["retiring_model_files"]
+    assert any("opencode.json.template" in e for e in scan_repo_legacy_models(tmp_repo))
+    r_ver_json_esc = subprocess.run(
+        [BASH_BIN, str(layer_script)],
+        env=verify_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ver_json_esc.returncode != 0
+
+    oc_tpl.write_text(
+        json.dumps(
+            {"model": "anthropic/claude-sonnet-5-5", "hooks": {"Stop": [{"command": "omx; true"}]}}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    hyg_json_hook = sync_mac_manifest._scan_hygiene(tmp_repo)
+    assert hyg_json_hook["retiring_model_hits"] >= 1
+    assert "core/runtime-configs/opencode.json.template" in hyg_json_hook["retiring_model_files"]
+    assert any("opencode.json.template" in e for e in scan_repo_legacy_models(tmp_repo))
+    r_ver_json_hook = subprocess.run(
+        [BASH_BIN, str(layer_script)],
+        env=verify_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_ver_json_hook.returncode != 0
+    oc_tpl.write_text(orig_oc, encoding="utf-8")

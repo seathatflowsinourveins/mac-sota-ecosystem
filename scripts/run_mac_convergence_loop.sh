@@ -122,12 +122,35 @@ case "${AGENT_SELECT}" in
     ;;
 esac
 
-case "${TIMEOUT_SECS}" in
-  ""|*[^0-9]*)
-    echo "error: --timeout-secs must be a positive integer" >&2
-    exit 2
-    ;;
-esac
+parse_bounded_decimal() {
+  local field_name="$1"
+  local raw="$2"
+  local min_val="$3"
+  local max_val="$4"
+  local fail_rc="$5"
+  local out_var="$6"
+  local max_digits="${7:-3}"
+  if [ -z "${raw}" ]; then
+    printf 'FAIL-CLOSED: empty_numeric_field (%s=""; expected decimal %s..%s)\n' \
+      "${field_name}" "${min_val}" "${max_val}" >&2
+    exit "${fail_rc}"
+  fi
+  local digit_re="^[0-9]{1,${max_digits}}\$"
+  if ! [[ "${raw}" =~ ${digit_re} ]]; then
+    printf 'FAIL-CLOSED: invalid_or_oversized_numeric (%s=%s; expected bounded 1..%s-digit decimal %s..%s)\n' \
+      "${field_name}" "${raw}" "${max_digits}" "${min_val}" "${max_val}" >&2
+    exit "${fail_rc}"
+  fi
+  local parsed=$((10#${raw}))
+  if [ "${parsed}" -lt "${min_val}" ] || [ "${parsed}" -gt "${max_val}" ]; then
+    printf 'FAIL-CLOSED: numeric_out_of_bounds (%s=%s; allowed %s..%s)\n' \
+      "${field_name}" "${raw}" "${min_val}" "${max_val}" >&2
+    exit "${fail_rc}"
+  fi
+  printf -v "${out_var}" '%s' "${parsed}"
+}
+
+parse_bounded_decimal "--timeout-secs" "${TIMEOUT_SECS}" 1 86400 2 TIMEOUT_SECS 5
 
 AGY_MODEL="${MAC_CONVERGENCE_AGY_MODEL:-gemini-4-neon}"
 AGY_EFFORT="${MAC_CONVERGENCE_AGY_EFFORT:-xhigh}"
@@ -284,31 +307,66 @@ GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT="2"
 GOVERNED_CLAUDE_ORCA_POOL_MAX="8"
 if [ -f "${REPO_ROOT}/UPSTREAM_MAP.toml" ]; then
   GOVERNED_RULES_PARSED="$("${PYTHON_BIN}" - "${REPO_ROOT}/UPSTREAM_MAP.toml" <<'PY'
-import sys, tomllib
+import re, sys, tomllib
+
+retiring_re = re.compile(
+    r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
+    r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"(?:gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gemini[-_ ]?2[._-]5(?:[._-][a-z0-9]+)*|"
+    r"gpt[-_ ]?oss[-_ ]?120b|"
+    r"gpt[-_ ]?6[._-]2(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus|haiku)[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"claude[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?fable[-_ ]?5[._-]1(?:[._-][a-z0-9]+)*)(?:\b|_)",
+    re.IGNORECASE,
+)
+
 try:
     with open(sys.argv[1], "rb") as fh:
         rules = tomllib.load(fh).get("rules", {})
-    default_m = str(rules.get("claude_default_model") or "")
-    fable_m = str(rules.get("claude_fable_model") or "")
-    cap_scope = str(rules.get("claude_fable_weekly_cap_scope") or "")
-    cap_pct = int(rules.get("claude_fable_weekly_cap_pct", 0))
-    op_accts = int(rules.get("claude_active_accounts_operational_default", 0))
-    pools = rules.get("orca_managed_account_pools") or {}
-    orca_claude_max = int(pools.get("claude", 0))
+    if not isinstance(rules, dict):
+        raise ValueError("rules_not_dict")
+    default_m = rules.get("claude_default_model")
+    fable_m = rules.get("claude_fable_model")
+    cap_scope = rules.get("claude_fable_weekly_cap_scope")
+    cap_pct = rules.get("claude_fable_weekly_cap_pct")
+    op_accts = rules.get("claude_active_accounts_operational_default")
+    pools = rules.get("orca_managed_account_pools")
+    orca_claude_max = pools.get("claude") if isinstance(pools, dict) else None
 except Exception as exc:
-    print(f"ERR:{type(exc).__name__}")
+    print(f"FAIL-CLOSED: upstream_map_parse_error ({type(exc).__name__})", file=sys.stderr)
     sys.exit(2)
+
 if (
-    not default_m
+    not isinstance(default_m, str)
+    or not default_m.strip()
+    or default_m != default_m.strip()
     or default_m == "claude-fable-5-2"
-    or not fable_m
+    or "fable" in default_m.lower()
+    or retiring_re.search(default_m)
+    or not isinstance(fable_m, str)
+    or not fable_m.strip()
+    or fable_m != fable_m.strip()
+    or default_m == fable_m
+    or retiring_re.search(fable_m)
     or cap_scope != "fable_only"
-    or not (0 < cap_pct <= 50)
-    or orca_claude_max < 1
+    or type(cap_pct) is not int
+    or not (1 <= cap_pct <= 50)
+    or type(orca_claude_max) is not int
+    or not (1 <= orca_claude_max <= 8)
+    or type(op_accts) is not int
     or not (1 <= op_accts <= orca_claude_max)
 ):
-    print("ERR:POLICY_VIOLATION")
+    print(
+        f"FAIL-CLOSED: upstream_map_policy_violation ("
+        f"default={default_m!r}, fable={fable_m!r}, scope={cap_scope!r}, "
+        f"cap_pct={cap_pct!r}, op_accts={op_accts!r}, orca_claude_max={orca_claude_max!r})",
+        file=sys.stderr,
+    )
     sys.exit(78)
+
 print(default_m)
 print(fable_m)
 print(cap_scope)
@@ -330,6 +388,41 @@ EOF
 fi
 if [ -z "${MAC_CONVERGENCE_CLAUDE_MODEL:-}" ] && [ "${ROLE}" != "audit" ]; then
   CLAUDE_MODEL="${GOVERNED_CLAUDE_DEFAULT_MODEL}"
+fi
+
+revalidate_governed_upstream_rules() {
+  if [ -z "${GOVERNED_CLAUDE_DEFAULT_MODEL}" ] || [ "${GOVERNED_CLAUDE_DEFAULT_MODEL}" = "${GOVERNED_CLAUDE_FABLE_MODEL}" ] || [[ "${GOVERNED_CLAUDE_DEFAULT_MODEL}" == *[Ff][Aa][Bb][Ll][Ee]* ]]; then
+    printf 'FAIL-CLOSED: invalid_governed_claude_default_model (%s)\n' "${GOVERNED_CLAUDE_DEFAULT_MODEL}" >&2
+    exit 78
+  fi
+  if [ -z "${GOVERNED_CLAUDE_FABLE_MODEL}" ] || [ "${GOVERNED_FABLE_CAP_SCOPE}" != "fable_only" ]; then
+    printf 'FAIL-CLOSED: invalid_governed_fable_policy (model=%s scope=%s)\n' "${GOVERNED_CLAUDE_FABLE_MODEL}" "${GOVERNED_FABLE_CAP_SCOPE}" >&2
+    exit 78
+  fi
+  for _gov_model in "${GOVERNED_CLAUDE_DEFAULT_MODEL}" "${GOVERNED_CLAUDE_FABLE_MODEL}" "${CLAUDE_MODEL}"; do
+    if grep -qiE "${SUNSET_MODEL_REGEX}" <<< "${_gov_model}"; then
+      printf 'FAIL-CLOSED: retiring_governed_model_slug (%s)\n' "${_gov_model}" >&2
+      exit 78
+    fi
+  done
+  parse_bounded_decimal "UPSTREAM_MAP.rules.claude_fable_weekly_cap_pct" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" 1 50 78 GOVERNED_FABLE_WEEKLY_CAP_PCT 3
+  parse_bounded_decimal "UPSTREAM_MAP.rules.orca_managed_account_pools.claude" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" 1 8 78 GOVERNED_CLAUDE_ORCA_POOL_MAX 3
+  parse_bounded_decimal "UPSTREAM_MAP.rules.claude_active_accounts_operational_default" "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" 1 "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" 78 GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT 3
+}
+
+revalidate_governed_upstream_rules
+
+GUARDRAIL_ENFORCED="0"
+GUARDRAIL_IS_FABLE="0"
+GUARDRAIL_FABLE_WEEKLY_PCT=""
+GUARDRAIL_ACTIVE_ACCOUNTS="${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}"
+GUARDRAIL_EXPANSION_ENABLED="0"
+GUARDRAIL_EXPANSION_ACTIVE="0"
+ADMISSION_EXECUTED="0"
+ADMISSION_EXIT_CODE=""
+ADMISSION_STATUS="not_requested"
+if [ -n "${ADMISSION_CMD}" ]; then
+  ADMISSION_STATUS="configured_not_run"
 fi
 
 run_with_timeout() {
@@ -392,45 +485,86 @@ resolve_router_selection() {
 }
 
 enforce_claude_budget_guardrail() {
+  revalidate_governed_upstream_rules
+
   local claude_selected=0
   if [ "${AGENT_SELECT}" = "claude" ]; then
     claude_selected=1
   elif [ "${ROLE}" = "audit" ] && [ "${AGENT_SELECT}" = "auto" ]; then
     claude_selected=1
   fi
+
+  local weekly_pct_provided=0
+  local weekly_pct_val=""
+  local claude_weekly_pct_val=""
+  local active_accts_val="${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}"
+  local fable_accts_val=""
+  local expand_flag="${MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS:-0}"
+
+  if [ "${MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT+set}" = "set" ]; then
+    parse_bounded_decimal "MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT" "${MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT}" 0 100 78 claude_weekly_pct_val 3
+    : "${claude_weekly_pct_val}"
+  fi
+  if [ "${MAC_CONVERGENCE_FABLE_WEEKLY_PCT+set}" = "set" ]; then
+    parse_bounded_decimal "MAC_CONVERGENCE_FABLE_WEEKLY_PCT" "${MAC_CONVERGENCE_FABLE_WEEKLY_PCT}" 0 100 78 weekly_pct_val 3
+    weekly_pct_provided=1
+    GUARDRAIL_FABLE_WEEKLY_PCT="${weekly_pct_val}"
+  else
+    GUARDRAIL_FABLE_WEEKLY_PCT=""
+  fi
+  if [ "${MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS+set}" = "set" ]; then
+    parse_bounded_decimal "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS" "${MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS}" 1 "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" 78 active_accts_val 3
+  fi
+  if [ "${MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS+set}" = "set" ]; then
+    parse_bounded_decimal "MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS" "${MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS}" 1 "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" 78 fable_accts_val 3
+    if [ "${MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS+set}" != "set" ]; then
+      active_accts_val="${fable_accts_val}"
+    fi
+  fi
+
+  if [ "${expand_flag}" = "1" ]; then
+    GUARDRAIL_EXPANSION_ENABLED="1"
+  else
+    GUARDRAIL_EXPANSION_ENABLED="0"
+  fi
+  GUARDRAIL_ACTIVE_ACCOUNTS="${active_accts_val}"
+
   if [ "${claude_selected}" -ne 1 ] || [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+    GUARDRAIL_ENFORCED="0"
+    GUARDRAIL_IS_FABLE="0"
+    GUARDRAIL_EXPANSION_ACTIVE="0"
     return 0
   fi
 
-  local weekly_pct="${MAC_CONVERGENCE_FABLE_WEEKLY_PCT:-}"
-  local active_accts="${MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS:-${MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS:-}}"
+  GUARDRAIL_ENFORCED="1"
   local is_fable=0
-
   if [[ "${CLAUDE_MODEL}" == *[Ff][Aa][Bb][Ll][Ee]* ]] || [ "${CLAUDE_MODEL}" = "${GOVERNED_CLAUDE_FABLE_MODEL}" ]; then
     is_fable=1
   fi
+  GUARDRAIL_IS_FABLE="${is_fable}"
 
-  if [ -n "${active_accts}" ]; then
-    if ! [[ "${active_accts}" =~ ^[0-9]+$ ]] || [ "${active_accts}" -lt 1 ] || [ "${active_accts}" -gt "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" ]; then
-      printf 'FAIL-CLOSED: active Claude accounts out of Orca pool bounds (%s; allowed 1..%s)\n' "${active_accts}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" >&2
+  if [ "${active_accts_val}" -gt "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" ]; then
+    if [ "${expand_flag}" != "1" ]; then
+      printf 'FAIL-CLOSED: claude_accounts_expansion_required (current operational default is %s active Claude accounts until more are needed; got %s; set MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS=1 within 1..%s Orca pool to expand)\n' \
+        "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" "${active_accts_val}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" >&2
       exit 78
     fi
-    if [ "${active_accts}" -gt "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" ] && [ "${MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS:-0}" != "1" ]; then
-      printf 'FAIL-CLOSED: current operational default is %s active Claude accounts until more are needed (got %s; set MAC_CONVERGENCE_EXPAND_CLAUDE_ACCOUNTS=1 within 1..%s Orca pool to expand)\n' "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" "${active_accts}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" >&2
-      exit 78
-    fi
+    GUARDRAIL_EXPANSION_ACTIVE="1"
+  else
+    GUARDRAIL_EXPANSION_ACTIVE="0"
   fi
 
   # <= 50% weekly budget cap applies strictly to Fable (claude-fable-5-2 alone), NOT claude-opus-5-5.
+  # Explicit bounded MAC_CONVERGENCE_FABLE_WEEKLY_PCT check ALWAYS applies even when MAC_CONVERGENCE_ADMISSION_CMD is nonempty.
   if [ "${is_fable}" -eq 1 ]; then
-    if [ -n "${weekly_pct}" ]; then
-      if ! [[ "${weekly_pct}" =~ ^[0-9]+$ ]] || [ "${weekly_pct}" -gt "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" ]; then
-        printf 'FAIL-CLOSED: %s weekly budget cap exceeded (%s%% > %s%% limit; scope=%s per UPSTREAM_MAP.toml / ADR-0004)\n' "${CLAUDE_MODEL}" "${weekly_pct}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GOVERNED_FABLE_CAP_SCOPE}" >&2
-        exit 78
-      fi
+    if [ "${weekly_pct_provided}" -ne 1 ]; then
+      printf 'FAIL-CLOSED: missing_fable_weekly_pct (%s requires explicit bounded MAC_CONVERGENCE_FABLE_WEEKLY_PCT <= %s%% even when MAC_CONVERGENCE_ADMISSION_CMD/--admission-cmd is set; scope=%s)\n' \
+        "${CLAUDE_MODEL}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GOVERNED_FABLE_CAP_SCOPE}" >&2
+      exit 78
     fi
-    if [ -z "${ADMISSION_CMD}" ] && [ -z "${MAC_CONVERGENCE_FABLE_WEEKLY_PCT:-}" ]; then
-      printf 'FAIL-CLOSED: %s requires verified <= %s%% weekly budget headroom (set MAC_CONVERGENCE_FABLE_WEEKLY_PCT or --admission-cmd)\n' "${CLAUDE_MODEL}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" >&2
+    if [ "${weekly_pct_val}" -gt "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" ]; then
+      printf 'FAIL-CLOSED: fable_weekly_cap_exceeded (%s weekly budget cap exceeded: %s%% > %s%% limit; scope=%s per UPSTREAM_MAP.toml / ADR-0004)\n' \
+        "${CLAUDE_MODEL}" "${weekly_pct_val}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GOVERNED_FABLE_CAP_SCOPE}" >&2
       exit 78
     fi
   fi
@@ -438,6 +572,9 @@ enforce_claude_budget_guardrail() {
 
 if [ "${DRY_RUN}" = "1" ]; then
   enforce_claude_budget_guardrail
+  if [ -n "${ADMISSION_CMD}" ]; then
+    ADMISSION_STATUS="not_run_dry_run"
+  fi
   DRY_ROUTER_JSON="$(resolve_router_selection "--dry-run")"
   "${PYTHON_BIN}" - \
     "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" \
@@ -447,7 +584,13 @@ if [ "${DRY_RUN}" = "1" ]; then
     "${AGY_MODEL}" "${AGY_EFFORT}" "${AGY_MODE}" \
     "${CODEX_NATIVE_MODEL}" "${CODEX_NATIVE_EFFORT}" \
     "${CODEX_OLLAMA_MODEL}" "${CODEX_OLLAMA_EFFORT}" \
-    "${CLAUDE_MODEL}" <<'PY'
+    "${CLAUDE_MODEL}" \
+    "${GUARDRAIL_ENFORCED}" "${GUARDRAIL_IS_FABLE}" \
+    "${GOVERNED_CLAUDE_FABLE_MODEL}" "${GOVERNED_FABLE_CAP_SCOPE}" \
+    "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GUARDRAIL_FABLE_WEEKLY_PCT}" \
+    "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" \
+    "${GUARDRAIL_ACTIVE_ACCOUNTS}" "${GUARDRAIL_EXPANSION_ENABLED}" "${GUARDRAIL_EXPANSION_ACTIVE}" \
+    "${ADMISSION_CMD:+1}" "${ADMISSION_EXECUTED}" "${ADMISSION_EXIT_CODE}" "${ADMISSION_STATUS}" <<'PY'
 import json, pathlib, re, shutil, subprocess, sys
 from datetime import datetime, timezone
 
@@ -471,7 +614,22 @@ from datetime import datetime, timezone
     codex_ollama_model,
     codex_ollama_effort,
     claude_model,
-) = sys.argv[1:20]
+    guard_enforced,
+    guard_is_fable,
+    gov_fable_model,
+    gov_fable_scope,
+    gov_fable_cap_pct,
+    guard_fable_pct,
+    gov_op_accts,
+    gov_pool_max,
+    guard_active_accts,
+    guard_expand_enabled,
+    guard_expand_active,
+    adm_configured,
+    adm_executed,
+    adm_exit_code,
+    adm_status,
+) = sys.argv[1:35]
 router_doc = json.loads(router_raw)
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 probe_mode = "measured"
@@ -507,6 +665,9 @@ open_hits = sorted(set(open_hits))
 probe_failed = probe_mode.startswith(("probe_failed", "unavailable"))
 codex_sandbox = "workspace-write" if role == "author" else "read-only"
 claude_perm = "auto" if role == "author" else "plan"
+op_accts_i = int(gov_op_accts)
+active_accts_i = int(guard_active_accts)
+expand_active_b = guard_expand_active == "1"
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "dry_run",
@@ -528,6 +689,28 @@ doc = {
         "antigravity": agy_ok == "true",
         "codex": codex_ok == "true",
         "claude": claude_ok == "true",
+    },
+    "claude_budget_guardrail": {
+        "enforced": guard_enforced == "1",
+        "claude_model": claude_model,
+        "is_fable_launch": guard_is_fable == "1",
+        "fable_model": gov_fable_model,
+        "fable_cap_scope": gov_fable_scope,
+        "fable_weekly_cap_pct": int(gov_fable_cap_pct),
+        "fable_weekly_pct": int(guard_fable_pct) if guard_fable_pct != "" else None,
+        "operational_default_accounts": op_accts_i,
+        "orca_pool_max_accounts": int(gov_pool_max),
+        "active_accounts": active_accts_i,
+        "expansion_enabled": guard_expand_enabled == "1",
+        "expansion_active": expand_active_b,
+        "account_pool_state": f"expanded_{op_accts_i}_to_{active_accts_i}" if expand_active_b else "operational_default",
+    },
+    "admission_gate": {
+        "configured": adm_configured == "1",
+        "executed": adm_executed == "1",
+        "exit_code": int(adm_exit_code) if adm_exit_code != "" else None,
+        "status": adm_status,
+        "fable_weekly_pct_still_required": True,
     },
     "launch_routing": {
         "routine_native": [
@@ -663,6 +846,9 @@ EOF
 run_admission_gate() {
   enforce_claude_budget_guardrail
   if [ -z "${ADMISSION_CMD}" ]; then
+    ADMISSION_EXECUTED="0"
+    ADMISSION_EXIT_CODE=""
+    ADMISSION_STATUS="not_requested"
     return 0
   fi
   local adm_rc=0
@@ -670,10 +856,14 @@ run_admission_gate() {
   bash -c "${ADMISSION_CMD}" >/dev/null 2>&1
   adm_rc=$?
   set -e
+  ADMISSION_EXECUTED="1"
+  ADMISSION_EXIT_CODE="${adm_rc}"
   if [ "${adm_rc}" -ne 0 ]; then
+    ADMISSION_STATUS="held"
     printf 'HOLD: admission precheck refused launch (exit=%s)\n' "${adm_rc}" >&2
     exit "${adm_rc}"
   fi
+  ADMISSION_STATUS="passed"
 }
 
 run_agy_worker() {
@@ -815,6 +1005,9 @@ if [ "${ROLE}" = "audit" ]; then
   case "${AGENT_SELECT}" in
     auto)
       if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ]; then
+        if [ -n "${ADMISSION_CMD}" ]; then
+          ADMISSION_STATUS="skipped_offline"
+        fi
         run_codex_bg
         printf '0 skipped_offline\n' > "${WORKDIR}/claude.meta"
         printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/claude.out"
@@ -831,6 +1024,8 @@ if [ "${ROLE}" = "audit" ]; then
     codex)
       if [ "${MAC_CONVERGENCE_OFFLINE:-0}" != "1" ]; then
         run_admission_gate
+      elif [ -n "${ADMISSION_CMD}" ]; then
+        ADMISSION_STATUS="skipped_offline"
       fi
       run_codex_bg
       SELECTED_RUNTIMES="codex"
@@ -852,6 +1047,9 @@ else
   case "${AGENT_SELECT}" in
     auto)
       if [ "${MAC_CONVERGENCE_OFFLINE:-0}" = "1" ] || { [ "${AGY_AVAIL}" != "true" ] && [ "${ROUTER_ROUTE}" = "local_ollama" ]; }; then
+        if [ -n "${ADMISSION_CMD}" ]; then
+          ADMISSION_STATUS="skipped_offline"
+        fi
         if [ "${ROUTER_ROUTE}" = "local_ollama" ] && [ -n "${ROUTER_ENDPOINT}" ] && [ "${CODEX_AVAIL}" = "true" ]; then
           MAC_CONVERGENCE_OFFLINE=1 run_codex_bg
           SELECTED_RUNTIMES="codex"
@@ -874,6 +1072,8 @@ else
     codex)
       if [ "${MAC_CONVERGENCE_OFFLINE:-0}" != "1" ] && [ "${MAC_CONVERGENCE_PREFER_ROUTER:-0}" != "1" ]; then
         run_admission_gate
+      elif [ -n "${ADMISSION_CMD}" ]; then
+        ADMISSION_STATUS="skipped_offline"
       fi
       run_codex_bg
       SELECTED_RUNTIMES="codex"
@@ -909,7 +1109,13 @@ fi
 
 "${PYTHON_BIN}" - \
   "${AUDIT_DIR}" "${TARGET_REPO}" "${REPO_ROOT}" "${WORKDIR}" "${STATUS_FILE}" \
-  "${ONCE}" "${HEAVY_STATUS}" "${FAIL_ON_ADVISORY_GAPS}" "${ROLE}" "${AGENT_SELECT}" "${SELECTED_RUNTIMES}" <<'PY'
+  "${ONCE}" "${HEAVY_STATUS}" "${FAIL_ON_ADVISORY_GAPS}" "${ROLE}" "${AGENT_SELECT}" "${SELECTED_RUNTIMES}" \
+  "${CLAUDE_MODEL}" "${GUARDRAIL_ENFORCED}" "${GUARDRAIL_IS_FABLE}" \
+  "${GOVERNED_CLAUDE_FABLE_MODEL}" "${GOVERNED_FABLE_CAP_SCOPE}" \
+  "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GUARDRAIL_FABLE_WEEKLY_PCT}" \
+  "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" \
+  "${GUARDRAIL_ACTIVE_ACCOUNTS}" "${GUARDRAIL_EXPANSION_ENABLED}" "${GUARDRAIL_EXPANSION_ACTIVE}" \
+  "${ADMISSION_CMD:+1}" "${ADMISSION_EXECUTED}" "${ADMISSION_EXIT_CODE}" "${ADMISSION_STATUS}" <<'PY'
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 from datetime import datetime, timezone
 
@@ -924,6 +1130,24 @@ fail_on_advisory = sys.argv[8] == "1"
 role = sys.argv[9]
 agent_requested = sys.argv[10]
 selected_runtimes = [r for r in sys.argv[11].split(",") if r]
+(
+    claude_model,
+    guard_enforced,
+    guard_is_fable,
+    gov_fable_model,
+    gov_fable_scope,
+    gov_fable_cap_pct,
+    guard_fable_pct,
+    gov_op_accts,
+    gov_pool_max,
+    guard_active_accts,
+    guard_expand_enabled,
+    guard_expand_active,
+    adm_configured,
+    adm_executed,
+    adm_exit_code,
+    adm_status,
+) = sys.argv[12:28]
 
 gaps = []
 worker_failures = []
@@ -1096,6 +1320,9 @@ if router_probe_file.is_file():
     except (OSError, json.JSONDecodeError):
         router_probe_doc = {}
 
+op_accts_i = int(gov_op_accts)
+active_accts_i = int(guard_active_accts)
+expand_active_b = guard_expand_active == "1"
 doc = {
     "schema_version": "mac.convergence-loop-status.v1",
     "mode": "once" if once_flag else "loop",
@@ -1110,6 +1337,28 @@ doc = {
     "active_model_route": router_probe_doc.get("active_route"),
     "active_model_endpoint": router_probe_doc.get("active_endpoint"),
     "router_probe": router_probe_doc,
+    "claude_budget_guardrail": {
+        "enforced": guard_enforced == "1",
+        "claude_model": claude_model,
+        "is_fable_launch": guard_is_fable == "1",
+        "fable_model": gov_fable_model,
+        "fable_cap_scope": gov_fable_scope,
+        "fable_weekly_cap_pct": int(gov_fable_cap_pct),
+        "fable_weekly_pct": int(guard_fable_pct) if guard_fable_pct != "" else None,
+        "operational_default_accounts": op_accts_i,
+        "orca_pool_max_accounts": int(gov_pool_max),
+        "active_accounts": active_accts_i,
+        "expansion_enabled": guard_expand_enabled == "1",
+        "expansion_active": expand_active_b,
+        "account_pool_state": f"expanded_{op_accts_i}_to_{active_accts_i}" if expand_active_b else "operational_default",
+    },
+    "admission_gate": {
+        "configured": adm_configured == "1",
+        "executed": adm_executed == "1",
+        "exit_code": int(adm_exit_code) if adm_exit_code != "" else None,
+        "status": adm_status,
+        "fable_weekly_pct_still_required": True,
+    },
     "manifest_check_ok": manifest_ok,
     "harness_eval_ok": harness_eval_ok,
     "mechanical_gaps": gaps,
