@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-12-14"
+verified_date = "2026-12-16"
 
 [rules]
 platform_target = "darwin-arm64"

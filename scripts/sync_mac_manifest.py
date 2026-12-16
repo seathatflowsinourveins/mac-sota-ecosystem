@@ -73,6 +73,37 @@ _RETIRING_MODEL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_RETIRED_HOOK_WRAPPER_RE = re.compile(
+    r"(?:^|[/\s\"'=])(?:omc|omx|openclaw|oh-my-claudecode|oh-my-codex|bmad-method)"
+    r"(?:\.(?:sh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1))?(?:$|[\s\"':])",
+    re.IGNORECASE,
+)
+
+
+def _iter_structured_strings(
+    obj: Any,
+    path: tuple[str, ...] = (),
+    *,
+    skip_tui_nux: bool = False,
+) -> list[tuple[tuple[str, ...], str]]:
+    """Collect (key_path, text) tuples from decoded JSON/TOML structures."""
+    out: list[tuple[tuple[str, ...], str]] = []
+    if isinstance(obj, dict):
+        if skip_tui_nux and path == ("tui", "model_availability_nux"):
+            return out
+        for k, v in obj.items():
+            ks = str(k)
+            child_path = (*path, ks)
+            if not (skip_tui_nux and child_path == ("tui", "model_availability_nux")):
+                out.append((child_path, ks))
+                out.extend(_iter_structured_strings(v, child_path, skip_tui_nux=skip_tui_nux))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_iter_structured_strings(item, path, skip_tui_nux=skip_tui_nux))
+    elif isinstance(obj, str):
+        out.append((path, obj))
+    return out
+
 
 def _normalize_text(raw: bytes) -> bytes:
     return raw.replace(b"\r\n", b"\n")
@@ -295,6 +326,10 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
             "scripts",
             "templates",
             ".github",
+            "core/CHARTER.md",
+            "core/fnox.toml.template",
+            "core/mcp_config.global.json.template",
+            "core/mise.config.toml",
             "UPSTREAM_MAP.toml",
             "mise.toml",
             "pyproject.toml",
@@ -319,6 +354,10 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
             "plugins",
             "templates",
             "evals",
+            "core/CHARTER.md",
+            "core/fnox.toml.template",
+            "core/mcp_config.global.json.template",
+            "core/mise.config.toml",
             "UPSTREAM_MAP.toml",
             "mise.toml",
             "pyproject.toml",
@@ -328,8 +367,34 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
         if path.suffix in {".md", ".svg"}:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if _RETIRING_MODEL_RE.search(text):
-            retiring_files.append(path.relative_to(repo_root).as_posix())
+        rel = path.relative_to(repo_root).as_posix()
+        matched_retiring = bool(_RETIRING_MODEL_RE.search(text))
+        matched_hook_wrapper = False
+        parsed_obj: Any = None
+        is_toml = False
+        if path.suffix == ".json":
+            try:
+                parsed_obj = json.loads(text)
+            except json.JSONDecodeError:
+                parsed_obj = None
+        elif path.suffix == ".toml":
+            is_toml = True
+            try:
+                parsed_obj = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                parsed_obj = None
+        if parsed_obj is not None:
+            for key_path, s_val in _iter_structured_strings(parsed_obj, skip_tui_nux=is_toml):
+                if _RETIRING_MODEL_RE.search(s_val):
+                    matched_retiring = True
+                if (
+                    rel != "UPSTREAM_MAP.toml"
+                    and any(kp in {"hooks", "mcpServers", "mcp_servers"} for kp in key_path)
+                    and _RETIRED_HOOK_WRAPPER_RE.search(s_val)
+                ):
+                    matched_hook_wrapper = True
+        if matched_retiring or matched_hook_wrapper:
+            retiring_files.append(rel)
 
     return {
         "mac_broker_ports": len(broker_hits),
@@ -344,6 +409,10 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
 def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]:
     candidates: list[Path] = []
     for fixed in (
+        "core/CHARTER.md",
+        "core/fnox.toml.template",
+        "core/mcp_config.global.json.template",
+        "core/mise.config.toml",
         "UPSTREAM_MAP.toml",
         "UPSTREAM.md",
         "REVIEW.md",
@@ -378,6 +447,7 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         if p.is_file():
             candidates.append(p)
     for pattern in (
+        "core/runtime-configs/*",
         "docs/adr/ADR-*.md",
         "plugins/*/plugin.json",
         "plugins/*/mcp_config.json",

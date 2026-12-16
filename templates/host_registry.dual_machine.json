@@ -1,7 +1,7 @@
 {
   "$schema": "./registry.schema.json",
   "schema_version": 1,
-  "as_of": "2026-12-14",
+  "as_of": "2026-12-16",
   "scope": "Bidirectional dual-machine host registry (2026-12-08) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
   "machines": {
     "threadripper-4090": {

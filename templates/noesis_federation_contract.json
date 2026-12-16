@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-14",
+  "as_of": "2026-12-16",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -69,14 +69,16 @@
           "workflows": ["/code-review", "/eval-builder"],
           "isolation_flag": "--bare"
         },
-        "agy_and_gemini_cli_0_72_0": {
+        "agy_1_5_30_and_gemini_cli_0_72_0": {
+          "agy_version": "1.5.30",
+          "agy_swarm_coordination": "/swarm",
+          "gemini_cli_version": "0.72.0",
           "models": [
             "gemini-4-neon",
             "gemini-4-hydrogen",
             "gemini-4-carbon",
             "gemini-embedding-2"
-          ],
-          "swarm_coordination": "/swarm"
+          ]
         },
         "orca_managed_account_pools": {
           "claude": 8,
@@ -88,7 +90,8 @@
           "fnox_age_encrypted": true,
           "omniroute_loopback_url": "http://127.0.0.1:20128",
           "omniroute_binding": "omniroute-direct",
-          "api_key_only": true,
+          "interactive_oauth_admitted": false,
+          "mac_banked_api_credential_kind": "api-key",
           "combo_routing_permitted": false,
           "emergency_fallback_required_false": true
         }

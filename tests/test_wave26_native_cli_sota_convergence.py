@@ -16,7 +16,6 @@ from scripts import sync_mac_manifest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
 GIT_BIN = shutil.which("git") or "/usr/bin/git"
 GREP_BIN = shutil.which("grep") or "/usr/bin/grep"
@@ -35,8 +34,9 @@ LEGACY_MODEL_RE = re.compile(
     re.IGNORECASE,
 )
 
-LEGACY_WRAPPER_PACKAGE_RE = re.compile(
-    r"\b(?:oh-my-claudecode|oh-my-codex|bmad-method)\b",
+LEGACY_WRAPPER_RE = re.compile(
+    r"(?:^|[/\s\"'=])(?:omc|omx|openclaw|oh-my-claudecode|oh-my-codex|bmad-method)"
+    r"(?:\.(?:sh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1))?(?:$|[\s\"':])",
     re.IGNORECASE,
 )
 
@@ -162,52 +162,99 @@ def _load_upstream_cfg() -> dict[str, Any]:
     return tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
 
 
-def _validate_fable_cap_policy(
-    *,
-    claude_default_model: str,
-    fable_weekly_cap_pct: int,
-    fable_active_accounts_max: int,
-    orca_claude_pool: int,
-) -> list[str]:
-    errors: list[str] = []
-    if claude_default_model == "claude-fable-5-2":
-        errors.append("default Claude model must not burn claude-fable-5-2 automatically")
-    if not (0 < fable_weekly_cap_pct <= 50):
-        errors.append(f"fable weekly cap must stay <= 50%, got {fable_weekly_cap_pct}")
-    if fable_active_accounts_max > orca_claude_pool or fable_active_accounts_max > 2:
-        errors.append(f"fable active accounts exceeded limit: {fable_active_accounts_max}")
-    return errors
+def _iter_strings(obj: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            out.append(str(k))
+            out.extend(_iter_strings(v))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_iter_strings(item))
+    elif isinstance(obj, str):
+        out.append(obj)
+    return out
 
 
-def test_zero_legacy_models_and_retired_wrappers_across_repo() -> None:
-    scan_roots = (
-        REPO_ROOT / "core",
-        REPO_ROOT / "launchd",
-        REPO_ROOT / "plugins",
-        REPO_ROOT / "templates",
-        REPO_ROOT / "evals",
-        REPO_ROOT / "UPSTREAM_MAP.toml",
-        REPO_ROOT / "mise.toml",
-        REPO_ROOT / "pyproject.toml",
+def test_zero_legacy_models_and_retired_wrappers_across_repo_and_manifest_seals() -> None:
+    ls_proc = subprocess.run(
+        [
+            GIT_BIN,
+            "-C",
+            str(REPO_ROOT),
+            "ls-files",
+            "-co",
+            "--exclude-standard",
+            "core",
+            "launchd",
+            "plugins",
+            "templates",
+            "evals",
+            "UPSTREAM_MAP.toml",
+            "mise.toml",
+            "pyproject.toml",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
     )
-    for root in scan_roots:
-        files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file()]
-        for path in files:
-            text = path.read_text(encoding="utf-8")
-            assert not LEGACY_MODEL_RE.search(text), f"Legacy model found in {path}"
-            assert not sync_mac_manifest._RETIRING_MODEL_RE.search(text), (
-                f"Retiring model matched in {path}"
-            )
-            if path.name != "UPSTREAM_MAP.toml":
-                assert not LEGACY_WRAPPER_PACKAGE_RE.search(text), (
-                    f"Legacy wrapper token found in {path}"
+    for rel in ls_proc.stdout.splitlines():
+        path = REPO_ROOT / rel
+        if not path.is_file() or path.suffix.lower() in {".png", ".svg", ".ico", ".woff2"}:
+            continue
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        assert not LEGACY_MODEL_RE.search(text), f"Legacy model found in {rel}"
+        assert not sync_mac_manifest._RETIRING_MODEL_RE.search(text), (
+            f"Retiring model matched in {rel}"
+        )
+        if rel != "UPSTREAM_MAP.toml" and path.suffix in {".json", ".toml"}:
+            parsed: Any = json.loads(text) if path.suffix == ".json" else tomllib.loads(text)
+            for kp, s_val in sync_mac_manifest._iter_structured_strings(
+                parsed, skip_tui_nux=(path.suffix == ".toml")
+            ):
+                assert not sync_mac_manifest._RETIRING_MODEL_RE.search(s_val), (
+                    f"Decoded retiring model in {rel}:{kp}"
                 )
+                if any(k in {"hooks", "mcpServers", "mcp_servers"} for k in kp):
+                    assert not LEGACY_WRAPPER_RE.search(s_val), (
+                        f"Retired wrapper hook/MCP in {rel}:{kp}"
+                    )
 
     upstream = _load_upstream_cfg()
     banned = {str(p).lower() for p in upstream["rules"]["banned_packages"]}
     assert "bmad-method" in banned
-    m2_rejected = set(upstream["layers"]["M2"]["rejected_overlaps"])
-    assert "legacy-omx-omc-stop-hooks" in m2_rejected
+    assert "legacy-omx-omc-stop-hooks" in set(upstream["layers"]["M2"]["rejected_overlaps"])
+    # Validate UPSTREAM_MAP active pins, pinned skills, and layer winners have 0 wrapper aliases.
+    for section in ("pins", "pinned_skills"):
+        for s_val in _iter_strings(upstream.get(section, {})):
+            assert not LEGACY_WRAPPER_RE.search(s_val), f"Wrapper leak in UPSTREAM_MAP.{section}"
+    for layer_name, layer_cfg in upstream.get("layers", {}).items():
+        if isinstance(layer_cfg, dict):
+            for s_val in _iter_strings(layer_cfg.get("winners", [])):
+                assert not LEGACY_WRAPPER_RE.search(s_val), (
+                    f"Wrapper leak in UPSTREAM_MAP.layers.{layer_name}.winners"
+                )
+
+    manifest = json.loads(
+        (REPO_ROOT / sync_mac_manifest.MANIFEST_FILENAME).read_text(encoding="utf-8")
+    )
+    tracked_paths = {item["path"] for item in manifest["tracked_inputs"]}
+    for required_core in (
+        "core/CHARTER.md",
+        "core/fnox.toml.template",
+        "core/mcp_config.global.json.template",
+        "core/mise.config.toml",
+        "core/runtime-configs/antigravity-cli-settings.json",
+        "core/runtime-configs/claude-settings.json",
+        "core/runtime-configs/codex-config.toml.template",
+        "core/runtime-configs/local-models.example.toml",
+        "core/runtime-configs/opencode.json.template",
+    ):
+        assert required_core in tracked_paths, f"{required_core} unsealed in convergence manifest"
 
 
 @pytest.mark.parametrize(
@@ -253,6 +300,8 @@ def test_retiring_model_matcher_rejects_legacy_counterexamples(legacy_model: str
         "claude-fable-5-2",
         "argon2id",
         "claude-404",
+        "gpt-6.20",
+        "gemini-2.50",
     ],
 )
 def test_retiring_model_matcher_preserves_frontier_and_safe_tokens(allowed_model: str) -> None:
@@ -261,11 +310,63 @@ def test_retiring_model_matcher_preserves_frontier_and_safe_tokens(allowed_model
     )
 
 
-def test_doctor_fails_closed_on_legacy_models_and_passes_clean_home(tmp_path: Path) -> None:
+def test_sync_mac_manifest_hygiene_catches_json_unicode_escapes_and_hook_wrappers(
+    tmp_path: Path,
+) -> None:
+    # Copy minimal clean hygiene tree to tmp_path.
+    for rel in ("UPSTREAM_MAP.toml", "mise.toml", "pyproject.toml"):
+        dst = tmp_path / rel
+        dst.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+    for subdir in ("core", "launchd", "plugins", "templates", "evals"):
+        shutil.copytree(REPO_ROOT / subdir, tmp_path / subdir)
+
+    assert sync_mac_manifest._scan_hygiene(tmp_path)["retiring_model_hits"] == 0
+
+    claude_tpl = tmp_path / "core" / "runtime-configs" / "claude-settings.json"
+    saved = claude_tpl.read_text(encoding="utf-8")
+
+    # 1. JSON unicode escape bypass (\u0034 == '4') MUST still be caught.
+    claude_tpl.write_text('{"model": "claude-opus-\\u0034-5"}\n', encoding="utf-8")
+    escaped_res = sync_mac_manifest._scan_hygiene(tmp_path)
+    assert escaped_res["retiring_model_hits"] >= 1
+    assert "core/runtime-configs/claude-settings.json" in escaped_res["retiring_model_files"]
+
+    # 2. Bare retired wrapper alias in Stop hooks MUST be caught.
+    claude_tpl.write_text(
+        json.dumps(
+            {
+                "model": "claude-opus-5-5",
+                "hooks": {"Stop": [{"command": "omx --flush"}]},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    hook_res = sync_mac_manifest._scan_hygiene(tmp_path)
+    assert hook_res["retiring_model_hits"] >= 1
+    assert "core/runtime-configs/claude-settings.json" in hook_res["retiring_model_files"]
+    claude_tpl.write_text(saved, encoding="utf-8")
+
+
+def test_doctor_handles_tui_nux_and_fails_closed_on_escaped_models_and_hooks(
+    tmp_path: Path,
+) -> None:
     fake_home, mock_bin = _make_clean_doctor_home(tmp_path)
     doctor_script = SCRIPTS_DIR / "doctor-mac-foundation.sh"
     env = {"HOME": str(fake_home), "PATH": f"{mock_bin}:/usr/bin:/bin"}
 
+    # Codex [tui.model_availability_nux] historical key "gpt-6.2-sol" = 4 MUST NOT false-positive.
+    codex_cfg = fake_home / ".codex" / "config.toml"
+    clean_toml = (
+        'model = "gpt-6.3-astra"\n'
+        'model_reasoning_effort = "high"\n'
+        'service_tier = "default"\n'
+        "[features]\n"
+        "fast_mode = false\n"
+        "[tui.model_availability_nux]\n"
+        '"gpt-6.2-sol" = 4\n'
+    )
+    codex_cfg.write_text(clean_toml, encoding="utf-8")
     clean = subprocess.run(
         [BASH_BIN, str(doctor_script), "--json"],
         env=env,
@@ -278,10 +379,36 @@ def test_doctor_fails_closed_on_legacy_models_and_passes_clean_home(tmp_path: Pa
     assert clean_doc["verdict"] == "PASS"
     assert clean_doc["fail_count"] == 0
 
+    # Active profile legacy model MUST still fail closed.
+    codex_cfg.write_text(
+        clean_toml + '\n[profiles.legacy]\nmodel = "gpt-6.2-sol"\n',
+        encoding="utf-8",
+    )
+    bad_toml = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_toml.returncode != 0
+    assert any(
+        "Sunset 2026-11-30 model slug detected" in m
+        for m in json.loads(bad_toml.stdout)["failures"]
+    )
+    codex_cfg.write_text(clean_toml, encoding="utf-8")
+
+    # Plaintext and JSON unicode-escaped legacy models MUST fail closed.
     agy_cfg = fake_home / ".gemini" / "antigravity-cli" / "settings.json"
     agy_cfg.parent.mkdir(parents=True, exist_ok=True)
-    for bad_model in ("gemini-2.5-pro", "gpt-6.2-astra", "claude-4.6", "opus-4.5"):
-        agy_cfg.write_text(json.dumps({"model": bad_model}) + "\n", encoding="utf-8")
+    for bad_payload in (
+        json.dumps({"model": "gemini-2.5-pro"}),
+        json.dumps({"model": "gpt-6.2-astra"}),
+        json.dumps({"model": "claude-4.6"}),
+        json.dumps({"model": "opus-4.5"}),
+        '{"model": "claude-opus-\\u0034-5"}',
+    ):
+        agy_cfg.write_text(bad_payload + "\n", encoding="utf-8")
         bad = subprocess.run(
             [BASH_BIN, str(doctor_script), "--json"],
             env=env,
@@ -289,13 +416,54 @@ def test_doctor_fails_closed_on_legacy_models_and_passes_clean_home(tmp_path: Pa
             text=True,
             check=False,
         )
-        assert bad.returncode != 0, f"doctor must reject legacy model {bad_model!r}"
+        assert bad.returncode != 0, f"doctor must reject legacy payload {bad_payload!r}"
         bad_doc = json.loads(bad.stdout)
         assert any("Sunset 2026-11-30 model slug detected" in msg for msg in bad_doc["failures"]), (
             bad_doc
         )
+    agy_cfg.unlink()
 
-    # Verify convergence loop SUNSET_MODEL_REGEX parity via macOS grep -E.
+    # Bare retired wrapper executable (omc/omx/openclaw) in active Stop hooks MUST fail closed.
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-opus-5-5",
+                "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "omx --stop"}]}]},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    bad_hook = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_hook.returncode != 0
+    assert any("Retired wrapper hook" in msg for msg in json.loads(bad_hook.stdout)["failures"])
+    claude_cfg.write_text(
+        json.dumps({"fastMode": False, "model": "claude-opus-5-5"}) + "\n", encoding="utf-8"
+    )
+
+    hooks_json = fake_home / ".gemini" / "config" / "hooks.json"
+    hooks_json.write_text(
+        json.dumps({"Stop": [{"command": "openclaw hook-run"}]}), encoding="utf-8"
+    )
+    bad_g_hook = subprocess.run(
+        [BASH_BIN, str(doctor_script), "--json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_g_hook.returncode != 0
+    assert any("Retired wrapper hook" in msg for msg in json.loads(bad_g_hook.stdout)["failures"])
+
+    # Verify convergence loop SUNSET_MODEL_REGEX parity via grep -E.
     loop_text = (SCRIPTS_DIR / "run_mac_convergence_loop.sh").read_text(encoding="utf-8")
     m = re.search(r"^SUNSET_MODEL_REGEX='([^']+)'$", loop_text, re.MULTILINE)
     assert m is not None
@@ -362,6 +530,7 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     contract = json.loads(
         (REPO_ROOT / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8")
     )
+    assert contract["as_of"] == "2026-12-16"
     baselines = contract["peers"]["mac"]["harness_version_policy"]["recorded_mac_harnesses"]
     assert baselines["claude"] == "2.1.348"
     assert baselines["codex"] == "0.177.3"
@@ -374,13 +543,18 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     assert gov["codex_0_177_3"]["commands"] == ["codex review", "codex exec", "codex doctor"]
     assert gov["claude_2_1_348"]["workflows"] == ["/code-review", "/eval-builder"]
     assert gov["claude_2_1_348"]["isolation_flag"] == "--bare"
-    assert gov["agy_and_gemini_cli_0_72_0"]["models"] == [
+    agy_gem = gov["agy_1_5_30_and_gemini_cli_0_72_0"]
+    assert agy_gem["agy_version"] == "1.5.30"
+    assert agy_gem["agy_swarm_coordination"] == "/swarm"
+    assert agy_gem["gemini_cli_version"] == "0.72.0"
+    assert agy_gem["models"] == [
         "gemini-4-neon",
         "gemini-4-hydrogen",
         "gemini-4-carbon",
         "gemini-embedding-2",
     ]
-    assert gov["agy_and_gemini_cli_0_72_0"]["swarm_coordination"] == "/swarm"
+    assert gov["banked_api_governance"]["interactive_oauth_admitted"] is False
+    assert gov["banked_api_governance"]["mac_banked_api_credential_kind"] == "api-key"
 
     review_md = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
     adr4 = (REPO_ROOT / "docs" / "adr" / "ADR-0004.md").read_text(encoding="utf-8")
@@ -412,7 +586,9 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     assert "/eval-builder" in adr5 and "--bare" in adr5
 
 
-def test_fable_50_pct_cap_and_multi_account_pool_governance(tmp_path: Path) -> None:
+def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
+    tmp_path: Path,
+) -> None:
     claude_cfg = json.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "claude-settings.json").read_text(
             encoding="utf-8"
@@ -420,51 +596,19 @@ def test_fable_50_pct_cap_and_multi_account_pool_governance(tmp_path: Path) -> N
     )
     assert claude_cfg["model"] == "claude-opus-5-5"
     assert claude_cfg["fastMode"] is False
-    assert "claude-opus-5-5" in claude_cfg["modelSettings"]
+    assert claude_cfg["effortLevel"] == "xhigh"
+    assert claude_cfg["fallbackModel"] == ["sonnet"]
+    assert claude_cfg["modelSettings"]["claude-opus-5-5"]["effortLevel"] == "xhigh"
     assert "claude-fable-5-2" in claude_cfg["modelSettings"]
 
     upstream = _load_upstream_cfg()
+    assert upstream["verified_date"] == "2026-12-16"
     rules = upstream["rules"]
     assert rules["claude_default_model"] == "claude-opus-5-5"
     assert rules["claude_fable_model"] == "claude-fable-5-2"
     assert rules["claude_fable_weekly_cap_pct"] == 50
     assert rules["claude_fable_active_accounts_max"] == 2
     assert rules["orca_managed_account_pools"] == EXPECTED_ORCA_POOLS
-
-    contract = json.loads(
-        (REPO_ROOT / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8")
-    )
-    gov = contract["peers"]["mac"]["native_cli_and_pool_governance"]
-    assert gov["orca_managed_account_pools"] == EXPECTED_ORCA_POOLS
-    assert (
-        _validate_fable_cap_policy(
-            claude_default_model=claude_cfg["model"],
-            fable_weekly_cap_pct=rules["claude_fable_weekly_cap_pct"],
-            fable_active_accounts_max=rules["claude_fable_active_accounts_max"],
-            orca_claude_pool=rules["orca_managed_account_pools"]["claude"],
-        )
-        == []
-    )
-
-    # Negative controls: > 50% Fable cap, > 2 active accounts, or Fable-by-default MUST fail.
-    assert _validate_fable_cap_policy(
-        claude_default_model="claude-fable-5-2",
-        fable_weekly_cap_pct=50,
-        fable_active_accounts_max=2,
-        orca_claude_pool=8,
-    )
-    assert _validate_fable_cap_policy(
-        claude_default_model="claude-opus-5-5",
-        fable_weekly_cap_pct=65,
-        fable_active_accounts_max=2,
-        orca_claude_pool=8,
-    )
-    assert _validate_fable_cap_policy(
-        claude_default_model="claude-opus-5-5",
-        fable_weekly_cap_pct=50,
-        fable_active_accounts_max=3,
-        orca_claude_pool=8,
-    )
 
     fnox_tpl = tomllib.loads((REPO_ROOT / "core" / "fnox.toml.template").read_text("utf-8"))
     assert fnox_tpl["default_provider"] == "age"
@@ -473,15 +617,13 @@ def test_fable_50_pct_cap_and_multi_account_pool_governance(tmp_path: Path) -> N
         assert entry["provider"] == "age"
         assert "value" not in entry
 
-    # Verify run_mac_convergence_loop.sh defaults non-audit Claude to claude-opus-5-5 and
-    # honors explicit MAC_CONVERGENCE_CLAUDE_MODEL opt-in override without burning Fable by default.
     fake_bin = tmp_path / "fake_bin"
     fake_bin.mkdir()
     capture = tmp_path / "claude_args.jsonl"
     fake_claude = fake_bin / "claude"
     fake_claude.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, os, pathlib, sys\n"
+        "import json, os, sys\n"
         "if '--version' in sys.argv:\n"
         "    print('2.1.348 (Claude Code)')\n"
         "    sys.exit(0)\n"
@@ -494,10 +636,9 @@ def test_fable_50_pct_cap_and_multi_account_pool_governance(tmp_path: Path) -> N
         encoding="utf-8",
     )
     fake_claude.chmod(0o755)
-    for ok_cmd in ("lsof",):
-        p = fake_bin / ok_cmd
-        p.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
-        p.chmod(0o755)
+    p = fake_bin / "lsof"
+    p.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+    p.chmod(0o755)
 
     target_repo = tmp_path / "target_repo"
     target_repo.mkdir()
@@ -518,46 +659,68 @@ def test_fable_50_pct_cap_and_multi_account_pool_governance(tmp_path: Path) -> N
         "MAC_CONVERGENCE_STATE_DIR": str(tmp_path / "state"),
         "MAC_CONVERGENCE_SKIP_ROUTER_PROBE": "1",
     }
-    res_def = subprocess.run(
-        [
-            BASH_BIN,
-            str(loop_script),
-            "--once",
-            "--role",
-            "author",
-            "--agent",
-            "claude",
-            "--prompt",
-            "Check default",
-            "--target-repo",
-            str(target_repo),
-        ],
-        env=base_env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+
+    def run_loop(extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                BASH_BIN,
+                str(loop_script),
+                "--once",
+                "--role",
+                "author",
+                "--agent",
+                "claude",
+                "--prompt",
+                "Check Fable guardrail",
+                "--target-repo",
+                str(target_repo),
+            ],
+            env={**base_env, **(extra_env or {})},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # 1. Default routine launch uses claude-opus-5-5 cleanly (0% Fable burn).
+    res_def = run_loop()
     assert res_def.returncode == 0, res_def.stdout + res_def.stderr
-    res_ov = subprocess.run(
-        [
-            BASH_BIN,
-            str(loop_script),
-            "--once",
-            "--role",
-            "author",
-            "--agent",
-            "claude",
-            "--prompt",
-            "Check explicit override",
-            "--target-repo",
-            str(target_repo),
-        ],
-        env={**base_env, "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2"},
-        capture_output=True,
-        text=True,
-        check=False,
+
+    # 2. Unverified claude-fable-5-2 override (without admission/weekly_pct) fails closed (78).
+    res_unverified = run_loop({"MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2"})
+    assert res_unverified.returncode == 78, res_unverified.stdout + res_unverified.stderr
+
+    # 3. Fable weekly cap > 50% OR > 2 active accounts fails closed (78).
+    res_over_pct = run_loop(
+        {
+            "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+            "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "51",
+            "MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS": "2",
+        }
     )
-    assert res_ov.returncode == 0, res_ov.stdout + res_ov.stderr
+    assert res_over_pct.returncode == 78
+
+    res_over_accts = run_loop(
+        {
+            "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+            "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "25",
+            "MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS": "3",
+        }
+    )
+    assert res_over_accts.returncode == 78
+
+    # 4. General Claude/Max weekly cap > 50% even on default claude-opus-5-5 fails closed (78).
+    res_opus_over = run_loop({"MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT": "55"})
+    assert res_opus_over.returncode == 78
+
+    # 5. Verified claude-fable-5-2 within <= 50% and <= 2 active accounts succeeds.
+    res_ok_fable = run_loop(
+        {
+            "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2",
+            "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "40",
+            "MAC_CONVERGENCE_FABLE_ACTIVE_ACCOUNTS": "2",
+        }
+    )
+    assert res_ok_fable.returncode == 0, res_ok_fable.stdout + res_ok_fable.stderr
 
     calls = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
     assert len(calls) == 2
@@ -583,22 +746,38 @@ def test_loopback_zero_broker_and_bounded_adr_invariants() -> None:
     assert routing["consumer_oauth_proxy_banned"] is True
 
     probe = SCRIPTS_DIR / "model_router_probe.sh"
+    ok_probe = subprocess.run(
+        [BASH_BIN, str(probe), "--dry-run"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok_probe.returncode == 0, ok_probe.stdout + ok_probe.stderr
+    probe_doc = json.loads(ok_probe.stdout)
+    assert probe_doc["probes"]["omniroute_direct"]["base_url"] == "http://127.0.0.1:20128/v1"
+
+    # Real URL validation negative controls using valid --dry-run flag (not invalid CLI flags).
     bad_omni = subprocess.run(
-        [BASH_BIN, str(probe), "--json"],
+        [BASH_BIN, str(probe), "--dry-run"],
         env={**os.environ, "LOCAL_OMNIROUTE_URL": "http://192.0.2.10:20128"},
         capture_output=True,
         text=True,
         check=False,
     )
     assert bad_omni.returncode != 0
+    assert "loopback" in bad_omni.stderr.lower()
+    assert "unknown option" not in bad_omni.stderr.lower()
+
     bad_port = subprocess.run(
-        [BASH_BIN, str(probe), "--json"],
+        [BASH_BIN, str(probe), "--dry-run"],
         env={**os.environ, "LOCAL_BIFROST_URL": "http://127.0.0.1:20128"},
         capture_output=True,
         text=True,
         check=False,
     )
     assert bad_port.returncode != 0
+    assert "forbidden" in bad_port.stderr.lower() or "port" in bad_port.stderr.lower()
+    assert "unknown option" not in bad_port.stderr.lower()
 
     adr_files = sorted((REPO_ROOT / "docs" / "adr").glob("ADR-*.md"))
     assert [p.name for p in adr_files] == [f"ADR-{i:04d}.md" for i in range(1, 9)]

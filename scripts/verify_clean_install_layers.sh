@@ -473,6 +473,24 @@ if xerj_guard_proc.returncode != 0:
         f"{(xerj_guard_proc.stderr or xerj_guard_proc.stdout).strip()}"
     )
 contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))
+rules_cfg = upstream_cfg.get("rules", {})
+claude_tpl = json.loads((repo_root / "core" / "runtime-configs" / "claude-settings.json").read_text(encoding="utf-8"))
+if claude_tpl.get("model") != "claude-opus-5-5" or claude_tpl.get("model") == "claude-fable-5-2":
+    errors.append(
+        f"M2: core/runtime-configs/claude-settings.json default model must be 'claude-opus-5-5' (got {claude_tpl.get('model')!r})"
+    )
+if claude_tpl.get("fastMode") is not False:
+    errors.append("M2: core/runtime-configs/claude-settings.json fastMode must be false")
+if rules_cfg.get("claude_default_model") != "claude-opus-5-5":
+    errors.append("M2: UPSTREAM_MAP.toml rules.claude_default_model must be 'claude-opus-5-5'")
+fable_cap = rules_cfg.get("claude_fable_weekly_cap_pct")
+if not isinstance(fable_cap, int) or isinstance(fable_cap, bool) or not (0 < fable_cap <= 50):
+    errors.append(f"M2: UPSTREAM_MAP.toml rules.claude_fable_weekly_cap_pct must stay <= 50 (got {fable_cap!r})")
+fable_accts = rules_cfg.get("claude_fable_active_accounts_max")
+if not isinstance(fable_accts, int) or isinstance(fable_accts, bool) or not (1 <= fable_accts <= 2):
+    errors.append(f"M2: UPSTREAM_MAP.toml rules.claude_fable_active_accounts_max must stay 1..2 (got {fable_accts!r})")
+if rules_cfg.get("omniroute_loopback_url") != "http://127.0.0.1:20128" or rules_cfg.get("omniroute_emergency_fallback") is not False or rules_cfg.get("omniroute_combo_routing_permitted") is not False:
+    errors.append("M2: UPSTREAM_MAP.toml omniroute loopback / emergency_fallback / combo_routing invariants violated")
 contract_ports = sorted(contract["peers"]["mac"]["invariants"]["forbidden_broker_ports"])
 map_ports = sorted(upstream_cfg["rules"]["forbidden_broker_ports"])
 if contract_ports != map_ports:

@@ -698,18 +698,258 @@ PY
     fi
 
     local sunset_rc=0
-    set +e
-    grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
-    sunset_rc=$?
-    set -e
-    if [[ "${sunset_rc}" -eq 0 ]]; then
+    local hook_wrapper_hit=0
+    if [[ "${cfg}" == *.json ]]; then
+      if [[ -z "${PYTHON_BIN}" ]]; then
+        set +e
+        grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
+        sunset_rc=$?
+        set -e
+      else
+        local json_scan=""
+        local json_scan_rc=0
+        set +e
+        json_scan="$("${PYTHON_BIN}" -I - "${cfg}" <<'PY'
+import json, re, sys
+
+path = sys.argv[1]
+sunset_re = re.compile(
+    r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
+    r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"(?:gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gemini[-_ ]?2[._-]5(?:[._-][a-z0-9]+)*|"
+    r"gpt[-_ ]?oss[-_ ]?120b|"
+    r"gpt[-_ ]?6[._-]2(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus|haiku)[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"claude[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?fable[-_ ]?5[._-]1(?:[._-][a-z0-9]+)*)(?:\b|_)",
+    re.IGNORECASE,
+)
+wrapper_re = re.compile(
+    r"(?:^|[/\s\"'=])(?:omc|omx|openclaw|oh-my-claudecode|oh-my-codex|bmad-method)"
+    r"(?:\.(?:sh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1))?(?:$|[\s\"':])",
+    re.IGNORECASE,
+)
+
+try:
+    with open(path, encoding="utf-8") as fh:
+        raw = fh.read()
+except OSError as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+
+if sunset_re.search(raw):
+    print("SUNSET")
+    sys.exit(0)
+
+try:
+    doc = json.loads(raw)
+except json.JSONDecodeError as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+
+def walk(obj, kp=()):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            ks = str(k)
+            np = (*kp, ks)
+            yield np, ks
+            yield from walk(v, np)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from walk(item, kp)
+    elif isinstance(obj, str):
+        yield kp, obj
+
+for kp, val in walk(doc):
+    if sunset_re.search(val):
+        print("SUNSET")
+        sys.exit(0)
+    if kp and kp[0] in {"hooks", "mcpServers"} and wrapper_re.search(val):
+        print("HOOK_WRAPPER")
+        sys.exit(0)
+
+print("OK")
+PY
+)"
+        json_scan_rc=$?
+        set -e
+        if [[ "${json_scan_rc}" -ne 0 || -z "${json_scan}" || "${json_scan}" == ERR:* ]]; then
+          sunset_rc=2
+        elif [[ "${json_scan}" == "SUNSET" ]]; then
+          sunset_rc=0
+        elif [[ "${json_scan}" == "HOOK_WRAPPER" ]]; then
+          sunset_rc=1
+          hook_wrapper_hit=1
+        else
+          sunset_rc=1
+        fi
+      fi
+    elif [[ "${cfg}" == *.toml ]]; then
+      if [[ -z "${PYTHON_BIN}" ]]; then
+        sunset_rc=2
+      else
+        local toml_scan=""
+        local toml_scan_rc=0
+        set +e
+        toml_scan="$("${PYTHON_BIN}" - "${cfg}" <<'PY'
+import re, sys
+
+sys.path = [p for p in sys.path if p != ""]
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib
+    except ImportError:
+        print("MISSING_TOML_PARSER")
+        sys.exit(0)
+
+path = sys.argv[1]
+sunset_re = re.compile(
+    r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
+    r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"(?:gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gemini[-_ ]?2[._-]5(?:[._-][a-z0-9]+)*|"
+    r"gpt[-_ ]?oss[-_ ]?120b|"
+    r"gpt[-_ ]?6[._-]2(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus|haiku)[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"claude[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?fable[-_ ]?5[._-]1(?:[._-][a-z0-9]+)*)(?:\b|_)",
+    re.IGNORECASE,
+)
+wrapper_re = re.compile(
+    r"(?:^|[/\s\"'=])(?:omc|omx|openclaw|oh-my-claudecode|oh-my-codex|bmad-method)"
+    r"(?:\.(?:sh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1))?(?:$|[\s\"':])",
+    re.IGNORECASE,
+)
+
+try:
+    with open(path, "rb") as fh:
+        doc = tomllib.load(fh)
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+
+def walk(obj, kp=()):
+    if isinstance(obj, dict):
+        if kp == ("tui", "model_availability_nux"):
+            return
+        for k, v in obj.items():
+            ks = str(k)
+            np = (*kp, ks)
+            if np == ("tui", "model_availability_nux"):
+                continue
+            yield np, ks
+            yield from walk(v, np)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from walk(item, kp)
+    elif isinstance(obj, str):
+        yield kp, obj
+
+for kp, val in walk(doc):
+    if sunset_re.search(val):
+        print("SUNSET")
+        sys.exit(0)
+    if kp and kp[0] in {"hooks", "mcp_servers"} and wrapper_re.search(val):
+        print("HOOK_WRAPPER")
+        sys.exit(0)
+
+print("OK")
+PY
+)"
+        toml_scan_rc=$?
+        set -e
+        if [[ "${toml_scan_rc}" -eq 0 && "${toml_scan}" == "MISSING_TOML_PARSER" ]]; then
+          set +e
+          grep -qiE "${sunset_regex}" < <(
+            awk '
+              /^[[:space:]]*\[tui\.model_availability_nux\][[:space:]]*$/ { skip=1; next }
+              /^[[:space:]]*\[/ { skip=0 }
+              !skip { print }
+            ' "${cfg}" 2>/dev/null
+          )
+          sunset_rc=$?
+          set -e
+        elif [[ "${toml_scan_rc}" -ne 0 || -z "${toml_scan}" || "${toml_scan}" == ERR:* ]]; then
+          sunset_rc=2
+        elif [[ "${toml_scan}" == "SUNSET" ]]; then
+          sunset_rc=0
+        elif [[ "${toml_scan}" == "HOOK_WRAPPER" ]]; then
+          sunset_rc=1
+          hook_wrapper_hit=1
+        else
+          sunset_rc=1
+        fi
+      fi
+    else
+      set +e
+      LC_ALL=C grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
+      sunset_rc=$?
+      set -e
+    fi
+    if [[ "${hook_wrapper_hit}" -eq 1 ]]; then
+      fail "Retired wrapper hook/MCP executable detected in ${cfg}"
+      sunset_hits=$((sunset_hits + 1))
+    elif [[ "${sunset_rc}" -eq 0 ]]; then
       fail "Sunset 2026-11-30 model slug detected in ${cfg} (banned from active slots)"
       sunset_hits=$((sunset_hits + 1))
     elif [[ "${sunset_rc}" -ge 2 ]]; then
-      fail "Unable to scan ${cfg} for 2026-11-30 sunset model slugs (grep exit=${sunset_rc}; unreadable or error)"
+      fail "Unable to scan ${cfg} for 2026-11-30 sunset model slugs (scan exit=${sunset_rc}; invalid or unreadable)"
       sunset_errors=$((sunset_errors + 1))
     fi
   done
+  local hooks_cfg="${HOME}/.gemini/config/hooks.json"
+  if [[ -e "${hooks_cfg}" || -L "${hooks_cfg}" ]]; then
+    if [[ ! -f "${hooks_cfg}" ]]; then
+      fail "Global hooks config path is not a readable regular file: ${hooks_cfg}"
+      sunset_errors=$((sunset_errors + 1))
+    elif [[ -n "${PYTHON_BIN}" ]]; then
+      local hooks_scan=""
+      hooks_scan="$("${PYTHON_BIN}" -I - "${hooks_cfg}" <<'PY' || echo "ERR:python_failed"
+import json, re, sys
+
+wrapper_re = re.compile(
+    r"(?:^|[/\s\"'=])(?:omc|omx|openclaw|oh-my-claudecode|oh-my-codex|bmad-method)"
+    r"(?:\.(?:sh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1))?(?:$|[\s\"':])",
+    re.IGNORECASE,
+)
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        doc = json.load(fh)
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+
+def walk(obj):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield str(k)
+            yield from walk(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from walk(item)
+    elif isinstance(obj, str):
+        yield obj
+
+if any(wrapper_re.search(val) for val in walk(doc)):
+    print("HOOK_WRAPPER")
+else:
+    print("OK")
+PY
+)"
+      if [[ "${hooks_scan}" == "HOOK_WRAPPER" ]]; then
+        fail "Retired wrapper hook executable detected in ${hooks_cfg}"
+        sunset_hits=$((sunset_hits + 1))
+      elif [[ "${hooks_scan}" != "OK" ]]; then
+        fail "Unable to scan ${hooks_cfg} for retired wrapper hooks (${hooks_scan})"
+        sunset_errors=$((sunset_errors + 1))
+      fi
+    fi
+  fi
   if [[ "${bleed_hits}" -eq 0 && "${bleed_errors}" -eq 0 ]]; then
     pass "Zero global trading/WSL2 bleed across Layer-A configs"
   fi
