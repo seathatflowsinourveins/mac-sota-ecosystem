@@ -700,12 +700,11 @@ PY
     local sunset_rc=0
     local hook_wrapper_hit=0
     if [[ "${cfg}" == *.json ]]; then
-      if [[ -z "${PYTHON_BIN}" ]]; then
-        set +e
-        grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
-        sunset_rc=$?
-        set -e
-      else
+      set +e
+      LC_ALL=C grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
+      sunset_rc=$?
+      set -e
+      if [[ "${sunset_rc}" -eq 1 && -n "${PYTHON_BIN}" ]]; then
         local json_scan=""
         local json_scan_rc=0
         set +e

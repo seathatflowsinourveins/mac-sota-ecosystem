@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "2c70dfad2c04f26f672607252087254a3464d99b8434eac5d4e0fb0b4742af8d"
+      "sha256": "8fe6df5bdbc2c8e27c44cbb24f33634e4e108a95f2a01d943b11efc9fd5059c8"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -335,7 +335,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "bb7413aabf6ab0787188527292f649723e01bf547c88fa2b898fd4ea9377cfc0"
+      "sha256": "5b1921b5ae6c645bba79f58d3289fda5600ba512dd034379bc58c3a0cbfd8e42"
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
@@ -347,7 +347,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "7b2201e4b283494b0f680703bebc203ea9665aa8b63be45592aee5bf45610b82"
+      "sha256": "2f3a50f5643470d0daf7202803ebb0537e04142a90f76c3ddd5740f265d72b3b"
     }
   ],
   "mise_tools": {
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 84901,
-      "sha256": "2c70dfad2c04f26f672607252087254a3464d99b8434eac5d4e0fb0b4742af8d"
+      "bytes": 84915,
+      "sha256": "8fe6df5bdbc2c8e27c44cbb24f33634e4e108a95f2a01d943b11efc9fd5059c8"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -831,8 +831,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 40369,
-      "sha256": "bb7413aabf6ab0787188527292f649723e01bf547c88fa2b898fd4ea9377cfc0"
+      "bytes": 40293,
+      "sha256": "5b1921b5ae6c645bba79f58d3289fda5600ba512dd034379bc58c3a0cbfd8e42"
     },
     {
       "path": "scripts/sota_ecosystem_lead_manifest.py",
@@ -861,8 +861,8 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 24662,
-      "sha256": "7b2201e4b283494b0f680703bebc203ea9665aa8b63be45592aee5bf45610b82"
+      "bytes": 24804,
+      "sha256": "2f3a50f5643470d0daf7202803ebb0537e04142a90f76c3ddd5740f265d72b3b"
     },
     {
       "path": "scripts/xerj_scope_guard.py",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "1dde5675480e3cad0aaa3978fea056877aa974127b87d42b18810e106d1f8942"
+  "corpus_sha256": "8087e93af461acb5e8d364c31f80bbe09bbe99879210a0665e1ec5565aa08fc4"
 }

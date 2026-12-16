@@ -624,9 +624,7 @@ enforce_claude_budget_guardrail() {
     fi
   fi
 
-  local claude_lc=""
-  claude_lc="$(printf '%s' "${CLAUDE_MODEL}" | tr '[:upper:]' '[:lower:]')"
-  if [[ "${claude_lc}" == *fable* ]] || [ "${claude_lc}" = "${GOVERNED_CLAUDE_FABLE_MODEL}" ]; then
+  if [[ "${CLAUDE_MODEL}" == *[Ff][Aa][Bb][Ll][Ee]* ]] || [ "${CLAUDE_MODEL}" = "${GOVERNED_CLAUDE_FABLE_MODEL}" ]; then
     if [ -z "${ADMISSION_CMD}" ] && [ -z "${MAC_CONVERGENCE_FABLE_WEEKLY_PCT:-}" ]; then
       printf 'FAIL-CLOSED: %s requires verified <= %s%% weekly budget headroom (set MAC_CONVERGENCE_FABLE_WEEKLY_PCT or --admission-cmd)\n' "${CLAUDE_MODEL}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" >&2
       exit 78

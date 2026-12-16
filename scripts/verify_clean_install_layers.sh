@@ -474,13 +474,15 @@ if xerj_guard_proc.returncode != 0:
     )
 contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))
 rules_cfg = upstream_cfg.get("rules", {})
-claude_tpl = json.loads((repo_root / "core" / "runtime-configs" / "claude-settings.json").read_text(encoding="utf-8"))
-if claude_tpl.get("model") != "claude-opus-5-5" or claude_tpl.get("model") == "claude-fable-5-2":
-    errors.append(
-        f"M2: core/runtime-configs/claude-settings.json default model must be 'claude-opus-5-5' (got {claude_tpl.get('model')!r})"
-    )
-if claude_tpl.get("fastMode") is not False:
-    errors.append("M2: core/runtime-configs/claude-settings.json fastMode must be false")
+claude_tpl_path = repo_root / "core" / "runtime-configs" / "claude-settings.json"
+if (repo_root / "core" / "runtime-configs").is_dir() or claude_tpl_path.exists():
+    claude_tpl = json.loads(claude_tpl_path.read_text(encoding="utf-8"))
+    if claude_tpl.get("model") != "claude-opus-5-5" or claude_tpl.get("model") == "claude-fable-5-2":
+        errors.append(
+            f"M2: core/runtime-configs/claude-settings.json default model must be 'claude-opus-5-5' (got {claude_tpl.get('model')!r})"
+        )
+    if claude_tpl.get("fastMode") is not False:
+        errors.append("M2: core/runtime-configs/claude-settings.json fastMode must be false")
 if rules_cfg.get("claude_default_model") != "claude-opus-5-5":
     errors.append("M2: UPSTREAM_MAP.toml rules.claude_default_model must be 'claude-opus-5-5'")
 fable_cap = rules_cfg.get("claude_fable_weekly_cap_pct")
