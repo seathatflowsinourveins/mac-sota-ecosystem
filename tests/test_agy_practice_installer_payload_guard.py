@@ -39,9 +39,9 @@ ROUTE_REL = Path("skills/cross-session-handoff/scripts/dispatch_route.py")
 HOOKS_REL = Path("scripts/cross_session_hooks.py")
 EXEC_REL = Path("scripts/pre_tool_fail_closed.py")
 SIGNED_AFC5F844_BLOB_PREFIXES: dict[Path, tuple[str, str]] = {
-    HOOKS_REL: ("100755", "f1f86217"),
-    EXEC_REL: ("100755", "0604445d"),
-    ROUTE_REL: ("100644", "38a79e25"),
+    HOOKS_REL: ("100755", "adc4a7ca"),
+    EXEC_REL: ("100755", "28871b00"),
+    ROUTE_REL: ("100644", "82742580"),
 }
 NON_OWNER_EXEC_MODES: tuple[int, ...] = (0o645, 0o654, 0o655)
 OWNER_EXEC_MODES: tuple[int, ...] = (0o744, 0o745, 0o754, 0o755)
@@ -564,6 +564,7 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
     doctor_script: Path,
     expected_blob_prefixes: dict[Path, tuple[str, str]] | None,
     source_label: str,
+    version: str = "3.4.0",
 ) -> None:
     """Assert full 25-file installer, dry-run, doctor, helper, and native-git mode parity.
 
@@ -669,14 +670,14 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
             workdir=tmp_path,
             mock_bin=mock_bin,
             upstream_repo=upstream_repo,
-            version="3.4.0",
+            version=version,
             commit_sha=commit_sha,
             tree_sha=tree_sha,
             route_sha256=route_sha256,
             dry_run=True,
         )
         assert res_dry.returncode == 0
-        assert (f"already at pinned 3.4.0@{commit_sha}" in res_dry.stdout) is expect_current
+        assert (f"already at pinned {version}@{commit_sha}" in res_dry.stdout) is expect_current
         rc_doc, doc_data = _run_doctor_script_json(doctor_script, copy_home, doctor_mock_bin)
         if expect_current:
             assert rc_doc == 0, f"Doctor failed on clean 25-file tree ({source_label}): {doc_data}"
@@ -760,10 +761,10 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
 
 
 def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
-    """Real signed-upstream 25-file afc5f844 payload control (NO synthetic fallback).
+    """Real upstream 25-file Wave B (70e9bc2a) payload control (NO synthetic fallback).
 
-    Verifies the actual pinned signed AGY PR #91 plugin payload (`practice_plugin_commit_sha` /
-    `afc5f844` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
+    Verifies the actual pinned AGY Wave B plugin payload (`practice_plugin_commit_sha` /
+    `70e9bc2a` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
     `scripts/install-mac-foundation.sh`. When the pinned AGY Git objects are absent (e.g. hosted
     CI checking out only `mac-sota-ecosystem`), NEVER substitutes a synthetic tree or mirrored
     doctor — explicitly skips as `unverified`.
@@ -804,6 +805,7 @@ def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path
         doctor_script=DOCTOR,
         expected_blob_prefixes=SIGNED_AFC5F844_BLOB_PREFIXES,
         source_label="real_signed_agy_pr91_checkout",
+        version=agy_gov["practice_plugin_version"],
     )
 
 
