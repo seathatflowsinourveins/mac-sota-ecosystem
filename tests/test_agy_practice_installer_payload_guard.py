@@ -39,7 +39,7 @@ ROUTE_REL = Path("skills/cross-session-handoff/scripts/dispatch_route.py")
 HOOKS_REL = Path("scripts/cross_session_hooks.py")
 EXEC_REL = Path("scripts/pre_tool_fail_closed.py")
 SIGNED_AFC5F844_BLOB_PREFIXES: dict[Path, tuple[str, str]] = {
-    HOOKS_REL: ("100755", "adc4a7ca"),
+    HOOKS_REL: ("100755", "561f9c06"),
     EXEC_REL: ("100755", "28871b00"),
     ROUTE_REL: ("100644", "82742580"),
 }
@@ -761,10 +761,10 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
 
 
 def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
-    """Real upstream 25-file Wave B (70e9bc2a) payload control (NO synthetic fallback).
+    """Real upstream 25-file Wave B (0bab222b) payload control (NO synthetic fallback).
 
     Verifies the actual pinned AGY Wave B plugin payload (`practice_plugin_commit_sha` /
-    `70e9bc2a` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
+    `0bab222b` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
     `scripts/install-mac-foundation.sh`. When the pinned AGY Git objects are absent (e.g. hosted
     CI checking out only `mac-sota-ecosystem`), NEVER substitutes a synthetic tree or mirrored
     doctor — explicitly skips as `unverified`.
