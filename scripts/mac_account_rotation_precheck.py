@@ -124,9 +124,8 @@ _SYSTEM_IDS_BY_PROVIDER: dict[str, frozenset[str]] = {
     "claude": frozenset({"claude-system-default", "system"}),
     "codex": frozenset({"codex-system-default", "system"}),
 }
-MASTER_STANDING_EXCLUSIONS: frozenset[str] = frozenset(
-    {"f178506a", "80d9d069", "3f6bca8c", "34334190", "system"}
-)
+MASTER_STANDING_EXCLUSIONS: frozenset[str] = frozenset({SYSTEM_ALIAS})
+EXCLUDE_PREFIXES_ENV = "ORCA_ACCOUNT_EXCLUDE_PREFIXES"
 SUPPORTED_SELECTION_STRATEGIES: tuple[str, ...] = ("earliest-reset", "least-used", "idle-drain")
 _SAFE_REMOTE_BIN_RE = re.compile(r"^[A-Za-z0-9_/][A-Za-z0-9._/-]{0,255}$")
 _SAFE_SELECT_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -2633,6 +2632,32 @@ def _inspect_remote_peer(
     return (True, principals_by_provider, reasons)
 
 
+def _parse_exclude_tokens(raw_text: str) -> tuple[str, ...]:
+    tokens: list[str] = []
+    for line in raw_text.splitlines():
+        body = line.split("#", 1)[0].strip()
+        if not body:
+            continue
+        for part in re.split(r"[,\s]+", body):
+            cleaned = part.strip()
+            if cleaned:
+                tokens.append(cleaned)
+    return tuple(tokens)
+
+
+def _default_exclude_prefixes_from_env() -> tuple[str, ...]:
+    raw = os.environ.get(EXCLUDE_PREFIXES_ENV, "")
+    return _parse_exclude_tokens(raw) if raw.strip() else ()
+
+
+def _load_exclude_prefixes_file(path: Path) -> tuple[str, ...]:
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"exclude_file unreadable ({type(exc).__name__})") from exc
+    return _parse_exclude_tokens(raw_text)
+
+
 def _normalize_exclude_prefixes(
     exclude_prefixes: tuple[str, ...] | frozenset[str],
     *,
@@ -3513,12 +3538,27 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         dest="exclude_prefixes",
         action="append",
         default=[],
-        help="Account ID prefix or 'system' to exclude from rotation targets (repeatable).",
+        help=(
+            "Account ID prefix or 'system' to exclude from rotation targets "
+            "(repeatable; also reads ORCA_ACCOUNT_EXCLUDE_PREFIXES env)."
+        ),
+    )
+    parser.add_argument(
+        "--exclude-file",
+        type=Path,
+        default=None,
+        help=(
+            "Optional local file of account ID prefixes to exclude "
+            "(newline/comma-separated, # comments)."
+        ),
     )
     parser.add_argument(
         "--enforce-master-exclusions",
         action="store_true",
-        help="Enforce MASTER standing exclusions (f178506a, 80d9d069, 3f6bca8c, 34334190, system).",
+        help=(
+            "Enforce generic 'system' standing exclusion plus any host-local prefixes from "
+            "ORCA_ACCOUNT_EXCLUDE_PREFIXES / --exclude-file / --exclude."
+        ),
     )
     parser.add_argument(
         "--max-stale-hours",
@@ -3678,6 +3718,11 @@ def main(argv: list[str] | None = None) -> int:
             local_payload, local_error = fut_local.result()
             remote_payload, remote_error = fut_remote.result()
 
+    combined_excludes: list[str] = list(_default_exclude_prefixes_from_env())
+    if args.exclude_file is not None:
+        combined_excludes.extend(_load_exclude_prefixes_file(args.exclude_file))
+    combined_excludes.extend(args.exclude_prefixes)
+
     report = evaluate_rotation(
         local_payload,
         remote_payload,
@@ -3689,7 +3734,7 @@ def main(argv: list[str] | None = None) -> int:
         wsl_error=remote_error,
         local_error=local_error,
         selection_strategy=args.strategy,
-        exclude_prefixes=tuple(args.exclude_prefixes),
+        exclude_prefixes=tuple(combined_excludes),
         enforce_master_exclusions=args.enforce_master_exclusions,
         local_only=args.local_only,
     )

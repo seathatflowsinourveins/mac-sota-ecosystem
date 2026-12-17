@@ -5522,7 +5522,7 @@ def test_w43e_antigravity_14312_issue68348_standby_unread_distinct_from_errors()
 def test_w43e_idle_drain_strategy_master_exclusions_and_select_command() -> None:
     local = _make_payload(codex_active_wk=90, codex_alt_wk=37)
     r = local["result"]
-    # alt1 is 37% (+2d), idle alt2 is 0% (+6d), and MASTER-excluded 3f6bca8c is 0% (+1d).
+    # alt1 is 37% (+2d), idle alt2 is 0% (+6d), and excluded synthetic seat cdx-excl is 0% (+1d).
     r["codex"]["accounts"].extend(
         [
             {
@@ -5531,7 +5531,7 @@ def test_w43e_idle_drain_strategy_master_exclusions_and_select_command() -> None
                 "providerAccountId": "prov-cdx-idle-pro",
             },
             {
-                "id": "3f6bca8c-56a3-48fe-a1b9-1eed89dd6867",
+                "id": "cdx-excl-9999-aaaa",
                 "email": "cdx-master-excl@example.invalid",
                 "providerAccountId": "prov-cdx-master-excl",
             },
@@ -5553,7 +5553,7 @@ def test_w43e_idle_drain_strategy_master_exclusions_and_select_command() -> None
                 },
             },
             {
-                "accountId": "3f6bca8c-56a3-48fe-a1b9-1eed89dd6867",
+                "accountId": "cdx-excl-9999-aaaa",
                 "rateLimits": {
                     "status": "ok",
                     "planType": "pro",
@@ -5564,12 +5564,13 @@ def test_w43e_idle_drain_strategy_master_exclusions_and_select_command() -> None
         ]
     )
 
-    # With MASTER exclusions enforced: 3f6bca8c is blocked even though it has 0% and earliest reset.
+    # With host-supplied exclusions enforced: cdx-excl is blocked despite 0% and earliest reset.
     earliest = mod.evaluate_rotation(
         local,
         _make_remote_payload(),
         now_ms=NOW_MS,
         selection_strategy="earliest-reset",
+        exclude_prefixes=("cdx-excl",),
         enforce_master_exclusions=True,
     )
     assert earliest["master_exclusions_enforced"] is True
@@ -5583,6 +5584,7 @@ def test_w43e_idle_drain_strategy_master_exclusions_and_select_command() -> None
         _make_remote_payload(),
         now_ms=NOW_MS,
         selection_strategy="idle-drain",
+        exclude_prefixes=("cdx-excl",),
         enforce_master_exclusions=True,
     )
     cdx_idle = idle["providers"]["codex"]
@@ -5616,6 +5618,105 @@ def test_w43e_idle_drain_strategy_master_exclusions_and_select_command() -> None
             exclude_prefixes=("user@example.invalid",),
         )
     assert mod._build_select_command("codex", "-malicious-flag") == (None, None)
+
+
+def test_w43e_clean_perspective_zero_hardcoded_owner_uuids_and_env_file_exclusions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Layer-A clean-perspective invariant: standing default contains only generic 'system'.
+    standing = mod.MASTER_STANDING_EXCLUSIONS
+    assert standing == frozenset({"system"})
+
+    local = _make_payload(codex_active_wk=90, codex_alt_wk=37)
+    r = local["result"]
+    r["codex"]["accounts"].append(
+        {
+            "id": "cdx-excl-9999-aaaa",
+            "email": "cdx-env-excl@example.invalid",
+            "providerAccountId": "prov-cdx-env-excl",
+        }
+    )
+    r["rateLimits"]["inactiveCodexAccounts"].append(
+        {
+            "accountId": "cdx-excl-9999-aaaa",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 30_000,
+                "weekly": {"usedPercent": 0, "resetsAt": NOW_MS + DAY_MS},
+            },
+        }
+    )
+    local_p = tmp_path / "env_excl.json"
+    local_p.write_text(json.dumps(local), encoding="utf-8")
+
+    # 1. Host-supplied env var ORCA_ACCOUNT_EXCLUDE_PREFIXES excludes synthetic prefix cleanly.
+    monkeypatch.setenv("ORCA_ACCOUNT_EXCLUDE_PREFIXES", "cdx-excl, system")
+    rc_env = mod.main(
+        [
+            "--local-json",
+            str(local_p),
+            "--local-only",
+            "--strategy",
+            "idle-drain",
+            "--now-ms",
+            str(NOW_MS),
+        ]
+    )
+    assert rc_env == 0
+    rep_env = json.loads(capsys.readouterr().out)
+    assert rep_env["providers"]["codex"]["target_account"] == "cdx-2222-bbbb"
+    assert "cdx-excl" in rep_env["excluded_prefixes"]
+    monkeypatch.delenv("ORCA_ACCOUNT_EXCLUDE_PREFIXES", raising=False)
+
+    # 2. --exclude-file supports comments & newline/comma lists and rejects emails fail-closed.
+    excl_file = tmp_path / "exclusions.txt"
+    excl_file.write_text("# local standing exclusions\ncdx-excl\n", encoding="utf-8")
+    rc_file = mod.main(
+        [
+            "--local-json",
+            str(local_p),
+            "--local-only",
+            "--exclude-file",
+            str(excl_file),
+            "--strategy",
+            "idle-drain",
+            "--now-ms",
+            str(NOW_MS),
+        ]
+    )
+    assert rc_file == 0
+    rep_file = json.loads(capsys.readouterr().out)
+    assert rep_file["providers"]["codex"]["target_account"] == "cdx-2222-bbbb"
+    assert "cdx-excl" in rep_file["excluded_prefixes"]
+
+    bad_file = tmp_path / "bad_exclusions.txt"
+    bad_file.write_text("bad@example.invalid\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exclude_prefixes"):
+        mod.main(
+            [
+                "--local-json",
+                str(local_p),
+                "--local-only",
+                "--exclude-file",
+                str(bad_file),
+                "--now-ms",
+                str(NOW_MS),
+            ]
+        )
+
+    with pytest.raises(ValueError, match="exclude_file unreadable"):
+        mod.main(
+            [
+                "--local-json",
+                str(local_p),
+                "--local-only",
+                "--exclude-file",
+                str(tmp_path / "missing.txt"),
+                "--now-ms",
+                str(NOW_MS),
+            ]
+        )
 
 
 def test_w43e_local_only_mode_and_ssh_config_port_remote_orca_bin(
