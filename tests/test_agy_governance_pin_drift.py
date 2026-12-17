@@ -67,6 +67,7 @@ STALE_AGY_GOVERNANCE_FULL_SHAS: tuple[str, ...] = (
     "9b0fbf9dbde1869bfe25d8599362b3d616b93211",  # AGY PR #104 (superseded)
     "fd226f947050b95fba08e66d96e20cbdd663cf29",  # AGY PR #105 (superseded)
     "8a1eb3943b1d320c6065cd9103344d609b0b4775",  # AGY PR #107 (superseded)
+    "f7e7abedcc15a49a80553aa0c169abfd4f17b839",  # AGY PR #106 (superseded)
 )
 STALE_AGY_GOVERNANCE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_GOVERNANCE_FULL_SHAS
@@ -93,6 +94,7 @@ STALE_AGY_ROOT_TREE_FULL_SHAS: tuple[str, ...] = (
     "b38ae52a49cb37bf1db9475e9c286de3a0729dfe",  # AGY PR #104 root tree
     "64964cace186581144e7b4f7bc16dde3b89d3dc6",  # AGY PR #105 root tree
     "8b03cfdf0d73920b081c5c22cfb7a727ff41b833",  # AGY PR #107 root tree
+    "8e57237d73794e19435efb75d4b3d78c771c6d2a",  # AGY PR #106 root tree
 )
 STALE_AGY_ROOT_TREE_SHORT_SHAS: tuple[str, ...] = tuple(
     sha[:8] for sha in STALE_AGY_ROOT_TREE_FULL_SHAS
@@ -102,6 +104,7 @@ PRIOR_PR85_PLUGIN_TREE_SHA = "7ad0d870eebd4ee8a41d27df72e53ffa44d43453"
 PRIOR_PR91_PLUGIN_TREE_SHA = "afc5f844c86dda5a09c6f5e2f73266977a53eed7"
 PRIOR_PR105_PLUGIN_TREE_SHA = "70e9bc2a1cb02cd863eef66f89d413f96017329a"
 PRIOR_PR107_PLUGIN_TREE_SHA = "0bab222b9e08594bf2e2d60d30b8de33d569d230"
+PRIOR_PR106_PLUGIN_TREE_SHA = "da96670cc03daea3dcd00fb67fe32ca2da0faad0"
 HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256 = (
     "e79e34da93da97ef210e105c212186b959d3cc476cb3917316617ed164fd85d8"
 )
@@ -126,6 +129,7 @@ PRIOR_SIGNED_AGY_REVISIONS: tuple[str, ...] = (
     "9b0fbf9dbde1869bfe25d8599362b3d616b93211",  # AGY PR #104 (plugin tree afc5f844)
     "fd226f947050b95fba08e66d96e20cbdd663cf29",  # AGY PR #105 (plugin tree 70e9bc2a)
     "8a1eb3943b1d320c6065cd9103344d609b0b4775",  # AGY PR #107 (plugin tree 0bab222b)
+    "f7e7abedcc15a49a80553aa0c169abfd4f17b839",  # AGY PR #106 (plugin tree da96670c)
 )
 
 # Minimum required governing consumers that must never silently disappear from dynamic discovery.
@@ -1752,9 +1756,9 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
     """Real signed-upstream governance & plugin-subtree identity control (NO synthetic fallback).
 
     Verifies governance root tree, manifest file SHA-256, and canonical root seal against actual
-    pinned AGY PR #106 commit (`f7e7abed`, `199,151` canonical B) AND independently verifies
-    updated `v3.5.0` plugin subtree (`da96670c`) + `dispatch_route.py` SHA-256 (`8405b4c6...`, mode
-    `100644`) against `practice_plugin_commit_sha` (`f7e7abed`), while running the unchanged-plugin
+    pinned AGY PR #108 commit (`fd87714e`, `199,151` canonical B) AND independently verifies
+    updated `v3.5.0` plugin subtree (`eb99b6b6`) + `dispatch_route.py` SHA-256 (`8176e728...`, mode
+    `100644`) against `practice_plugin_commit_sha` (`fd87714e`), while running the unchanged-plugin
     equal-commit negative control against PR #104 (`9b0fbf9d`). When actual pinned AGY Git objects
     are unavailable (e.g., hosted CI checking out only `mac-sota-ecosystem`), NEVER substitutes
     synthetic fixture pins — explicitly skips as `unverified` per `AGENTS.md` L9.
@@ -1801,9 +1805,10 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
             "9b0fbf9dbde1869bfe25d8599362b3d616b93211": PRIOR_PR91_PLUGIN_TREE_SHA,
             "fd226f947050b95fba08e66d96e20cbdd663cf29": PRIOR_PR105_PLUGIN_TREE_SHA,
             "8a1eb3943b1d320c6065cd9103344d609b0b4775": PRIOR_PR107_PLUGIN_TREE_SHA,
+            "f7e7abedcc15a49a80553aa0c169abfd4f17b839": PRIOR_PR106_PLUGIN_TREE_SHA,
         },
-        expected_parent_plugin_tree_sha=PRIOR_PR107_PLUGIN_TREE_SHA,
-        same_manifest_priors=set(),
+        expected_parent_plugin_tree_sha=PRIOR_PR106_PLUGIN_TREE_SHA,
+        same_manifest_priors={"f7e7abedcc15a49a80553aa0c169abfd4f17b839"},
         unchanged_plugin_gov_sha="9b0fbf9dbde1869bfe25d8599362b3d616b93211",
     )
 
