@@ -20,13 +20,13 @@ readonly XERJ_VERSION_LINE="xerj ${XERJ_TAG}"
 readonly XERJ_TARBALL="xerj-${XERJ_VERSION}-aarch64-apple-darwin.tar.gz"
 readonly XERJ_SHA256="2eb5834b859bdbeef39122f53a260007ec60f444927deddfd0dd7f6451d4ce15"
 readonly XERJ_RELEASE_URL="https://github.com/xerj-org/xerj/releases/download/${XERJ_TAG}/${XERJ_TARBALL}"
-# AGY PR #106 governance revision: f7e7abedcc15a49a80553aa0c169abfd4f17b839 (root tree 8e57237d73794e19435efb75d4b3d78c771c6d2a).
-# Qualified Orca 1.4.312 agy-sota-practice v3.5.0 plugin payload stamp (f7e7abed, subtree da96670c, 25 files, 257,281 bytes), and dispatch_route.py SHA-256 (Git mode 100644, owner-execute bit unset):
+# AGY PR #108 governance revision: fd87714e7ade91f04b547516e142786dcd19a0e5 (root tree b0ee2f9779c838b0fd8444ba2a7c8d8dfd01aebc).
+# Qualified Orca 1.4.312 agy-sota-practice v3.5.0 plugin payload stamp (fd87714e, subtree eb99b6b6, 25 files, 285,567 bytes), and dispatch_route.py SHA-256 (Git mode 100644, owner-execute bit unset):
 readonly AGY_PRACTICE_VERSION="3.5.0"
-readonly AGY_PRACTICE_COMMIT_SHA="f7e7abedcc15a49a80553aa0c169abfd4f17b839"
-readonly AGY_PRACTICE_TREE_SHA="da96670cc03daea3dcd00fb67fe32ca2da0faad0"
+readonly AGY_PRACTICE_COMMIT_SHA="fd87714e7ade91f04b547516e142786dcd19a0e5"
+readonly AGY_PRACTICE_TREE_SHA="eb99b6b689d0357a92747a64935718f9f2ecadd3"
 readonly AGY_PRACTICE_DISPATCH_ROUTE_REL="skills/cross-session-handoff/scripts/dispatch_route.py"
-readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="8405b4c686462285b5dfa91d138ab906e8caa233cb8cadeca966363a85a84dae"
+readonly AGY_PRACTICE_DISPATCH_ROUTE_SHA256="8176e7280ed37eca6ad4fb4c13e87683c5f48fac28216d331daa7477ef3c315e"
 readonly AGY_PRACTICE_REPO_URL="${AGY_PRACTICE_REPO_URL:-https://github.com/seathatflowsinourveins/agy-sota-convergence.git}"
 readonly AGY_PRACTICE_SUBDIR="plugins/agy-sota-practice"
 readonly BIFROST_TRANSPORT_VERSION="v2.7.0"

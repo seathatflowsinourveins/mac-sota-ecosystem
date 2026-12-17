@@ -68,19 +68,19 @@ spdx_license_firewall = [
 
 [agy_governance]
 repo = "seathatflowsinourveins/agy-sota-convergence"
-governance_pr = 106
-governance_commit_sha = "f7e7abedcc15a49a80553aa0c169abfd4f17b839"
-governance_short_sha = "f7e7abed"
-governance_root_tree_sha = "8e57237d73794e19435efb75d4b3d78c771c6d2a"
+governance_pr = 108
+governance_commit_sha = "fd87714e7ade91f04b547516e142786dcd19a0e5"
+governance_short_sha = "fd87714e"
+governance_root_tree_sha = "b0ee2f9779c838b0fd8444ba2a7c8d8dfd01aebc"
 manifest_path = "manifest/compounding_manifest.v2.json"
 manifest_version = "3.4.6"
 manifest_schema_version = "2.3.0"
 manifest_file_sha256 = "2206e73211fbf0cd513a5b8997da960216c6063dc289065ae6983e5aba2c8926"
 canonical_root_seal_sha256 = "b4167706b112e54ec9e178f284a4966d3cea66bf06822a59d018c150edd30ee9"
 practice_plugin_version = "3.5.0"
-practice_plugin_commit_sha = "f7e7abedcc15a49a80553aa0c169abfd4f17b839"
-practice_plugin_tree_sha = "da96670cc03daea3dcd00fb67fe32ca2da0faad0"
-practice_plugin_dispatch_route_sha256 = "8405b4c686462285b5dfa91d138ab906e8caa233cb8cadeca966363a85a84dae"
+practice_plugin_commit_sha = "fd87714e7ade91f04b547516e142786dcd19a0e5"
+practice_plugin_tree_sha = "eb99b6b689d0357a92747a64935718f9f2ecadd3"
+practice_plugin_dispatch_route_sha256 = "8176e7280ed37eca6ad4fb4c13e87683c5f48fac28216d331daa7477ef3c315e"
 
 [non_osi_opt_in_boundaries]
 note = "First-party interactive CLIs and vendor-scoped tools are explicitly outside the pure-OSI layer winner tables and require explicit operator opt-in."
@@ -97,7 +97,7 @@ name = "Claude Code"
 kind = "first-party-cli"
 version = "2.1.337 (Mac live 2.1.348)"
 license_class = "First-Party Proprietary"
-boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching settled signed AGY PR #106 (f7e7abed / v3.5.0 plugin tree da96670c) with verified live Mac 2.1.348 (2026-12-16), native /code-review & /eval-builder historical-PR eval workflows, --bare isolation, claude-opus-5-5 default, <= 50% weekly cap on claude-fable-5-2 alone (NOT Opus + Fable combined; Mac 519/e21282), and current operational default of 2 active Claude accounts until more are needed (AGY 91a41447 #73) within Orca 8-Claude pool; zero non-foundation domain MCPs."
+boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching settled signed AGY PR #108 (fd87714e / v3.5.0 plugin tree eb99b6b6) with verified live Mac 2.1.348 (2026-12-16), native /code-review & /eval-builder historical-PR eval workflows, --bare isolation, claude-opus-5-5 default, <= 50% weekly cap on claude-fable-5-2 alone (NOT Opus + Fable combined; Mac 519/e21282), and current operational default of 2 active Claude accounts until more are needed (AGY 91a41447 #73) within Orca 8-Claude pool; zero non-foundation domain MCPs."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "TouchDesigner/TDMCP"
@@ -227,7 +227,7 @@ layer = "M0"
 repo = "astral-sh/uv"
 version = "0.13.12"
 license = "Apache-2.0"
-host_waiver_note = "Wave 4 cooled repo pin remains 0.13.12 (strictly paired with astral-sh/setup-uv v10.4.2, matching AGY Wave B f7e7abed); uv 0.13.13 cooldown elapsed 2026-12-11T15:28:00Z and is reclassified as a setup-uv v10.4.2 checksum-pairing hold (review by 2026-12-26) rather than an active cooldown while Mac host runs uv 0.13.13."
+host_waiver_note = "Wave 4 cooled repo pin remains 0.13.12 (strictly paired with astral-sh/setup-uv v10.4.2, matching AGY Wave B fd87714e); uv 0.13.13 cooldown elapsed 2026-12-11T15:28:00Z and is reclassified as a setup-uv v10.4.2 checksum-pairing hold (review by 2026-12-26) rather than an active cooldown while Mac host runs uv 0.13.13."
 
 [pins.just]
 layer = "M0"
@@ -425,7 +425,7 @@ repo = "promptfoo/promptfoo"
 npm_package = "promptfoo"
 version = "0.127.0"
 license = "MIT"
-note = "Promoted in Wave 4 (matching AGY Wave B f7e7abed; prior host early-adoption waiver retired); backs the 4/4 hermetic repo regression suite (evals/promptfoo_mac_eval.yaml: mac-eval-01..04; distinct from the 5/5 live host suite) paired with strict-enforced evals/sota_mac_genai_eval.py (0.126.0 retained in mise prune.exclude for study-harness)."
+note = "Promoted in Wave 4 (matching AGY Wave B fd87714e; prior host early-adoption waiver retired); backs the 4/4 hermetic repo regression suite (evals/promptfoo_mac_eval.yaml: mac-eval-01..04; distinct from the 5/5 live host suite) paired with strict-enforced evals/sota_mac_genai_eval.py (0.126.0 retained in mise prune.exclude for study-harness)."
 
 [pins."8beeeaaat/touchdesigner-mcp"]
 layer = "M4"
@@ -490,7 +490,7 @@ repo = "stablyai/orca"
 version = "1.4.312"
 license = "MIT"
 version_policy = "interactive-harness-upstream-stable-per-machine"
-cross_plane_waiver_note = "Governed as an upstream-stable per-machine interactive harness under the Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): Mac darwin is qualified at verified upstream-stable 1.4.312 (peeled commit 9e391d93703592dabfb638e4a057bd48c2c52d3e, published 2026-12-16T13:35:41Z, CODESIGN_OK, CDHash 793324c370ef421af46be2d245315213d9e177bf, Notarized Developer ID, matching settled signed AGY PR #106 f7e7abed / v3.5.0 plugin tree da96670c dispatch_route.py SHA-256 8405b4c686462285b5dfa91d138ab906e8caa233cb8cadeca966363a85a84dae with strict Darwin terminal.verdict=='exited' and dual-scope post-15m Codex re-list 1797475470318 -> 1797482036360) with no downgrade while paired WSL runs linux/1.4.304 and native Windows keeps compat pin win32/1.4.295 (cross-plane waiver review-by 2026-12-26); doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
+cross_plane_waiver_note = "Governed as an upstream-stable per-machine interactive harness under the Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): Mac darwin is qualified at verified upstream-stable 1.4.312 (peeled commit 9e391d93703592dabfb638e4a057bd48c2c52d3e, published 2026-12-16T13:35:41Z, CODESIGN_OK, CDHash 793324c370ef421af46be2d245315213d9e177bf, Notarized Developer ID, matching settled signed AGY PR #108 fd87714e / v3.5.0 plugin tree eb99b6b6 dispatch_route.py SHA-256 8176e7280ed37eca6ad4fb4c13e87683c5f48fac28216d331daa7477ef3c315e with strict Darwin terminal.verdict=='exited' and dual-scope post-15m Codex re-list 1797475470318 -> 1797482036360) with no downgrade while paired WSL runs linux/1.4.304 and native Windows keeps compat pin win32/1.4.295 (cross-plane waiver review-by 2026-12-26); doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
 
 [pins.prek]
 layer = "M6"
