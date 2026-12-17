@@ -143,8 +143,8 @@
       "status": "accepted",
       "layer": "M2",
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 68122,
-      "sha256": "cc13e8c1dd8271175d0d85b5424c76046c9df303341b859ad257ffb35e2ee23e"
+      "bytes": 72458,
+      "sha256": "3e1b23838f5fe3f9259b955d5d96a5ed2824a58f417ee809a96a35bc10518c56"
     },
     {
       "id": "ADR-0005",
@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 21251,
-      "sha256": "61dd697454dac49a859a05991fa8a6aedcd482399e323f527b836cf931557874"
+      "bytes": 24916,
+      "sha256": "7553862b753d0eaf02719fe1b3a54940783ea96f4a50d36f5b60823115f4181f"
     },
     {
       "id": "ADR-0006",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28884,
-      "sha256": "e348e8b6cd2c545ca5ad1b04c2c513b50390b2f0ea2f2a114b37e4ccb8e72704"
+      "bytes": 32447,
+      "sha256": "6c529bbf234521e814da9236ed332a2c256b6e580eda624fbd677b5dbfcbf67c"
     }
   ],
   "plugins": [
@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "05253065cace61ee93cb221850d5a720bfc113a608b4095f49f131450b13ff1b"
+      "sha256": "456449a6b3524cea9e55150806ccbcf04157dd3843f52acb6c90fa46537f62e0"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -335,7 +335,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "b965502e6dbc748973346f09f4c58b38020c14cef67ed1642c8be6202be13108"
+      "sha256": "efb48d972de75c8af5591aa14cb15fcbe17eed7a2d8b35cb622914e3974d0262"
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
@@ -506,8 +506,8 @@
     },
     {
       "path": "core/runtime-configs/codex-config.toml.template",
-      "bytes": 921,
-      "sha256": "0d873a179e84ac4f8741d1e2d91da3be307a382421cb942f2bde32ae9b589337"
+      "bytes": 1001,
+      "sha256": "d409a0dca4c1553fd7133646e827cb0b038edac4b0a6b23695da07f25888ced4"
     },
     {
       "path": "core/runtime-configs/local-models.example.toml",
@@ -536,13 +536,13 @@
     },
     {
       "path": "docs/adr/ADR-0004.md",
-      "bytes": 68122,
-      "sha256": "cc13e8c1dd8271175d0d85b5424c76046c9df303341b859ad257ffb35e2ee23e"
+      "bytes": 72458,
+      "sha256": "3e1b23838f5fe3f9259b955d5d96a5ed2824a58f417ee809a96a35bc10518c56"
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 21251,
-      "sha256": "61dd697454dac49a859a05991fa8a6aedcd482399e323f527b836cf931557874"
+      "bytes": 24916,
+      "sha256": "7553862b753d0eaf02719fe1b3a54940783ea96f4a50d36f5b60823115f4181f"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 28884,
-      "sha256": "e348e8b6cd2c545ca5ad1b04c2c513b50390b2f0ea2f2a114b37e4ccb8e72704"
+      "bytes": 32447,
+      "sha256": "6c529bbf234521e814da9236ed332a2c256b6e580eda624fbd677b5dbfcbf67c"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 91437,
-      "sha256": "05253065cace61ee93cb221850d5a720bfc113a608b4095f49f131450b13ff1b"
+      "bytes": 93367,
+      "sha256": "456449a6b3524cea9e55150806ccbcf04157dd3843f52acb6c90fa46537f62e0"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -831,8 +831,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 51757,
-      "sha256": "b965502e6dbc748973346f09f4c58b38020c14cef67ed1642c8be6202be13108"
+      "bytes": 56219,
+      "sha256": "efb48d972de75c8af5591aa14cb15fcbe17eed7a2d8b35cb622914e3974d0262"
     },
     {
       "path": "scripts/sota_ecosystem_lead_manifest.py",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "759b14067706169a80c2c8d2ea126eb2b3bb8b78c8745bd7e1504b89419c439a"
+  "corpus_sha256": "ff9f66599603b816bf90530080857dbb2c2d6996e57ef86225b222e8f1f1f4e4"
 }

@@ -152,9 +152,13 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert "hooks" not in features
     assert features.get("fast_mode") is False
     assert features.get("ultrafast_mode") is not True
+    goals_tbl = codex_cfg.get("goals", {})
+    assert isinstance(goals_tbl, dict)
+    assert goals_tbl.get("max_goal_token_budget") == 2000000
     agents_tbl = codex_cfg.get("agents", {})
     assert isinstance(agents_tbl, dict)
     assert agents_tbl.get("default_subagent_model") == "gpt-6.3-astra"
+    assert agents_tbl.get("max_concurrent_threads_per_session") == 6
 
     local_models = tomllib.loads(
         (REPO_ROOT / "core" / "runtime-configs" / "local-models.example.toml").read_text(
@@ -2193,6 +2197,53 @@ def test_doctor_flags_codex_features_hooks_false_and_passes_unset(tmp_path: Path
     assert ok_data["verdict"] == "PASS"
     assert ok_data["fail_count"] == 0
     assert ok_data["failures"] == []
+
+    # Invalid outer-loop budget fields ([goals].max_goal_token_budget and
+    # [agents].max_concurrent_threads_per_session) must fail closed in doctor-mac-foundation.sh.
+    for bad_label, bad_snippet, expected_needle in (
+        (
+            "zero_goal_budget",
+            rendered_tpl.replace("max_goal_token_budget = 2000000", "max_goal_token_budget = 0"),
+            "goals.max_goal_token_budget",
+        ),
+        (
+            "bool_goal_budget",
+            rendered_tpl.replace("max_goal_token_budget = 2000000", "max_goal_token_budget = true"),
+            "goals.max_goal_token_budget",
+        ),
+        (
+            "zero_agent_threads",
+            rendered_tpl.replace(
+                "max_concurrent_threads_per_session = 6",
+                "max_concurrent_threads_per_session = 0",
+            ),
+            "agents.max_concurrent_threads_per_session",
+        ),
+        (
+            "string_agent_threads",
+            rendered_tpl.replace(
+                "max_concurrent_threads_per_session = 6",
+                'max_concurrent_threads_per_session = "six"',
+            ),
+            "agents.max_concurrent_threads_per_session",
+        ),
+    ):
+        codex_cfg.write_text(bad_snippet, encoding="utf-8")
+        proc_bad = subprocess.run(
+            [BASH_BIN, str(doctor_script), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc_bad.returncode != 0, f"{bad_label}: expected FAIL"
+        bad_data = json.loads(proc_bad.stdout)
+        assert bad_data["verdict"] == "FAIL", f"{bad_label}: {bad_data}"
+        assert any(expected_needle in f for f in bad_data["failures"]), (
+            bad_label,
+            bad_data["failures"],
+        )
+    codex_cfg.write_text(rendered_tpl, encoding="utf-8")
 
     # Missing tomllib + tomli emits an explicit dependency failure (zero regex fallback).
     no_toml_mods = tmp_path / "no_toml_mods"
@@ -7052,6 +7103,8 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert codex_doc1["service_tier"] == "default"
     assert codex_doc1["features"]["fast_mode"] is False
     assert "hooks" not in codex_doc1["features"]
+    assert codex_doc1["goals"]["max_goal_token_budget"] == 2000000
+    assert codex_doc1["agents"]["max_concurrent_threads_per_session"] == 6
     assert claude_doc1["fastMode"] is False
     assert claude_doc1["model"] == "claude-opus-5-5"
     assert claude_doc1["effortLevel"] == "xhigh"
