@@ -34,12 +34,12 @@ readonly OLLAMA_NUM_PARALLEL_CAP="1"
 readonly CODEX_DEFAULT_MODEL="gpt-6.3-astra"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
-# Recorded Mac upstream-stable interactive harness baselines (2026-12-14; 7-kept-runtime parity, ADR-0004).
+# Recorded Mac upstream-stable interactive harness baselines (2026-12-16; 7-kept-runtime parity, ADR-0004).
 # Harnesses follow upstream stable per machine (NOT 7-day lockfile promotions); drift emits WARN (never fatal FAIL).
 readonly RECORDED_MAC_AGY_VERSION="1.5.30"
 readonly RECORDED_MAC_CODEX_VERSION="0.177.3"
 readonly RECORDED_MAC_OPENCODE_VERSION="2.5.1"
-readonly RECORDED_MAC_CLAUDE_VERSION="2.1.347"
+readonly RECORDED_MAC_CLAUDE_VERSION="2.1.348"
 readonly RECORDED_MAC_ORCA_VERSION="1.4.308"
 readonly RECORDED_MAC_OMP_VERSION="19.6.0"
 readonly RECORDED_MAC_HERMES_VERSION="1.0.0"
@@ -402,6 +402,351 @@ PY
 }
 
 # 3. Domain-neutral global charter budget, symlink parity, zero trading bleed & zero Nov-30 sunset models
+_doctor_scan_structured_config() {
+  local mode="$1"
+  local cfg_path="$2"
+  if [[ "${mode}" == "toml" ]]; then
+    "${PYTHON_BIN}" - "${mode}" "${cfg_path}"
+  else
+    "${PYTHON_BIN}" -I - "${mode}" "${cfg_path}"
+  fi <<'PY'
+import json, re, sys
+
+mode, path = sys.argv[1], sys.argv[2]
+if mode == "toml":
+    sys.path = [p for p in sys.path if p != ""]
+    try:
+        import tomllib
+    except ImportError:
+        try:
+            import tomli as tomllib
+        except ImportError:
+            print("MISSING_TOML_PARSER")
+            sys.exit(0)
+
+sunset_re = re.compile(
+    r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
+    r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"(?:gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gemini[-_ ]?2[._-]5(?:[._-][a-z0-9]+)*|"
+    r"gpt[-_ ]?oss[-_ ]?120b|"
+    r"gpt[-_ ]?6[._-]2(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus|haiku)[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"claude[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?fable[-_ ]?5[._-]1(?:[._-][a-z0-9]+)*)(?:\b|_)",
+    re.IGNORECASE,
+)
+
+retired_cmds = frozenset({
+    "omx",
+    "omc",
+    "omo",
+    "openclaw",
+    "oh-my-claudecode",
+    "oh-my-codex",
+    "oh-my-opencode",
+    "bmad-method",
+})
+script_suffix_re = re.compile(r"\.(?:sh|bash|zsh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1)$", re.IGNORECASE)
+env_assign_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+shell_c_flag_re = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+shell_exes = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+cmd_prefixes = frozenset({"env", "command", "builtin", "exec", "nohup", "nice", "time", "sudo", "xargs"})
+shell_keywords = frozenset({"!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "{", "}"})
+runner_exes = frozenset({"npx", "bunx", "pnpx", "uvx", "uv", "npm", "pnpm", "yarn", "bun", "node", "deno", "python", "python3"})
+runner_subcmds = frozenset({"run", "exec", "x", "dlx", "tool", "install", "add", "i"})
+
+
+def is_retired_token(token):
+    s = token.strip()
+    if not s or s.startswith("-"):
+        return False
+    low_full = s.lower()
+    if low_full.startswith("@bmad/") or "/@bmad/" in low_full:
+        return True
+    base = s.replace("\\", "/").rsplit("/", 1)[-1]
+    if "@" in base and not base.startswith("@"):
+        base = base.split("@", 1)[0]
+    return script_suffix_re.sub("", base).lower() in retired_cmds
+
+
+def extract_cmdsub(cmd, start):
+    n, i, depth = len(cmd), start, 1
+    in_s = in_d = False
+    while i < n and depth > 0:
+        ch = cmd[i]
+        if in_s:
+            if ch == "'":
+                in_s = False
+            i += 1
+        elif in_d:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == '"':
+                in_d = False
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == "'":
+                in_s = True
+                i += 1
+            elif ch == '"':
+                in_d = True
+                i += 1
+            elif ch == "(":
+                depth += 1
+                i += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return cmd[start:i], i + 1
+                i += 1
+            else:
+                i += 1
+    return cmd[start:n], n
+
+
+def extract_backtick(cmd, start):
+    n, i, buf = len(cmd), start, []
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and i + 1 < n:
+            buf.append(cmd[i + 1])
+            i += 2
+        elif ch == "`":
+            return "".join(buf), i + 1
+        else:
+            buf.append(ch)
+            i += 1
+    return "".join(buf), n
+
+
+def split_shell_cmds(cmd):
+    commands, embedded, current, buf = [], [], [], []
+    in_tok = in_s = in_d = False
+    n, i = len(cmd), 0
+
+    def flush_tok():
+        nonlocal in_tok
+        if in_tok:
+            current.append("".join(buf))
+            buf.clear()
+            in_tok = False
+
+    def flush_cmd():
+        nonlocal current
+        flush_tok()
+        if current:
+            commands.append(current)
+            current = []
+
+    while i < n:
+        ch = cmd[i]
+        if in_s:
+            if ch == "'":
+                in_s = False
+            else:
+                buf.append(ch)
+            i += 1
+        elif in_d:
+            if ch == "\\" and i + 1 < n:
+                buf.append(cmd[i + 1])
+                i += 2
+            elif ch == '"':
+                in_d = False
+                i += 1
+            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                inner, next_i = extract_cmdsub(cmd, i + 2)
+                embedded.append(inner)
+                buf.append(f"$({inner})")
+                i = next_i
+            elif ch == "`":
+                inner, next_i = extract_backtick(cmd, i + 1)
+                embedded.append(inner)
+                buf.append(f"`{inner}`")
+                i = next_i
+            else:
+                buf.append(ch)
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n:
+                if cmd[i + 1] == "\n":
+                    i += 2
+                    continue
+                in_tok = True
+                buf.append(cmd[i + 1])
+                i += 2
+            elif ch == "'":
+                in_tok = True
+                in_s = True
+                i += 1
+            elif ch == '"':
+                in_tok = True
+                in_d = True
+                i += 1
+            elif ch == "#" and not in_tok:
+                while i < n and cmd[i] != "\n":
+                    i += 1
+                flush_cmd()
+            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                in_tok = True
+                inner, next_i = extract_cmdsub(cmd, i + 2)
+                embedded.append(inner)
+                buf.append(f"$({inner})")
+                i = next_i
+            elif ch == "`":
+                in_tok = True
+                inner, next_i = extract_backtick(cmd, i + 1)
+                embedded.append(inner)
+                buf.append(f"`{inner}`")
+                i = next_i
+            elif ch in ";\n\r()":
+                flush_cmd()
+                i += 1
+            elif ch in "&|":
+                flush_cmd()
+                i += 2 if (i + 1 < n and cmd[i + 1] in "&|") else 1
+            elif ch in " \t":
+                flush_tok()
+                i += 1
+            else:
+                in_tok = True
+                buf.append(ch)
+                i += 1
+    flush_cmd()
+    return commands, embedded
+
+
+def has_retired_hook_command(cmd, depth=0):
+    if depth > 8 or not cmd or not cmd.strip():
+        return False
+    simple_cmds, embedded = split_shell_cmds(cmd)
+    if any(has_retired_hook_command(sub, depth + 1) for sub in embedded):
+        return True
+    for argv in simple_cmds:
+        idx, argc = 0, len(argv)
+        while idx < argc:
+            tok = argv[idx]
+            if tok in shell_keywords or env_assign_re.match(tok):
+                idx += 1
+                continue
+            if is_retired_token(tok):
+                return True
+            head = script_suffix_re.sub("", tok.replace("\\", "/").rsplit("/", 1)[-1]).lower()
+            if head in cmd_prefixes:
+                idx += 1
+                while idx < argc:
+                    nxt = argv[idx]
+                    if nxt == "--":
+                        idx += 1
+                        break
+                    if head == "env" and env_assign_re.match(nxt):
+                        idx += 1
+                        continue
+                    if head == "env" and nxt in {"-u", "--unset"}:
+                        idx += 2
+                        continue
+                    if nxt.startswith("-"):
+                        idx += 1
+                        continue
+                    break
+                continue
+            if head == "timeout":
+                idx += 1
+                while idx < argc and argv[idx].startswith("-"):
+                    idx += 1
+                if idx < argc:
+                    idx += 1
+                continue
+            if head == "eval":
+                if idx + 1 < argc and has_retired_hook_command(" ".join(argv[idx + 1 :]), depth + 1):
+                    return True
+                break
+            if head in shell_exes:
+                j = idx + 1
+                while j < argc:
+                    arg = argv[j]
+                    if shell_c_flag_re.match(arg) and j + 1 < argc:
+                        if has_retired_hook_command(argv[j + 1], depth + 1):
+                            return True
+                        j += 2
+                        continue
+                    if not arg.startswith("-") and is_retired_token(arg):
+                        return True
+                    j += 1
+                break
+            if head in runner_exes:
+                j = idx + 1
+                while j < argc:
+                    arg = argv[j]
+                    if head in {"python", "python3"} and arg == "-c":
+                        break
+                    if arg.startswith("-") or arg.lower() in runner_subcmds:
+                        j += 1
+                        continue
+                    if is_retired_token(arg):
+                        return True
+                    j += 1
+                break
+            break
+    return False
+
+
+try:
+    if mode == "toml":
+        with open(path, "rb") as fh:
+            doc = tomllib.load(fh)
+    else:
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+        if mode == "json" and sunset_re.search(raw):
+            print("SUNSET")
+            sys.exit(0)
+        doc = json.loads(raw)
+except Exception as exc:
+    print(f"ERR:{type(exc).__name__}")
+    sys.exit(0)
+
+
+def walk(obj, kp=(), *, skip_tui_nux=False):
+    if isinstance(obj, dict):
+        if skip_tui_nux and kp == ("tui", "model_availability_nux"):
+            return
+        for k, v in obj.items():
+            ks = str(k)
+            np = (*kp, ks)
+            if skip_tui_nux and np == ("tui", "model_availability_nux"):
+                continue
+            yield np, ks
+            yield from walk(v, np, skip_tui_nux=skip_tui_nux)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from walk(item, kp, skip_tui_nux=skip_tui_nux)
+    elif isinstance(obj, str):
+        yield kp, obj
+
+
+for kp, val in walk(doc, skip_tui_nux=(mode == "toml")):
+    if mode != "hooks_json" and sunset_re.search(val):
+        print("SUNSET")
+        sys.exit(0)
+    if mode == "hooks_json":
+        if has_retired_hook_command(val):
+            print("HOOK_WRAPPER")
+            sys.exit(0)
+    elif any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp):
+        if has_retired_hook_command(val):
+            print("HOOK_WRAPPER")
+            sys.exit(0)
+
+print("OK")
+PY
+}
+
 check_charter_and_hygiene() {
   local charter="${HOME}/.agents/CHARTER.md"
   if [[ ! -f "${charter}" ]]; then
@@ -452,7 +797,7 @@ check_charter_and_hygiene() {
   fi
 
   local bleed_regex='nautilus-engine|edgartools|alpaca|ibkr|tradingview|quant-research|tier0_|sota_data_root|/mnt/z/|(^|[^A-Za-z0-9_.-])/home/[A-Za-z0-9._-]+/'
-  local sunset_regex='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gpt[-_ ]?oss[-_ ]?120b|(claude[-_ ]?)?(sonnet|opus)[-_ ]?4[._-]6|claude[-_ ]?4[._-]6)([^[:alnum:]]|$)'
+  local sunset_regex='(^|[^[:alnum:]_])(gemini[-_ ]?4[-_ ]?argon([-_ ]?(low|medium|high|xhigh))?|argon[-_ ]?(low|medium|high|xhigh)|(gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|gemini[-_ ]?3[._-]8([-_ ]?flash)?|gemini[-_ ]?2[._-]5([._-][[:alnum:]]+)*|gpt[-_ ]?oss[-_ ]?120b|gpt[-_ ]?6[._-]2([._-][[:alnum:]]+)*|(claude[-_ ]?)?(sonnet|opus|haiku)[-_ ]?4([._-][[:alnum:]]+)*|claude[-_ ]?4([._-][[:alnum:]]+)*|(claude[-_ ]?)?fable[-_ ]?5[._-]1([._-][[:alnum:]]+)*)([^[:alnum:]]|$)'
 
   local global_mcp="${HOME}/.gemini/config/mcp_config.json"
   if [[ ! -f "${global_mcp}" ]]; then
@@ -698,18 +1043,96 @@ PY
     fi
 
     local sunset_rc=0
-    set +e
-    grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
-    sunset_rc=$?
-    set -e
-    if [[ "${sunset_rc}" -eq 0 ]]; then
+    local hook_wrapper_hit=0
+    if [[ "${cfg}" == *.json ]]; then
+      set +e
+      LC_ALL=C grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
+      sunset_rc=$?
+      set -e
+      if [[ "${sunset_rc}" -eq 1 && -n "${PYTHON_BIN}" ]]; then
+        local json_scan=""
+        local json_scan_rc=0
+        set +e
+        json_scan="$(_doctor_scan_structured_config json "${cfg}")"
+        json_scan_rc=$?
+        set -e
+        if [[ "${json_scan_rc}" -ne 0 || -z "${json_scan}" || "${json_scan}" == ERR:* ]]; then
+          sunset_rc=2
+        elif [[ "${json_scan}" == "SUNSET" ]]; then
+          sunset_rc=0
+        elif [[ "${json_scan}" == "HOOK_WRAPPER" ]]; then
+          sunset_rc=1
+          hook_wrapper_hit=1
+        else
+          sunset_rc=1
+        fi
+      fi
+    elif [[ "${cfg}" == *.toml ]]; then
+      if [[ -z "${PYTHON_BIN}" ]]; then
+        sunset_rc=2
+      else
+        local toml_scan=""
+        local toml_scan_rc=0
+        set +e
+        toml_scan="$(_doctor_scan_structured_config toml "${cfg}")"
+        toml_scan_rc=$?
+        set -e
+        if [[ "${toml_scan_rc}" -eq 0 && "${toml_scan}" == "MISSING_TOML_PARSER" ]]; then
+          set +e
+          grep -qiE "${sunset_regex}" < <(
+            awk '
+              /^[[:space:]]*\[tui\.model_availability_nux\][[:space:]]*$/ { skip=1; next }
+              /^[[:space:]]*\[/ { skip=0 }
+              !skip { print }
+            ' "${cfg}" 2>/dev/null
+          )
+          sunset_rc=$?
+          set -e
+        elif [[ "${toml_scan_rc}" -ne 0 || -z "${toml_scan}" || "${toml_scan}" == ERR:* ]]; then
+          sunset_rc=2
+        elif [[ "${toml_scan}" == "SUNSET" ]]; then
+          sunset_rc=0
+        elif [[ "${toml_scan}" == "HOOK_WRAPPER" ]]; then
+          sunset_rc=1
+          hook_wrapper_hit=1
+        else
+          sunset_rc=1
+        fi
+      fi
+    else
+      set +e
+      LC_ALL=C grep -qiE "${sunset_regex}" "${cfg}" 2>/dev/null
+      sunset_rc=$?
+      set -e
+    fi
+    if [[ "${hook_wrapper_hit}" -eq 1 ]]; then
+      fail "Retired wrapper hook/MCP executable detected in ${cfg}"
+      sunset_hits=$((sunset_hits + 1))
+    elif [[ "${sunset_rc}" -eq 0 ]]; then
       fail "Sunset 2026-11-30 model slug detected in ${cfg} (banned from active slots)"
       sunset_hits=$((sunset_hits + 1))
     elif [[ "${sunset_rc}" -ge 2 ]]; then
-      fail "Unable to scan ${cfg} for 2026-11-30 sunset model slugs (grep exit=${sunset_rc}; unreadable or error)"
+      fail "Unable to scan ${cfg} for 2026-11-30 sunset model slugs (scan exit=${sunset_rc}; invalid or unreadable)"
       sunset_errors=$((sunset_errors + 1))
     fi
   done
+  local hooks_cfg="${HOME}/.gemini/config/hooks.json"
+  if [[ -e "${hooks_cfg}" || -L "${hooks_cfg}" ]]; then
+    if [[ ! -f "${hooks_cfg}" ]]; then
+      fail "Global hooks config path is not a readable regular file: ${hooks_cfg}"
+      sunset_errors=$((sunset_errors + 1))
+    elif [[ -n "${PYTHON_BIN}" ]]; then
+      local hooks_scan=""
+      hooks_scan="$(_doctor_scan_structured_config hooks_json "${hooks_cfg}" || echo "ERR:python_failed")"
+      if [[ "${hooks_scan}" == "HOOK_WRAPPER" ]]; then
+        fail "Retired wrapper hook executable detected in ${hooks_cfg}"
+        sunset_hits=$((sunset_hits + 1))
+      elif [[ "${hooks_scan}" != "OK" ]]; then
+        fail "Unable to scan ${hooks_cfg} for retired wrapper hooks (${hooks_scan})"
+        sunset_errors=$((sunset_errors + 1))
+      fi
+    fi
+  fi
   if [[ "${bleed_hits}" -eq 0 && "${bleed_errors}" -eq 0 ]]; then
     pass "Zero global trading/WSL2 bleed across Layer-A configs"
   fi

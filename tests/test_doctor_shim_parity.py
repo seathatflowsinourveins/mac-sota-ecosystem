@@ -684,7 +684,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
         "agy": "1.5.30",
         "codex": "codex-cli 0.177.3",
         "opencode": "opencode v2.5.1",
-        "claude": "2.1.347 (Claude Code)",
+        "claude": "2.1.348 (Claude Code)",
         "orca": "1.4.308",
         "gemini": "0.72.0",
     }

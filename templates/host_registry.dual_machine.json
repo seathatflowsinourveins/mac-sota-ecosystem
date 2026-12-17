@@ -1,7 +1,7 @@
 {
   "$schema": "./registry.schema.json",
   "schema_version": 1,
-  "as_of": "2026-12-14",
+  "as_of": "2026-12-16",
   "scope": "Bidirectional dual-machine host registry (2026-12-08) covering stationary Noesis-WSL-SOTA (:6768) + Noesis-WSL-GUI (bots/mobile relay) and mac-portable Apple Silicon Mac-SOTA (:6768 opt-in). Tailnet hostnames are parameterized via NOESIS_TAILSCALE_HOST / MAC_TAILSCALE_HOST (no private tailnet IDs hardcoded).",
   "machines": {
     "threadripper-4090": {
@@ -49,9 +49,10 @@
           "Signed Orca 1.4.287, supervised Mac listener and released native task (2026-12-03)",
           "Live Mac Orca 1.4.297 app/CLI & com.stablyai.orca.serve LaunchAgent verification receipt + dated cross-plane waiver (2026-12-08)",
           "Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine verified Mac harness inventory & dated host-tool waivers (2026-12-09)",
-          "Wave 5A cooled Layer-A pins (mise 2026.12.4, prek 0.6.1, ollama 0.40.22, markitdown-mcp 0.0.1a9, fnox 1.51.0, pydantic-ai/pydantic-ai-slim 2.79.0), settled signed AGY PR #99 governance parity (c5e42eff / root tree dec6ba10; unchanged agy-sota-practice v3.4.0 plugin tree afc5f844), Mac Orca 1.4.308 qualification & refreshed live Mac interactive harness baselines (agy 1.5.30, claude 2.1.347, omp 19.6.0) (2026-12-14)"
+          "Wave 5A cooled Layer-A pins (mise 2026.12.4, prek 0.6.1, ollama 0.40.22, markitdown-mcp 0.0.1a9, fnox 1.51.0, pydantic-ai/pydantic-ai-slim 2.79.0), settled signed AGY PR #99 governance parity (c5e42eff / root tree dec6ba10; unchanged agy-sota-practice v3.4.0 plugin tree afc5f844), Mac Orca 1.4.308 qualification & refreshed live Mac interactive harness baselines (agy 1.5.30, claude 2.1.347, omp 19.6.0) (2026-12-14)",
+          "Wave 26 Track B permanent native SOTA CLI convergence (claude 2.1.348, claude-opus-5-5 default, <= 50% weekly cap on claude-fable-5-2 alone, operational default of 2 active Claude accounts until more needed, codex 0.177.3, agy 1.5.30, gemini-cli 0.72.0, Orca 8/7/5/3 pools, fnox banked API pools, loopback omniroute-direct :20128) (2026-12-16)"
         ],
-        "date": "2026-12-14"
+        "date": "2026-12-16"
       },
       "recorded_harnesses": {
         "policy": "upstream-stable-per-machine",
@@ -60,7 +61,7 @@
         "versions": {
           "orca": "1.4.308",
           "agy": "1.5.30",
-          "claude": "2.1.347",
+          "claude": "2.1.348",
           "codex": "0.177.3",
           "opencode": "2.5.1",
           "gemini-cli": "0.72.0"

@@ -62,13 +62,348 @@ _WILDCARD_BIND_RE = re.compile(r"(?:^|[\s=\"'(>])0\.0\.0\.0(?:[\s\"'/<,:)]|$)")
 _RETIRING_MODEL_RE = re.compile(
     r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
     r"argon[-_ ]?(?:low|medium|high|xhigh)|"
-    r"(?:gemini[-_ ]pro[-_ ]orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"(?:gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|"
     r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gemini[-_ ]?2[._-]5(?:[._-][a-z0-9]+)*|"
     r"gpt[-_ ]?oss[-_ ]?120b|"
-    r"(?:claude[-_ ]?)?(?:sonnet|opus)[-_ ]?4[._-]6|"
-    r"claude[-_ ]?4[._-]6)(?:\b|_)",
+    r"gpt[-_ ]?6[._-]2(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus|haiku)[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"claude[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?fable[-_ ]?5[._-]1(?:[._-][a-z0-9]+)*)(?:\b|_)",
     re.IGNORECASE,
 )
+
+RETIRED_HOOK_COMMANDS: frozenset[str] = frozenset(
+    {
+        "omx",
+        "omc",
+        "omo",
+        "openclaw",
+        "oh-my-claudecode",
+        "oh-my-codex",
+        "oh-my-opencode",
+        "bmad-method",
+    }
+)
+_RETIRED_SCRIPT_SUFFIX_RE = re.compile(
+    r"\.(?:sh|bash|zsh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1)$",
+    re.IGNORECASE,
+)
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+_SHELL_EXECUTABLES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+_COMMAND_PREFIXES = frozenset(
+    {"env", "command", "builtin", "exec", "nohup", "nice", "time", "sudo", "xargs"}
+)
+_SHELL_KEYWORDS = frozenset(
+    {"!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "{", "}"}
+)
+_RUNNER_EXECUTABLES = frozenset(
+    {
+        "npx",
+        "bunx",
+        "pnpx",
+        "uvx",
+        "uv",
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "node",
+        "deno",
+        "python",
+        "python3",
+    }
+)
+_RUNNER_SUBCOMMANDS = frozenset({"run", "exec", "x", "dlx", "tool", "install", "add", "i"})
+
+
+def _is_retired_command_token(token: str) -> bool:
+    s = token.strip()
+    if not s or s.startswith("-"):
+        return False
+    low_full = s.lower()
+    if low_full.startswith("@bmad/") or "/@bmad/" in low_full:
+        return True
+    base = s.replace("\\", "/").rsplit("/", 1)[-1]
+    if "@" in base and not base.startswith("@"):
+        base = base.split("@", 1)[0]
+    stem = _RETIRED_SCRIPT_SUFFIX_RE.sub("", base).lower()
+    return stem in RETIRED_HOOK_COMMANDS
+
+
+def _extract_cmdsub(cmd: str, start: int) -> tuple[str, int]:
+    """Extract inner content of $(...) starting after '$('."""
+    n = len(cmd)
+    i = start
+    depth = 1
+    in_single = False
+    in_double = False
+    while i < n and depth > 0:
+        ch = cmd[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+        elif in_double:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == '"':
+                in_double = False
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == "'":
+                in_single = True
+                i += 1
+            elif ch == '"':
+                in_double = True
+                i += 1
+            elif ch == "(":
+                depth += 1
+                i += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return cmd[start:i], i + 1
+                i += 1
+            else:
+                i += 1
+    return cmd[start:n], n
+
+
+def _extract_backtick(cmd: str, start: int) -> tuple[str, int]:
+    """Extract inner content of `...` starting after opening backtick."""
+    n = len(cmd)
+    i = start
+    buf: list[str] = []
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and i + 1 < n:
+            buf.append(cmd[i + 1])
+            i += 2
+        elif ch == "`":
+            return "".join(buf), i + 1
+        else:
+            buf.append(ch)
+            i += 1
+    return "".join(buf), n
+
+
+def _split_shell_commands(cmd: str) -> tuple[list[list[str]], list[str]]:
+    """Split a shell command string into simple-command argvs and embedded subcommands."""
+    commands: list[list[str]] = []
+    embedded: list[str] = []
+    current: list[str] = []
+    buf: list[str] = []
+    in_token = False
+    in_single = False
+    in_double = False
+    n = len(cmd)
+    i = 0
+
+    def flush_token() -> None:
+        nonlocal in_token
+        if in_token:
+            current.append("".join(buf))
+            buf.clear()
+            in_token = False
+
+    def flush_cmd() -> None:
+        nonlocal current
+        flush_token()
+        if current:
+            commands.append(current)
+            current = []
+
+    while i < n:
+        ch = cmd[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+            i += 1
+        elif in_double:
+            if ch == "\\" and i + 1 < n:
+                buf.append(cmd[i + 1])
+                i += 2
+            elif ch == '"':
+                in_double = False
+                i += 1
+            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                inner, next_i = _extract_cmdsub(cmd, i + 2)
+                embedded.append(inner)
+                buf.append(f"$({inner})")
+                i = next_i
+            elif ch == "`":
+                inner, next_i = _extract_backtick(cmd, i + 1)
+                embedded.append(inner)
+                buf.append(f"`{inner}`")
+                i = next_i
+            else:
+                buf.append(ch)
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n:
+                if cmd[i + 1] == "\n":
+                    i += 2
+                    continue
+                in_token = True
+                buf.append(cmd[i + 1])
+                i += 2
+            elif ch == "'":
+                in_token = True
+                in_single = True
+                i += 1
+            elif ch == '"':
+                in_token = True
+                in_double = True
+                i += 1
+            elif ch == "#" and not in_token:
+                while i < n and cmd[i] != "\n":
+                    i += 1
+                flush_cmd()
+            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                in_token = True
+                inner, next_i = _extract_cmdsub(cmd, i + 2)
+                embedded.append(inner)
+                buf.append(f"$({inner})")
+                i = next_i
+            elif ch == "`":
+                in_token = True
+                inner, next_i = _extract_backtick(cmd, i + 1)
+                embedded.append(inner)
+                buf.append(f"`{inner}`")
+                i = next_i
+            elif ch in ";\n\r()":
+                flush_cmd()
+                i += 1
+            elif ch in "&|":
+                flush_cmd()
+                if i + 1 < n and cmd[i + 1] in "&|":
+                    i += 2
+                else:
+                    i += 1
+            elif ch in " \t":
+                flush_token()
+                i += 1
+            else:
+                in_token = True
+                buf.append(ch)
+                i += 1
+
+    flush_cmd()
+    return commands, embedded
+
+
+def contains_retired_hook_command(cmd: str, _depth: int = 0) -> bool:
+    """Return True iff any simple command or nested subshell invokes a retired wrapper."""
+    if _depth > 8 or not cmd or not cmd.strip():
+        return False
+    simple_cmds, embedded = _split_shell_commands(cmd)
+    if any(contains_retired_hook_command(sub, _depth + 1) for sub in embedded):
+        return True
+    for argv in simple_cmds:
+        idx = 0
+        argc = len(argv)
+        while idx < argc:
+            tok = argv[idx]
+            if tok in _SHELL_KEYWORDS or _ENV_ASSIGN_RE.match(tok):
+                idx += 1
+                continue
+            if _is_retired_command_token(tok):
+                return True
+            head = _RETIRED_SCRIPT_SUFFIX_RE.sub(
+                "", tok.replace("\\", "/").rsplit("/", 1)[-1]
+            ).lower()
+            if head in _COMMAND_PREFIXES:
+                idx += 1
+                while idx < argc:
+                    nxt = argv[idx]
+                    if nxt == "--":
+                        idx += 1
+                        break
+                    if head == "env" and _ENV_ASSIGN_RE.match(nxt):
+                        idx += 1
+                        continue
+                    if head == "env" and nxt in {"-u", "--unset"}:
+                        idx += 2
+                        continue
+                    if nxt.startswith("-"):
+                        idx += 1
+                        continue
+                    break
+                continue
+            if head == "timeout":
+                idx += 1
+                while idx < argc and argv[idx].startswith("-"):
+                    idx += 1
+                if idx < argc:
+                    idx += 1  # skip duration argument
+                continue
+            if head == "eval":
+                if idx + 1 < argc and contains_retired_hook_command(
+                    " ".join(argv[idx + 1 :]), _depth + 1
+                ):
+                    return True
+                break
+            if head in _SHELL_EXECUTABLES:
+                j = idx + 1
+                while j < argc:
+                    arg = argv[j]
+                    if _SHELL_C_FLAG_RE.match(arg) and j + 1 < argc:
+                        if contains_retired_hook_command(argv[j + 1], _depth + 1):
+                            return True
+                        j += 2
+                        continue
+                    if not arg.startswith("-") and _is_retired_command_token(arg):
+                        return True
+                    j += 1
+                break
+            if head in _RUNNER_EXECUTABLES:
+                j = idx + 1
+                while j < argc:
+                    arg = argv[j]
+                    if head in {"python", "python3"} and arg == "-c":
+                        break
+                    if arg.startswith("-") or arg.lower() in _RUNNER_SUBCOMMANDS:
+                        j += 1
+                        continue
+                    if _is_retired_command_token(arg):
+                        return True
+                    j += 1
+                break
+            break
+    return False
+
+
+def _iter_structured_strings(
+    obj: Any,
+    path: tuple[str, ...] = (),
+    *,
+    skip_tui_nux: bool = False,
+) -> list[tuple[tuple[str, ...], str]]:
+    """Collect (key_path, text) tuples from decoded JSON/TOML structures."""
+    out: list[tuple[tuple[str, ...], str]] = []
+    if isinstance(obj, dict):
+        if skip_tui_nux and path == ("tui", "model_availability_nux"):
+            return out
+        for k, v in obj.items():
+            ks = str(k)
+            child_path = (*path, ks)
+            if not (skip_tui_nux and child_path == ("tui", "model_availability_nux")):
+                out.append((child_path, ks))
+                out.extend(_iter_structured_strings(v, child_path, skip_tui_nux=skip_tui_nux))
+    elif isinstance(obj, list):
+        for item in obj:
+            out.extend(_iter_structured_strings(item, path, skip_tui_nux=skip_tui_nux))
+    elif isinstance(obj, str):
+        out.append((path, obj))
+    return out
 
 
 def _normalize_text(raw: bytes) -> bytes:
@@ -292,6 +627,10 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
             "scripts",
             "templates",
             ".github",
+            "core/CHARTER.md",
+            "core/fnox.toml.template",
+            "core/mcp_config.global.json.template",
+            "core/mise.config.toml",
             "UPSTREAM_MAP.toml",
             "mise.toml",
             "pyproject.toml",
@@ -316,6 +655,10 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
             "plugins",
             "templates",
             "evals",
+            "core/CHARTER.md",
+            "core/fnox.toml.template",
+            "core/mcp_config.global.json.template",
+            "core/mise.config.toml",
             "UPSTREAM_MAP.toml",
             "mise.toml",
             "pyproject.toml",
@@ -325,8 +668,42 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
         if path.suffix in {".md", ".svg"}:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if _RETIRING_MODEL_RE.search(text):
-            retiring_files.append(path.relative_to(repo_root).as_posix())
+        rel = path.relative_to(repo_root).as_posix()
+        matched_retiring = False
+        matched_hook_wrapper = False
+        parsed_obj: Any = None
+        is_json = path.name.endswith((".json", ".json.template"))
+        is_toml = path.name.endswith((".toml", ".toml.template"))
+        if is_json:
+            try:
+                parsed_obj = json.loads(text)
+            except json.JSONDecodeError:
+                parsed_obj = None
+        elif is_toml:
+            try:
+                parsed_obj = tomllib.loads(text)
+            except tomllib.TOMLDecodeError:
+                parsed_obj = None
+        if parsed_obj is not None:
+            is_hooks_file = path.name in {"hooks.json", "hooks.json.template"}
+            for key_path, s_val in _iter_structured_strings(parsed_obj, skip_tui_nux=is_toml):
+                if _RETIRING_MODEL_RE.search(s_val):
+                    matched_retiring = True
+                if (
+                    rel != "UPSTREAM_MAP.toml"
+                    and (
+                        is_hooks_file
+                        or any(
+                            kp in {"hooks", "mcpServers", "mcp_servers", "mcp"} for kp in key_path
+                        )
+                    )
+                    and contains_retired_hook_command(s_val)
+                ):
+                    matched_hook_wrapper = True
+        else:
+            matched_retiring = bool(_RETIRING_MODEL_RE.search(text))
+        if matched_retiring or matched_hook_wrapper:
+            retiring_files.append(rel)
 
     return {
         "mac_broker_ports": len(broker_hits),
@@ -341,6 +718,10 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
 def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]:
     candidates: list[Path] = []
     for fixed in (
+        "core/CHARTER.md",
+        "core/fnox.toml.template",
+        "core/mcp_config.global.json.template",
+        "core/mise.config.toml",
         "UPSTREAM_MAP.toml",
         "UPSTREAM.md",
         "REVIEW.md",
@@ -375,6 +756,7 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         if p.is_file():
             candidates.append(p)
     for pattern in (
+        "core/runtime-configs/*",
         "docs/adr/ADR-*.md",
         "plugins/*/plugin.json",
         "plugins/*/mcp_config.json",

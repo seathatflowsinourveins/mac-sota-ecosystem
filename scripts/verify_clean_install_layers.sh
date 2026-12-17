@@ -133,6 +133,298 @@ def _strip_shell_comment(line: str) -> str:
     return line
 
 
+_RETIRING_MODEL_RE = re.compile(
+    r"\b(?:gemini[-_ ]?4[-_ ]?argon(?:[-_ ]?(?:low|medium|high|xhigh))?|"
+    r"argon[-_ ]?(?:low|medium|high|xhigh)|"
+    r"(?:gemini[-_ ]?pro[-_ ]?orchestrator[-_ ]|orchestrator *[(])argon|"
+    r"gemini[-_ ]?3[._-]8(?:[-_ ]?flash)?|"
+    r"gemini[-_ ]?2[._-]5(?:[._-][a-z0-9]+)*|"
+    r"gpt[-_ ]?oss[-_ ]?120b|"
+    r"gpt[-_ ]?6[._-]2(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?(?:sonnet|opus|haiku)[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"claude[-_ ]?4(?:[._-][a-z0-9]+)*|"
+    r"(?:claude[-_ ]?)?fable[-_ ]?5[._-]1(?:[._-][a-z0-9]+)*)(?:\b|_)",
+    re.IGNORECASE,
+)
+_RETIRED_HOOK_CMDS = frozenset({
+    "omx",
+    "omc",
+    "omo",
+    "openclaw",
+    "oh-my-claudecode",
+    "oh-my-codex",
+    "oh-my-opencode",
+    "bmad-method",
+})
+_RETIRED_SCRIPT_SUFFIX_RE = re.compile(r"\.(?:sh|bash|zsh|py|js|cjs|mjs|ts|exe|bat|cmd|ps1)$", re.IGNORECASE)
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+_SHELL_EXES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+_CMD_PREFIXES = frozenset({"env", "command", "builtin", "exec", "nohup", "nice", "time", "sudo", "xargs"})
+_SHELL_KEYWORDS = frozenset({"!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "{", "}"})
+_RUNNER_EXES = frozenset({"npx", "bunx", "pnpx", "uvx", "uv", "npm", "pnpm", "yarn", "bun", "node", "deno", "python", "python3"})
+_RUNNER_SUBCMDS = frozenset({"run", "exec", "x", "dlx", "tool", "install", "add", "i"})
+
+
+def _is_retired_cmd_token(token: str) -> bool:
+    s = token.strip()
+    if not s or s.startswith("-"):
+        return False
+    low_full = s.lower()
+    if low_full.startswith("@bmad/") or "/@bmad/" in low_full:
+        return True
+    base = s.replace("\\", "/").rsplit("/", 1)[-1]
+    if "@" in base and not base.startswith("@"):
+        base = base.split("@", 1)[0]
+    return _RETIRED_SCRIPT_SUFFIX_RE.sub("", base).lower() in _RETIRED_HOOK_CMDS
+
+
+def _extract_cmdsub(cmd: str, start: int) -> tuple[str, int]:
+    n, i, depth = len(cmd), start, 1
+    in_s = in_d = False
+    while i < n and depth > 0:
+        ch = cmd[i]
+        if in_s:
+            if ch == "'":
+                in_s = False
+            i += 1
+        elif in_d:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == '"':
+                in_d = False
+                i += 1
+            else:
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+            elif ch == "'":
+                in_s = True
+                i += 1
+            elif ch == '"':
+                in_d = True
+                i += 1
+            elif ch == "(":
+                depth += 1
+                i += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return cmd[start:i], i + 1
+                i += 1
+            else:
+                i += 1
+    return cmd[start:n], n
+
+
+def _extract_backtick(cmd: str, start: int) -> tuple[str, int]:
+    n, i, buf = len(cmd), start, []
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and i + 1 < n:
+            buf.append(cmd[i + 1])
+            i += 2
+        elif ch == "`":
+            return "".join(buf), i + 1
+        else:
+            buf.append(ch)
+            i += 1
+    return "".join(buf), n
+
+
+def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
+    commands: list[list[str]] = []
+    embedded: list[str] = []
+    current: list[str] = []
+    buf: list[str] = []
+    in_tok = in_s = in_d = False
+    n, i = len(cmd), 0
+
+    def flush_tok() -> None:
+        nonlocal in_tok
+        if in_tok:
+            current.append("".join(buf))
+            buf.clear()
+            in_tok = False
+
+    def flush_cmd() -> None:
+        nonlocal current
+        flush_tok()
+        if current:
+            commands.append(current)
+            current = []
+
+    while i < n:
+        ch = cmd[i]
+        if in_s:
+            if ch == "'":
+                in_s = False
+            else:
+                buf.append(ch)
+            i += 1
+        elif in_d:
+            if ch == "\\" and i + 1 < n:
+                buf.append(cmd[i + 1])
+                i += 2
+            elif ch == '"':
+                in_d = False
+                i += 1
+            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                inner, next_i = _extract_cmdsub(cmd, i + 2)
+                embedded.append(inner)
+                buf.append(f"$({inner})")
+                i = next_i
+            elif ch == "`":
+                inner, next_i = _extract_backtick(cmd, i + 1)
+                embedded.append(inner)
+                buf.append(f"`{inner}`")
+                i = next_i
+            else:
+                buf.append(ch)
+                i += 1
+        else:
+            if ch == "\\" and i + 1 < n:
+                if cmd[i + 1] == "\n":
+                    i += 2
+                    continue
+                in_tok = True
+                buf.append(cmd[i + 1])
+                i += 2
+            elif ch == "'":
+                in_tok = True
+                in_s = True
+                i += 1
+            elif ch == '"':
+                in_tok = True
+                in_d = True
+                i += 1
+            elif ch == "#" and not in_tok:
+                while i < n and cmd[i] != "\n":
+                    i += 1
+                flush_cmd()
+            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                in_tok = True
+                inner, next_i = _extract_cmdsub(cmd, i + 2)
+                embedded.append(inner)
+                buf.append(f"$({inner})")
+                i = next_i
+            elif ch == "`":
+                in_tok = True
+                inner, next_i = _extract_backtick(cmd, i + 1)
+                embedded.append(inner)
+                buf.append(f"`{inner}`")
+                i = next_i
+            elif ch in ";\n\r()":
+                flush_cmd()
+                i += 1
+            elif ch in "&|":
+                flush_cmd()
+                i += 2 if (i + 1 < n and cmd[i + 1] in "&|") else 1
+            elif ch in " \t":
+                flush_tok()
+                i += 1
+            else:
+                in_tok = True
+                buf.append(ch)
+                i += 1
+    flush_cmd()
+    return commands, embedded
+
+
+def _has_retired_hook_command(cmd: str, depth: int = 0) -> bool:
+    if depth > 8 or not cmd or not cmd.strip():
+        return False
+    simple_cmds, embedded = _split_shell_cmds(cmd)
+    if any(_has_retired_hook_command(sub, depth + 1) for sub in embedded):
+        return True
+    for argv in simple_cmds:
+        idx, argc = 0, len(argv)
+        while idx < argc:
+            tok = argv[idx]
+            if tok in _SHELL_KEYWORDS or _ENV_ASSIGN_RE.match(tok):
+                idx += 1
+                continue
+            if _is_retired_cmd_token(tok):
+                return True
+            head = _RETIRED_SCRIPT_SUFFIX_RE.sub("", tok.replace("\\", "/").rsplit("/", 1)[-1]).lower()
+            if head in _CMD_PREFIXES:
+                idx += 1
+                while idx < argc:
+                    nxt = argv[idx]
+                    if nxt == "--":
+                        idx += 1
+                        break
+                    if head == "env" and _ENV_ASSIGN_RE.match(nxt):
+                        idx += 1
+                        continue
+                    if head == "env" and nxt in {"-u", "--unset"}:
+                        idx += 2
+                        continue
+                    if nxt.startswith("-"):
+                        idx += 1
+                        continue
+                    break
+                continue
+            if head == "timeout":
+                idx += 1
+                while idx < argc and argv[idx].startswith("-"):
+                    idx += 1
+                if idx < argc:
+                    idx += 1
+                continue
+            if head == "eval":
+                if idx + 1 < argc and _has_retired_hook_command(" ".join(argv[idx + 1 :]), depth + 1):
+                    return True
+                break
+            if head in _SHELL_EXES:
+                j = idx + 1
+                while j < argc:
+                    arg = argv[j]
+                    if _SHELL_C_FLAG_RE.match(arg) and j + 1 < argc:
+                        if _has_retired_hook_command(argv[j + 1], depth + 1):
+                            return True
+                        j += 2
+                        continue
+                    if not arg.startswith("-") and _is_retired_cmd_token(arg):
+                        return True
+                    j += 1
+                break
+            if head in _RUNNER_EXES:
+                j = idx + 1
+                while j < argc:
+                    arg = argv[j]
+                    if head in {"python", "python3"} and arg == "-c":
+                        break
+                    if arg.startswith("-") or arg.lower() in _RUNNER_SUBCMDS:
+                        j += 1
+                        continue
+                    if _is_retired_cmd_token(arg):
+                        return True
+                    j += 1
+                break
+            break
+    return False
+
+
+def _iter_structured_strings(obj: object, path: tuple[str, ...] = (), *, skip_tui_nux: bool = False):
+    if isinstance(obj, dict):
+        if skip_tui_nux and path == ("tui", "model_availability_nux"):
+            return
+        for k, v in obj.items():
+            ks = str(k)
+            np = (*path, ks)
+            if skip_tui_nux and np == ("tui", "model_availability_nux"):
+                continue
+            yield np, ks
+            yield from _iter_structured_strings(v, np, skip_tui_nux=skip_tui_nux)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from _iter_structured_strings(item, path, skip_tui_nux=skip_tui_nux)
+    elif isinstance(obj, str):
+        yield path, obj
+
+
 _BMAD_EXEC_RE = re.compile(
     r"(?<![A-Za-z0-9_-])bmad[-_.]?(?:method|core)\b"
     r"|@bmad/"
@@ -473,6 +765,69 @@ if xerj_guard_proc.returncode != 0:
         f"{(xerj_guard_proc.stderr or xerj_guard_proc.stdout).strip()}"
     )
 contract = json.loads((repo_root / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8"))
+rules_cfg = upstream_cfg.get("rules", {})
+claude_tpl_path = repo_root / "core" / "runtime-configs" / "claude-settings.json"
+if (repo_root / "core" / "runtime-configs").is_dir() or claude_tpl_path.exists():
+    claude_tpl = json.loads(claude_tpl_path.read_text(encoding="utf-8"))
+    if claude_tpl.get("model") != "claude-opus-5-5" or claude_tpl.get("model") == "claude-fable-5-2":
+        errors.append(
+            f"M2: core/runtime-configs/claude-settings.json default model must be 'claude-opus-5-5' (got {claude_tpl.get('model')!r})"
+        )
+    if claude_tpl.get("fastMode") is not False:
+        errors.append("M2: core/runtime-configs/claude-settings.json fastMode must be false")
+if rules_cfg.get("claude_default_model") != "claude-opus-5-5":
+    errors.append("M2: UPSTREAM_MAP.toml rules.claude_default_model must be 'claude-opus-5-5'")
+claude_fable_model = rules_cfg.get("claude_fable_model")
+if not isinstance(claude_fable_model, str) or not claude_fable_model.strip() or _RETIRING_MODEL_RE.search(claude_fable_model):
+    errors.append(f"M2: UPSTREAM_MAP.toml rules.claude_fable_model invalid ({claude_fable_model!r})")
+fable_scope = rules_cfg.get("claude_fable_weekly_cap_scope")
+if fable_scope != "fable_only":
+    errors.append(
+        f"M2: UPSTREAM_MAP.toml rules.claude_fable_weekly_cap_scope must be 'fable_only' (got {fable_scope!r})"
+    )
+fable_cap = rules_cfg.get("claude_fable_weekly_cap_pct")
+if not isinstance(fable_cap, int) or isinstance(fable_cap, bool) or not (0 < fable_cap <= 50):
+    errors.append(f"M2: UPSTREAM_MAP.toml rules.claude_fable_weekly_cap_pct must stay <= 50 (got {fable_cap!r})")
+orca_pools = rules_cfg.get("orca_managed_account_pools", {})
+claude_pool_max = orca_pools.get("claude") if isinstance(orca_pools, dict) else None
+if not isinstance(claude_pool_max, int) or isinstance(claude_pool_max, bool) or not (1 <= claude_pool_max <= 8):
+    errors.append(f"M2: UPSTREAM_MAP.toml rules.orca_managed_account_pools.claude must stay 1..8 (got {claude_pool_max!r})")
+    claude_pool_max = 8
+op_accts = rules_cfg.get("claude_active_accounts_operational_default")
+if not isinstance(op_accts, int) or isinstance(op_accts, bool) or not (1 <= op_accts <= claude_pool_max):
+    errors.append(
+        f"M2: UPSTREAM_MAP.toml rules.claude_active_accounts_operational_default must stay 1..{claude_pool_max} (got {op_accts!r})"
+    )
+if rules_cfg.get("omniroute_loopback_url") != "http://127.0.0.1:20128" or rules_cfg.get("omniroute_emergency_fallback") is not False or rules_cfg.get("omniroute_combo_routing_permitted") is not False:
+    errors.append("M2: UPSTREAM_MAP.toml omniroute loopback / emergency_fallback / combo_routing invariants violated")
+
+# Scan repo JSON/TOML configs and .json.template/.toml.template files for retired wrapper hooks/MCPs & retiring models
+for scan_root_name in ("core", "plugins", "templates"):
+    scan_root = repo_root / scan_root_name
+    if not scan_root.is_dir():
+        continue
+    for cfg_path in sorted(scan_root.rglob("*")):
+        if not cfg_path.is_file():
+            continue
+        is_json = cfg_path.name.endswith((".json", ".json.template"))
+        is_toml = cfg_path.name.endswith((".toml", ".toml.template"))
+        if not (is_json or is_toml):
+            continue
+        rel_cfg = cfg_path.relative_to(repo_root).as_posix()
+        try:
+            cfg_text = cfg_path.read_text(encoding="utf-8")
+            parsed_cfg = json.loads(cfg_text) if is_json else tomllib.loads(cfg_text)
+        except Exception as exc:
+            errors.append(f"M2: unreadable or invalid config/template {rel_cfg}: {type(exc).__name__}")
+            continue
+        is_hooks_file = cfg_path.name in {"hooks.json", "hooks.json.template"}
+        for kp, s_val in _iter_structured_strings(parsed_cfg, skip_tui_nux=is_toml):
+            if _RETIRING_MODEL_RE.search(s_val):
+                errors.append(f"M2: retiring model slug in {rel_cfg}:{'.'.join(kp)}")
+                break
+            if (is_hooks_file or any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp)) and _has_retired_hook_command(s_val):
+                errors.append(f"M2: retired wrapper hook/MCP command in {rel_cfg}:{'.'.join(kp)}")
+                break
 contract_ports = sorted(contract["peers"]["mac"]["invariants"]["forbidden_broker_ports"])
 map_ports = sorted(upstream_cfg["rules"]["forbidden_broker_ports"])
 if contract_ports != map_ports:
