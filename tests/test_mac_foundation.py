@@ -68,6 +68,63 @@ def test_root_agents_md_within_strict_budget_and_domain_neutral() -> None:
     assert "MAC_BROKER_PORTS=0" in text
 
 
+def test_root_agents_md_substance_rule_and_zero_layer_b_bleed() -> None:
+    """Enforce ADR-0002 Dual-Plane Firewall + exact Rule 4 SOTA Substance wording in AGENTS.md."""
+    expected_rule_4 = (
+        "4. **SOTA Substance Over Name-Only:** Upstream names/`0`-error builds never suffice; "
+        "prove empirical functional substance, unobstructed ergonomic UI clarity via direct "
+        "`read_file` visual audit, zero shims over OSI upstreams, & defer domain rules to Layer-B."
+    )
+    layer_b_bleed_re = re.compile(
+        r"(?<![A-Za-z0-9])(?:"
+        r"tradingview|trading|pinescript|pine|charting|svp|"
+        r"i_plot_[a-z0-9_]*|i_show_card|i_svp_[a-z0-9_]*|"
+        r"volume\s+delta|rel(?:ative)?\s+vol(?:ume)?|"
+        r"sub-pane|leading-signal|dup\s+plots|obstructing\s+cards|"
+        r"institutional\s+2-pane|pixel\s+audit"
+        r")(?![A-Za-z0-9])|>=65%|<=20%\s*overlays",
+        re.IGNORECASE,
+    )
+
+    def _validate(agents_text: str) -> None:
+        assert agents_text.splitlines().count(expected_rule_4) == 1, (
+            "AGENTS.md must carry exact uniquely numbered Rule 4 (SOTA Substance Over Name-Only)"
+        )
+        match = layer_b_bleed_re.search(agents_text)
+        if match is not None:
+            raise AssertionError(
+                f"ADR-0002 Layer-B bleed detected in AGENTS.md: {match.group(0)!r}"
+            )
+
+    agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    _validate(agents_text)
+
+    # Negative controls: mutated/reordered Rule 4 and injected Layer-B domain leaks MUST fail.
+    for mutated in (
+        agents_text.replace(expected_rule_4, "1" + expected_rule_4),
+        agents_text.replace("never suffice", "may suffice"),
+        agents_text.replace("defer domain rules to Layer-B", "inline domain rules"),
+    ):
+        with pytest.raises(AssertionError):
+            _validate(mutated)
+    for bleed_token in (
+        "trading_strategy",
+        "pine_script",
+        "TradingView",
+        "charting_canvas",
+        "svp_mode",
+        "i_plot_delta",
+        "i_show_card",
+        "Volume delta",
+        "sub-pane",
+        ">=65%",
+        "<=20% overlays",
+        "pixel audit",
+    ):
+        with pytest.raises(AssertionError):
+            _validate(agents_text + f"\n{bleed_token}\n")
+
+
 def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
         "org.xerj.local.plist.template": ("org.xerj.local", True, True),
