@@ -761,10 +761,10 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
 
 
 def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
-    """Real upstream 25-file PR #108 (eb99b6b6) payload control (NO synthetic fallback).
+    """Real upstream 25-file PR #109 (cc9a9a39) payload control (NO synthetic fallback).
 
-    Verifies the actual pinned AGY PR #108 plugin payload (`practice_plugin_commit_sha` /
-    `eb99b6b6` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
+    Verifies the actual pinned AGY PR #109 plugin payload (`practice_plugin_commit_sha` /
+    `cc9a9a39` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
     `scripts/install-mac-foundation.sh`. When the pinned AGY Git objects are absent (e.g. hosted
     CI checking out only `mac-sota-ecosystem`), NEVER substitutes a synthetic tree or mirrored
     doctor — explicitly skips as `unverified`.
