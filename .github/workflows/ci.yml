@@ -163,7 +163,7 @@ jobs:
   macos-arm64-native:
     name: macOS Apple Silicon (macos-15) Native Verification
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:

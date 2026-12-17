@@ -4679,3 +4679,176 @@ def test_custom_prompt_preserves_json_contract_and_strict_three_field_validator(
         bad_doc = json.loads(r_bad.stdout)
         assert bad_doc["verdict"] == "FAIL", f"{label}: {bad_doc}"
         assert expected_failure in bad_doc["worker_failures"], f"{label}: {bad_doc}"
+
+
+def test_convergence_loop_decisive_cautious_sentinel_and_claude_budgets(
+    tmp_path: Path,
+) -> None:
+    """Verify --ordering decisive-cautious handoff, Sentinel audit rubric, and Claude budgets."""
+    script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    mock_bin = tmp_path / "bin"
+    mock_bin.mkdir()
+    order_log = tmp_path / "order.jsonl"
+
+    (mock_bin / "codex").write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        "if len(sys.argv) >= 2 and sys.argv[1] == 'login':\n"
+        "    sys.exit(0)\n"
+        "prompt = sys.argv[-1]\n"
+        f"with open({str(order_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'codex', 'prompt': prompt}) + '\\n')\n"
+        "out_p = sys.argv[sys.argv.index('-o') + 1]\n"
+        "payload = {'open_gaps': ['seat1-finding-alpha'], 'verdict': 'WARN', "
+        "'summary': 'seat1 done'}\n"
+        "pathlib.Path(out_p).write_text(json.dumps(payload) + '\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "codex").chmod(0o755)
+
+    (mock_bin / "claude").write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys\n"
+        "prompt = sys.stdin.read()\n"
+        f"with open({str(order_log)!r}, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'worker': 'claude', 'argv': sys.argv[1:], 'prompt': prompt, "
+        "'stop_cap': os.environ.get('CLAUDE_CODE_STOP_HOOK_BLOCK_CAP')}) + '\\n')\n"
+        "print(json.dumps({'open_gaps': [], 'verdict': 'PASS', 'summary': 'sentinel verified'}))\n",
+        encoding="utf-8",
+    )
+    (mock_bin / "claude").chmod(0o755)
+
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+    base_env = {
+        "HOME": str(home_dir),
+        "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+        "PYTHON_BIN": sys.executable,
+        "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
+        "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+        "PROBE_TIMEOUT_SECS": "0.5",
+    }
+
+    # 1. Dry-run reports decisive-cautious ordering, Sentinel rubric flag, and Claude outer budgets.
+    r_dry = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "--dry-run",
+            "--ordering",
+            "decisive-cautious",
+            "--target-repo",
+            str(proj),
+        ],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_dry.returncode == 0, f"stdout={r_dry.stdout}\nstderr={r_dry.stderr}"
+    dry_doc = json.loads(r_dry.stdout)
+    assert dry_doc["ordering"] == "decisive-cautious"
+    assert dry_doc["sentinel_rubric_active"] is True
+    assert dry_doc["claude_outer_budgets"] == {
+        "max_turns": 14,
+        "max_budget_usd": "5.00",
+        "stop_hook_block_cap": 8,
+    }
+    assert "--max-turns" in dry_doc["launch_routing"]["claude_normal_speed"]
+    assert "--max-budget-usd" in dry_doc["launch_routing"]["claude_normal_speed"]
+
+    # 2. Live decisive-cautious audit runs Seat 1 (codex) strictly before Seat 2 (Sentinel claude),
+    #    passes Seat 1's output excerpt for falsification, and enforces Claude budgets + stop cap.
+    r_seq = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--ordering",
+            "decisive-cautious",
+            "--target-repo",
+            str(proj),
+        ],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_seq.returncode == 0, f"stdout={r_seq.stdout}\nstderr={r_seq.stderr}"
+    seq_doc = json.loads(r_seq.stdout)
+    assert seq_doc["ordering"] == "decisive-cautious"
+    assert seq_doc["sentinel_rubric_active"] is True
+    assert seq_doc["claude_outer_budgets"]["stop_hook_block_cap"] == 8
+    events = [json.loads(ln) for ln in order_log.read_text(encoding="utf-8").splitlines()]
+    assert [e["worker"] for e in events] == ["codex", "claude"]
+    assert "low-openness, low-agreeableness Sentinel" in events[0]["prompt"]
+    assert "low-openness, low-agreeableness Sentinel" in events[1]["prompt"]
+    assert "seat1-finding-alpha" in events[1]["prompt"]
+    assert "verify or falsify" in events[1]["prompt"]
+    cl_argv = events[1]["argv"]
+    assert cl_argv[cl_argv.index("--max-turns") + 1] == "14"
+    assert cl_argv[cl_argv.index("--max-budget-usd") + 1] == "5.00"
+    assert events[1]["stop_cap"] == "8"
+
+    # 3. Claude author role also enforces configurable --max-turns, --max-budget-usd, and stop cap.
+    order_log.unlink()
+    r_auth = subprocess.run(
+        [
+            BASH_BIN,
+            str(script),
+            "--once",
+            "--role",
+            "author",
+            "--agent",
+            "claude",
+            "--prompt",
+            "Bounded author change",
+            "--target-repo",
+            str(proj),
+        ],
+        env={
+            **base_env,
+            "MAC_CONVERGENCE_CLAUDE_MAX_TURNS": "20",
+            "MAC_CONVERGENCE_CLAUDE_MAX_BUDGET_USD": "3.50",
+            "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "6",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_auth.returncode == 0, f"stdout={r_auth.stdout}\nstderr={r_auth.stderr}"
+    auth_events = [json.loads(ln) for ln in order_log.read_text(encoding="utf-8").splitlines()]
+    assert len(auth_events) == 1 and auth_events[0]["worker"] == "claude"
+    auth_argv = auth_events[0]["argv"]
+    assert auth_argv[auth_argv.index("--max-turns") + 1] == "20"
+    assert auth_argv[auth_argv.index("--max-budget-usd") + 1] == "3.50"
+    assert auth_events[0]["stop_cap"] == "6"
+
+    # 4. Invalid ordering or invalid outer-loop budgets fail closed before launching workers.
+    order_log.unlink()
+    r_bad_ord = subprocess.run(
+        [BASH_BIN, str(script), "--dry-run", "--ordering", "bogus", "--target-repo", str(proj)],
+        env=base_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_bad_ord.returncode == 2
+    for bad_env in (
+        {"MAC_CONVERGENCE_CLAUDE_MAX_TURNS": "0"},
+        {"MAC_CONVERGENCE_CLAUDE_MAX_BUDGET_USD": "0"},
+        {"MAC_CONVERGENCE_CLAUDE_MAX_BUDGET_USD": "-1.5"},
+        {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "0"},
+    ):
+        r_bad = subprocess.run(
+            [BASH_BIN, str(script), "--once", "--agent", "claude", "--target-repo", str(proj)],
+            env={**base_env, **bad_env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_bad.returncode == 78, f"{bad_env}: rc={r_bad.returncode} err={r_bad.stderr}"
+    assert not order_log.exists()

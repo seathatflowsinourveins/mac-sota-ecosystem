@@ -21,6 +21,7 @@ TIMEOUT_SECS="180"
 DISPATCH_HEAVY_CMD=""
 ROLE="${MAC_CONVERGENCE_ROLE:-audit}"
 AGENT_SELECT="${MAC_CONVERGENCE_AGENT:-auto}"
+ORDERING="${MAC_CONVERGENCE_ORDERING:-parallel}"
 TASK_PROMPT=""
 ADMISSION_CMD="${MAC_CONVERGENCE_ADMISSION_CMD:-}"
 
@@ -33,6 +34,8 @@ Options:
   --role <audit|author|coordinate>  Execution role: read-only audit readback (default) or routine authoring/coordination
   --agent <auto|antigravity|codex|claude>
                                     Runtime selector (default: auto -> audit=codex+claude, author/coordinate=antigravity Gemini 4 Neon xhigh)
+  --ordering <parallel|decisive-cautious>
+                                    Cross-family audit ordering: parallel (default) or decisive-cautious (Seat 1 codex -> Seat 2 Sentinel claude)
   --prompt <text>                   Task prompt for audit, author, or coordinate (JSON response contract preserved)
   --admission-cmd <cmd>             Optional reserve/admission precheck command run fail-closed before cloud agent launch
   --once                            Execute a single convergence round or role launch and exit
@@ -59,6 +62,11 @@ while [ $# -gt 0 ]; do
     --agent)
       [ $# -ge 2 ] || { echo "error: --agent requires auto|antigravity|codex|claude" >&2; exit 2; }
       AGENT_SELECT="$2"
+      shift 2
+      ;;
+    --ordering)
+      [ $# -ge 2 ] || { echo "error: --ordering requires parallel|decisive-cautious" >&2; exit 2; }
+      ORDERING="$2"
       shift 2
       ;;
     --prompt)
@@ -150,6 +158,14 @@ parse_bounded_decimal() {
   printf -v "${out_var}" '%s' "${parsed}"
 }
 
+case "${ORDERING}" in
+  parallel|decisive-cautious) ;;
+  *)
+    echo "error: --ordering must be parallel or decisive-cautious (got '${ORDERING}')" >&2
+    exit 2
+    ;;
+esac
+
 parse_bounded_decimal "--timeout-secs" "${TIMEOUT_SECS}" 1 86400 2 TIMEOUT_SECS 5
 
 AGY_MODEL="${MAC_CONVERGENCE_AGY_MODEL:-gemini-4-neon}"
@@ -178,6 +194,50 @@ else
   # Default routine Claude authoring to Opus 5.5; <= 50% weekly budget cap governs Fable 5.2 alone.
   CLAUDE_MODEL="claude-opus-5-5"
 fi
+
+if [ -n "${MAC_CONVERGENCE_CLAUDE_MAX_TURNS:-}" ]; then
+  CLAUDE_MAX_TURNS="${MAC_CONVERGENCE_CLAUDE_MAX_TURNS}"
+elif [ "${ROLE}" = "audit" ]; then
+  CLAUDE_MAX_TURNS="14"
+else
+  CLAUDE_MAX_TURNS="24"
+fi
+CLAUDE_MAX_BUDGET_USD="${MAC_CONVERGENCE_CLAUDE_MAX_BUDGET_USD:-5.00}"
+CLAUDE_STOP_HOOK_BLOCK_CAP="${CLAUDE_CODE_STOP_HOOK_BLOCK_CAP:-8}"
+
+case "${CLAUDE_MAX_TURNS}" in
+  ""|*[^0-9]*)
+    printf 'FAIL-CLOSED: invalid MAC_CONVERGENCE_CLAUDE_MAX_TURNS (%s); expected positive integer\n' "${CLAUDE_MAX_TURNS}" >&2
+    exit 78
+    ;;
+  *[1-9]*) ;;
+  *)
+    printf 'FAIL-CLOSED: invalid MAC_CONVERGENCE_CLAUDE_MAX_TURNS (%s); expected positive integer\n' "${CLAUDE_MAX_TURNS}" >&2
+    exit 78
+    ;;
+esac
+case "${CLAUDE_STOP_HOOK_BLOCK_CAP}" in
+  ""|*[^0-9]*)
+    printf 'FAIL-CLOSED: invalid CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (%s); expected positive integer\n' "${CLAUDE_STOP_HOOK_BLOCK_CAP}" >&2
+    exit 78
+    ;;
+  *[1-9]*) ;;
+  *)
+    printf 'FAIL-CLOSED: invalid CLAUDE_CODE_STOP_HOOK_BLOCK_CAP (%s); expected positive integer\n' "${CLAUDE_STOP_HOOK_BLOCK_CAP}" >&2
+    exit 78
+    ;;
+esac
+case "${CLAUDE_MAX_BUDGET_USD}" in
+  ""|*[^0-9.]*|*.*.*|.|*.)
+    printf 'FAIL-CLOSED: invalid MAC_CONVERGENCE_CLAUDE_MAX_BUDGET_USD (%s); expected positive USD amount\n' "${CLAUDE_MAX_BUDGET_USD}" >&2
+    exit 78
+    ;;
+  *[1-9]*) ;;
+  *)
+    printf 'FAIL-CLOSED: invalid MAC_CONVERGENCE_CLAUDE_MAX_BUDGET_USD (%s); expected positive USD amount\n' "${CLAUDE_MAX_BUDGET_USD}" >&2
+    exit 78
+    ;;
+esac
 
 # Fail-closed speed-tier, effort, and 2026-11-30 sunset model guards (ADR-0004).
 if [ "${CODEX_SERVICE_TIER}" != "default" ]; then
@@ -580,7 +640,7 @@ if [ "${DRY_RUN}" = "1" ]; then
     "${TARGET_REPO}" "${IS_GIT_REPO}" "${STATUS_FILE}" \
     "${CODEX_AVAIL}" "${CLAUDE_AVAIL}" "${AGY_AVAIL}" \
     "${TIMEOUT_SECS}" "${DISPATCH_HEAVY_CMD}" "${DRY_ROUTER_JSON}" \
-    "${ROLE}" "${AGENT_SELECT}" \
+    "${ROLE}" "${AGENT_SELECT}" "${ORDERING}" \
     "${AGY_MODEL}" "${AGY_EFFORT}" "${AGY_MODE}" \
     "${CODEX_NATIVE_MODEL}" "${CODEX_NATIVE_EFFORT}" \
     "${CODEX_OLLAMA_MODEL}" "${CODEX_OLLAMA_EFFORT}" \
@@ -590,7 +650,8 @@ if [ "${DRY_RUN}" = "1" ]; then
     "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GUARDRAIL_FABLE_WEEKLY_PCT}" \
     "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" \
     "${GUARDRAIL_ACTIVE_ACCOUNTS}" "${GUARDRAIL_EXPANSION_ENABLED}" "${GUARDRAIL_EXPANSION_ACTIVE}" \
-    "${ADMISSION_CMD:+1}" "${ADMISSION_EXECUTED}" "${ADMISSION_EXIT_CODE}" "${ADMISSION_STATUS}" <<'PY'
+    "${ADMISSION_CMD:+1}" "${ADMISSION_EXECUTED}" "${ADMISSION_EXIT_CODE}" "${ADMISSION_STATUS}" \
+    "${CLAUDE_MAX_TURNS}" "${CLAUDE_MAX_BUDGET_USD}" "${CLAUDE_STOP_HOOK_BLOCK_CAP}" <<'PY'
 import json, pathlib, re, shutil, subprocess, sys
 from datetime import datetime, timezone
 
@@ -606,6 +667,7 @@ from datetime import datetime, timezone
     router_raw,
     role,
     agent_select,
+    ordering,
     agy_model,
     agy_effort,
     agy_mode,
@@ -629,7 +691,10 @@ from datetime import datetime, timezone
     adm_executed,
     adm_exit_code,
     adm_status,
-) = sys.argv[1:35]
+    claude_max_turns,
+    claude_max_budget_usd,
+    claude_stop_cap,
+) = sys.argv[1:39]
 router_doc = json.loads(router_raw)
 forbidden_ports = {4001, 4002, 7496, 7497, 8796, 8798, 9223}
 probe_mode = "measured"
@@ -673,6 +738,13 @@ doc = {
     "mode": "dry_run",
     "role": role,
     "agent_requested": agent_select,
+    "ordering": ordering,
+    "sentinel_rubric_active": role == "audit",
+    "claude_outer_budgets": {
+        "max_turns": int(claude_max_turns),
+        "max_budget_usd": claude_max_budget_usd,
+        "stop_hook_block_cap": int(claude_stop_cap),
+    },
     "parallel_independent_worktrees": True,
     "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "target_repo": target,
@@ -770,6 +842,10 @@ doc = {
             "-p",
             "--permission-mode",
             claude_perm,
+            "--max-turns",
+            claude_max_turns,
+            "--max-budget-usd",
+            claude_max_budget_usd,
             "--settings",
             '{"fastMode":false}',
             "--no-session-persistence",
@@ -802,14 +878,15 @@ else
 fi
 
 RESPONSE_CONTRACT="Return ONLY a compact JSON object with keys: open_gaps (list of concise strings, max 6), verdict (PASS or WARN), summary (1-2 sentences)."
-DEFAULT_AUDIT_PROMPT="Strictly READ-ONLY engineering & architecture audit of the current directory (NEVER edit files). Inspect structure, security hygiene (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream convergence. ${RESPONSE_CONTRACT}"
+SENTINEL_AUDIT_RUBRIC="Operate under a low-openness, low-agreeableness Sentinel critique rubric: treat every claim, doc statement, and green check as unverified until corroborated by exact file:line or command evidence; reject sycophantic softening or unsupported agreement; flag concrete regressions, security/hygiene gaps (loopback-only binds, zero hardcoded home paths, zero secrets), and upstream drift."
+DEFAULT_AUDIT_PROMPT="Strictly READ-ONLY engineering & architecture Sentinel audit of the current directory (NEVER edit files). ${SENTINEL_AUDIT_RUBRIC} ${RESPONSE_CONTRACT}"
 DEFAULT_COORDINATE_PROMPT="Coordinate worktree plan and verification read-only in the current workspace. ${RESPONSE_CONTRACT}"
 DEFAULT_AUTHOR_PROMPT="Execute the requested routine authoring task in the current workspace. ${RESPONSE_CONTRACT}"
 if [ -n "${TASK_PROMPT}" ]; then
   if [ "${ROLE}" = "audit" ]; then
     PROMPT="${TASK_PROMPT}
 
-Strictly READ-ONLY (NEVER edit files). ${RESPONSE_CONTRACT}"
+Strictly READ-ONLY (NEVER edit files). ${SENTINEL_AUDIT_RUBRIC} ${RESPONSE_CONTRACT}"
   elif [ "${ROLE}" = "coordinate" ]; then
     PROMPT="${TASK_PROMPT}
 
@@ -826,6 +903,7 @@ elif [ "${ROLE}" = "coordinate" ]; then
 else
   PROMPT="${DEFAULT_AUTHOR_PROMPT}"
 fi
+CLAUDE_PROMPT="${PROMPT}"
 
 ROUTER_PROBE_FILE="${WORKDIR}/router_probe.json"
 resolve_router_selection "" "${ROUTER_PROBE_FILE}" >/dev/null
@@ -974,9 +1052,10 @@ run_claude_bg() {
   if [ "${ROLE}" = "audit" ]; then
     (
       cd "${AUDIT_DIR}" && \
-      printf '%s\n' "${PROMPT}" | run_with_timeout "${TIMEOUT_SECS}" claude -p \
+      printf '%s\n' "${CLAUDE_PROMPT}" | CLAUDE_CODE_STOP_HOOK_BLOCK_CAP="${CLAUDE_STOP_HOOK_BLOCK_CAP}" run_with_timeout "${TIMEOUT_SECS}" claude -p \
         --permission-mode "${perm_mode}" \
-        --max-turns 14 \
+        --max-turns "${CLAUDE_MAX_TURNS}" \
+        --max-budget-usd "${CLAUDE_MAX_BUDGET_USD}" \
         --tools "Read,Grep,Glob" \
         --strict-mcp-config \
         --mcp-config '{"mcpServers":{}}' \
@@ -988,8 +1067,10 @@ run_claude_bg() {
   else
     (
       cd "${AUDIT_DIR}" && \
-      printf '%s\n' "${PROMPT}" | run_with_timeout "${TIMEOUT_SECS}" claude -p \
+      printf '%s\n' "${CLAUDE_PROMPT}" | CLAUDE_CODE_STOP_HOOK_BLOCK_CAP="${CLAUDE_STOP_HOOK_BLOCK_CAP}" run_with_timeout "${TIMEOUT_SECS}" claude -p \
         --permission-mode "${perm_mode}" \
+        --max-turns "${CLAUDE_MAX_TURNS}" \
+        --max-budget-usd "${CLAUDE_MAX_BUDGET_USD}" \
         --settings '{"fastMode":false}' \
         --no-session-persistence \
         --model "${CLAUDE_MODEL}"
@@ -1013,11 +1094,28 @@ if [ "${ROLE}" = "audit" ]; then
         printf '{"open_gaps":[],"verdict":"SKIPPED","summary":"claude ineligible when MAC_CONVERGENCE_OFFLINE=1"}\n' > "${WORKDIR}/claude.out"
       else
         run_admission_gate
-        run_codex_bg &
-        PID_CODEX=$!
-        run_claude_bg &
-        PID_CLAUDE=$!
-        wait "${PID_CODEX}" "${PID_CLAUDE}"
+        if [ "${ORDERING}" = "decisive-cautious" ]; then
+          # Decisive-first (Seat 1 codex) -> Cautious Sentinel-second (Seat 2 claude falsification).
+          run_codex_bg
+          SEAT1_EXCERPT="$("${PYTHON_BIN}" - "${WORKDIR}/codex.out" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8", errors="replace").strip() if p.is_file() else ""
+print(text[:4000])
+PY
+)"
+          CLAUDE_PROMPT="${PROMPT}
+
+Seat 1 (decisive reviewer) output to verify or falsify against disk files (do NOT defer to Seat 1 without independent file:line evidence):
+${SEAT1_EXCERPT}"
+          run_claude_bg
+        else
+          run_codex_bg &
+          PID_CODEX=$!
+          run_claude_bg &
+          PID_CLAUDE=$!
+          wait "${PID_CODEX}" "${PID_CLAUDE}"
+        fi
       fi
       SELECTED_RUNTIMES="codex,claude"
       ;;
@@ -1115,7 +1213,8 @@ fi
   "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GUARDRAIL_FABLE_WEEKLY_PCT}" \
   "${GOVERNED_CLAUDE_ACCOUNTS_OP_DEFAULT}" "${GOVERNED_CLAUDE_ORCA_POOL_MAX}" \
   "${GUARDRAIL_ACTIVE_ACCOUNTS}" "${GUARDRAIL_EXPANSION_ENABLED}" "${GUARDRAIL_EXPANSION_ACTIVE}" \
-  "${ADMISSION_CMD:+1}" "${ADMISSION_EXECUTED}" "${ADMISSION_EXIT_CODE}" "${ADMISSION_STATUS}" <<'PY'
+  "${ADMISSION_CMD:+1}" "${ADMISSION_EXECUTED}" "${ADMISSION_EXIT_CODE}" "${ADMISSION_STATUS}" \
+  "${ORDERING}" "${CLAUDE_MAX_TURNS}" "${CLAUDE_MAX_BUDGET_USD}" "${CLAUDE_STOP_HOOK_BLOCK_CAP}" <<'PY'
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile
 from datetime import datetime, timezone
 
@@ -1148,6 +1247,10 @@ selected_runtimes = [r for r in sys.argv[11].split(",") if r]
     adm_exit_code,
     adm_status,
 ) = sys.argv[12:28]
+ordering = sys.argv[28]
+claude_max_turns = int(sys.argv[29])
+claude_max_budget_usd = sys.argv[30]
+claude_stop_cap = int(sys.argv[31])
 
 gaps = []
 worker_failures = []
@@ -1328,6 +1431,13 @@ doc = {
     "mode": "once" if once_flag else "loop",
     "role": role,
     "agent_requested": agent_requested,
+    "ordering": ordering,
+    "sentinel_rubric_active": role == "audit",
+    "claude_outer_budgets": {
+        "max_turns": claude_max_turns,
+        "max_budget_usd": claude_max_budget_usd,
+        "stop_hook_block_cap": claude_stop_cap,
+    },
     "parallel_independent_worktrees": True,
     "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "target_repo": str(target_repo),

@@ -1245,6 +1245,42 @@ if drift:
     print("DEFAULTS:DRIFT:" + ",".join(drift))
 else:
     print("DEFAULTS:OK")
+
+# 3. Optional outer-loop budgets ([goals].max_goal_token_budget & [agents].max_concurrent_threads_per_session).
+budget_drift = []
+goals_tbl = doc.get("goals")
+got_goal_budget = None
+if goals_tbl is not None:
+    if not isinstance(goals_tbl, dict):
+        budget_drift.append(f"goals={fmt_val(goals_tbl)}!=table")
+    elif "max_goal_token_budget" in goals_tbl:
+        raw_gb = goals_tbl["max_goal_token_budget"]
+        if isinstance(raw_gb, bool) or not isinstance(raw_gb, int) or raw_gb < 1:
+            budget_drift.append(f"goals.max_goal_token_budget={fmt_val(raw_gb)}!=int>=1")
+        else:
+            got_goal_budget = raw_gb
+
+agents_tbl = doc.get("agents")
+got_max_threads = None
+if agents_tbl is not None:
+    if not isinstance(agents_tbl, dict):
+        budget_drift.append(f"agents={fmt_val(agents_tbl)}!=table")
+    elif "max_concurrent_threads_per_session" in agents_tbl:
+        raw_mt = agents_tbl["max_concurrent_threads_per_session"]
+        if isinstance(raw_mt, bool) or not isinstance(raw_mt, int) or raw_mt < 1:
+            budget_drift.append(f"agents.max_concurrent_threads_per_session={fmt_val(raw_mt)}!=int>=1")
+        else:
+            got_max_threads = raw_mt
+
+if budget_drift:
+    print("BUDGETS:DRIFT:" + ",".join(budget_drift))
+elif got_goal_budget is not None or got_max_threads is not None:
+    parts = []
+    if got_goal_budget is not None:
+        parts.append(f"goals.max_goal_token_budget={got_goal_budget}")
+    if got_max_threads is not None:
+        parts.append(f"agents.max_concurrent_threads_per_session={got_max_threads}")
+    print("BUDGETS:OK:" + ",".join(parts))
 PY
 )"
       codex_py_rc=$?
@@ -1279,6 +1315,12 @@ PY
               ;;
             DEFAULTS:DRIFT:*)
               fail "Codex config (${codex_cfg}) managed defaults drift (${codex_line#DEFAULTS:DRIFT:})"
+              ;;
+            BUDGETS:OK:*)
+              pass "Codex config (~/.codex/config.toml) outer-loop budgets verified (${codex_line#BUDGETS:OK:})"
+              ;;
+            BUDGETS:DRIFT:*)
+              fail "Codex config (${codex_cfg}) invalid outer-loop budget setting (${codex_line#BUDGETS:DRIFT:})"
               ;;
             *)
               fail "Codex config (${codex_cfg}) unexpected validator output: ${codex_line}"
