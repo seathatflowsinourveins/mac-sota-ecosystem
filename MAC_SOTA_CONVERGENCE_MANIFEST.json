@@ -796,8 +796,8 @@
     },
     {
       "path": "scripts/mac_account_rotation_precheck.py",
-      "bytes": 134617,
-      "sha256": "032f72ee8b6affd2514e98fe5f035b8063ae984771d8ed5a9148f64bfbf004c0"
+      "bytes": 155212,
+      "sha256": "d57952fb0b08f32f3d44514061ccfe82d6b78da4fc524bd495d67d30b74f512f"
     },
     {
       "path": "scripts/migrate_omniroute.py",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "178ca7d325b0abc7c387283bf1073c198c560bea23971e79550c4d27116be792"
+  "corpus_sha256": "c6ea630208bd1c9e779bd184d8b24b3da6089ddfd5254c0ef0039115d9f76c60"
 }

@@ -97,6 +97,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -108,6 +109,7 @@ from typing import Any, TypeIs
 SCHEMA_VERSION = "tier0.mac-account-rotation-precheck.v2"
 PROVIDERS: tuple[str, ...] = ("antigravity", "claude", "codex")
 DEFAULT_THRESHOLD_PCT = 82.0
+DEFAULT_FABLE_THRESHOLD_PCT = 50.0
 DEFAULT_MAX_STALE_HOURS = 72.0
 SHORT_STALE_UNVERIFIED_HOURS = 24.0
 DEFAULT_WSL_PORT = 2222
@@ -122,6 +124,12 @@ _SYSTEM_IDS_BY_PROVIDER: dict[str, frozenset[str]] = {
     "claude": frozenset({"claude-system-default", "system"}),
     "codex": frozenset({"codex-system-default", "system"}),
 }
+MASTER_STANDING_EXCLUSIONS: frozenset[str] = frozenset({SYSTEM_ALIAS})
+EXCLUDE_PREFIXES_ENV = "ORCA_ACCOUNT_EXCLUDE_PREFIXES"
+SUPPORTED_SELECTION_STRATEGIES: tuple[str, ...] = ("earliest-reset", "least-used", "idle-drain")
+_SAFE_REMOTE_BIN_RE = re.compile(r"^[A-Za-z0-9_/][A-Za-z0-9._/-]{0,255}$")
+_SAFE_SELECT_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SAFE_EXCLUDE_PREFIX_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 WEEKLY_WINDOW_MINUTES = 10_080
 WEEKLY_WINDOW_SECONDS = 604_800
@@ -151,7 +159,10 @@ _COMMON_QUOTA_KEYS: frozenset[str] = frozenset(
         "monthly",
     }
 )
-_CLAUDE_QUOTA_KEYS: frozenset[str] = _COMMON_QUOTA_KEYS | frozenset({"opus", "sonnet", "haiku"})
+_FABLE_QUOTA_KEYS: frozenset[str] = frozenset({"fableweekly", "fable_weekly"})
+_CLAUDE_QUOTA_KEYS: frozenset[str] = (
+    _COMMON_QUOTA_KEYS | frozenset({"opus", "sonnet", "haiku"}) | _FABLE_QUOTA_KEYS
+)
 _CODEX_QUOTA_KEYS: frozenset[str] = _COMMON_QUOTA_KEYS | frozenset({"codex", "spark"})
 _KNOWN_TOP_LEVEL_QUOTA_KEYS: frozenset[str] = _CLAUDE_QUOTA_KEYS | _CODEX_QUOTA_KEYS
 
@@ -217,6 +228,8 @@ _PAID_PLANS_BY_PROVIDER: dict[str, frozenset[str]] = {
         {
             "plus",
             "pro",
+            "prolite",
+            "pro_lite",
             "team",
             "enterprise",
             "business",
@@ -224,6 +237,8 @@ _PAID_PLANS_BY_PROVIDER: dict[str, frozenset[str]] = {
             "paid",
             "chatgpt_plus",
             "chatgpt_pro",
+            "chatgpt_prolite",
+            "chatgpt_pro_lite",
             "chatgpt_team",
             "chatgpt_enterprise",
             "chatgpt_business",
@@ -285,22 +300,41 @@ def _default_remote_target() -> str:
     ).strip()
 
 
-def _default_remote_port() -> int:
+def _default_remote_port() -> int | None:
     raw = (os.environ.get("ORCA_REMOTE_SSH_PORT") or os.environ.get("WSL_SSH_PORT") or "").strip()
+    if raw.lower() in ("auto", "ssh-config", "default"):
+        return None
     if raw.isdigit() and 1 <= int(raw) <= 65535:
         return int(raw)
     return DEFAULT_WSL_PORT
 
 
-def _ssh_target_ok(target: str, port: int) -> bool:
+def _default_remote_orca_bin() -> str | None:
+    raw = (os.environ.get("ORCA_REMOTE_ORCA_BIN") or "").strip()
+    return raw if raw else None
+
+
+def _remote_orca_bin_ok(remote_bin: str) -> bool:
+    return (
+        bool(remote_bin)
+        and not remote_bin.startswith("-")
+        and ".." not in remote_bin
+        and bool(_SAFE_REMOTE_BIN_RE.fullmatch(remote_bin))
+    )
+
+
+def _ssh_target_ok(target: str, port: int | None) -> bool:
     """Reject option-looking SSH targets (``-oProxyCommand=...``) and out-of-range ports."""
     host = target.rpartition("@")[2]
+    port_ok = port is None or (
+        isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+    )
     return (
         bool(target)
         and not target.startswith("-")
         and not host.startswith("-")
         and not any(ch.isspace() for ch in target)
-        and 1 <= port <= 65535
+        and port_ok
     )
 
 
@@ -350,6 +384,9 @@ class AccountSnapshot:
     dual_bucket_live: bool | None = None
     dual_weekly_live: bool | None = None
     antigravity_paid_shape: bool = False
+    fable_max_used_pct: float | None = None
+    fable_verified_max_used_pct: float | None = None
+    standby_unread: bool = False
 
 
 @dataclass(frozen=True)
@@ -948,6 +985,8 @@ class _QuotaMetrics:
     third_party_max_used_pct: float | None
     dual_bucket_live: bool | None
     dual_weekly_live: bool | None
+    fable_max_used_pct: float | None = None
+    fable_verified_max_used_pct: float | None = None
 
 
 def _parse_reset_field(bucket: dict[str, Any]) -> tuple[int | None, bool]:
@@ -1271,9 +1310,12 @@ def _extract_quota_metrics(
     # Reduce per normalized label using ONE uniform order-independent dedup rule across summary,
     # family maxima, verified triggers, provenance, and candidate eligibility (P2-4, ASTRA 1/2).
     bucket_summary: dict[str, float] = {}
+    non_fable_summary: dict[str, float] = {}
     bucket_provenance: dict[str, str] = {}
     verified_fresh_values: list[float] = []
     verified_hard_values: list[float] = []
+    fable_used_values: list[float] = []
+    fable_verified_values: list[float] = []
     future_resets: list[int] = []
     gemini_used: list[float] = []
     third_party_used: list[float] = []
@@ -1292,6 +1334,7 @@ def _extract_quota_metrics(
     for label in sorted(bucket_obs_by_label):
         obs_group = bucket_obs_by_label[label]
         valid_obs = [o for o in obs_group if not o.is_invalid and o.raw_rounded is not None]
+        is_fable_label = provider == "claude" and _canonical_alias_key(label) in _FABLE_QUOTA_KEYS
         if any(o.is_invalid for o in obs_group):
             has_invalid_bucket = True
         if not valid_obs:
@@ -1318,7 +1361,7 @@ def _extract_quota_metrics(
         label_future_resets = [
             o.resets_ms for o in valid_obs if o.resets_ms is not None and o.resets_ms > now_ms
         ]
-        if label_future_resets and not agg_conflicting_resets:
+        if label_future_resets and not agg_conflicting_resets and not is_fable_label:
             future_resets.append(min(label_future_resets))
 
         # 4. Elapsed-unconfirmed & stale-unverified evidence preserved across duplicates.
@@ -1341,13 +1384,16 @@ def _extract_quota_metrics(
             and (now_ms - agg_oldest_updated) > agg_unverified_age_limit_ms
         )
 
-        if agg_missing_updated and not any_row_missing_updated and updated_at_ms is not None:
-            stale_reasons.append(f"bucket_missing_updated_at:{label}")
-        elif agg_stale_age and (updated_at_ms is None or (now_ms - updated_at_ms) <= max_stale_ms):
-            stale_reasons.append(f"bucket_stale:{label}")
-        if agg_stale_unverified:
+        if not is_fable_label:
+            if agg_missing_updated and not any_row_missing_updated and updated_at_ms is not None:
+                stale_reasons.append(f"bucket_missing_updated_at:{label}")
+            elif agg_stale_age and (
+                updated_at_ms is None or (now_ms - updated_at_ms) <= max_stale_ms
+            ):
+                stale_reasons.append(f"bucket_stale:{label}")
+        if agg_stale_unverified and not is_fable_label:
             stale_unverified_reasons.append(f"bucket_stale_unverified:{label}")
-        if agg_elapsed_unconfirmed:
+        if agg_elapsed_unconfirmed and not is_fable_label:
             has_elapsed_unconfirmed = True
             elapsed_unconfirmed_reasons.append(f"bucket_elapsed_unconfirmed:{label}")
         if agg_conflicting_resets:
@@ -1358,7 +1404,12 @@ def _extract_quota_metrics(
             prov = PROVENANCE_ELAPSED_UNCONFIRMED
         elif agg_conflicting_resets or agg_missing_updated or any(o.is_invalid for o in obs_group):
             prov = PROVENANCE_UNKNOWN
-            has_unknown_provenance = True
+            if (
+                (not is_fable_label)
+                or agg_conflicting_resets
+                or any(o.is_invalid for o in obs_group)
+            ):
+                has_unknown_provenance = True
         else:
             prov = PROVENANCE_MEASURED
 
@@ -1366,6 +1417,21 @@ def _extract_quota_metrics(
         bucket_provenance[label] = prov
 
         agg_fresh = (not agg_missing_updated) and (not agg_stale_age)
+
+        if is_fable_label:
+            # Decouple Claude Fable-only weekly pool from general Opus/Claude rotation triggers
+            # (ADR-0006: <= 50% weekly Fable cap stays strictly independent of unthrottled Opus).
+            fable_used_values.append(agg_used)
+            if (
+                prov == PROVENANCE_MEASURED
+                and agg_fresh
+                and not agg_conflicting_resets
+                and not any(o.is_invalid for o in obs_group)
+            ):
+                fable_verified_values.append(agg_used)
+            continue
+
+        non_fable_summary[label] = agg_used
 
         # P1-3, P2-2 & R3 P2-B: Only fresh measured (non-elapsed, non-stale-unverified,
         # non-conflicting) buckets trigger soft thresholds; hard exhaustion (>= 100%) and its
@@ -1439,11 +1505,11 @@ def _extract_quota_metrics(
         if not third_party_used:
             stale_reasons.append("antigravity_missing_3p_bucket")
 
-    if not bucket_summary:
+    if not non_fable_summary:
         stale_reasons.append("missing_quota_buckets")
 
     # Never fabricate 0.0 for absent, null, or empty quota readings.
-    max_used: float | None = max(bucket_summary.values()) if bucket_summary else None
+    max_used: float | None = max(non_fable_summary.values()) if non_fable_summary else None
     all_verified_triggers = verified_fresh_values + verified_hard_values
     verified_max_used: float | None = max(all_verified_triggers) if all_verified_triggers else None
     verified_hard_exhausted = bool(verified_hard_values)
@@ -1454,7 +1520,7 @@ def _extract_quota_metrics(
         and (
             (bool(gemini_used) and bool(third_party_used))
             if provider == "antigravity"
-            else bool(bucket_summary)
+            else bool(non_fable_summary)
         )
     )
     antigravity_paid_shape = (
@@ -1500,6 +1566,8 @@ def _extract_quota_metrics(
         dual_weekly_live=(
             (gemini_live_weekly and third_party_live_weekly) if provider == "antigravity" else None
         ),
+        fable_max_used_pct=max(fable_used_values) if fable_used_values else None,
+        fable_verified_max_used_pct=max(fable_verified_values) if fable_verified_values else None,
     )
 
 
@@ -1632,7 +1700,18 @@ def _inspect_local_payload(
                     or any(not isinstance(item, dict) for item in rl_list)
                 )
             )
-            if bad_prov_rl or bad_rl_list:
+            bad_agy_unread_list = (
+                provider == "antigravity"
+                and "inactiveAntigravityReads" in rl_root
+                and rl_root["inactiveAntigravityReads"] is not None
+                and (
+                    not isinstance(rl_root["inactiveAntigravityReads"], list)
+                    or any(
+                        not isinstance(item, dict) for item in rl_root["inactiveAntigravityReads"]
+                    )
+                )
+            )
+            if bad_prov_rl or bad_rl_list or bad_agy_unread_list:
                 provider_reasons[provider] = "local_provider_rate_limits_malformed"
             elif not _validate_rl_active_id(prov_rl):
                 provider_reasons[provider] = "local_active_id_malformed"
@@ -2161,6 +2240,65 @@ def _extract_provider_accounts_detail(
         if sys_def is not None and grant_matches:
             _merge_target(SYSTEM_ALIAS, sys_def)
 
+    # Orca 1.4.312 Issue #68348: track inactive Antigravity accounts explicitly reported as
+    # clean `not-read` in `rateLimits.inactiveAntigravityReads` so they classify cleanly as
+    # `standby_unread` rather than conflating with broken/stale auth errors. Fail closed
+    # (keep as error) if ANY row carries error/auth/ownership/sign-out fault fields.
+    _agy_fault_keys = (
+        "error",
+        "failureKind",
+        "authFailureAccount",
+        "signedOutAt",
+        "unverifiableOwner",
+        "ownerNotSetUp",
+    )
+
+    def _has_agy_fault(mapping: dict[str, Any]) -> bool:
+        for fk in _agy_fault_keys:
+            val = mapping.get(fk)
+            if val is not None and val is not False and val != "":
+                return True
+        usage_meta = mapping.get("usageMetadata")
+        if usage_meta is not None:
+            if not isinstance(usage_meta, dict):
+                return True
+            for fk in _agy_fault_keys:
+                val = usage_meta.get(fk)
+                if val is not None and val is not False and val != "":
+                    return True
+        return False
+
+    agy_unread_targets: set[str] = set()
+    agy_unread_faulted: set[str] = set()
+    if provider == "antigravity":
+        raw_accounts = section.get("accounts")
+        if isinstance(raw_accounts, list):
+            for acc_item in raw_accounts:
+                if not isinstance(acc_item, dict):
+                    continue
+                a_tgt, a_conflict, _ = _extract_consistent_id(provider, acc_item)
+                if a_tgt is not None and (a_conflict or _has_agy_fault(acc_item)):
+                    agy_unread_faulted.add(a_tgt)
+        raw_inactive_reads = rate_limits_root.get("inactiveAntigravityReads")
+        if isinstance(raw_inactive_reads, list):
+            for read_item in raw_inactive_reads:
+                if not isinstance(read_item, dict):
+                    continue
+                r_tgt, r_conflict, _ = _extract_consistent_id(provider, read_item)
+                if r_conflict or r_tgt is None:
+                    continue
+                raw_r_status = read_item.get("status")
+                is_clean_unread = (
+                    isinstance(raw_r_status, str)
+                    and raw_r_status.strip().lower() in ("not-read", "not_read")
+                    and not _has_agy_fault(read_item)
+                )
+                if is_clean_unread:
+                    agy_unread_targets.add(r_tgt)
+                else:
+                    agy_unread_faulted.add(r_tgt)
+        agy_unread_targets -= agy_unread_faulted
+
     snapshots: list[AccountSnapshot] = []
     for target in accounts_meta:
         rl_rows = _resolve_target_rl_rows(
@@ -2202,13 +2340,22 @@ def _extract_provider_accounts_detail(
             and not auth_denied_by_target.get(target, False)
             and target not in foreign_quota_targets
         )
+        is_standby_unread = (
+            provider == "antigravity"
+            and target != active_target
+            and target in agy_unread_targets
+            and not rl_rows
+            and is_selectable
+            and not binding_conflict
+        )
+        effective_status = "standby_unread" if is_standby_unread else metrics.status
         snapshots.append(
             AccountSnapshot(
                 provider=provider,
                 target=target,
                 short_id=_short_id(target),
                 is_active=(target == active_target),
-                status=metrics.status,
+                status=effective_status,
                 plan_type=effective_plan,
                 is_paid=is_paid,
                 extra_usage_enabled=extra_usage_enabled,
@@ -2237,6 +2384,9 @@ def _extract_provider_accounts_detail(
                 dual_bucket_live=metrics.dual_bucket_live,
                 dual_weekly_live=metrics.dual_weekly_live,
                 antigravity_paid_shape=metrics.antigravity_paid_shape,
+                fable_max_used_pct=metrics.fable_max_used_pct,
+                fable_verified_max_used_pct=metrics.fable_verified_max_used_pct,
+                standby_unread=is_standby_unread,
             )
         )
 
@@ -2482,38 +2632,151 @@ def _inspect_remote_peer(
     return (True, principals_by_provider, reasons)
 
 
+def _parse_exclude_tokens(raw_text: str) -> tuple[str, ...]:
+    tokens: list[str] = []
+    for line in raw_text.splitlines():
+        body = line.split("#", 1)[0].strip()
+        if not body:
+            continue
+        for part in re.split(r"[,\s]+", body):
+            cleaned = part.strip()
+            if cleaned:
+                tokens.append(cleaned)
+    return tuple(tokens)
+
+
+def _default_exclude_prefixes_from_env() -> tuple[str, ...]:
+    raw = os.environ.get(EXCLUDE_PREFIXES_ENV, "")
+    return _parse_exclude_tokens(raw) if raw.strip() else ()
+
+
+def _load_exclude_prefixes_file(path: Path) -> tuple[str, ...]:
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"exclude_file unreadable ({type(exc).__name__})") from exc
+    return _parse_exclude_tokens(raw_text)
+
+
+def _normalize_exclude_prefixes(
+    exclude_prefixes: tuple[str, ...] | frozenset[str],
+    *,
+    enforce_master_exclusions: bool,
+) -> frozenset[str]:
+    prefixes: set[str] = set()
+    if enforce_master_exclusions:
+        prefixes.update(MASTER_STANDING_EXCLUSIONS)
+    for raw in exclude_prefixes:
+        if not isinstance(raw, str):
+            raise ValueError(f"exclude_prefixes entries must be str, got {type(raw).__name__}")
+        cleaned = raw.strip().lower()
+        if not cleaned:
+            raise ValueError("exclude_prefixes entries must be non-empty")
+        if "@" in cleaned or not _SAFE_EXCLUDE_PREFIX_RE.fullmatch(cleaned):
+            raise ValueError(
+                "exclude_prefixes entry must be an account ID prefix or 'system' "
+                "(no emails or whitespace)"
+            )
+        prefixes.add(cleaned)
+    return frozenset(prefixes)
+
+
+def _is_excluded_target(snap: AccountSnapshot, excluded_prefixes: frozenset[str]) -> bool:
+    if not excluded_prefixes:
+        return False
+    tgt_low = snap.target.strip().lower()
+    short_low = snap.short_id.strip().lower()
+    if SYSTEM_ALIAS in excluded_prefixes and (
+        tgt_low in SYSTEM_ACCOUNT_IDS or short_low == SYSTEM_ALIAS
+    ):
+        return True
+    return any(
+        tgt_low.startswith(pref) or short_low.startswith(pref)
+        for pref in excluded_prefixes
+        if pref != SYSTEM_ALIAS
+    )
+
+
+def _build_select_command(provider: str, target: str | None) -> tuple[list[str] | None, str | None]:
+    if (
+        provider not in PROVIDERS
+        or not isinstance(target, str)
+        or not _SAFE_SELECT_TARGET_RE.fullmatch(target)
+    ):
+        return (None, None)
+    argv = ["orca", "account", "select", "--agent", provider, "--account", target, "--json"]
+    return (argv, " ".join(argv))
+
+
 def evaluate_rotation(
     local_payload: dict[str, Any] | None,
     wsl_payload: dict[str, Any] | None,
     *,
     threshold_pct: float = DEFAULT_THRESHOLD_PCT,
+    fable_threshold_pct: float = DEFAULT_FABLE_THRESHOLD_PCT,
     max_stale_hours: float = DEFAULT_MAX_STALE_HOURS,
     now_ms: int | None = None,
     wsl_reachable: bool | None = None,
     wsl_error: str | None = None,
     local_error: str | None = None,
+    selection_strategy: str = "earliest-reset",
+    exclude_prefixes: tuple[str, ...] | frozenset[str] = (),
+    enforce_master_exclusions: bool = False,
+    local_only: bool = False,
 ) -> dict[str, Any]:
-    if not math.isfinite(threshold_pct) or not (0.0 < threshold_pct <= 100.0):
+    if (
+        isinstance(threshold_pct, bool)
+        or not math.isfinite(threshold_pct)
+        or not (0.0 < threshold_pct <= 100.0)
+    ):
         raise ValueError(f"threshold_pct must be in (0, 100], got {threshold_pct!r}")
-    if not math.isfinite(max_stale_hours) or max_stale_hours <= 0.0:
+    if (
+        isinstance(fable_threshold_pct, bool)
+        or not math.isfinite(fable_threshold_pct)
+        or not (0.0 < fable_threshold_pct <= 100.0)
+    ):
+        raise ValueError(f"fable_threshold_pct must be in (0, 100], got {fable_threshold_pct!r}")
+    if (
+        isinstance(max_stale_hours, bool)
+        or not math.isfinite(max_stale_hours)
+        or max_stale_hours <= 0.0
+    ):
         raise ValueError(f"max_stale_hours must be > 0, got {max_stale_hours!r}")
+    if selection_strategy not in SUPPORTED_SELECTION_STRATEGIES:
+        raise ValueError(
+            f"selection_strategy must be one of {SUPPORTED_SELECTION_STRATEGIES}, "
+            f"got {selection_strategy!r}"
+        )
+
+    effective_master_exclusions = enforce_master_exclusions or local_only
+    effective_exclusions = _normalize_exclude_prefixes(
+        exclude_prefixes, enforce_master_exclusions=effective_master_exclusions
+    )
 
     ts_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     clean_error = _sanitize_error_token(wsl_error)
     local_ok, top_local_error, local_provider_reasons = _inspect_local_payload(
         local_payload, local_error=local_error
     )
-    wsl_ok, peer_principals_by_prov, peer_reasons = _inspect_remote_peer(
-        wsl_payload, now_ms=ts_ms, wsl_reachable=wsl_reachable
-    )
+    if local_only:
+        wsl_ok = False
+        peer_principals_by_prov: dict[str, tuple[_PeerPrincipal, ...]] = {p: () for p in PROVIDERS}
+        peer_reasons: dict[str, str | None] = {p: None for p in PROVIDERS}
+    else:
+        wsl_ok, peer_principals_by_prov, peer_reasons = _inspect_remote_peer(
+            wsl_payload, now_ms=ts_ms, wsl_reachable=wsl_reachable
+        )
 
     providers_report: dict[str, Any] = {}
     any_rotate = False
 
     for provider in PROVIDERS:
         local_invalid_reason = local_provider_reasons[provider]
-        peer_unverified_reason = peer_reasons[provider]
-        peer_verified = peer_unverified_reason is None
+        peer_unverified_reason = (
+            "local_only_no_remote_peer" if local_only else peer_reasons[provider]
+        )
+        peer_verified = (not local_only) and (peer_reasons[provider] is None)
+        can_evaluate_candidates = local_only or peer_verified
         peer_principals = peer_principals_by_prov.get(provider, ())
 
         if local_invalid_reason is not None or not isinstance(local_payload, dict):
@@ -2548,6 +2811,9 @@ def evaluate_rotation(
                 "stale_alternates_count": 0,
                 "stale_unverified_count": 0,
                 "error_accounts_count": 0,
+                "standby_unread_count": 0,
+                "standby_unread_short_ids": [],
+                "excluded_candidates_count": 0,
                 "unverified_candidates_count": 0,
                 "tier1_eligible_count": 0,
                 "tier2_escape_count": 0,
@@ -2557,6 +2823,14 @@ def evaluate_rotation(
                 "target_max_used_pct": None,
                 "target_earliest_resets_at_ms": None,
                 "target_is_stale": None,
+                "select_command": None,
+                "select_command_shell": None,
+                "idle_healthy_alternates": [],
+                "fable_threshold_pct": fable_threshold_pct if provider == "claude" else None,
+                "active_fable_used_pct": None,
+                "active_fable_eligible": False if provider == "claude" else None,
+                "active_fable_over_cap": False if provider == "claude" else None,
+                "fable_eligible_alternates_count": 0 if provider == "claude" else None,
                 "total_accounts": 0,
             }
             continue
@@ -2573,9 +2847,14 @@ def evaluate_rotation(
         # Internal v2 snapshot-level counter (NB-1): counts 1 per snapshot flagged stale_unverified
         # (including active) BEFORE candidate exclusions, using the rounded 2-decimal policy
         # (independent of external unrounded per-observation predicates). Non-ok snapshots counted
-        # separately (may overlap).
+        # separately (may overlap); Orca 1.4.312 #68348 `standby_unread` rows tracked distinctly.
         stale_unverified_count = sum(1 for snap in snaps if snap.stale_unverified)
-        error_accounts_count = sum(1 for snap in snaps if snap.status != "ok")
+        standby_unread_snaps = [snap for snap in snaps if snap.standby_unread]
+        standby_unread_count = len(standby_unread_snaps)
+        standby_unread_short_ids = sorted(snap.short_id for snap in standby_unread_snaps)
+        error_accounts_count = sum(
+            1 for snap in snaps if snap.status not in ("ok", "standby_unread")
+        )
 
         active = next((s for s in snaps if s.is_active), None)
         effective_active_extra_usage = (
@@ -2658,17 +2937,21 @@ def evaluate_rotation(
         tier1: list[AccountSnapshot] = []
         tier2: list[AccountSnapshot] = []
         stale_alternates_count = 0
+        excluded_candidates_count = 0
         unverified_candidates_count = 0
         missing_id_candidates_count = 0
         conflicting_id_candidates_count = 0
         incomparable_id_candidates_count = 0
 
-        if peer_verified and not active_identity_reasons:
+        if can_evaluate_candidates and not active_identity_reasons:
             for cand in snaps:
                 # Exclude EVERY plausible active target ID from candidate selection (P1-1).
                 if cand.target in extraction.plausible_active_targets:
                     continue
                 if active is not None and cand.target == active.target:
+                    continue
+                if _is_excluded_target(cand, effective_exclusions):
+                    excluded_candidates_count += 1
                     continue
                 # Exclude unauthenticated / explicitly denied / unbound system targets (P1-2).
                 if not cand.is_selectable:
@@ -2684,9 +2967,14 @@ def evaluate_rotation(
                 if not cand.is_paid:
                     continue
 
-                remote_cmp = _compare_against_peer_principals(cand.identity_hashes, peer_principals)
-                if remote_cmp == "collision":
-                    continue
+                if local_only:
+                    remote_cmp = "disjoint"
+                else:
+                    remote_cmp = _compare_against_peer_principals(
+                        cand.identity_hashes, peer_principals
+                    )
+                    if remote_cmp == "collision":
+                        continue
                 active_cmp = (
                     _compare_identities(cand.identity_hashes, active.identity_hashes)
                     if active is not None
@@ -2762,14 +3050,24 @@ def evaluate_rotation(
                 elif cand.max_used_pct < 100.0:
                     tier2.append(cand)
 
-        tier1.sort(
-            key=lambda c: (
-                0 if c.earliest_resets_at_ms is not None else 1,
-                c.earliest_resets_at_ms if c.earliest_resets_at_ms is not None else sys.maxsize,
-                c.max_used_pct if c.max_used_pct is not None else 999.0,
-                c.target,
+        if selection_strategy in ("least-used", "idle-drain"):
+            tier1.sort(
+                key=lambda c: (
+                    c.max_used_pct if c.max_used_pct is not None else 999.0,
+                    0 if c.earliest_resets_at_ms is not None else 1,
+                    c.earliest_resets_at_ms if c.earliest_resets_at_ms is not None else sys.maxsize,
+                    c.target,
+                )
             )
-        )
+        else:
+            tier1.sort(
+                key=lambda c: (
+                    0 if c.earliest_resets_at_ms is not None else 1,
+                    c.earliest_resets_at_ms if c.earliest_resets_at_ms is not None else sys.maxsize,
+                    c.max_used_pct if c.max_used_pct is not None else 999.0,
+                    c.target,
+                )
+            )
         tier2.sort(
             key=lambda c: (
                 0 if not c.is_stale else 1,
@@ -2779,6 +3077,28 @@ def evaluate_rotation(
                 c.target,
             )
         )
+
+        # Surface stranded idle healthy seats sorted by lowest utilization first.
+        idle_healthy_alternates: list[dict[str, Any]] = []
+        for cand in sorted(
+            tier1,
+            key=lambda c: (
+                c.max_used_pct if c.max_used_pct is not None else 999.0,
+                0 if c.earliest_resets_at_ms is not None else 1,
+                c.earliest_resets_at_ms if c.earliest_resets_at_ms is not None else sys.maxsize,
+                c.target,
+            ),
+        ):
+            _, cmd_shell = _build_select_command(provider, cand.target)
+            idle_healthy_alternates.append(
+                {
+                    "short_id": cand.short_id,
+                    "plan": cand.plan_type,
+                    "max_used_pct": cand.max_used_pct,
+                    "earliest_resets_at_ms": cand.earliest_resets_at_ms,
+                    "select_command_shell": cmd_shell,
+                }
+            )
 
         reasons = list(triggers)
         for snap in snaps:
@@ -2806,7 +3126,7 @@ def evaluate_rotation(
             or (provider == "antigravity" and active.dual_bucket_live is not True)
         )
 
-        if not peer_verified:
+        if not can_evaluate_candidates:
             decision = "PEER_UNVERIFIED_HOLD"
             if peer_unverified_reason is not None:
                 reasons.append(peer_unverified_reason)
@@ -2874,6 +3194,43 @@ def evaluate_rotation(
             decision = "HEALTHY_HOLD"
             eligible_count = len(tier1)
 
+        select_cmd_argv, select_cmd_shell = (
+            _build_select_command(provider, target_account) if rotate_needed else (None, None)
+        )
+        if provider == "claude":
+            active_fable_used = active.fable_max_used_pct if active else None
+            active_fable_ver = active.fable_verified_max_used_pct if active else None
+            active_fable_eligible: bool | None = (
+                active is not None
+                and active.status == "ok"
+                and active.is_paid
+                and not active.is_stale
+                and not active.stale_unverified
+                and not active.has_elapsed_unconfirmed
+                and not active.has_conflicting_resets
+                and not effective_active_extra_usage
+                and active_fable_ver is not None
+                and active_fable_ver <= fable_threshold_pct
+                and (
+                    active.verified_max_used_pct is None
+                    or active.verified_max_used_pct < threshold_pct
+                )
+            )
+            active_fable_over_cap: bool | None = (
+                active_fable_ver is not None and active_fable_ver > fable_threshold_pct
+            ) or (active_fable_used is not None and active_fable_used > fable_threshold_pct)
+            fable_elig_alts: int | None = sum(
+                1
+                for cand in tier1
+                if cand.fable_verified_max_used_pct is not None
+                and cand.fable_verified_max_used_pct <= fable_threshold_pct
+            )
+        else:
+            active_fable_used = None
+            active_fable_eligible = None
+            active_fable_over_cap = None
+            fable_elig_alts = None
+
         providers_report[provider] = {
             "decision": decision,
             "rotate_needed": rotate_needed,
@@ -2919,6 +3276,9 @@ def evaluate_rotation(
             "stale_alternates_count": stale_alternates_count,
             "stale_unverified_count": stale_unverified_count,
             "error_accounts_count": error_accounts_count,
+            "standby_unread_count": standby_unread_count,
+            "standby_unread_short_ids": standby_unread_short_ids,
+            "excluded_candidates_count": excluded_candidates_count,
             "unverified_candidates_count": unverified_candidates_count,
             "tier1_eligible_count": len(tier1),
             "tier2_escape_count": len(tier2),
@@ -2928,6 +3288,14 @@ def evaluate_rotation(
             "target_max_used_pct": target_max_used,
             "target_earliest_resets_at_ms": target_resets_at_ms,
             "target_is_stale": target_is_stale,
+            "select_command": select_cmd_argv,
+            "select_command_shell": select_cmd_shell,
+            "idle_healthy_alternates": idle_healthy_alternates,
+            "fable_threshold_pct": fable_threshold_pct if provider == "claude" else None,
+            "active_fable_used_pct": active_fable_used,
+            "active_fable_eligible": active_fable_eligible,
+            "active_fable_over_cap": active_fable_over_cap,
+            "fable_eligible_alternates_count": fable_elig_alts,
             "total_accounts": len(snaps),
         }
 
@@ -2979,6 +3347,7 @@ def evaluate_rotation(
         overall_status = "ALL_HEALTHY_IDLE"
 
     rotations: list[dict[str, Any]] = []
+    rotation_commands: list[dict[str, Any]] = []
     seen_rotations: set[tuple[str, str]] = set()
     for prov in PROVIDERS:
         info = providers_report[prov]
@@ -2997,12 +3366,41 @@ def evaluate_rotation(
                         "reasons": info["reasons"],
                     }
                 )
+                rotation_commands.append(
+                    {
+                        "provider": prov,
+                        "from_short_id": info["active_short_id"],
+                        "target_account": tgt,
+                        "target_short_id": info["target_short_id"],
+                        "selection_tier": info["selection_tier"],
+                        "select_command": info["select_command"],
+                        "select_command_shell": info["select_command_shell"],
+                    }
+                )
+
+    all_peers_verified = (
+        (not local_only)
+        and wsl_ok
+        and all(providers_report[prov]["peer_verified"] for prov in PROVIDERS)
+        and not unverified_providers
+    )
+    peer_mode = (
+        "local_only"
+        if local_only
+        else ("cross_host_verified" if all_peers_verified else "cross_host_unverified")
+    )
 
     return {
         "schema_version": SCHEMA_VERSION,
         "evaluated_at_ms": ts_ms,
         "threshold_pct": threshold_pct,
+        "fable_threshold_pct": fable_threshold_pct,
         "max_stale_hours": max_stale_hours,
+        "selection_strategy": selection_strategy,
+        "peer_mode": peer_mode,
+        "cross_host_collision_checked": all_peers_verified,
+        "master_exclusions_enforced": effective_master_exclusions,
+        "excluded_prefixes": sorted(effective_exclusions),
         "local_ok": local_ok,
         "local_error": top_local_error,
         "local_invalid_providers": local_invalid_providers,
@@ -3016,6 +3414,7 @@ def evaluate_rotation(
         "unverified_providers": unverified_providers,
         "rotate_needed": any_rotate,
         "rotations": rotations,
+        "rotation_commands": rotation_commands,
         "providers": providers_report,
     }
 
@@ -3056,14 +3455,25 @@ def _acquire_local_orca(timeout_secs: int) -> tuple[dict[str, Any] | None, str |
 
 def _fetch_wsl_orca(
     target: str,
-    port: int,
+    port: int | None,
     connect_timeout: int,
     cmd_timeout: int,
+    remote_orca_bin: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     if not target.strip():
         return (None, "remote_ssh_target_unconfigured")
     if not _ssh_target_ok(target.strip(), port):
         return (None, "remote_ssh_target_invalid")
+    if remote_orca_bin is not None:
+        cleaned_bin = remote_orca_bin.strip()
+        if not _remote_orca_bin_ok(cleaned_bin):
+            return (None, "remote_orca_bin_invalid")
+        remote_cmd = f"{shlex.quote(cleaned_bin)} account list --json"
+    else:
+        remote_cmd = (
+            "if command -v orca >/dev/null 2>&1; then orca account list --json; "
+            'else "$HOME/.local/bin/orca" account list --json; fi'
+        )
     cmd = [
         "ssh",
         "-o",
@@ -3072,12 +3482,10 @@ def _fetch_wsl_orca(
         f"ConnectTimeout={connect_timeout}",
         "-o",
         "ControlMaster=no",
-        "-p",
-        str(port),
-        "--",
-        target.strip(),
-        "orca account list --json",
     ]
+    if port is not None:
+        cmd.extend(["-p", str(port)])
+    cmd.extend(["--", target.strip(), remote_cmd])
     try:
         proc = subprocess.run(
             cmd,
@@ -3114,6 +3522,45 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Max used%% cap (default 82).",
     )
     parser.add_argument(
+        "--fable-threshold",
+        type=float,
+        default=DEFAULT_FABLE_THRESHOLD_PCT,
+        help="Decoupled Claude Fable weekly used%% ceiling (default 50).",
+    )
+    parser.add_argument(
+        "--strategy",
+        choices=SUPPORTED_SELECTION_STRATEGIES,
+        default="earliest-reset",
+        help="Tier-1 healthy alternate ranking strategy (default: earliest-reset).",
+    )
+    parser.add_argument(
+        "--exclude",
+        dest="exclude_prefixes",
+        action="append",
+        default=[],
+        help=(
+            "Account ID prefix or 'system' to exclude from rotation targets "
+            "(repeatable; also reads ORCA_ACCOUNT_EXCLUDE_PREFIXES env)."
+        ),
+    )
+    parser.add_argument(
+        "--exclude-file",
+        type=Path,
+        default=None,
+        help=(
+            "Optional local file of account ID prefixes to exclude "
+            "(newline/comma-separated, # comments)."
+        ),
+    )
+    parser.add_argument(
+        "--enforce-master-exclusions",
+        action="store_true",
+        help=(
+            "Enforce generic 'system' standing exclusion plus any host-local prefixes from "
+            "ORCA_ACCOUNT_EXCLUDE_PREFIXES / --exclude-file / --exclude."
+        ),
+    )
+    parser.add_argument(
         "--max-stale-hours",
         type=float,
         default=DEFAULT_MAX_STALE_HOURS,
@@ -3124,7 +3571,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--wsl-target",
         dest="remote_target",
         default=_default_remote_target(),
-        help="SSH user@host for remote active-pool collision check (env: ORCA_REMOTE_SSH_TARGET).",
+        help="SSH user@host or alias for remote collision check (env: ORCA_REMOTE_SSH_TARGET).",
     )
     parser.add_argument(
         "--remote-port",
@@ -3133,6 +3580,21 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         type=int,
         default=_default_remote_port(),
         help="SSH port for remote peer (env: ORCA_REMOTE_SSH_PORT, default: 2222).",
+    )
+    parser.add_argument(
+        "--use-ssh-config-port",
+        action="store_true",
+        help="Omit ssh -p so the target alias port from ~/.ssh/config is used.",
+    )
+    parser.add_argument(
+        "--remote-orca-bin",
+        default=_default_remote_orca_bin(),
+        help="Explicit remote orca executable path (env: ORCA_REMOTE_ORCA_BIN).",
+    )
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Evaluate local host pool without remote SSH peer (auto-enforces MASTER exclusions).",
     )
     parser.add_argument(
         "--remote-connect-timeout",
@@ -3213,14 +3675,20 @@ def main(argv: list[str] | None = None) -> int:
     remote_payload: dict[str, Any] | None = None
     remote_error: str | None = None
 
+    effective_port = None if args.use_ssh_config_port else args.remote_port
     if args.local_json is not None:
         local_payload, local_error = _load_local_json(args.local_json)
-        if args.skip_remote:
+        if args.local_only:
+            remote_error = None
+        elif args.skip_remote:
             remote_error = "skipped"
         elif args.remote_json is not None:
             remote_payload, remote_error = _load_remote_json(args.remote_json)
         else:
             remote_error = "remote_json_missing"
+    elif args.local_only:
+        local_payload, local_error = _acquire_local_orca(args.local_timeout)
+        remote_error = None
     elif args.skip_remote:
         local_payload, local_error = _acquire_local_orca(args.local_timeout)
         remote_error = "skipped"
@@ -3230,25 +3698,45 @@ def main(argv: list[str] | None = None) -> int:
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             fut_local = pool.submit(_acquire_local_orca, args.local_timeout)
-            fut_remote = pool.submit(
-                _fetch_wsl_orca,
-                args.remote_target,
-                args.remote_port,
-                args.remote_connect_timeout,
-                args.remote_timeout,
-            )
+            if args.remote_orca_bin is not None:
+                fut_remote = pool.submit(
+                    _fetch_wsl_orca,
+                    args.remote_target,
+                    effective_port,
+                    args.remote_connect_timeout,
+                    args.remote_timeout,
+                    args.remote_orca_bin,
+                )
+            else:
+                fut_remote = pool.submit(
+                    _fetch_wsl_orca,
+                    args.remote_target,
+                    effective_port,
+                    args.remote_connect_timeout,
+                    args.remote_timeout,
+                )
             local_payload, local_error = fut_local.result()
             remote_payload, remote_error = fut_remote.result()
+
+    combined_excludes: list[str] = list(_default_exclude_prefixes_from_env())
+    if args.exclude_file is not None:
+        combined_excludes.extend(_load_exclude_prefixes_file(args.exclude_file))
+    combined_excludes.extend(args.exclude_prefixes)
 
     report = evaluate_rotation(
         local_payload,
         remote_payload,
         threshold_pct=args.threshold,
+        fable_threshold_pct=args.fable_threshold,
         max_stale_hours=args.max_stale_hours,
         now_ms=args.now_ms,
         wsl_reachable=(remote_payload is not None),
         wsl_error=remote_error,
         local_error=local_error,
+        selection_strategy=args.strategy,
+        exclude_prefixes=tuple(combined_excludes),
+        enforce_master_exclusions=args.enforce_master_exclusions,
+        local_only=args.local_only,
     )
     rendered = json.dumps(report, indent=2 if args.pretty else None, sort_keys=True)
     if "@" in rendered:

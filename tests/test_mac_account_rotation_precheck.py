@@ -5302,3 +5302,503 @@ def test_item472_foreign_system_alias(provider: str, alias: str, spare: int) -> 
     assert info["decision"] == "NO_HEALTHY_ALTERNATE"
     assert "foreign_system_alias" in info["reasons"]
     _r4_hold(local, peer, provider)
+
+
+def test_w43e_codex_prolite_plan_recognized_and_free_rejected() -> None:
+    local, peer, target = _r4_pair("codex", spare=37)
+    local["codex"]["accounts"][1]["planType"] = "prolite"
+    local["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["planType"] = "prolite"
+    report = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)
+    cdx = report["providers"]["codex"]
+    assert cdx["decision"] == "ROTATE"
+    assert cdx["target_account"] == target
+    assert cdx["tier1_eligible_count"] == 1
+    assert cdx["select_command"] == [
+        "orca",
+        "account",
+        "select",
+        "--agent",
+        "codex",
+        "--account",
+        target,
+        "--json",
+    ]
+    assert cdx["select_command_shell"] == (
+        f"orca account select --agent codex --account {target} --json"
+    )
+
+    # Negative control: prolite_free must still be rejected as unpaid.
+    local["codex"]["accounts"][1]["planType"] = "prolite_free"
+    local["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["planType"] = "prolite_free"
+    neg = mod.evaluate_rotation(local, peer, now_ms=NOW_MS)["providers"]["codex"]
+    assert neg["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert neg["tier1_eligible_count"] == 0
+
+
+def test_w43e_claude_fable_weekly_decoupled_50pct_cap() -> None:
+    # Active Claude weekly=78% (< 82%) with fableWeekly=100% MUST keep Opus healthy (no rotation),
+    # while reporting Fable over-cap independently.
+    local = _make_payload(
+        claude_active_wk=78,
+        claude_sys_wk=20,
+        claude_active_email="mac-opus-only@example.invalid",
+        claude_active_org="org-mac-opus-only",
+    )
+    r = local["result"]
+    r["rateLimits"]["claude"]["fableWeekly"] = {
+        "usedPercent": 100,
+        "windowMinutes": 10080,
+        "resetsAt": NOW_MS + 2 * DAY_MS,
+    }
+    r["rateLimits"]["inactiveClaudeAccounts"][0]["rateLimits"]["fableWeekly"] = {
+        "usedPercent": 10,
+        "windowMinutes": 10080,
+        "resetsAt": NOW_MS + 4 * DAY_MS,
+    }
+    report = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)
+    cla = report["providers"]["claude"]
+    assert cla["decision"] == "HEALTHY_HOLD"
+    assert cla["rotate_needed"] is False
+    assert cla["active_max_used_pct"] == 78.0
+    assert cla["active_fable_used_pct"] == 100.0
+    assert cla["active_fable_over_cap"] is True
+    assert cla["active_fable_eligible"] is False
+    assert cla["fable_threshold_pct"] == 50.0
+    assert cla["fable_eligible_alternates_count"] == 1
+
+    # Exact 50.0% boundary is eligible; 50.01% is over cap.
+    r["rateLimits"]["claude"]["fableWeekly"]["usedPercent"] = 50.0
+    at_cap = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "claude"
+    ]
+    assert at_cap["active_fable_eligible"] is True
+    assert at_cap["active_fable_over_cap"] is False
+
+    r["rateLimits"]["claude"]["fableWeekly"]["usedPercent"] = 50.01
+    over_cap = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "claude"
+    ]
+    assert over_cap["active_fable_eligible"] is False
+    assert over_cap["active_fable_over_cap"] is True
+
+    # Standby with fableWeekly=80% stays in Opus tier1, excluded from fable_eligible_alternates.
+    r["rateLimits"]["inactiveClaudeAccounts"][0]["rateLimits"]["fableWeekly"]["usedPercent"] = 80
+    alt_over = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "claude"
+    ]
+    assert alt_over["tier1_eligible_count"] >= 1
+    assert alt_over["fable_eligible_alternates_count"] == 0
+
+    # Negative control: stale fableWeekly sub-bucket must NOT taint Opus is_stale,
+    # while failing closed on active_fable_eligible and flagging over-cap > 50%.
+    r["rateLimits"]["claude"]["fableWeekly"] = {
+        "usedPercent": 90,
+        "windowMinutes": 10080,
+        "updatedAt": NOW_MS - 10 * DAY_MS,
+        "resetsAt": NOW_MS + 2 * DAY_MS,
+    }
+    stale_fable = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "claude"
+    ]
+    assert stale_fable["decision"] == "HEALTHY_HOLD"
+    assert stale_fable["active_is_stale"] is False
+    assert stale_fable["active_fable_eligible"] is False
+    assert stale_fable["active_fable_over_cap"] is True
+
+    # Negative control: fableWeekly on Codex is rejected as a foreign quota key.
+    cdx_local, cdx_peer, _ = _r4_pair("codex", spare=10)
+    cdx_local["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["fableWeekly"] = {
+        "usedPercent": 10,
+        "resetsAt": NOW_MS + DAY_MS,
+    }
+    cdx_neg = mod.evaluate_rotation(cdx_local, cdx_peer, now_ms=NOW_MS)["providers"]["codex"]
+    assert cdx_neg["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert "foreign_quota_key:fableweekly" in cdx_neg["reasons"]
+
+    for bad_fable in (0.0, -5.0, 100.1, True, float("nan")):
+        with pytest.raises(ValueError, match="fable_threshold_pct"):
+            mod.evaluate_rotation(
+                local, _make_remote_payload(), fable_threshold_pct=bad_fable, now_ms=NOW_MS
+            )
+
+
+def test_w43e_antigravity_14312_issue68348_standby_unread_distinct_from_errors() -> None:
+    local = _make_payload(agy_active_3p_wk=100, claude_active=None, codex_active_wk=20)
+    r = local["result"]
+    # Replace inactive AGY rows with Orca 1.4.312 #68348 null rateLimits + inactiveAntigravityReads.
+    r["antigravity"]["accounts"] = [
+        {"id": "agy-1111-aaaa", "email": "mac-agy-1@example.invalid", "subject": "sub-agy-1"},
+        {"id": "agy-2222-bbbb", "email": "mac-agy-2@example.invalid", "subject": "sub-agy-2"},
+        {"id": "agy-3333-cccc", "email": "mac-agy-3@example.invalid", "subject": "sub-agy-3"},
+    ]
+    r["rateLimits"]["antigravityAccounts"] = [
+        {
+            "accountId": "agy-1111-aaaa",
+            "active": True,
+            "selected": True,
+            "rateLimits": r["rateLimits"]["antigravity"],
+        },
+        {"accountId": "agy-2222-bbbb", "active": False, "rateLimits": None},
+        {"accountId": "agy-3333-cccc", "active": False, "rateLimits": None},
+    ]
+    r["rateLimits"]["inactiveAntigravityReads"] = [
+        {"accountId": "agy-2222-bbbb", "status": "not-read"},
+        {"accountId": "agy-3333-cccc", "status": "not-read"},
+    ]
+    report = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)
+    agy = report["providers"]["antigravity"]
+    assert agy["decision"] == "NO_HEALTHY_ALTERNATE"
+    assert agy["rotate_needed"] is False
+    assert agy["error_accounts_count"] == 0
+    assert agy["standby_unread_count"] == 2
+    assert agy["standby_unread_short_ids"] == ["agy-2222", "agy-3333"]
+    assert agy["tier1_eligible_count"] == 0
+
+    # Negative control: explicit hasAuth=False is a real auth error, not standby_unread.
+    r["antigravity"]["accounts"][2]["hasAuth"] = False
+    neg_auth = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "antigravity"
+    ]
+    assert neg_auth["standby_unread_count"] == 1
+    assert neg_auth["standby_unread_short_ids"] == ["agy-2222"]
+    assert neg_auth["error_accounts_count"] == 1
+
+    # Negative control: inactiveAntigravityReads status="error" is NOT standby_unread.
+    r["antigravity"]["accounts"][2]["hasAuth"] = True
+    r["rateLimits"]["inactiveAntigravityReads"][1]["status"] = "error"
+    neg_err_status = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)[
+        "providers"
+    ]["antigravity"]
+    assert neg_err_status["standby_unread_count"] == 1
+    assert neg_err_status["error_accounts_count"] == 1
+
+    # Negative control (R1 P1): `not-read` row carrying failureKind / signedOutAt / error /
+    # usageMetadata fault keys MUST NOT be classified as clean standby_unread.
+    r["rateLimits"]["inactiveAntigravityReads"][1] = {
+        "accountId": "agy-3333-cccc",
+        "status": "not-read",
+        "failureKind": "stale-token",
+        "signedOutAt": "2026-12-16T00:00:00Z",
+    }
+    neg_fault = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "antigravity"
+    ]
+    assert neg_fault["standby_unread_count"] == 1
+    assert neg_fault["standby_unread_short_ids"] == ["agy-2222"]
+    assert neg_fault["error_accounts_count"] == 1
+
+    # usageMetadata fault keys on a `not-read` row also stay in error_accounts_count.
+    r["rateLimits"]["inactiveAntigravityReads"][1] = {
+        "accountId": "agy-3333-cccc",
+        "status": "not-read",
+        "usageMetadata": {"authFailureAccount": "agy-3333-cccc", "unverifiableOwner": True},
+    }
+    neg_meta = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "antigravity"
+    ]
+    assert neg_meta["standby_unread_count"] == 1
+    assert neg_meta["error_accounts_count"] == 1
+
+    # Duplicate rows for same account (clean + faulted) fail closed regardless of order.
+    r["rateLimits"]["inactiveAntigravityReads"] = [
+        {"accountId": "agy-2222-bbbb", "status": "not-read"},
+        {"accountId": "agy-3333-cccc", "status": "not-read"},
+        {"accountId": "agy-3333-cccc", "status": "not-read", "error": "token_expired"},
+    ]
+    neg_dup = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "antigravity"
+    ]
+    assert neg_dup["standby_unread_count"] == 1
+    assert neg_dup["error_accounts_count"] == 1
+
+    # Negative control: malformed inactiveAntigravityReads fails closed as LOCAL_DATA_INVALID.
+    r["rateLimits"]["inactiveAntigravityReads"] = "bad-type"
+    neg_bad = mod.evaluate_rotation(local, _make_remote_payload(), now_ms=NOW_MS)["providers"][
+        "antigravity"
+    ]
+    assert neg_bad["decision"] == "LOCAL_DATA_INVALID"
+
+
+def test_w43e_idle_drain_strategy_master_exclusions_and_select_command() -> None:
+    local = _make_payload(codex_active_wk=90, codex_alt_wk=37)
+    r = local["result"]
+    # alt1 is 37% (+2d), idle alt2 is 0% (+6d), and excluded synthetic seat cdx-excl is 0% (+1d).
+    r["codex"]["accounts"].extend(
+        [
+            {
+                "id": "e4a11dc2-4ea0-4d8f-b5c7-deadb99c4f9e",
+                "email": "cdx-idle-pro@example.invalid",
+                "providerAccountId": "prov-cdx-idle-pro",
+            },
+            {
+                "id": "cdx-excl-9999-aaaa",
+                "email": "cdx-master-excl@example.invalid",
+                "providerAccountId": "prov-cdx-master-excl",
+            },
+        ]
+    )
+    r["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["planType"] = "prolite"
+    r["rateLimits"]["inactiveCodexAccounts"][0]["rateLimits"]["weekly"]["resetsAt"] = (
+        NOW_MS + 2 * DAY_MS
+    )
+    r["rateLimits"]["inactiveCodexAccounts"].extend(
+        [
+            {
+                "accountId": "e4a11dc2-4ea0-4d8f-b5c7-deadb99c4f9e",
+                "rateLimits": {
+                    "status": "ok",
+                    "planType": "pro",
+                    "updatedAt": NOW_MS - 30_000,
+                    "weekly": {"usedPercent": 0, "resetsAt": NOW_MS + 6 * DAY_MS},
+                },
+            },
+            {
+                "accountId": "cdx-excl-9999-aaaa",
+                "rateLimits": {
+                    "status": "ok",
+                    "planType": "pro",
+                    "updatedAt": NOW_MS - 30_000,
+                    "weekly": {"usedPercent": 0, "resetsAt": NOW_MS + DAY_MS},
+                },
+            },
+        ]
+    )
+
+    # With host-supplied exclusions enforced: cdx-excl is blocked despite 0% and earliest reset.
+    earliest = mod.evaluate_rotation(
+        local,
+        _make_remote_payload(),
+        now_ms=NOW_MS,
+        selection_strategy="earliest-reset",
+        exclude_prefixes=("cdx-excl",),
+        enforce_master_exclusions=True,
+    )
+    assert earliest["master_exclusions_enforced"] is True
+    assert earliest["providers"]["codex"]["target_account"] == "cdx-2222-bbbb"
+    assert earliest["providers"]["codex"]["excluded_candidates_count"] >= 1
+    assert earliest["providers"]["claude"]["target_account"] != "system"
+
+    # With idle-drain strategy: 0% Pro e4a11dc2 beats 37% ProLite cdx-2222-bbbb!
+    idle = mod.evaluate_rotation(
+        local,
+        _make_remote_payload(),
+        now_ms=NOW_MS,
+        selection_strategy="idle-drain",
+        exclude_prefixes=("cdx-excl",),
+        enforce_master_exclusions=True,
+    )
+    cdx_idle = idle["providers"]["codex"]
+    assert cdx_idle["decision"] == "ROTATE"
+    assert cdx_idle["target_account"] == "e4a11dc2-4ea0-4d8f-b5c7-deadb99c4f9e"
+    assert cdx_idle["target_short_id"] == "e4a11dc2"
+    assert cdx_idle["target_max_used_pct"] == 0.0
+    assert cdx_idle["select_command_shell"] == (
+        "orca account select --agent codex --account e4a11dc2-4ea0-4d8f-b5c7-deadb99c4f9e --json"
+    )
+    assert [alt["short_id"] for alt in cdx_idle["idle_healthy_alternates"]] == [
+        "e4a11dc2",
+        "cdx-2222",
+    ]
+    assert any(
+        cmd["provider"] == "codex"
+        and cmd["target_short_id"] == "e4a11dc2"
+        and cmd["select_command_shell"] == cdx_idle["select_command_shell"]
+        for cmd in idle["rotation_commands"]
+    )
+
+    with pytest.raises(ValueError, match="selection_strategy"):
+        mod.evaluate_rotation(
+            local, _make_remote_payload(), now_ms=NOW_MS, selection_strategy="invalid-mode"
+        )
+    with pytest.raises(ValueError, match="exclude_prefixes"):
+        mod.evaluate_rotation(
+            local,
+            _make_remote_payload(),
+            now_ms=NOW_MS,
+            exclude_prefixes=("user@example.invalid",),
+        )
+    assert mod._build_select_command("codex", "-malicious-flag") == (None, None)
+
+
+def test_w43e_clean_perspective_zero_hardcoded_owner_uuids_and_env_file_exclusions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Layer-A clean-perspective invariant: standing default contains only generic 'system'.
+    standing = mod.MASTER_STANDING_EXCLUSIONS
+    assert standing == frozenset({"system"})
+
+    local = _make_payload(codex_active_wk=90, codex_alt_wk=37)
+    r = local["result"]
+    r["codex"]["accounts"].append(
+        {
+            "id": "cdx-excl-9999-aaaa",
+            "email": "cdx-env-excl@example.invalid",
+            "providerAccountId": "prov-cdx-env-excl",
+        }
+    )
+    r["rateLimits"]["inactiveCodexAccounts"].append(
+        {
+            "accountId": "cdx-excl-9999-aaaa",
+            "rateLimits": {
+                "status": "ok",
+                "planType": "pro",
+                "updatedAt": NOW_MS - 30_000,
+                "weekly": {"usedPercent": 0, "resetsAt": NOW_MS + DAY_MS},
+            },
+        }
+    )
+    local_p = tmp_path / "env_excl.json"
+    local_p.write_text(json.dumps(local), encoding="utf-8")
+
+    # 1. Host-supplied env var ORCA_ACCOUNT_EXCLUDE_PREFIXES excludes synthetic prefix cleanly.
+    monkeypatch.setenv("ORCA_ACCOUNT_EXCLUDE_PREFIXES", "cdx-excl, system")
+    rc_env = mod.main(
+        [
+            "--local-json",
+            str(local_p),
+            "--local-only",
+            "--strategy",
+            "idle-drain",
+            "--now-ms",
+            str(NOW_MS),
+        ]
+    )
+    assert rc_env == 0
+    rep_env = json.loads(capsys.readouterr().out)
+    assert rep_env["providers"]["codex"]["target_account"] == "cdx-2222-bbbb"
+    assert "cdx-excl" in rep_env["excluded_prefixes"]
+    monkeypatch.delenv("ORCA_ACCOUNT_EXCLUDE_PREFIXES", raising=False)
+
+    # 2. --exclude-file supports comments & newline/comma lists and rejects emails fail-closed.
+    excl_file = tmp_path / "exclusions.txt"
+    excl_file.write_text("# local standing exclusions\ncdx-excl\n", encoding="utf-8")
+    rc_file = mod.main(
+        [
+            "--local-json",
+            str(local_p),
+            "--local-only",
+            "--exclude-file",
+            str(excl_file),
+            "--strategy",
+            "idle-drain",
+            "--now-ms",
+            str(NOW_MS),
+        ]
+    )
+    assert rc_file == 0
+    rep_file = json.loads(capsys.readouterr().out)
+    assert rep_file["providers"]["codex"]["target_account"] == "cdx-2222-bbbb"
+    assert "cdx-excl" in rep_file["excluded_prefixes"]
+
+    bad_file = tmp_path / "bad_exclusions.txt"
+    bad_file.write_text("bad@example.invalid\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="exclude_prefixes"):
+        mod.main(
+            [
+                "--local-json",
+                str(local_p),
+                "--local-only",
+                "--exclude-file",
+                str(bad_file),
+                "--now-ms",
+                str(NOW_MS),
+            ]
+        )
+
+    with pytest.raises(ValueError, match="exclude_file unreadable"):
+        mod.main(
+            [
+                "--local-json",
+                str(local_p),
+                "--local-only",
+                "--exclude-file",
+                str(tmp_path / "missing.txt"),
+                "--now-ms",
+                str(NOW_MS),
+            ]
+        )
+
+
+def test_w43e_local_only_mode_and_ssh_config_port_remote_orca_bin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _forbid_ssh(*_a: Any, **_kw: Any) -> tuple[dict[str, Any] | None, str | None]:
+        raise AssertionError("SSH must not run in --local-only mode")
+
+    monkeypatch.setattr(mod, "_fetch_wsl_orca", _forbid_ssh)
+    payload = _make_payload(codex_active_wk=95, codex_alt_wk=0, claude_active_wk=95)
+    local_p = tmp_path / "local_only.json"
+    local_p.write_text(json.dumps(payload), encoding="utf-8")
+
+    rc = mod.main(
+        [
+            "--local-json",
+            str(local_p),
+            "--local-only",
+            "--strategy",
+            "idle-drain",
+            "--now-ms",
+            str(NOW_MS),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["peer_mode"] == "local_only"
+    assert report["cross_host_collision_checked"] is False
+    assert report["master_exclusions_enforced"] is True
+    assert report["providers"]["codex"]["peer_verified"] is False
+    assert report["providers"]["codex"]["peer_unverified_reason"] == "local_only_no_remote_peer"
+    assert report["providers"]["codex"]["decision"] == "ROTATE"
+    assert report["providers"]["codex"]["target_account"] == "cdx-2222-bbbb"
+    # Local-only auto-enforces MASTER exclusions, so claude-system-default is excluded!
+    assert report["providers"]["claude"]["target_account"] != "system"
+
+    # Negative control (R1 P0): unverified cross-host peer MUST report cross_host_unverified
+    # and cross_host_collision_checked=False (never false-green cross_host_verified).
+    unverified = mod.evaluate_rotation(
+        payload,
+        None,
+        now_ms=NOW_MS,
+        wsl_reachable=False,
+        wsl_error="remote_ssh_target_unconfigured",
+        local_only=False,
+    )
+    assert unverified["overall_status"] == "PEER_UNVERIFIED_HOLD"
+    assert unverified["peer_mode"] == "cross_host_unverified"
+    assert unverified["cross_host_collision_checked"] is False
+    assert unverified["providers"]["codex"]["peer_verified"] is False
+
+    # Restore _fetch_wsl_orca and verify port=None omits -p and uses $HOME/.local/bin/orca.
+    monkeypatch.undo()
+    seen_cmds: list[list[str]] = []
+
+    class _DummyProc:
+        returncode = 0
+        stdout = '{"ok": true}'
+
+    def _fake_run(cmd: list[str], **_kw: Any) -> _DummyProc:
+        seen_cmds.append(cmd)
+        return _DummyProc()
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+    loaded, err = mod._fetch_wsl_orca("noesis", None, 5, 15)
+    assert err is None and loaded == {"ok": True}
+    assert "-p" not in seen_cmds[-1]
+    assert "$HOME/.local/bin/orca" in seen_cmds[-1][-1]
+
+    # Explicit safe remote_orca_bin works; shell-injection payload is rejected fail-closed!
+    loaded2, err2 = mod._fetch_wsl_orca(
+        "noesis", None, 5, 15, remote_orca_bin="/usr/local/bin/orca"
+    )
+    assert err2 is None and loaded2 == {"ok": True}
+    assert seen_cmds[-1][-1] == "/usr/local/bin/orca account list --json"
+
+    bad_loaded, bad_err = mod._fetch_wsl_orca(
+        "noesis", None, 5, 15, remote_orca_bin="orca; rm -rf /"
+    )
+    assert bad_loaded is None and bad_err == "remote_orca_bin_invalid"
+
+    tilde_loaded, tilde_err = mod._fetch_wsl_orca(
+        "noesis", None, 5, 15, remote_orca_bin="~otheruser/bin/orca"
+    )
+    assert tilde_loaded is None and tilde_err == "remote_orca_bin_invalid"
