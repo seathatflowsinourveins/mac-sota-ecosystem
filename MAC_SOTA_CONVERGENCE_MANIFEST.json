@@ -442,7 +442,7 @@
     {
       "path": ".github/workflows/ci.yml",
       "bytes": 10054,
-      "sha256": "29435993ea4225f187f64ce702e5165b7bc9356d6776f0a9f6df5084d5cfe92c"
+      "sha256": "1927e83957242cc5a37a151165bf65406a53d1c5a3dda00f479cc32bf594b896"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "ff9f66599603b816bf90530080857dbb2c2d6996e57ef86225b222e8f1f1f4e4"
+  "corpus_sha256": "fbf4a6b3dbf9fcaa9bc7d5c965db1fd886c6c13cabb48c39d2d9105e40b219e2"
 }
