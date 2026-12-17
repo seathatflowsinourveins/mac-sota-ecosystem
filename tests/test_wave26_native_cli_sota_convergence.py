@@ -144,7 +144,7 @@ def _make_clean_doctor_home(tmp_path: Path) -> tuple[Path, Path]:
         "codex": "echo 'codex-cli 0.177.3'",
         "opencode": "echo '2.5.1'",
         "claude": "echo '2.1.348 (Claude Code)'",
-        "orca": "echo '1.4.308'",
+        "orca": "echo '1.4.312'",
         "lsof": "exit 1",
         "curl": "printf '200'",
         "tailscale": "echo '{}'",
@@ -640,7 +640,7 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     assert 'readonly RECORDED_MAC_AGY_VERSION="1.5.30"' in doctor_text
     assert 'readonly RECORDED_MAC_CODEX_VERSION="0.177.3"' in doctor_text
     assert 'readonly RECORDED_MAC_CLAUDE_VERSION="2.1.348"' in doctor_text
-    assert 'readonly RECORDED_MAC_ORCA_VERSION="1.4.308"' in doctor_text
+    assert 'readonly RECORDED_MAC_ORCA_VERSION="1.4.312"' in doctor_text
     assert 'readonly RECORDED_MAC_GEMINI_CLI_VERSION="0.72.0"' in doctor_text
 
     codex_cfg = tomllib.loads(
@@ -676,7 +676,7 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     assert baselines["codex"] == "0.177.3"
     assert baselines["agy"] == "1.5.30"
     assert baselines["gemini-cli"] == "0.72.0"
-    assert baselines["orca"] == "1.4.308"
+    assert baselines["orca"] == "1.4.312"
 
     gov = contract["peers"]["mac"]["native_cli_and_pool_governance"]
     assert gov["codex_0_177_3"]["features"] == ["multi_agent_v2", "goals", "memories"]

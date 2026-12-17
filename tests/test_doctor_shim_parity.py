@@ -526,10 +526,10 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
-    # AGY Wave B governance revision is 8a1eb3943b1d320c6065cd9103344d609b0b4775;
-    # Wave B agy-sota-practice v3.5.0 plugin-stamp pins tree 0bab222b.
+    # AGY PR #106 governance revision is f7e7abedcc15a49a80553aa0c169abfd4f17b839;
+    # PR #106 agy-sota-practice v3.5.0 plugin-stamp pins tree da96670c.
     version = "3.5.0"
-    sha = "8a1eb3943b1d320c6065cd9103344d609b0b4775"  # Wave B plugin-bump commit
+    sha = "f7e7abedcc15a49a80553aa0c169abfd4f17b839"  # PR #106 plugin-bump commit
     manifest.write_text(json.dumps({"version": version}) + "\n", encoding="utf-8")
     stamp.write_text(sha + "\n", encoding="utf-8")
 
@@ -685,7 +685,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
         "codex": "codex-cli 0.177.3",
         "opencode": "opencode v2.5.1",
         "claude": "2.1.348 (Claude Code)",
-        "orca": "1.4.308",
+        "orca": "1.4.312",
         "gemini": "0.72.0",
     }
     for bin_name, version_str in matching_mocks.items():
@@ -722,7 +722,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
     assert data_drift["verdict"] == "PASS"
     assert data_drift["fail_count"] == 0
     assert data_drift["warn_count"] == 2
-    assert any("orca CLI" in msg and "1.4.308" in msg for msg in data_drift["warnings"])
+    assert any("orca CLI" in msg and "1.4.312" in msg for msg in data_drift["warnings"])
     assert any("codex CLI" in msg and "0.177.3" in msg for msg in data_drift["warnings"])
 
 

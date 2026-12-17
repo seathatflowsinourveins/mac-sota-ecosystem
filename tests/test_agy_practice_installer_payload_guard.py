@@ -41,7 +41,7 @@ EXEC_REL = Path("scripts/pre_tool_fail_closed.py")
 SIGNED_AFC5F844_BLOB_PREFIXES: dict[Path, tuple[str, str]] = {
     HOOKS_REL: ("100755", "561f9c06"),
     EXEC_REL: ("100755", "28871b00"),
-    ROUTE_REL: ("100644", "82742580"),
+    ROUTE_REL: ("100644", "d67eb3a3"),
 }
 NON_OWNER_EXEC_MODES: tuple[int, ...] = (0o645, 0o654, 0o655)
 OWNER_EXEC_MODES: tuple[int, ...] = (0o744, 0o745, 0o754, 0o755)
@@ -761,10 +761,10 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
 
 
 def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
-    """Real upstream 25-file Wave B (0bab222b) payload control (NO synthetic fallback).
+    """Real upstream 25-file PR #106 (da96670c) payload control (NO synthetic fallback).
 
-    Verifies the actual pinned AGY Wave B plugin payload (`practice_plugin_commit_sha` /
-    `0bab222b` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
+    Verifies the actual pinned AGY PR #106 plugin payload (`practice_plugin_commit_sha` /
+    `da96670c` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
     `scripts/install-mac-foundation.sh`. When the pinned AGY Git objects are absent (e.g. hosted
     CI checking out only `mac-sota-ecosystem`), NEVER substitutes a synthetic tree or mirrored
     doctor — explicitly skips as `unverified`.

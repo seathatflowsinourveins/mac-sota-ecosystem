@@ -18,10 +18,10 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.308",
+        "version_pin": "1.4.312",
         "cross_plane_waiver": {
-          "date": "2026-12-13",
-          "mac_version": "1.4.308",
+          "date": "2026-12-16",
+          "mac_version": "1.4.312",
           "paired_wsl_version": "1.4.304",
           "paired_win32_wsl_version": "1.4.295",
           "paired_win32_wsl_observed_live": "1.4.304",
@@ -33,7 +33,7 @@
             "automaticUpdateMode": ["off", "notify", "auto"],
             "updateDelayDays_range": [0, 90]
           },
-          "live_receipt_verified_at": "2026-12-13"
+          "live_receipt_verified_at": "2026-12-16"
         },
         "port": 6768,
         "host_name": "Mac-SOTA",
@@ -104,7 +104,7 @@
         "never_restart_live_sessions": true,
         "drift_diagnostic_level": "WARN",
         "recorded_mac_harnesses": {
-          "orca": "1.4.308",
+          "orca": "1.4.312",
           "agy": "1.5.30",
           "claude": "2.1.348",
           "codex": "0.177.3",

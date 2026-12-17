@@ -2770,10 +2770,10 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     contract_text = (TEMPLATES_DIR / "noesis_federation_contract.json").read_text(encoding="utf-8")
     contract = json.loads(contract_text)
     mac_orca = contract["peers"]["mac"]["orca_server"]
-    assert mac_orca["version_pin"] == "1.4.308"
+    assert mac_orca["version_pin"] == "1.4.312"
     waiver = mac_orca["cross_plane_waiver"]
-    assert waiver["date"] == "2026-12-13"
-    assert waiver["mac_version"] == "1.4.308"
+    assert waiver["date"] == "2026-12-16"
+    assert waiver["mac_version"] == "1.4.312"
     assert waiver["paired_wsl_version"] == "1.4.304"
     assert waiver["paired_win32_wsl_version"] == "1.4.295"
     assert waiver["paired_win32_wsl_observed_live"] == "1.4.304"
@@ -2784,7 +2784,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert "next-release-clearing-7d-cooldown" not in contract_text
     assert waiver["desktop_update_controls"]["automaticUpdateMode"] == ["off", "notify", "auto"]
     assert waiver["desktop_update_controls"]["updateDelayDays_range"] == [0, 90]
-    assert waiver["live_receipt_verified_at"] == "2026-12-13"
+    assert waiver["live_receipt_verified_at"] == "2026-12-16"
     assert contract["transport"]["orca_server"]["version_pin"] == "1.4.295"
     harness_policy = contract["peers"]["mac"]["harness_version_policy"]
     assert harness_policy["rule"] == "lockfiles-7d-harnesses-upstream-stable-per-machine"
@@ -2798,7 +2798,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     )
     assert harness_policy["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
     assert harness_policy["recorded_mac_harnesses"] == {
-        "orca": "1.4.308",
+        "orca": "1.4.312",
         "agy": "1.5.30",
         "claude": "2.1.348",
         "codex": "0.177.3",
@@ -2829,13 +2829,13 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     mac_host = next(h for h in registry_doc["hosts"] if h["id"] == "mac-portable")
     assert mac_host["status"] == "active"
     mac_orca_svc = next(s for s in mac_host["services"] if s["name"] == "orca-serve-mac")
-    assert mac_orca_svc["target_version"] == mac_orca["version_pin"] == "1.4.308"
-    assert mac_orca_svc["version"] == mac_orca["version_pin"] == "1.4.308"
-    assert mac_orca_svc["observed_version"] == "1.4.308"
-    assert mac_orca_svc["verified_at"] == "2026-12-13"
+    assert mac_orca_svc["target_version"] == mac_orca["version_pin"] == "1.4.312"
+    assert mac_orca_svc["version"] == mac_orca["version_pin"] == "1.4.312"
+    assert mac_orca_svc["observed_version"] == "1.4.312"
+    assert mac_orca_svc["verified_at"] == "2026-12-16"
     mac_machine = registry_doc["machines"]["mac-portable"]
     assert mac_machine["recorded_harnesses"]["versions"] == {
-        "orca": "1.4.308",
+        "orca": "1.4.312",
         "agy": "1.5.30",
         "claude": "2.1.348",
         "codex": "0.177.3",

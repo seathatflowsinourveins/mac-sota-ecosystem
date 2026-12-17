@@ -777,7 +777,7 @@ def test_owner_rule4_dual_workhorse_bmad_ban_and_runtime_pin_parity() -> None:
         "2.1.348",
         "0.177.3",
         "1.5.30",
-        "1.4.308",
+        "1.4.312",
         "2.5.1",
         "19.6.0",
         "1.9.0",
