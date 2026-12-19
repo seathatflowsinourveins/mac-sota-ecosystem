@@ -121,8 +121,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 31323,
-      "sha256": "36e5c76e9cac93c897e2571ea327ccf1a5e461d2c62d1ec88f808b9489ef48a7"
+      "bytes": 31486,
+      "sha256": "b522a7852c09ec5a8022af4f86f4d203575631da88d3de76114114e35ffc657b"
     },
     {
       "id": "ADR-0003",
@@ -526,8 +526,8 @@
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 31323,
-      "sha256": "36e5c76e9cac93c897e2571ea327ccf1a5e461d2c62d1ec88f808b9489ef48a7"
+      "bytes": 31486,
+      "sha256": "b522a7852c09ec5a8022af4f86f4d203575631da88d3de76114114e35ffc657b"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "0131ab9b961b0a062cb97d573cce87537ba9cbb4f2f4c566c465408dbcb18594"
+  "corpus_sha256": "3621d814e2fd00914f094e62bc9f4a0be58a143fbb50b1a50d062e99396ee4a6"
 }
