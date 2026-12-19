@@ -3,8 +3,9 @@ language: json
 severity: error
 message: >-
   Claude Code settings using defaultMode "bypassPermissions" must be harnessed with
-  sandbox.{enabled:true, failIfUnavailable:true, allowUnsandboxedCommands:false}
-  and a non-empty permissions.deny list.
+  sandbox.{enabled:true, failIfUnavailable:true, allowUnsandboxedCommands:false,
+  autoAllowBashIfSandboxed:true} and a non-empty permissions.deny list containing
+  only non-blank strings.
 ignores:
   - 'tests/**'
   - 'docs/**'
@@ -60,11 +61,7 @@ rule:
                           kind: pair
                           all:
                             - has: { field: key, regex: '^"autoAllowBashIfSandboxed"$' }
-                            - has:
-                                field: value
-                                any:
-                                  - kind: "true"
-                                  - kind: "false"
+                            - has: { field: value, kind: "true" }
         - not:
             has:
               kind: pair
@@ -82,7 +79,30 @@ rule:
                             kind: array
                             has:
                               kind: string
-                              regex: '^".*\S.*"$'
+        - has:
+            kind: pair
+            all:
+              - has: { field: key, regex: '^"permissions"$' }
+              - has:
+                  field: value
+                  kind: object
+                  has:
+                    kind: pair
+                    all:
+                      - has: { field: key, regex: '^"deny"$' }
+                      - has:
+                          field: value
+                          kind: array
+                          has:
+                            any:
+                              - kind: string
+                                regex: '^"(?:\s|\\[tnrf]|\\u00(?:0[9aAbBcCdD]|20|85|[aA]0)|\\u(?:1680|200[0-9aAbB]|202[89fF]|205[fF]|3000|[fF][eE][fF][fF]))*"$'
+                              - kind: number
+                              - kind: "null"
+                              - kind: "true"
+                              - kind: "false"
+                              - kind: object
+                              - kind: array
 ---
 id: no-claude-sandbox-fail-open-json
 language: json

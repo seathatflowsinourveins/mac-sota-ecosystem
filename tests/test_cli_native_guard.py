@@ -57,6 +57,8 @@ def test_claude_settings_and_codeowners_contracts() -> None:
     cfg = _loads_no_duplicate_keys(settings_path.read_text(encoding="utf-8"))
     with pytest.raises(ValueError, match="Duplicate JSON key"):
         _loads_no_duplicate_keys('{"sandbox": {}, "sandbox": {}}')
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        _loads_no_duplicate_keys('{"sandbox": {"enabled": true, "enabled": false}}')
 
     assert "hooks" not in cfg, ".claude/settings.json must not define repo-level hooks"
     perms = cfg.get("permissions", {})
@@ -65,8 +67,8 @@ def test_claude_settings_and_codeowners_contracts() -> None:
     assert perms.get("ask") == []
     deny_list = perms.get("deny", [])
     assert isinstance(deny_list, list)
-    assert len(deny_list) == len(set(deny_list)) == 56, (
-        f"Expected 56 unique deny entries, got len={len(deny_list)} unique={len(set(deny_list))}"
+    assert len(deny_list) == len(set(deny_list)) == 58, (
+        f"Expected 58 unique deny entries, got len={len(deny_list)} unique={len(set(deny_list))}"
     )
     assert not any("~/" in entry for entry in deny_list), (
         "Project .claude/settings.json must not contain tilde (~/) deny paths (AGENTS.md)"
@@ -87,23 +89,25 @@ def test_claude_settings_and_codeowners_contracts() -> None:
         "Write(**/.env.*)",
         "Read(age.txt)",
         "Read(**/age.txt)",
-        "Read(**/.config/fnox/age.txt)",
+        "Read(//**/.config/fnox/age.txt)",
+        "Edit(//**/.config/fnox/age.txt)",
+        "Write(//**/.config/fnox/age.txt)",
         "Edit(age.txt)",
         "Edit(**/age.txt)",
         "Write(age.txt)",
         "Write(**/age.txt)",
-        "Read(**/.ssh/**)",
-        "Edit(**/.ssh/**)",
-        "Write(**/.ssh/**)",
-        "Read(**/.gemini/config/config.json)",
-        "Edit(**/.gemini/config/config.json)",
-        "Write(**/.gemini/config/config.json)",
-        "Read(**/.codex/auth.json)",
-        "Edit(**/.codex/auth.json)",
-        "Write(**/.codex/auth.json)",
-        "Read(**/Documents/upstream/**)",
-        "Edit(**/Documents/upstream/**)",
-        "Write(**/Documents/upstream/**)",
+        "Read(//**/.ssh/**)",
+        "Edit(//**/.ssh/**)",
+        "Write(//**/.ssh/**)",
+        "Read(//**/.gemini/config/config.json)",
+        "Edit(//**/.gemini/config/config.json)",
+        "Write(//**/.gemini/config/config.json)",
+        "Read(//**/.codex/auth.json)",
+        "Edit(//**/.codex/auth.json)",
+        "Write(//**/.codex/auth.json)",
+        "Read(//**/Documents/upstream/**)",
+        "Edit(//**/Documents/upstream/**)",
+        "Write(//**/Documents/upstream/**)",
         "Bash(*:4001*)",
         "Bash(*:4002*)",
         "Bash(*:7496*)",
@@ -132,7 +136,9 @@ def test_claude_settings_and_codeowners_contracts() -> None:
     }
     assert set(deny_list) == expected_denies
 
+    assert sum(1 for entry in deny_list if "(//**/" in entry) == 15
     sandbox = cfg.get("sandbox", {})
+    assert isinstance(sandbox, dict)
     assert sandbox.get("enabled") is True
     assert sandbox.get("failIfUnavailable") is True
     assert sandbox.get("allowUnsandboxedCommands") is False
@@ -432,6 +438,113 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
         assert miss_proc.returncode != 0, f"Expected {case_name} to fail closed"
         assert "no-claude-unharnessed-bypass-permissions-json" in miss_out, (
             f"Expected unharnessed bypass rule on {case_name}; got:\n{miss_out}"
+        )
+
+    # 4d. autoAllowBashIfSandboxed: false, per-flag stringified booleans, escaped-whitespace
+    # denies, and mixed blank+valid deny lists under bypassPermissions must ALL fail closed.
+    raw_strict_cases: list[tuple[str, str]] = [
+        (
+            "auto_allow_false",
+            json.dumps(
+                {
+                    "sandbox": {
+                        "enabled": True,
+                        "failIfUnavailable": True,
+                        "allowUnsandboxedCommands": False,
+                        "autoAllowBashIfSandboxed": False,
+                    },
+                    "permissions": {
+                        "defaultMode": "bypassPermissions",
+                        "deny": ["Bash(git clean *)"],
+                        "ask": [],
+                    },
+                },
+                indent=2,
+            ),
+        ),
+        (
+            "escaped_tab_only",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions","deny":["\\t"],"ask":[]}}',
+        ),
+        (
+            "escaped_newline_only",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions","deny":["\\n"],"ask":[]}}',
+        ),
+        (
+            "escaped_u0020_only",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions","deny":["\\u0020"],"ask":[]}}',
+        ),
+        (
+            "escaped_u00a0_only",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions","deny":["\\u00a0"],"ask":[]}}',
+        ),
+        (
+            "mixed_valid_and_escaped_blank",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions",'
+            '"deny":["Bash(git clean *)","","\\t"],"ask":[]}}',
+        ),
+        (
+            "mixed_valid_and_non_string_null",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions",'
+            '"deny":["Bash(git clean *)",null],"ask":[]}}',
+        ),
+    ]
+    for flag_key, str_val in (
+        ("enabled", "true"),
+        ("failIfUnavailable", "true"),
+        ("allowUnsandboxedCommands", "false"),
+        ("autoAllowBashIfSandboxed", "true"),
+    ):
+        sb_str: dict[str, object] = dict(base_sandbox)
+        sb_str[flag_key] = str_val
+        raw_strict_cases.append(
+            (
+                f"stringified_{flag_key}",
+                json.dumps(
+                    {
+                        "sandbox": sb_str,
+                        "permissions": {
+                            "defaultMode": "bypassPermissions",
+                            "deny": ["Bash(git clean *)"],
+                            "ask": [],
+                        },
+                    },
+                    indent=2,
+                ),
+            )
+        )
+    for case_name, raw_payload in raw_strict_cases:
+        hidden_settings.write_text(raw_payload + "\n", encoding="utf-8")
+        edge_proc = subprocess.run(
+            [
+                ast_grep_bin,
+                "scan",
+                "--config",
+                str(tmp_path / "sgconfig.yml"),
+                "--no-ignore",
+                "hidden",
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        edge_out = edge_proc.stdout + edge_proc.stderr
+        assert edge_proc.returncode != 0, f"Expected {case_name} to fail closed"
+        assert "no-claude-unharnessed-bypass-permissions-json" in edge_out, (
+            f"Expected unharnessed bypass rule on {case_name}; got:\n{edge_out}"
         )
 
     # 5. String-typed "true"/"false" variants (incl. failIfUnavailable: "false") must fail closed.
