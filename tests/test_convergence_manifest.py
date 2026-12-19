@@ -2715,8 +2715,8 @@ def test_layer_a_framework_pin_parity() -> None:
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     dep_groups = pyproject.get("dependency-groups", {})
     assert {"dev", "genai-eval", "sdk", "cloud", "eval", "research"} <= set(dep_groups.keys())
-    assert "pydantic-ai-slim==2.79.0" in dep_groups["genai-eval"]
-    assert "pydantic-ai==2.79.0" in dep_groups["cloud"]
+    assert "pydantic-ai-slim==2.81.0" in dep_groups["genai-eval"]
+    assert "pydantic-ai==2.81.0" in dep_groups["cloud"]
 
     uv_cfg = pyproject.get("tool", {}).get("uv", {})
     assert uv_cfg.get("exclude-newer") == "7 days"
@@ -2738,11 +2738,12 @@ def test_layer_a_framework_pin_parity() -> None:
         "ty": "1.4.0",
         "hypothesis": "6.170.24",
         "anthropic": "2.16.0",
-        "pydantic-ai": "2.79.0",
-        "pydantic-ai-slim": "2.79.0",
+        "pydantic-ai": "2.81.0",
+        "pydantic-ai-slim": "2.81.0",
         "dbos": "3.7.0",
         "inspect-ai": "0.3.297",
         "dspy": "3.5.0",
+        "mlflow": "3.18.1",
         "opentelemetry-sdk": "1.45.2",
         "opentelemetry-exporter-otlp": "1.45.2",
         "opentelemetry-semantic-conventions": "0.66b2",

@@ -367,7 +367,7 @@ license = "MIT"
 layer = "M3"
 repo = "mlflow/mlflow"
 pypi_package = "mlflow"
-version = "3.18.0"
+version = "3.18.1"
 license = "Apache-2.0"
 
 [pins.optuna]
