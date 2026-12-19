@@ -106,6 +106,10 @@ def test_claude_settings_and_codeowners_contracts() -> None:
         "/core/ @seathatflowsinourveins",
         "/scripts/ @seathatflowsinourveins",
         "/rules/ @seathatflowsinourveins",
+        "/sgconfig.yml @seathatflowsinourveins",
+        "/tests/test_cli_native_guard.py @seathatflowsinourveins",
+        "/.pre-commit-config.yaml @seathatflowsinourveins",
+        "/justfile @seathatflowsinourveins",
         "/UPSTREAM_MAP.toml @seathatflowsinourveins",
     ):
         assert protected in codeowners_lines, f"CODEOWNERS missing required rule: {protected}"
