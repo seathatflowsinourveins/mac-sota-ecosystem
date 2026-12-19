@@ -235,7 +235,8 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert local_models["endpoints"]["local_bifrost"]["consumer_oauth_proxy_allowed"] is False
     assert local_models["endpoints"]["local_bifrost"]["transport_version"] == "v2.7.0"
     assert (
-        local_models["endpoints"]["local_bifrost"]["app_config"] == "~/.config/bifrost/config.json"
+        local_models["endpoints"]["local_bifrost"]["app_config"]
+        == "__HOME__/.config/bifrost/config.json"
     )
     assert local_models["endpoints"]["local_ollama"]["loopback_only"] is True
     assert "local_omniroute" not in local_models["endpoints"]

@@ -114,11 +114,11 @@
         "non_harness_host_waivers": {
           "uv": {
             "host_version": "0.13.13",
-            "repo_pin": "0.13.12",
+            "repo_pin": "0.13.14",
             "classification": "setup-uv-v10.4.2-checksum-pairing-hold",
             "cooldown_elapsed_at_utc": "2026-12-11T15:28:00Z",
             "review_by": "2026-12-26",
-            "note": "Cooldown elapsed 2026-12-11T15:28:00Z; held solely for astral-sh/setup-uv v10.4.2 checksum pairing on uv 0.13.12 rather than an active cooldown"
+            "note": "Grand Reset 2026-12-19 promoted uv 0.13.14 (2026-12-10T14:47:38Z, 8.51d >= 7d) with explicit per-OS SHA-256 checksums on astral-sh/setup-uv v10.4.2."
           }
         }
       },
@@ -238,9 +238,9 @@
     },
     "portal_tunnel": {
       "alias": "noesis-portals",
-      "local_forwards": [1420, 8000, 6900, 4213, 2718]
+      "local_forwards": [1420, 8000, 6900, 4213]
     },
-    "https_portals": [8793, 5000, 8080, 3000, 3001, 8010, 9200, 2718, 7575, 6900, 1420, 9090, 9093, 8090]
+    "https_portals": [8793, 5000, 8080, 3000, 3001, 8010, 9200, 7575, 6900, 1420, 9090, 9093, 8090]
   },
   "workflows": {
     "read_only_manifest_mirror": {

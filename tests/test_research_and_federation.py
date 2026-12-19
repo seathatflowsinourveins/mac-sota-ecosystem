@@ -245,7 +245,6 @@ def test_federation_templates_and_acl_invariants() -> None:
         3001,
         8010,
         9200,
-        2718,
         7575,
         6900,
         1420,
@@ -2843,7 +2842,7 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         "gemini-cli": "0.72.0",
     }
     assert "mise" not in mac_machine["non_harness_host_waivers"]
-    assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.12"
+    assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.14"
     assert (
         mac_machine["non_harness_host_waivers"]["uv"]["classification"]
         == "setup-uv-v10.4.2-checksum-pairing-hold"

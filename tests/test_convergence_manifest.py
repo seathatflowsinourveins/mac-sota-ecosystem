@@ -765,7 +765,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
     _clone_parity_tree(t_mise)
     for mfile in (t_mise / "mise.toml", t_mise / "core" / "mise.config.toml"):
         mfile.write_text(
-            mfile.read_text(encoding="utf-8").replace('ruff = "0.17.6"', 'ruff = "0.17.0"'),
+            mfile.read_text(encoding="utf-8").replace('ruff = "0.17.7"', 'ruff = "0.17.0"'),
             encoding="utf-8",
         )
     errs_mise, _ = check_upstream_drift.check_parity(t_mise)
@@ -994,7 +994,7 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
     from scripts import check_upstream_drift
 
     # 1. PEP508_MIN_RE parses ==, ~=, and >= pins
-    assert check_upstream_drift.PEP508_MIN_RE.match("ruff==0.17.6") is not None
+    assert check_upstream_drift.PEP508_MIN_RE.match("ruff==0.17.7") is not None
     assert check_upstream_drift.PEP508_MIN_RE.match("ty~=0.0.113") is not None
     assert check_upstream_drift.PEP508_MIN_RE.match("pytest>=9.2.0") is not None
 
@@ -1029,7 +1029,7 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
         mode = "packaging" if use_packaging else "stdlib"
 
         pyproj.write_text(
-            base_pyproj.replace('"ruff>=0.17.6"', '"ruff==0.17.5"'),
+            base_pyproj.replace('"ruff>=0.17.7"', '"ruff==0.17.5"'),
             encoding="utf-8",
         )
         errs_exact, _ = check_upstream_drift.check_parity(t_exact)
@@ -1037,16 +1037,16 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
 
         # Wildcard == pins fail closed regardless of extras, parens, compound clauses, or markers
         for wildcard_spec, expected_pin in (
-            ("ruff==0.17.6.*", "ruff==0.17.6.*"),
+            ("ruff==0.17.7.*", "ruff==0.17.7.*"),
             ("ruff==0.17.*", "ruff==0.17.*"),
             ("ruff [sample] == 0.17.*", "ruff==0.17.*"),
-            ("ruff (==0.17.6.*)", "ruff==0.17.6.*"),
-            ("ruff>=0.17.6, ==0.17.*", "ruff==0.17.*"),
+            ("ruff (==0.17.7.*)", "ruff==0.17.7.*"),
+            ("ruff>=0.17.7, ==0.17.*", "ruff==0.17.*"),
             ("ruff==0.17.*; python_version < '3.0'", "ruff==0.17.*"),
-            ("ruff [sample] (>=0.17.6, ==0.17.*); python_version >= '3.13'", "ruff==0.17.*"),
+            ("ruff [sample] (>=0.17.7, ==0.17.*); python_version >= '3.13'", "ruff==0.17.*"),
         ):
             pyproj.write_text(
-                base_pyproj.replace('"ruff>=0.17.6"', f'"{wildcard_spec}"'),
+                base_pyproj.replace('"ruff>=0.17.7"', f'"{wildcard_spec}"'),
                 encoding="utf-8",
             )
             errs_wild, _ = check_upstream_drift.check_parity(t_exact)
@@ -1058,12 +1058,12 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
         # PEP 440 unequal-length exclusions, compound mismatch, and interior empty clause fail
         for failing_spec in (
             "ruff>=0.17.0, ==0.17.5",
-            "ruff>=0.17.0,<0.17.6.0",
-            "ruff>=0.17.0,!=0.17.6.0",
+            "ruff>=0.17.0,<0.17.7.0",
+            "ruff>=0.17.0,!=0.17.7.0",
             "ruff>=0.17.0,,<1.0",
         ):
             pyproj.write_text(
-                base_pyproj.replace('"ruff>=0.17.6"', f'"{failing_spec}"'),
+                base_pyproj.replace('"ruff>=0.17.7"', f'"{failing_spec}"'),
                 encoding="utf-8",
             )
             errs_fail, _ = check_upstream_drift.check_parity(t_exact)
@@ -1071,18 +1071,18 @@ def test_check_upstream_drift_pep508_exact_pin_and_ahead_status(
 
         # Valid exact ==, >=, ~=, PEP 440 equal-value/dev, trailing comma, extras, parens, markers
         for valid_spec, target_spec in (
-            ("ruff==0.17.6", '"ruff>=0.17.6"'),
-            ("ruff>=0.17.6", '"ruff>=0.17.6"'),
-            ("ty~=1.1.0", '"ty>=1.1.0"'),
-            ("ruff [sample] == 0.17.6", '"ruff>=0.17.6"'),
-            ("ruff (==0.17.6)", '"ruff>=0.17.6"'),
-            ("ruff>=0.17.0, ==0.17.6", '"ruff>=0.17.6"'),
-            ("ruff>=0.17.0, <1.0", '"ruff>=0.17.6"'),
-            ("ruff>=0.17.0,>=0.17.6.0", '"ruff>=0.17.6"'),
-            ("ruff>=0.17.6.dev1,<1.0", '"ruff>=0.17.6"'),
-            ("ruff>=0.17.0,<1.0,", '"ruff>=0.17.6"'),
-            ("ruff (>=0.17.0,<1.0,)", '"ruff>=0.17.6"'),
-            ("ruff [sample] (>=0.17.0, <1.0); python_version >= '3.13'", '"ruff>=0.17.6"'),
+            ("ruff==0.17.7", '"ruff>=0.17.7"'),
+            ("ruff>=0.17.7", '"ruff>=0.17.7"'),
+            ("ty~=1.4.0", '"ty>=1.4.0"'),
+            ("ruff [sample] == 0.17.7", '"ruff>=0.17.7"'),
+            ("ruff (==0.17.7)", '"ruff>=0.17.7"'),
+            ("ruff>=0.17.0, ==0.17.7", '"ruff>=0.17.7"'),
+            ("ruff>=0.17.0, <1.0", '"ruff>=0.17.7"'),
+            ("ruff>=0.17.0,>=0.17.7.0", '"ruff>=0.17.7"'),
+            ("ruff>=0.17.7.dev1,<1.0", '"ruff>=0.17.7"'),
+            ("ruff>=0.17.0,<1.0,", '"ruff>=0.17.7"'),
+            ("ruff (>=0.17.0,<1.0,)", '"ruff>=0.17.7"'),
+            ("ruff [sample] (>=0.17.0, <1.0); python_version >= '3.13'", '"ruff>=0.17.7"'),
         ):
             pyproj.write_text(
                 base_pyproj.replace(target_spec, f'"{valid_spec}"'),
@@ -1185,14 +1185,14 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
     t_local = tmp_path / "local_ver_tree"
     _clone_parity_tree(t_local)
     for rel, old, new in (
-        ("UPSTREAM_MAP.toml", 'version = "0.17.6"', 'version = "0.17.6+vendor.1"'),
-        ("UPSTREAM.md", "`0.17.6`", "`0.17.6+vendor.1`"),
-        ("mise.toml", 'ruff = "0.17.6"', 'ruff = "0.17.6+vendor.1"'),
-        ("core/mise.config.toml", 'ruff = "0.17.6"', 'ruff = "0.17.6+vendor.1"'),
+        ("UPSTREAM_MAP.toml", 'version = "0.17.7"', 'version = "0.17.7+vendor.1"'),
+        ("UPSTREAM.md", "`0.17.7`", "`0.17.7+vendor.1`"),
+        ("mise.toml", 'ruff = "0.17.7"', 'ruff = "0.17.7+vendor.1"'),
+        ("core/mise.config.toml", 'ruff = "0.17.7"', 'ruff = "0.17.7+vendor.1"'),
         (
             "uv.lock",
-            'name = "ruff"\nversion = "0.17.6"',
-            'name = "ruff"\nversion = "0.17.6+vendor.1"',
+            'name = "ruff"\nversion = "0.17.7"',
+            'name = "ruff"\nversion = "0.17.7+vendor.1"',
         ),
     ):
         p = t_local / rel
@@ -1236,7 +1236,7 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
 
         pyproj.write_text(
             base_pyproj
-            + "\n[project.optional-dependencies]\nlint = [\"ruff>=0.17.6; extra == 'lint'\"]\n",
+            + "\n[project.optional-dependencies]\nlint = [\"ruff>=0.17.7; extra == 'lint'\"]\n",
             encoding="utf-8",
         )
         errs_opt_ok, _ = check_upstream_drift.check_parity(t_tree)
@@ -1266,8 +1266,8 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
         # PEP 735 [dependency-groups] evaluates with extra == '' (not an optional extra)
         pyproj.write_text(
             base_pyproj.replace(
-                '"ruff>=0.17.6",',
-                '"ruff>=0.17.6",\n    "ruff<0.1; extra == \'dev\'",',
+                '"ruff>=0.17.7",',
+                '"ruff>=0.17.7",\n    "ruff<0.1; extra == \'dev\'",',
             ),
             encoding="utf-8",
         )
@@ -1329,54 +1329,54 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
         errs_combo, _ = check_upstream_drift.check_parity(t_tree)
         assert any("upper bound <0.1" in e for e in errs_combo), (mode, errs_combo)
 
-        # 3. Local version labels (e.g., ==0.17.6+vendor.1)
+        # 3. Local version labels (e.g., ==0.17.7+vendor.1)
         pyproj.write_text(
-            base_pyproj.replace('"ruff>=0.17.6"', '"ruff==0.17.6+vendor.1"'),
+            base_pyproj.replace('"ruff>=0.17.7"', '"ruff==0.17.7+vendor.1"'),
             encoding="utf-8",
         )
         errs_local_miss, _ = check_upstream_drift.check_parity(t_tree)
-        assert any("exact pin ==0.17.6+vendor.1" in e for e in errs_local_miss), (
+        assert any("exact pin ==0.17.7+vendor.1" in e for e in errs_local_miss), (
             mode,
             errs_local_miss,
         )
 
         pyproj.write_text(
-            base_pyproj.replace('"ruff>=0.17.6"', '"ruff>=0.17.0,!=0.17.6+vendor.1"'),
+            base_pyproj.replace('"ruff>=0.17.7"', '"ruff>=0.17.0,!=0.17.7+vendor.1"'),
             encoding="utf-8",
         )
         errs_local_ne_ok, _ = check_upstream_drift.check_parity(t_tree)
         assert errs_local_ne_ok == [], (mode, errs_local_ne_ok)
 
         pyproj.write_text(
-            base_pyproj.replace('"ruff>=0.17.6"', '"ruff>=0.17.6+vendor.1"'),
+            base_pyproj.replace('"ruff>=0.17.7"', '"ruff>=0.17.7+vendor.1"'),
             encoding="utf-8",
         )
         errs_local_ordered_bad, _ = check_upstream_drift.check_parity(t_tree)
         assert errs_local_ordered_bad, (
-            f"[{mode}] Expected ordered local specifier >=0.17.6+vendor.1 to fail"
+            f"[{mode}] Expected ordered local specifier >=0.17.7+vendor.1 to fail"
         )
 
         for local_pass_spec in (
-            "ruff==0.17.6+vendor.1",
-            "ruff==0.17.6+VENDOR_1",
-            "ruff==0.17.6",
-            "ruff>=0.17.0,!=0.17.6+vendor.2",
+            "ruff==0.17.7+vendor.1",
+            "ruff==0.17.7+VENDOR_1",
+            "ruff==0.17.7",
+            "ruff>=0.17.0,!=0.17.7+vendor.2",
         ):
             local_pyproj.write_text(
-                local_base_pyproj.replace('"ruff>=0.17.6"', f'"{local_pass_spec}"'),
+                local_base_pyproj.replace('"ruff>=0.17.7"', f'"{local_pass_spec}"'),
                 encoding="utf-8",
             )
             errs_lp, _ = check_upstream_drift.check_parity(t_local)
             assert errs_lp == [], f"[{mode}] Expected {local_pass_spec!r} to pass; got {errs_lp}"
 
         for local_fail_spec in (
-            "ruff==0.17.6+vendor.2",
-            "ruff>=0.17.0,!=0.17.6+vendor.1",
-            "ruff>=0.17.0,!=0.17.6+VENDOR-1",
-            "ruff>=0.17.0,!=0.17.6",
+            "ruff==0.17.7+vendor.2",
+            "ruff>=0.17.0,!=0.17.7+vendor.1",
+            "ruff>=0.17.0,!=0.17.7+VENDOR-1",
+            "ruff>=0.17.0,!=0.17.7",
         ):
             local_pyproj.write_text(
-                local_base_pyproj.replace('"ruff>=0.17.6"', f'"{local_fail_spec}"'),
+                local_base_pyproj.replace('"ruff>=0.17.7"', f'"{local_fail_spec}"'),
                 encoding="utf-8",
             )
             errs_lf, _ = check_upstream_drift.check_parity(t_local)
@@ -1385,14 +1385,14 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
         # 4. Compatible-release dev/pre/post prefixes (e.g., ~=0.17.0.dev1)
         for compat_pass_spec in (
             "ruff~=0.17.0.dev1",
-            "ruff~=0.17.6.dev1",
-            "ruff~=0.17.6.0.dev1",
+            "ruff~=0.17.7.dev1",
+            "ruff~=0.17.7.0.dev1",
             "ruff~=0.17.0a1",
             "ruff~=0.17.0.post1",
             "ruff~=0.17.dev1",
         ):
             pyproj.write_text(
-                base_pyproj.replace('"ruff>=0.17.6"', f'"{compat_pass_spec}"'),
+                base_pyproj.replace('"ruff>=0.17.7"', f'"{compat_pass_spec}"'),
                 encoding="utf-8",
             )
             errs_cp, _ = check_upstream_drift.check_parity(t_tree)
@@ -1400,12 +1400,12 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
 
         for compat_fail_spec in (
             "ruff~=0.16.0.dev1",
-            "ruff~=0.17.7.dev1",
+            "ruff~=0.17.8.dev1",
             "ruff~=0.17.5.0.dev1",
             "ruff~=1.dev1",
         ):
             pyproj.write_text(
-                base_pyproj.replace('"ruff>=0.17.6"', f'"{compat_fail_spec}"'),
+                base_pyproj.replace('"ruff>=0.17.7"', f'"{compat_fail_spec}"'),
                 encoding="utf-8",
             )
             errs_cf, _ = check_upstream_drift.check_parity(t_tree)
@@ -1445,11 +1445,11 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
                 )
 
     spec_cases = (
-        ("==", "0.17.6+vendor.1"),
-        ("==", "0.17.6+VENDOR_1"),
-        ("==", "0.17.6"),
-        ("!=", "0.17.6+vendor.1"),
-        ("!=", "0.17.6"),
+        ("==", "0.17.7+vendor.1"),
+        ("==", "0.17.7+VENDOR_1"),
+        ("==", "0.17.7"),
+        ("!=", "0.17.7+vendor.1"),
+        ("!=", "0.17.7"),
         ("!=", "0.17.*"),
         ("!=", "0.17.0.*"),
         ("~=", "0.17.0.dev1"),
@@ -1468,14 +1468,14 @@ def test_check_upstream_drift_extra_markers_and_pep440_fallback_parity(
         "0.17.0a1",
         "0.17.0",
         "0.17.0.post1",
-        "0.17.6",
-        "0.17.6+vendor.1",
-        "0.17.6+VENDOR-1",
-        "0.17.6+vendor.2",
+        "0.17.7",
+        "0.17.7+vendor.1",
+        "0.17.7+VENDOR-1",
+        "0.17.7+vendor.2",
         "0.17.7",
         "0.18.0.dev1",
         "0.18.0",
-        "1!0.17.6",
+        "1!0.17.7",
         "1!0.18.0",
     )
     for op, req_ver in spec_cases:
@@ -1520,13 +1520,13 @@ def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
             target.write_text(sh_file.read_text(encoding="utf-8"), encoding="utf-8")
         if ruff_version is not None:
             for rel, old, new in (
-                ("UPSTREAM_MAP.toml", 'version = "0.17.6"', f'version = "{ruff_version}"'),
-                ("UPSTREAM.md", "`0.17.6`", f"`{ruff_version}`"),
-                ("mise.toml", 'ruff = "0.17.6"', f'ruff = "{ruff_version}"'),
-                ("core/mise.config.toml", 'ruff = "0.17.6"', f'ruff = "{ruff_version}"'),
+                ("UPSTREAM_MAP.toml", 'version = "0.17.7"', f'version = "{ruff_version}"'),
+                ("UPSTREAM.md", "`0.17.7`", f"`{ruff_version}`"),
+                ("mise.toml", 'ruff = "0.17.7"', f'ruff = "{ruff_version}"'),
+                ("core/mise.config.toml", 'ruff = "0.17.7"', f'ruff = "{ruff_version}"'),
                 (
                     "uv.lock",
-                    'name = "ruff"\nversion = "0.17.6"',
+                    'name = "ruff"\nversion = "0.17.7"',
                     f'name = "ruff"\nversion = "{ruff_version}"',
                 ),
             ):
@@ -1566,7 +1566,7 @@ def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
         _clone_parity_tree(d, ruff_version=bad_lock)
         pp = d / "pyproject.toml"
         pp.write_text(
-            pp.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', f'"{spec}"'),
+            pp.read_text(encoding="utf-8").replace('"ruff>=0.17.7"', f'"{spec}"'),
             encoding="utf-8",
         )
         _assert_cli_parity(d, expect_rc=1, label=f"P1-1 {case_name}")
@@ -1577,12 +1577,12 @@ def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
     pp_arb = d_arb / "pyproject.toml"
     base_arb = pp_arb.read_text(encoding="utf-8")
     pp_arb.write_text(
-        base_arb.replace('"ruff>=0.17.6"', '"ruff===1.2+abc.1"'),
+        base_arb.replace('"ruff>=0.17.7"', '"ruff===1.2+abc.1"'),
         encoding="utf-8",
     )
     _assert_cli_parity(d_arb, expect_rc=1, label="P1-5 raw 1.2+abc-1 fails ===1.2+abc.1")
     pp_arb.write_text(
-        base_arb.replace('"ruff>=0.17.6"', '"ruff===1.2+ABC-1"'),
+        base_arb.replace('"ruff>=0.17.7"', '"ruff===1.2+ABC-1"'),
         encoding="utf-8",
     )
     _assert_cli_parity(d_arb, expect_rc=0, label="P1-5 raw 1.2+abc-1 passes ===1.2+ABC-1")
@@ -1598,7 +1598,7 @@ def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
         _clone_parity_tree(d, ruff_version=lock_ver)
         pp = d / "pyproject.toml"
         pp.write_text(
-            pp.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', f'"{spec}"'),
+            pp.read_text(encoding="utf-8").replace('"ruff>=0.17.7"', f'"{spec}"'),
             encoding="utf-8",
         )
         _assert_cli_parity(d, expect_rc=1, label=f"P1-3 {case_name}")
@@ -1615,7 +1615,7 @@ def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
         ("invalid_ltgt", "ruff<0.1; python_version <> '3.12'"),
         ("bad_tokens", "ruff<0.1; python_version == '3.13' @@@"),
         ("unclosed_paren", "ruff<0.1; (python_version == '3.13'"),
-        ("dangling_semicolon_spec", "ruff>=0.17.6;"),
+        ("dangling_semicolon_spec", "ruff>=0.17.7;"),
         ("dangling_semicolon_bare", "ruff;"),
         ("no_env_var", "ruff<0.1; 'a' == 'b'"),
         ("undefined_op_nonver", "ruff<0.1; os_name ~= 'posix'"),
@@ -1633,7 +1633,7 @@ def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
     # [P1-2] os.name alias on POSIX inside active dev extra & [P2-6] extra whitespace preservation
     for label, extra_line, expect_rc in (
         ("os_dot_name_active_fail", "ruff<0.1; os.name == 'posix' and extra == 'dev'", 1),
-        ("os_dot_name_active_pass", "ruff>=0.17.6; os.name == 'posix' and extra == 'dev'", 0),
+        ("os_dot_name_active_pass", "ruff>=0.17.7; os.name == 'posix' and extra == 'dev'", 0),
         ("extra_ws_ne_active_fail", "ruff<0.1; extra != ' dev '", 1),
         ("extra_ws_eq_inactive_pass", "ruff<0.1; extra == ' dev '", 0),
     ):
@@ -1823,15 +1823,15 @@ def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
             for rel, old, new in (
                 (
                     "UPSTREAM_MAP.toml",
-                    'version = "0.17.6"',
+                    'version = "0.17.7"',
                     f"version = {json.dumps(ruff_version)}",
                 ),
-                ("UPSTREAM.md", "`0.17.6`", f"`{ruff_version}`"),
-                ("mise.toml", 'ruff = "0.17.6"', f"ruff = {json.dumps(ruff_version)}"),
-                ("core/mise.config.toml", 'ruff = "0.17.6"', f"ruff = {json.dumps(ruff_version)}"),
+                ("UPSTREAM.md", "`0.17.7`", f"`{ruff_version}`"),
+                ("mise.toml", 'ruff = "0.17.7"', f"ruff = {json.dumps(ruff_version)}"),
+                ("core/mise.config.toml", 'ruff = "0.17.7"', f"ruff = {json.dumps(ruff_version)}"),
                 (
                     "uv.lock",
-                    'name = "ruff"\nversion = "0.17.6"',
+                    'name = "ruff"\nversion = "0.17.7"',
                     f'name = "ruff"\nversion = {json.dumps(ruff_version)}',
                 ),
             ):
@@ -1870,21 +1870,21 @@ def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
     for label, dep_line, expect_rc in (
         (
             "nbsp_between_clauses",
-            "ruff>=0.17.6; os_name == 'posix'\u00a0and python_version >= '3.13'",
+            "ruff>=0.17.7; os_name == 'posix'\u00a0and python_version >= '3.13'",
             1,
         ),
-        ("nbsp_leading_edge", "ruff>=0.17.6;\u00a0os_name == 'posix'", 1),
-        ("nbsp_in_not_in", "ruff>=0.17.6; 'z' not\u00a0in os_name", 1),
+        ("nbsp_leading_edge", "ruff>=0.17.7;\u00a0os_name == 'posix'", 1),
+        ("nbsp_in_not_in", "ruff>=0.17.7; 'z' not\u00a0in os_name", 1),
         (
             "newline_between_clauses",
-            "ruff>=0.17.6; os_name == 'posix'\nand python_version >= '3.13'",
+            "ruff>=0.17.7; os_name == 'posix'\nand python_version >= '3.13'",
             1,
         ),
-        ("cr_between_clauses", "ruff>=0.17.6; os_name == 'posix'\rand python_version >= '3.13'", 1),
-        ("newline_leading_edge", "ruff>=0.17.6;\nos_name == 'posix'", 1),
-        ("newline_trailing_edge", "ruff>=0.17.6; os_name == 'posix'\n", 1),
-        ("newline_in_not_in", "ruff>=0.17.6; 'z' not\nin os_name", 1),
-        ("valid_tabs_pass", "ruff>=0.17.6;\tos_name\t==\t'posix'\tand\t'z'\tnot\tin\tos_name", 0),
+        ("cr_between_clauses", "ruff>=0.17.7; os_name == 'posix'\rand python_version >= '3.13'", 1),
+        ("newline_leading_edge", "ruff>=0.17.7;\nos_name == 'posix'", 1),
+        ("newline_trailing_edge", "ruff>=0.17.7; os_name == 'posix'\n", 1),
+        ("newline_in_not_in", "ruff>=0.17.7; 'z' not\nin os_name", 1),
+        ("valid_tabs_pass", "ruff>=0.17.7;\tos_name\t==\t'posix'\tand\t'z'\tnot\tin\tos_name", 0),
         (
             "valid_tabs_active_fail",
             "ruff<0.1;\tos_name\t==\t'posix'\tand\t'z'\tnot\tin\tos_name",
@@ -1899,16 +1899,16 @@ def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
 
     # [P1-2] Quoted marker string literals: decode valid escapes via ast.literal_eval, reject bad
     for label, dep_line, expect_rc in (
-        ("valid_hex_escape_rhs_pass", r"ruff>=0.17.6; os_name == '\x70osix'", 0),
+        ("valid_hex_escape_rhs_pass", r"ruff>=0.17.7; os_name == '\x70osix'", 0),
         ("valid_hex_escape_rhs_active_fail", r"ruff<0.1; os_name == '\x70osix'", 1),
-        ("valid_hex_escape_lhs_pass", r"ruff>=0.17.6; '\x70osix' == os_name", 0),
+        ("valid_hex_escape_lhs_pass", r"ruff>=0.17.7; '\x70osix' == os_name", 0),
         ("valid_hex_escape_lhs_active_fail", r"ruff<0.1; '\x70osix' == os_name", 1),
-        ("malformed_escape_rhs", r"ruff>=0.17.6; os_name == '\xZ1'", 1),
-        ("malformed_escape_lhs", r"ruff>=0.17.6; '\xZ1' == os_name", 1),
-        ("embedded_lf_rhs", "ruff>=0.17.6; os_name == 'line\nbreak'", 1),
-        ("embedded_lf_lhs", "ruff>=0.17.6; 'line\nbreak' == os_name", 1),
-        ("embedded_cr_rhs", "ruff>=0.17.6; os_name == 'line\rbreak'", 1),
-        ("dangling_backslash_quote", r"ruff>=0.17.6; os_name == 'posix\'", 1),
+        ("malformed_escape_rhs", r"ruff>=0.17.7; os_name == '\xZ1'", 1),
+        ("malformed_escape_lhs", r"ruff>=0.17.7; '\xZ1' == os_name", 1),
+        ("embedded_lf_rhs", "ruff>=0.17.7; os_name == 'line\nbreak'", 1),
+        ("embedded_lf_lhs", "ruff>=0.17.7; 'line\nbreak' == os_name", 1),
+        ("embedded_cr_rhs", "ruff>=0.17.7; os_name == 'line\rbreak'", 1),
+        ("dangling_backslash_quote", r"ruff>=0.17.7; os_name == 'posix\'", 1),
     ):
         pp_mk.write_text(
             base_mk.replace("dependencies = []", f"dependencies = [{json.dumps(dep_line)}]"),
@@ -1918,9 +1918,9 @@ def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
 
     # [P1-3] Marker '===' operand validation (reject whitespace, ';', ')'; allow ',', '(')
     for label, dep_line, expect_rc in (
-        ("marker_arb_semicolon", "ruff>=0.17.6; python_version === '3;13'", 1),
-        ("marker_arb_rparen", "ruff>=0.17.6; python_version === '3)13'", 1),
-        ("marker_arb_space", "ruff>=0.17.6; python_version === '3 13'", 1),
+        ("marker_arb_semicolon", "ruff>=0.17.7; python_version === '3;13'", 1),
+        ("marker_arb_rparen", "ruff>=0.17.7; python_version === '3)13'", 1),
+        ("marker_arb_space", "ruff>=0.17.7; python_version === '3 13'", 1),
         ("marker_arb_comma_valid_inactive", "ruff<0.1; python_version === '3,13'", 0),
         ("marker_arb_lparen_valid_inactive", "ruff<0.1; python_version === '3(13'", 0),
     ):
@@ -1931,14 +1931,14 @@ def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
         _run_both_backends(d_mk, expect_rc=expect_rc, label=f"P1-3 {label}")
 
     # [P1-4] Preserve raw uv.lock version whitespace for pin comparison & === arbitrary equality
-    for label, padded_ver in (("trailing_space", "0.17.6 "), ("leading_space", " 0.17.6")):
-        # (a) uv.lock-only whitespace drift fails BOTH UPSTREAM_MAP pin AND ruff===0.17.6
+    for label, padded_ver in (("trailing_space", "0.17.7 "), ("leading_space", " 0.17.7")):
+        # (a) uv.lock-only whitespace drift fails BOTH UPSTREAM_MAP pin AND ruff===0.17.7
         d_ws = tmp_path / f"p1_4_{label}"
         _clone_parity_tree(d_ws)
         lock_p = d_ws / "uv.lock"
         lock_p.write_text(
             lock_p.read_text(encoding="utf-8").replace(
-                'name = "ruff"\nversion = "0.17.6"',
+                'name = "ruff"\nversion = "0.17.7"',
                 f'name = "ruff"\nversion = {json.dumps(padded_ver)}',
                 1,
             ),
@@ -1946,14 +1946,14 @@ def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
         )
         pp_ws = d_ws / "pyproject.toml"
         pp_ws.write_text(
-            pp_ws.read_text(encoding="utf-8").replace('"ruff>=0.17.6"', '"ruff===0.17.6"'),
+            pp_ws.read_text(encoding="utf-8").replace('"ruff>=0.17.7"', '"ruff===0.17.7"'),
             encoding="utf-8",
         )
         _run_both_backends(
             d_ws,
             expect_rc=1,
-            label=f"P1-4 {label} arbitrary ===0.17.6",
-            expect_stderr="arbitrary pin ===0.17.6",
+            label=f"P1-4 {label} arbitrary ===0.17.7",
+            expect_stderr="arbitrary pin ===0.17.7",
         )
 
     # [P2-5] Allow '(' in arbitrary '===' requirement token boundary (reject ')')
@@ -1967,7 +1967,7 @@ def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
         ("arb_rparen_invalid", "ruff===build(1)", 1),
     ):
         pp_lp.write_text(
-            base_lp.replace('"ruff>=0.17.6"', json.dumps(req_spec)),
+            base_lp.replace('"ruff>=0.17.7"', json.dumps(req_spec)),
             encoding="utf-8",
         )
         _run_both_backends(d_lparen, expect_rc=expect_rc, label=f"P2-5 {label}")
@@ -2725,13 +2725,13 @@ def test_layer_a_framework_pin_parity() -> None:
     }
 
     expected_pins = {
-        "ty": "1.1.0",
+        "ty": "1.4.0",
         "hypothesis": "6.170.24",
         "anthropic": "2.16.0",
         "pydantic-ai": "2.79.0",
         "pydantic-ai-slim": "2.79.0",
         "dbos": "3.7.0",
-        "inspect-ai": "0.3.292",
+        "inspect-ai": "0.3.297",
         "dspy": "3.5.0",
         "opentelemetry-sdk": "1.45.2",
         "opentelemetry-exporter-otlp": "1.45.2",
@@ -2859,7 +2859,7 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
     for case_name, old_ver, stale_ver, expected_job, expected_action in (
         (
             "stale_uv_job2",
-            'version: "0.13.12"',
+            'version: "0.13.14"',
             'version: "0.13.11"',
             "macos-arm64-native",
             "astral-sh/setup-uv",
