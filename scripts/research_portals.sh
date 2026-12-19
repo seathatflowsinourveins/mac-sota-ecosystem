@@ -260,6 +260,36 @@ PY
   return 1
 }
 
+is_pid_tree_listening_on_port() {
+  local root_pid="$1"
+  local port="$2"
+  local lsof_bin=""
+  if command -v lsof >/dev/null 2>&1; then
+    lsof_bin="$(command -v lsof)"
+  elif [ -x /usr/sbin/lsof ]; then
+    lsof_bin="/usr/sbin/lsof"
+  elif [ -x /usr/bin/lsof ]; then
+    lsof_bin="/usr/bin/lsof"
+  fi
+  [ -n "${lsof_bin}" ] || return 0
+  local tree_pids
+  tree_pids="$(ps -eo pid=,ppid= 2>/dev/null | awk -v root="${root_pid}" '
+    { ppid[$1]=$2; children[$2]=children[$2]" "$1 }
+    END {
+      q[1]=root; head=1; tail=1; seen[root]=1
+      while (head <= tail) {
+        p=q[head++]; out=(out ? out","p : p)
+        n=split(children[p], arr, " ")
+        for (i=1; i<=n; i++) {
+          if (arr[i] != "" && !seen[arr[i]]) { seen[arr[i]]=1; q[++tail]=arr[i] }
+        }
+      }
+      print out
+    }')"
+  [ -n "${tree_pids}" ] || tree_pids="${root_pid}"
+  "${lsof_bin}" -nP -a -p "${tree_pids}" -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1
+}
+
 start_service() {
   local svc="$1"
   local port="$2"
@@ -270,8 +300,8 @@ start_service() {
     local existing_pid
     existing_pid="$(cat "${pid_file}" 2>/dev/null || true)"
     if is_owned_service_pid "${svc}" "${existing_pid}"; then
-      if command -v lsof >/dev/null 2>&1 && ! lsof -nP -a -p "${existing_pid}" -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1; then
-        printf '  %-10s pid=%s is not listening on expected port 127.0.0.1:%s; treating pidfile as stale\n' "${svc}" "${existing_pid}" "${port}"
+      if ! is_pid_tree_listening_on_port "${existing_pid}" "${port}"; then
+        printf '  %-10s pid=%s (and descendants) not listening on expected port 127.0.0.1:%s; treating pidfile as stale\n' "${svc}" "${existing_pid}" "${port}"
         rm -f "${pid_file}"
       else
         printf '  %-10s already running (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "${existing_pid}" "${port}"
