@@ -1,0 +1,60 @@
+id: no-claude-bypass-permissions-json
+language: json
+severity: error
+message: Claude Code settings must not set defaultMode to bypassPermissions; use "auto" with explicit permissions.deny and sandbox enabled.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: pair
+    - has: { field: key, regex: '^"defaultMode"$' }
+    - has: { field: value, regex: '^"bypassPermissions"$' }
+---
+id: no-claude-unsandboxed-commands-json
+language: json
+severity: error
+message: Claude Code settings must not set allowUnsandboxedCommands to true; keep OS-level sandboxing fail-closed.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: pair
+    - has: { field: key, regex: '^"allowUnsandboxedCommands"$' }
+    - has: { field: value, regex: '^true$' }
+---
+id: no-banned-wrapper-hooks-json
+language: json
+severity: error
+message: Banned third-party wrapper orchestrators (oh-my-claudecode, oh-my-codex, claude-flow) are prohibited in JSON configs.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  kind: string
+  regex: '(?i)\b(?:oh-my-claudecode|oh-my-codex|claude-flow)\b'
