@@ -1223,6 +1223,11 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             "trivy",
         ),
     }
+    expected_uv_checksums: dict[str, str] = {
+        "linux-gates": "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595",
+        "macos-arm64-native": "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368",
+    }
+    observed_uv_jobs: set[str] = set()
     observed_ci_tool_counts: dict[str, int] = dict.fromkeys(ci_tool_expectations, 0)
     for step in ci_steps:
         uses_target = step.get("uses_target")
@@ -1240,6 +1245,31 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                 f"{section}.{field}={actual_val!r} != UPSTREAM_MAP [pins.{pin_key}] "
                 f"expected {expected_val!r}"
             )
+        if action_repo == "astral-sh/setup-uv":
+            job_name = str(step.get("job"))
+            observed_uv_jobs.add(job_name)
+            actual_checksum = step.get("with", {}).get("checksum")
+            expected_checksum = expected_uv_checksums.get(job_name)
+            if expected_checksum is None:
+                errors.append(
+                    f"ci.yml:{step['uses_lineno']} (job {job_name}): astral-sh/setup-uv "
+                    f"missing expected per-OS checksum mapping"
+                )
+            elif not actual_checksum:
+                errors.append(
+                    f"ci.yml:{step['uses_lineno']} (job {job_name}): astral-sh/setup-uv "
+                    f"missing required with.checksum for uv {expected_val}"
+                )
+            elif actual_checksum != expected_checksum:
+                errors.append(
+                    f"ci.yml:{step['uses_lineno']} (job {job_name}): astral-sh/setup-uv "
+                    f"with.checksum={actual_checksum!r} != expected {expected_checksum!r}"
+                )
+    for missing_uv_job in sorted(set(expected_uv_checksums) - observed_uv_jobs):
+        errors.append(
+            f".github/workflows/ci.yml (job {missing_uv_job}): missing required "
+            f"astral-sh/setup-uv step with per-OS with.checksum"
+        )
     for action_repo, count in sorted(observed_ci_tool_counts.items()):
         if count == 0:
             section, field, expected_val, _pin_key = ci_tool_expectations[action_repo]

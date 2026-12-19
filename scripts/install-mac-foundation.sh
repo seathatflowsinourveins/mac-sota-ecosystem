@@ -1797,7 +1797,7 @@ install_uv_tools_and_research() {
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
   run_cmd uv tool install --python 3.13 --force "zensical==0.1.5"
-  run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.3.1"
+  run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.4.0"
 
   if [[ "${SKIP_UV_SYNC}" == true ]]; then
     log "Skipping repo uv sync (--skip-uv-sync; existing environment preserved)"

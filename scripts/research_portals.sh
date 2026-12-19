@@ -29,7 +29,7 @@ Mac-native loopback research portals (strictly 127.0.0.1; AirPlay & broker ports
     mlflow   : 5250   (5050 + offset)
     optuna   : 8280   (8080 + offset)
     inspect  : 7775   (7575 + offset)
-    marimo   : 2918   (2718 + offset)
+    marimo   : 2918   (AirPlay-safe loopback default; retired 2718/2719 refused)
 
 Optional per-service overrides:
   MAC_ZENSICAL_PORT, MAC_MLFLOW_PORT, MAC_OPTUNA_PORT, MAC_INSPECT_PORT, MAC_MARIMO_PORT
@@ -97,7 +97,17 @@ port_for_service() {
     mlflow)   echo "${MAC_MLFLOW_PORT:-$((5050 + CONVERGENCE_PORT_OFFSET))}" ;;
     optuna)   echo "${MAC_OPTUNA_PORT:-$((8080 + CONVERGENCE_PORT_OFFSET))}" ;;
     inspect)  echo "${MAC_INSPECT_PORT:-$((7575 + CONVERGENCE_PORT_OFFSET))}" ;;
-    marimo)   echo "${MAC_MARIMO_PORT:-$((2718 + CONVERGENCE_PORT_OFFSET))}" ;;
+    marimo)
+      if [ -n "${MAC_MARIMO_PORT:-}" ]; then
+        echo "${MAC_MARIMO_PORT}"
+      else
+        local mport=$((2718 + CONVERGENCE_PORT_OFFSET))
+        case "${mport}" in
+          2718|2719) mport=$((mport + 200)) ;;
+        esac
+        echo "${mport}"
+      fi
+      ;;
     *)
       echo "error: unknown service '${svc}'" >&2
       exit 2
@@ -140,6 +150,10 @@ validate_ports_fail_closed() {
         ;;
       9981|9870|9876|13316|9877|57120|57110)
         echo "FAIL-CLOSED: refusing to bind ${svc} on reserved creative studio port ${port} (ADR-0006)" >&2
+        exit 78
+        ;;
+      2718|2719)
+        echo "FAIL-CLOSED: refusing to bind ${svc} on retired legacy Marimo port ${port}" >&2
         exit 78
         ;;
     esac
@@ -246,6 +260,36 @@ PY
   return 1
 }
 
+is_pid_tree_listening_on_port() {
+  local root_pid="$1"
+  local port="$2"
+  local lsof_bin=""
+  if command -v lsof >/dev/null 2>&1; then
+    lsof_bin="$(command -v lsof)"
+  elif [ -x /usr/sbin/lsof ]; then
+    lsof_bin="/usr/sbin/lsof"
+  elif [ -x /usr/bin/lsof ]; then
+    lsof_bin="/usr/bin/lsof"
+  fi
+  [ -n "${lsof_bin}" ] || return 0
+  local tree_pids
+  tree_pids="$(ps -eo pid=,ppid= 2>/dev/null | awk -v root="${root_pid}" '
+    { ppid[$1]=$2; children[$2]=children[$2]" "$1 }
+    END {
+      q[1]=root; head=1; tail=1; seen[root]=1
+      while (head <= tail) {
+        p=q[head++]; out=(out ? out","p : p)
+        n=split(children[p], arr, " ")
+        for (i=1; i<=n; i++) {
+          if (arr[i] != "" && !seen[arr[i]]) { seen[arr[i]]=1; q[++tail]=arr[i] }
+        }
+      }
+      print out
+    }')"
+  [ -n "${tree_pids}" ] || tree_pids="${root_pid}"
+  "${lsof_bin}" -nP -a -p "${tree_pids}" -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1
+}
+
 start_service() {
   local svc="$1"
   local port="$2"
@@ -256,10 +300,15 @@ start_service() {
     local existing_pid
     existing_pid="$(cat "${pid_file}" 2>/dev/null || true)"
     if is_owned_service_pid "${svc}" "${existing_pid}"; then
+      if ! is_pid_tree_listening_on_port "${existing_pid}" "${port}"; then
+        printf 'FAIL: %-10s already running (pid=%s) but not listening on expected port 127.0.0.1:%s; preserving pidfile (wait if warming or run down first)\n' "${svc}" "${existing_pid}" "${port}" >&2
+        return 1
+      fi
       printf '  %-10s already running (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "${existing_pid}" "${port}"
       return 0
+    else
+      rm -f "${pid_file}"
     fi
-    rm -f "${pid_file}"
   fi
 
   if is_loopback_port_open "${port}"; then
@@ -390,7 +439,13 @@ status_service() {
 }
 
 validate_offset
-validate_ports_fail_closed
+if [ "${MAC_BROKER_PORTS}" != "0" ]; then
+  echo "FAIL-CLOSED: MAC_BROKER_PORTS must be 0 on Mac (got '${MAC_BROKER_PORTS}')" >&2
+  exit 78
+fi
+if [ "${ACTION}" != "down" ]; then
+  validate_ports_fail_closed
+fi
 if [ "${ACTION}" = "up" ] || [ "${DRY_RUN}" = "1" ]; then
   check_host_broker_ports_closed
 fi

@@ -27,7 +27,7 @@ Host noesis
 # Loopback portal tunnel for services requiring strict localhost Origin / cross-port links:
 #   - FINOS Workspace (:1420) + FINOS API (:8000) + OpenBB Backend (:6900)
 #   - DuckDB SQL UI (:4213 -> Caddy Origin-normalising proxy preserving HTTP 401 CSRF)
-#   - marimo Workbench (:2718 -> preserves internal 127.0.0.1 links)
+#   - (Legacy marimo Workbench :2718 retired 2026-12-19; Layer-B dashboards live in FINOS/OpenBB/Perspective/Grafana)
 # Usage: ssh -fN noesis-portals  (or: scripts/noesis_dispatch.sh portal-tunnel start)
 Host noesis-portals
     HostName noesis.<tailnet>.ts.net
@@ -46,7 +46,6 @@ Host noesis-portals
     LocalForward 127.0.0.1:8000 127.0.0.1:8000
     LocalForward 127.0.0.1:6900 127.0.0.1:6900
     LocalForward 127.0.0.1:4213 127.0.0.1:4213
-    LocalForward 127.0.0.1:2718 127.0.0.1:2718
 
 # Optional break-glass Windows host rescue (uncomment only if Windows OpenSSH is enabled on :22)
 # Keep Windows OpenSSH default shell as PowerShell so it can run `wsl --shutdown` / `just resume` if WSL2 wedges.

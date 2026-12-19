@@ -42,7 +42,7 @@ SCHEMA_VERSION = "mac.sota-ecosystem-lead-manifest.v1"
 
 FORBIDDEN_MAC_BROKER_PORTS: frozenset[int] = frozenset({4001, 4002, 7496, 7497, 8796, 8798, 9223})
 FORBIDDEN_AIRPLAY_PORTS: frozenset[int] = frozenset({5000, 7000})
-MANAGED_PORTAL_PORTS: tuple[int, ...] = (2718, 2719, 5250, 8280, 12718)
+MANAGED_PORTAL_PORTS: tuple[int, ...] = (2718, 2719, 2918, 5250, 8280, 12718)
 
 DEFAULT_ALLOWED_GLOBAL_MCP_SERVERS: frozenset[str] = frozenset(
     {

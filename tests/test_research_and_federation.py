@@ -245,7 +245,6 @@ def test_federation_templates_and_acl_invariants() -> None:
         3001,
         8010,
         9200,
-        2718,
         7575,
         6900,
         1420,
@@ -335,6 +334,8 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
 
     # Negative tests: broker, CDP, and zero-padded port overrides MUST be refused with exit 78.
     for env_var, forbidden_port in (
+        ("MAC_MARIMO_PORT", "2718"),
+        ("MAC_MARIMO_PORT", "2719"),
         ("MAC_MARIMO_PORT", "4002"),
         ("MAC_MARIMO_PORT", "9223"),
         ("MAC_MLFLOW_PORT", "04001"),
@@ -353,12 +354,91 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
         assert r_bp.returncode == 78, f"expected exit 78 for {env_var}={forbidden_port}"
         assert "FAIL-CLOSED" in r_bp.stderr
 
+    for bad_offset, retired_url in (
+        ("0", "http://127.0.0.1:2718"),
+        ("1", "http://127.0.0.1:2719"),
+    ):
+        r_off = subprocess.run(
+            [BASH_BIN, str(script), "up", "--dry-run", "--offset", bad_offset],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_off.returncode == 0, r_off.stderr
+        assert retired_url not in r_off.stdout
+
+    # Custom offset must shift marimo relative to 2718 without double-offsetting (199 -> 2917)
+    r_199 = subprocess.run(
+        [BASH_BIN, str(script), "up", "--dry-run", "--offset", "199"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_199.returncode == 0, r_199.stderr
+    assert "http://127.0.0.1:2917" in r_199.stdout
+
+    # `down` must stay allowed for legacy MAC_MARIMO_PORT=2718/2719 cleanup (no bind guard block)
+    with tempfile.TemporaryDirectory(prefix="mac_down_legacy_") as dtmp:
+        for legacy_port in ("2718", "2719"):
+            r_down_leg = subprocess.run(
+                [BASH_BIN, str(script), "down"],
+                env={
+                    **os.environ,
+                    "MAC_MARIMO_PORT": legacy_port,
+                    "MAC_SOTA_STATE_DIR": dtmp,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_down_leg.returncode == 0, r_down_leg.stderr
+
     # marimo runs passwordless strictly on --host 127.0.0.1 per owner directive,
     # and launch commands must use ';' after cd (never '&&') so $! is the service PID.
     portals_src = script.read_text(encoding="utf-8")
     assert '--host 127.0.0.1 --port "${port}" --headless --no-token' in portals_src
     assert "--token-password-file" not in portals_src
     assert "&& nohup " not in portals_src
+
+    # Pidfile custody: an owned live process not listening on the requested port (e.g. warming or
+    # port-override switch) MUST fail closed WITHOUT deleting its pidfile or spawning a duplicate.
+    with tempfile.TemporaryDirectory(prefix="mac_pid_custody_") as ctmp:
+        cstate = Path(ctmp) / "state"
+        (cstate / "portals").mkdir(parents=True)
+        # argv[1:] includes "marimo run" so is_owned_service_pid matches without launching marimo.
+        warming = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", "marimo", "run"]
+        )
+        try:
+            pid_file = cstate / "portals" / "marimo.pid"
+            pid_file.write_text(f"{warming.pid}\n", encoding="utf-8")
+            # Call start_service directly via minimal extracted harness to avoid starting other svcs
+            script_src = script.read_text(encoding="utf-8")
+            body = script_src[
+                script_src.index("is_pid_alive()") : script_src.index("validate_offset\n")
+            ]
+            probe = (
+                "set -euo pipefail\n"
+                f'STATE_ROOT="{cstate}"\nPORTAL_STATE_DIR="{cstate}/portals"\n'
+                f'RESEARCH_DATA_DIR="{cstate}/research-data"\n'
+                f'REPO_ROOT="{REPO_ROOT}"\n'
+                f"{body}\n"
+                "start_service marimo 2918\n"
+            )
+            r_custody = subprocess.run(
+                [BASH_BIN, "-c", probe],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_custody.returncode != 0, r_custody.stdout + r_custody.stderr
+            assert "preserving pidfile" in r_custody.stderr
+            assert pid_file.exists()
+            assert pid_file.read_text(encoding="utf-8").strip() == str(warming.pid)
+            assert warming.poll() is None
+        finally:
+            warming.terminate()
+            warming.wait(timeout=5)
 
     # stop_service must NOT kill an unrelated live PID recycled into a stale pidfile,
     # and `down` must still succeed even if `lsof` fails with exit 2.
@@ -2792,11 +2872,8 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert harness_policy["never_restart_live_sessions"] is True
     assert "promptfoo" not in harness_policy["non_harness_host_waivers"]
     assert "mise" not in harness_policy["non_harness_host_waivers"]
-    assert (
-        harness_policy["non_harness_host_waivers"]["uv"]["classification"]
-        == "setup-uv-v10.4.2-checksum-pairing-hold"
-    )
-    assert harness_policy["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
+    assert "uv" not in harness_policy["non_harness_host_waivers"]
+    assert harness_policy["non_harness_host_waivers"] == {}
     assert harness_policy["recorded_mac_harnesses"] == {
         "orca": "1.4.312",
         "agy": "1.5.30",
@@ -2843,13 +2920,9 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         "gemini-cli": "0.72.0",
     }
     assert "mise" not in mac_machine["non_harness_host_waivers"]
-    assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.12"
-    assert (
-        mac_machine["non_harness_host_waivers"]["uv"]["classification"]
-        == "setup-uv-v10.4.2-checksum-pairing-hold"
-    )
-    assert mac_machine["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
+    assert "uv" not in mac_machine["non_harness_host_waivers"]
     assert "promptfoo" not in mac_machine["non_harness_host_waivers"]
+    assert mac_machine["non_harness_host_waivers"] == {}
     remote_host = next(h for h in registry_doc["hosts"] if h["id"] == "noesis-sota")
     remote_orca = next(s for s in remote_host["services"] if s["name"] == "orca-serve")
     assert remote_orca["target_version"] == contract["transport"]["orca_server"]["version_pin"]

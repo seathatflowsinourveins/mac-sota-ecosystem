@@ -36,7 +36,7 @@ local_backends_only = true
 direct_cloud_providers_allowed = false
 consumer_oauth_proxy_allowed = false
 transport_version = "v2.7.0"
-app_config = "~/.config/bifrost/config.json"
+app_config = "__HOME__/.config/bifrost/config.json"
 upstream_reopen_dependency = "Release-supported upstream maximhq/bifrost control to disable /chatgpt_passthrough/backend-api/codex/responses (WSCodexPassthroughHandler + NewChatGPTPassthroughRouter) or enforce pre-dial provider allowlist while retaining local-only Ollama/vLLM inference."
 
 [endpoints.local_ollama]

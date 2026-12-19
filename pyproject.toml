@@ -16,8 +16,8 @@ dev = [
     "pydantic>=2.14.4",
     "pytest>=9.2.0",
     "pyyaml>=6.0.2",
-    "ruff>=0.17.6",
-    "ty>=1.1.0",
+    "ruff>=0.17.7",
+    "ty>=1.4.0",
     "zensical>=0.1.5",
 ]
 genai-eval = [
@@ -38,13 +38,13 @@ cloud = [
 ]
 eval = [
     "dspy>=3.5.0",
-    "inspect-ai>=0.3.292",
+    "inspect-ai>=0.3.297",
 ]
 research = [
     "dspy>=3.5.0",
     "duckdb>=2.0.1",
     "gepa>=0.1.4",
-    "inspect-ai>=0.3.292",
+    "inspect-ai>=0.3.297",
     "marimo>=0.26.1",
     "mlflow>=3.18.0",
     "optuna>=5.1.0",
