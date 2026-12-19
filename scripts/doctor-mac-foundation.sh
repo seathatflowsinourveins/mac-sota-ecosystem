@@ -1908,7 +1908,7 @@ check_agy_plugins() {
     elif [[ -n "${PYTHON_BIN}" && -n "${val_out}" ]]; then
       local val_class=""
       val_class="$("${PYTHON_BIN}" -I - "${val_out}" <<'PY' 2>/dev/null || echo "FAIL"
-import json, sys
+import json, re, sys
 
 try:
     doc = json.loads(sys.argv[1])
@@ -1931,6 +1931,7 @@ for item in findings:
     sev = str(item.get("severity", "")).lower()
     fname = str(item.get("file", ""))
     msg = str(item.get("message", ""))
+    skill_match = re.fullmatch(r"skills/([^/]+)/SKILL\.md", fname)
     if (
         sev == "warning"
         and fname == "mcp_config.json"
@@ -1939,8 +1940,8 @@ for item in findings:
         prefix_warnings += 1
     elif (
         sev == "warning"
-        and fname.startswith("skills/")
-        and fname.endswith("/SKILL.md")
+        and skill_match is not None
+        and skill_match.group(1) not in (".", "..")
         and "only the first 24000 are loaded" in msg
     ):
         skill_body_warnings += 1

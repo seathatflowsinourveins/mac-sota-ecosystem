@@ -237,6 +237,16 @@ def test_doctor_antigravity_cli_settings_exempts_permissions_deny_only(tmp_path:
             '{"permissions":{"deny":["Bash(*alpaca*)"]},"permissions":{"deny":[]}}',
             "Unable to scan",
         ),
+        (
+            "nested_deny_wrong_level",
+            json.dumps({"profile": {"permissions": {"deny": ["Bash(*alpaca*)"]}}}),
+            "profile.permissions.deny[0]",
+        ),
+        (
+            "duplicate_deny_key_in_permissions",
+            '{"permissions": {"deny": ["Bash(*alpaca*)"], "deny": []}}',
+            "Unable to scan",
+        ),
     ],
 )
 def test_doctor_antigravity_cli_settings_fails_closed_outside_permissions_deny(
@@ -371,6 +381,61 @@ def test_doctor_agy_plugin_validate_warns_on_skill_body_truncation(
                     "file": "rules/AGENTS.md",
                     "message": "the body is 25000 bytes; only the first 24000 are loaded",
                 }
+            ],
+        ),
+        (
+            "skill_md_missing_subdir",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_md_nested_subdirs",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/a/b/SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_md_parent_traversal",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/../x/SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_md_dot_segment",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/./SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_warning_mixed_with_unrecognized_warning",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/gemini-api-dev/SKILL.md",
+                    "message": "the body is 46080 bytes; only the first 24000 are loaded",
+                },
+                {
+                    "severity": "warning",
+                    "file": "skills/gemini-api-dev/SKILL.md",
+                    "message": "unexpected frontmatter field detected",
+                },
             ],
         ),
     ],
