@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "a23f6e22a54a7a122e8bf807c35626c8d18953631ec52427cf8e7e84255bfcec"
+      "sha256": "c5c22a1ecdc0943fb86bcabb0ba7ec98ce3a6433449e50e7d3ca305e054a4403"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 93367,
-      "sha256": "a23f6e22a54a7a122e8bf807c35626c8d18953631ec52427cf8e7e84255bfcec"
+      "bytes": 94365,
+      "sha256": "c5c22a1ecdc0943fb86bcabb0ba7ec98ce3a6433449e50e7d3ca305e054a4403"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "f87f19aab428bd071a96666629b9b5b2a9ff4abcd7c9d9030e021de849e617d0"
+  "corpus_sha256": "1752c918c67d395774bc45fc828bb77ed58538d05a708c388cd656ef5e6d53f5"
 }
