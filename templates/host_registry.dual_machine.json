@@ -72,16 +72,7 @@
           "orca": "Mac runs qualified upstream-stable 1.4.312 (peeled 9e391d93703592dabfb638e4a057bd48c2c52d3e, CODESIGN_OK, CDHash 793324c370ef421af46be2d245315213d9e177bf) while paired WSL runs 1.4.304 and native Windows preserves compat pin 1.4.295."
         }
       },
-      "non_harness_host_waivers": {
-        "uv": {
-          "host_version": "0.13.13",
-          "repo_pin": "0.13.14",
-          "classification": "setup-uv-v10.4.2-checksum-pairing-hold",
-          "cooldown_elapsed_at_utc": "2026-12-11T15:28:00Z",
-          "review_by": "2026-12-26",
-          "note": "Grand Reset 2026-12-19 promoted uv 0.13.14 (2026-12-10T14:47:38Z, 8.51d >= 7d) with explicit per-OS SHA-256 checksums on astral-sh/setup-uv v10.4.2."
-        }
-      },
+      "non_harness_host_waivers": {},
       "notes": [
         "Sovereign general-purpose, creative studio (TouchDesigner/AV), independent research convergence, and optional Noesis coordination workstation.",
         "Enforces MAC_BROKER_PORTS=0 (no broker ports, no live trading keys, no global trading MCPs).",

@@ -334,6 +334,8 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
 
     # Negative tests: broker, CDP, and zero-padded port overrides MUST be refused with exit 78.
     for env_var, forbidden_port in (
+        ("MAC_MARIMO_PORT", "2718"),
+        ("MAC_MARIMO_PORT", "2719"),
         ("MAC_MARIMO_PORT", "4002"),
         ("MAC_MARIMO_PORT", "9223"),
         ("MAC_MLFLOW_PORT", "04001"),
@@ -351,6 +353,19 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
         )
         assert r_bp.returncode == 78, f"expected exit 78 for {env_var}={forbidden_port}"
         assert "FAIL-CLOSED" in r_bp.stderr
+
+    for bad_offset, retired_url in (
+        ("0", "http://127.0.0.1:2718"),
+        ("1", "http://127.0.0.1:2719"),
+    ):
+        r_off = subprocess.run(
+            [BASH_BIN, str(script), "up", "--dry-run", "--offset", bad_offset],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert r_off.returncode == 0, r_off.stderr
+        assert retired_url not in r_off.stdout
 
     # marimo runs passwordless strictly on --host 127.0.0.1 per owner directive,
     # and launch commands must use ';' after cd (never '&&') so $! is the service PID.
@@ -2791,11 +2806,8 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
     assert harness_policy["never_restart_live_sessions"] is True
     assert "promptfoo" not in harness_policy["non_harness_host_waivers"]
     assert "mise" not in harness_policy["non_harness_host_waivers"]
-    assert (
-        harness_policy["non_harness_host_waivers"]["uv"]["classification"]
-        == "setup-uv-v10.4.2-checksum-pairing-hold"
-    )
-    assert harness_policy["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
+    assert "uv" not in harness_policy["non_harness_host_waivers"]
+    assert harness_policy["non_harness_host_waivers"] == {}
     assert harness_policy["recorded_mac_harnesses"] == {
         "orca": "1.4.312",
         "agy": "1.5.30",
@@ -2842,13 +2854,9 @@ def test_bidirectional_orca_remote_serve_hardening_and_mobile_contract(tmp_path:
         "gemini-cli": "0.72.0",
     }
     assert "mise" not in mac_machine["non_harness_host_waivers"]
-    assert mac_machine["non_harness_host_waivers"]["uv"]["repo_pin"] == "0.13.14"
-    assert (
-        mac_machine["non_harness_host_waivers"]["uv"]["classification"]
-        == "setup-uv-v10.4.2-checksum-pairing-hold"
-    )
-    assert mac_machine["non_harness_host_waivers"]["uv"]["review_by"] == "2026-12-26"
+    assert "uv" not in mac_machine["non_harness_host_waivers"]
     assert "promptfoo" not in mac_machine["non_harness_host_waivers"]
+    assert mac_machine["non_harness_host_waivers"] == {}
     remote_host = next(h for h in registry_doc["hosts"] if h["id"] == "noesis-sota")
     remote_orca = next(s for s in remote_host["services"] if s["name"] == "orca-serve")
     assert remote_orca["target_version"] == contract["transport"]["orca_server"]["version_pin"]

@@ -274,13 +274,14 @@ def test_lsof_detects_forbidden_broker_ports_airplay_and_wildcard_portals() -> N
     sample = (
         "java   100 ops 5u IPv4 0x1 0t0 TCP 127.0.0.1:4002 (LISTEN)\n"
         "marimo 200 ops 6u IPv4 0x2 0t0 TCP *:2719 (LISTEN)\n"
-        "python 300 ops 7u IPv4 0x3 0t0 TCP 127.0.0.1:5000 (LISTEN)\n"
+        "marimo 201 ops 7u IPv4 0x3 0t0 TCP *:2918 (LISTEN)\n"
+        "python 300 ops 8u IPv4 0x4 0t0 TCP 127.0.0.1:5000 (LISTEN)\n"
     )
     res = mod.parse_lsof_ports(sample)
     assert res["mac_broker_ports"] == 1
     assert res["broker_port_hits"][0]["port"] == 4002
-    assert res["wildcard_portal_binds_count"] == 1
-    assert res["wildcard_portal_hits"][0]["port"] == 2719
+    assert res["wildcard_portal_binds_count"] == 2
+    assert {hit["port"] for hit in res["wildcard_portal_hits"]} == {2719, 2918}
     assert len(res["airplay_conflict_hits"]) == 1
 
 

@@ -502,7 +502,17 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
                     )
                 if wf_path.name == "ci.yml":
                     if action_repo == "astral-sh/setup-uv":
-                        assert step.get("with", {}).get("version") == upstream_pins["uv"]["version"]
+                        step_with = step.get("with", {})
+                        assert step_with.get("version") == upstream_pins["uv"]["version"]
+                        expected_checksums = {
+                            "linux-gates": (
+                                "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+                            ),
+                            "macos-arm64-native": (
+                                "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"
+                            ),
+                        }
+                        assert step_with.get("checksum") == expected_checksums[job_name]
                     elif action_repo == "jdx/mise-action":
                         assert (
                             step.get("with", {}).get("version") == upstream_pins["mise"]["version"]
@@ -2888,4 +2898,43 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
         assert any(expected_job in e and expected_action in e for e in errs_case), (
             f"{case_name}: expected error naming {expected_job} and "
             f"{expected_action}; got {errs_case}"
+        )
+
+    # 5. Per-OS setup-uv SHA-256 checksum negative controls (missing / mismatched linux & darwin)
+    linux_sha = "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+    darwin_sha = "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"
+    for case_name, target_line, replacement, expected_job in (
+        (
+            "missing_linux_uv_checksum",
+            f'          checksum: "{linux_sha}"\n',
+            "",
+            "linux-gates",
+        ),
+        (
+            "mismatched_linux_uv_checksum",
+            f'          checksum: "{linux_sha}"',
+            f'          checksum: "{darwin_sha}"',
+            "linux-gates",
+        ),
+        (
+            "missing_darwin_uv_checksum",
+            f'          checksum: "{darwin_sha}"\n',
+            "",
+            "macos-arm64-native",
+        ),
+        (
+            "mismatched_darwin_uv_checksum",
+            f'          checksum: "{darwin_sha}"',
+            f'          checksum: "{linux_sha}"',
+            "macos-arm64-native",
+        ),
+    ):
+        t_sha = tmp_path / case_name
+        _clone_tree(t_sha)
+        ci_sha = t_sha / ".github" / "workflows" / "ci.yml"
+        assert ci_base.count(target_line) == 1
+        ci_sha.write_text(ci_base.replace(target_line, replacement, 1), encoding="utf-8")
+        errs_sha, _ = check_upstream_drift.check_parity(t_sha)
+        assert any(expected_job in e and "with.checksum" in e for e in errs_sha), (
+            f"{case_name}: expected checksum error for {expected_job}; got {errs_sha}"
         )

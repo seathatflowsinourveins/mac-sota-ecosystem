@@ -1240,6 +1240,30 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                 f"{section}.{field}={actual_val!r} != UPSTREAM_MAP [pins.{pin_key}] "
                 f"expected {expected_val!r}"
             )
+        if action_repo == "astral-sh/setup-uv":
+            actual_checksum = step.get("with", {}).get("checksum")
+            expected_uv_checksums: dict[str, str] = {
+                "linux-gates": ("7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"),
+                "macos-arm64-native": (
+                    "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368"
+                ),
+            }
+            expected_checksum = expected_uv_checksums.get(str(step.get("job")))
+            if expected_checksum is None:
+                errors.append(
+                    f"ci.yml:{step['uses_lineno']} (job {step['job']}): astral-sh/setup-uv "
+                    f"missing expected per-OS checksum mapping"
+                )
+            elif not actual_checksum:
+                errors.append(
+                    f"ci.yml:{step['uses_lineno']} (job {step['job']}): astral-sh/setup-uv "
+                    f"missing required with.checksum for uv {expected_val}"
+                )
+            elif actual_checksum != expected_checksum:
+                errors.append(
+                    f"ci.yml:{step['uses_lineno']} (job {step['job']}): astral-sh/setup-uv "
+                    f"with.checksum={actual_checksum!r} != expected {expected_checksum!r}"
+                )
     for action_repo, count in sorted(observed_ci_tool_counts.items()):
         if count == 0:
             section, field, expected_val, _pin_key = ci_tool_expectations[action_repo]

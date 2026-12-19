@@ -29,7 +29,7 @@ Mac-native loopback research portals (strictly 127.0.0.1; AirPlay & broker ports
     mlflow   : 5250   (5050 + offset)
     optuna   : 8280   (8080 + offset)
     inspect  : 7775   (7575 + offset)
-    marimo   : 2918   (2718 + offset)
+    marimo   : 2918   (AirPlay-safe loopback default; retired 2718/2719 refused)
 
 Optional per-service overrides:
   MAC_ZENSICAL_PORT, MAC_MLFLOW_PORT, MAC_OPTUNA_PORT, MAC_INSPECT_PORT, MAC_MARIMO_PORT
@@ -97,7 +97,13 @@ port_for_service() {
     mlflow)   echo "${MAC_MLFLOW_PORT:-$((5050 + CONVERGENCE_PORT_OFFSET))}" ;;
     optuna)   echo "${MAC_OPTUNA_PORT:-$((8080 + CONVERGENCE_PORT_OFFSET))}" ;;
     inspect)  echo "${MAC_INSPECT_PORT:-$((7575 + CONVERGENCE_PORT_OFFSET))}" ;;
-    marimo)   echo "${MAC_MARIMO_PORT:-$((2718 + CONVERGENCE_PORT_OFFSET))}" ;;
+    marimo)
+      if [ "${CONVERGENCE_PORT_OFFSET}" -eq 200 ]; then
+        echo "${MAC_MARIMO_PORT:-2918}"
+      else
+        echo "${MAC_MARIMO_PORT:-$((2918 + CONVERGENCE_PORT_OFFSET))}"
+      fi
+      ;;
     *)
       echo "error: unknown service '${svc}'" >&2
       exit 2
@@ -140,6 +146,10 @@ validate_ports_fail_closed() {
         ;;
       9981|9870|9876|13316|9877|57120|57110)
         echo "FAIL-CLOSED: refusing to bind ${svc} on reserved creative studio port ${port} (ADR-0006)" >&2
+        exit 78
+        ;;
+      2718|2719)
+        echo "FAIL-CLOSED: refusing to bind ${svc} on retired legacy Marimo port ${port}" >&2
         exit 78
         ;;
     esac
