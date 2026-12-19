@@ -2938,3 +2938,28 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
         assert any(expected_job in e and "with.checksum" in e for e in errs_sha), (
             f"{case_name}: expected checksum error for {expected_job}; got {errs_sha}"
         )
+
+    # 6. Removing setup-uv from ONE job must fail closed (per-job presence check)
+    for case_name, target_sha, expected_job in (
+        ("missing_linux_setup_uv_step", linux_sha, "linux-gates"),
+        ("missing_macos_setup_uv_step", darwin_sha, "macos-arm64-native"),
+    ):
+        t_no_uv = tmp_path / case_name
+        _clone_tree(t_no_uv)
+        ci_no_uv = t_no_uv / ".github" / "workflows" / "ci.yml"
+        uv_block = (
+            "      - name: Set up uv\n"
+            "        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2\n"
+            "        with:\n"
+            '          version: "0.13.14"\n'
+            f'          checksum: "{target_sha}"\n'
+            "          enable-cache: true\n"
+            '          cache-dependency-glob: "uv.lock"\n'
+        )
+        assert ci_base.count(uv_block) == 1
+        ci_no_uv.write_text(ci_base.replace(uv_block, "", 1), encoding="utf-8")
+        errs_no_uv, _ = check_upstream_drift.check_parity(t_no_uv)
+        assert any(
+            expected_job in e and "missing required astral-sh/setup-uv step" in e
+            for e in errs_no_uv
+        ), f"{case_name}: {errs_no_uv}"
