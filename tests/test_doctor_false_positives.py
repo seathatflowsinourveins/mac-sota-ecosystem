@@ -424,6 +424,16 @@ def test_doctor_agy_plugin_validate_warns_on_skill_body_truncation(
             ],
         ),
         (
+            "skill_md_dotdot_segment",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/../SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
             "skill_warning_mixed_with_unrecognized_warning",
             [
                 {
@@ -455,3 +465,79 @@ def test_doctor_agy_plugin_validate_fails_closed_on_error_or_unknown_warning(
     assert any(
         "agy plugin validate --strict FAILED: sample-plugin" in msg for msg in data["failures"]
     ), f"{case_id} missing plugin validate failure: {data['failures']}"
+
+
+def test_doctor_claude_sandbox_env_vars_exempts_mode_deny_only(tmp_path: Path) -> None:
+    """Root sandbox.credentials.envVars entries with mode=='deny' PASS."""
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-opus-5-5",
+                "sandbox": {
+                    "credentials": {
+                        "envVars": [
+                            {"name": "ALPACA_API_KEY", "mode": "deny"},
+                            {"name": "IBKR_PASSWORD", "mode": "deny"},
+                        ]
+                    }
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc == 0, f"mode=='deny' sandbox envVars falsely failed doctor: {data}"
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["failures"] == []
+
+
+@pytest.mark.parametrize(
+    ("case_id", "payload", "expected_fragment"),
+    [
+        (
+            "mode_allow_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {
+                    "credentials": {"envVars": [{"name": "ALPACA_API_KEY", "mode": "allow"}]}
+                },
+            },
+            "sandbox.credentials.envVars[0].name",
+        ),
+        (
+            "nested_profile_sandbox_rejected",
+            {
+                "fastMode": False,
+                "profile": {
+                    "sandbox": {
+                        "credentials": {"envVars": [{"name": "ALPACA_API_KEY", "mode": "deny"}]}
+                    }
+                },
+            },
+            "profile.sandbox.credentials.envVars[0].name",
+        ),
+    ],
+)
+def test_doctor_claude_sandbox_env_vars_fails_closed_non_deny_or_nested(
+    tmp_path: Path,
+    case_id: str,
+    payload: dict[str, Any],
+    expected_fragment: str,
+) -> None:
+    """mode != 'deny' or nested sandbox.credentials.envVars must FAIL closed."""
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0, f"{case_id} should have failed closed: {data}"
+    assert data["verdict"] == "FAIL"
+    assert any(
+        ".claude/settings.json" in msg and expected_fragment in msg for msg in data["failures"]
+    ), f"{case_id} missing expected failure fragment {expected_fragment!r}: {data['failures']}"

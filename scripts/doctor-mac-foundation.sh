@@ -994,6 +994,36 @@ def _scan(node, path, hits, *, is_root=False):
                             _scan(item, f"{ppath}[{idx}]", hits)
                     else:
                         _scan(pval, ppath, hits)
+            elif is_root and key == "sandbox" and isinstance(val, dict):
+                for raw_sk, sval in val.items():
+                    skey = str(raw_sk)
+                    spath = f"{kpath}.{skey}"
+                    if bleed_re.search(skey):
+                        hits.append(f"key:{spath}")
+                    if skey == "credentials" and isinstance(sval, dict):
+                        for raw_ck, cval in sval.items():
+                            ckey = str(raw_ck)
+                            cpath = f"{spath}.{ckey}"
+                            if bleed_re.search(ckey):
+                                hits.append(f"key:{cpath}")
+                            if ckey == "envVars" and isinstance(cval, list):
+                                for idx, item in enumerate(cval):
+                                    ipath = f"{cpath}[{idx}]"
+                                    if isinstance(item, dict) and item.get("mode") == "deny":
+                                        for raw_ek, eval_v in item.items():
+                                            ekey = str(raw_ek)
+                                            epath = f"{ipath}.{ekey}"
+                                            if bleed_re.search(ekey):
+                                                hits.append(f"key:{epath}")
+                                            if ekey == "name" and isinstance(eval_v, str):
+                                                continue
+                                            _scan(eval_v, epath, hits)
+                                        continue
+                                    _scan(item, ipath, hits)
+                            else:
+                                _scan(cval, cpath, hits)
+                    else:
+                        _scan(sval, spath, hits)
             else:
                 _scan(val, kpath, hits)
     elif isinstance(node, list):
