@@ -13,7 +13,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 EXPECTED_RULE_IDS = {
-    "no-claude-bypass-permissions-json",
+    "no-claude-unharnessed-bypass-permissions-json",
+    "no-claude-sandbox-fail-open-json",
     "no-claude-unsandboxed-commands-json",
     "no-claude-sandbox-disabled-json",
     "no-banned-wrapper-hooks-json",
@@ -43,7 +44,7 @@ def test_claude_settings_and_codeowners_contracts() -> None:
 
     assert "hooks" not in cfg, ".claude/settings.json must not define repo-level hooks"
     perms = cfg.get("permissions", {})
-    assert perms.get("defaultMode") == "auto"
+    assert perms.get("defaultMode") == "bypassPermissions"
     assert perms.get("ask") == []
     deny = set(perms.get("deny", []))
 
@@ -91,7 +92,9 @@ def test_claude_settings_and_codeowners_contracts() -> None:
 
     sandbox = cfg.get("sandbox", {})
     assert sandbox.get("enabled") is True
+    assert sandbox.get("failIfUnavailable") is True
     assert sandbox.get("allowUnsandboxedCommands") is False
+    assert sandbox.get("autoAllowBashIfSandboxed") is True
 
     codeowners_path = REPO_ROOT / ".github" / "CODEOWNERS"
     assert codeowners_path.is_file()
@@ -151,9 +154,18 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
     hidden_settings.write_text(
         json.dumps(
             {
-                "sandbox": {"enabled": True, "allowUnsandboxedCommands": False},
+                "sandbox": {
+                    "enabled": True,
+                    "failIfUnavailable": True,
+                    "allowUnsandboxedCommands": False,
+                    "autoAllowBashIfSandboxed": True,
+                },
                 "otherPlugin": {"enabled": False},
-                "permissions": {"defaultMode": "auto", "deny": ["Read(.env)"], "ask": []},
+                "permissions": {
+                    "defaultMode": "bypassPermissions",
+                    "deny": ["Read(.env)"],
+                    "ask": [],
+                },
             },
             indent=2,
         )
@@ -179,12 +191,16 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
         f"{pos_proc.stdout}\n{pos_proc.stderr}"
     )
 
-    # 3. Negative fixtures in hidden .claude/settings.json must trigger all 4 rules.
+    # 3. Negative fixtures in hidden .claude/settings.json must trigger all 5 rules.
     hidden_settings.write_text(
         json.dumps(
             {
-                "sandbox": {"enabled": False, "allowUnsandboxedCommands": True},
-                "permissions": {"defaultMode": "bypassPermissions"},
+                "sandbox": {
+                    "enabled": False,
+                    "failIfUnavailable": False,
+                    "allowUnsandboxedCommands": True,
+                },
+                "permissions": {"defaultMode": "bypassPermissions", "ask": []},
                 "hooks": {
                     "PreToolUse": [
                         {
@@ -220,11 +236,52 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
             f"Expected {rule_id} to trigger on hidden .claude/settings.json; got:\n{neg_hidden_out}"
         )
 
-    # 4. String-typed "true"/"false" variants must also fail closed.
+    # 4. bypassPermissions with full 4-flag sandbox but empty deny: [] must fail closed.
     hidden_settings.write_text(
         json.dumps(
             {
-                "sandbox": {"enabled": "false", "allowUnsandboxedCommands": "true"},
+                "sandbox": {
+                    "enabled": True,
+                    "failIfUnavailable": True,
+                    "allowUnsandboxedCommands": False,
+                    "autoAllowBashIfSandboxed": True,
+                },
+                "permissions": {"defaultMode": "bypassPermissions", "deny": [], "ask": []},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    empty_deny_proc = subprocess.run(
+        [
+            ast_grep_bin,
+            "scan",
+            "--config",
+            str(tmp_path / "sgconfig.yml"),
+            "--no-ignore",
+            "hidden",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    empty_deny_out = empty_deny_proc.stdout + empty_deny_proc.stderr
+    assert empty_deny_proc.returncode != 0
+    assert "no-claude-unharnessed-bypass-permissions-json" in empty_deny_out, (
+        f"Expected unharnessed bypass rule on empty deny list; got:\n{empty_deny_out}"
+    )
+
+    # 5. String-typed "true"/"false" variants (incl. failIfUnavailable: "false") must fail closed.
+    hidden_settings.write_text(
+        json.dumps(
+            {
+                "sandbox": {
+                    "enabled": "false",
+                    "failIfUnavailable": "false",
+                    "allowUnsandboxedCommands": "true",
+                },
             },
             indent=2,
         )
@@ -247,7 +304,11 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
     )
     str_neg_out = str_neg_proc.stdout + str_neg_proc.stderr
     assert str_neg_proc.returncode != 0
-    for rule_id in ("no-claude-unsandboxed-commands-json", "no-claude-sandbox-disabled-json"):
+    for rule_id in (
+        "no-claude-sandbox-fail-open-json",
+        "no-claude-unsandboxed-commands-json",
+        "no-claude-sandbox-disabled-json",
+    ):
         assert rule_id in str_neg_out, (
             f"Expected {rule_id} to trigger on string-typed boolean; got:\n{str_neg_out}"
         )

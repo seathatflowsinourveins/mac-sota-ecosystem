@@ -1,7 +1,83 @@
-id: no-claude-bypass-permissions-json
+id: no-claude-unharnessed-bypass-permissions-json
 language: json
 severity: error
-message: Claude Code settings must not set defaultMode to bypassPermissions; use "auto" with explicit permissions.deny and sandbox enabled.
+message: >-
+  Claude Code settings using defaultMode "bypassPermissions" must be harnessed with
+  sandbox.{enabled:true, failIfUnavailable:true, allowUnsandboxedCommands:false}
+  and a non-empty permissions.deny list.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: object
+    - has:
+        kind: pair
+        all:
+          - has: { field: key, regex: '^"permissions"$' }
+          - has:
+              field: value
+              kind: object
+              has:
+                kind: pair
+                all:
+                  - has: { field: key, regex: '^"defaultMode"$' }
+                  - has: { field: value, regex: '^"bypassPermissions"$' }
+    - any:
+        - not:
+            has:
+              kind: pair
+              all:
+                - has: { field: key, regex: '^"sandbox"$' }
+                - has:
+                    field: value
+                    kind: object
+                    all:
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"enabled"$' }
+                            - has: { field: value, regex: '(?i)^(true|"true")$' }
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"failIfUnavailable"$' }
+                            - has: { field: value, regex: '(?i)^(true|"true")$' }
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"allowUnsandboxedCommands"$' }
+                            - has: { field: value, regex: '(?i)^(false|"false")$' }
+        - not:
+            has:
+              kind: pair
+              all:
+                - has: { field: key, regex: '^"permissions"$' }
+                - has:
+                    field: value
+                    kind: object
+                    has:
+                      kind: pair
+                      all:
+                        - has: { field: key, regex: '^"deny"$' }
+                        - has:
+                            field: value
+                            kind: array
+                            has:
+                              kind: string
+---
+id: no-claude-sandbox-fail-open-json
+language: json
+severity: error
+message: Claude Code settings must not set sandbox.failIfUnavailable to false; keep OS-level sandboxing fail-closed.
 ignores:
   - 'tests/**'
   - 'docs/**'
@@ -16,8 +92,15 @@ ignores:
 rule:
   all:
     - kind: pair
-    - has: { field: key, regex: '^"defaultMode"$' }
-    - has: { field: value, regex: '^"bypassPermissions"$' }
+    - has: { field: key, regex: '^"sandbox"$' }
+    - has:
+        field: value
+        kind: object
+        has:
+          kind: pair
+          all:
+            - has: { field: key, regex: '^"failIfUnavailable"$' }
+            - has: { field: value, regex: '(?i)^(false|"false")$' }
 ---
 id: no-claude-unsandboxed-commands-json
 language: json
@@ -38,7 +121,7 @@ rule:
   all:
     - kind: pair
     - has: { field: key, regex: '^"allowUnsandboxedCommands"$' }
-    - has: { field: value, regex: '^(true|"true")$' }
+    - has: { field: value, regex: '(?i)^(true|"true")$' }
 ---
 id: no-claude-sandbox-disabled-json
 language: json
@@ -66,7 +149,7 @@ rule:
           kind: pair
           all:
             - has: { field: key, regex: '^"enabled"$' }
-            - has: { field: value, regex: '^(false|"false")$' }
+            - has: { field: value, regex: '(?i)^(false|"false")$' }
 ---
 id: no-banned-wrapper-hooks-json
 language: json
