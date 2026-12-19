@@ -56,6 +56,7 @@
       "Bash(git restore *)",
       "Bash(*git*push*--force*)",
       "Bash(*git*push* -f*)",
+      "Bash(*git*push* +*)",
       "Bash(*--no-verify*)",
       "Bash(gh pr merge *)",
       "Bash(gh api *merge*)",
