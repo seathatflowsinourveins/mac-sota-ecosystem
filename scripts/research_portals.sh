@@ -98,10 +98,14 @@ port_for_service() {
     optuna)   echo "${MAC_OPTUNA_PORT:-$((8080 + CONVERGENCE_PORT_OFFSET))}" ;;
     inspect)  echo "${MAC_INSPECT_PORT:-$((7575 + CONVERGENCE_PORT_OFFSET))}" ;;
     marimo)
-      if [ "${CONVERGENCE_PORT_OFFSET}" -eq 200 ]; then
-        echo "${MAC_MARIMO_PORT:-2918}"
+      if [ -n "${MAC_MARIMO_PORT:-}" ]; then
+        echo "${MAC_MARIMO_PORT}"
       else
-        echo "${MAC_MARIMO_PORT:-$((2918 + CONVERGENCE_PORT_OFFSET))}"
+        local mport=$((2718 + CONVERGENCE_PORT_OFFSET))
+        case "${mport}" in
+          2718|2719) mport=$((mport + 200)) ;;
+        esac
+        echo "${mport}"
       fi
       ;;
     *)
@@ -266,10 +270,16 @@ start_service() {
     local existing_pid
     existing_pid="$(cat "${pid_file}" 2>/dev/null || true)"
     if is_owned_service_pid "${svc}" "${existing_pid}"; then
-      printf '  %-10s already running (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "${existing_pid}" "${port}"
-      return 0
+      if command -v lsof >/dev/null 2>&1 && ! lsof -nP -a -p "${existing_pid}" -iTCP:"${port}" -sTCP:LISTEN >/dev/null 2>&1; then
+        printf '  %-10s pid=%s is not listening on expected port 127.0.0.1:%s; treating pidfile as stale\n' "${svc}" "${existing_pid}" "${port}"
+        rm -f "${pid_file}"
+      else
+        printf '  %-10s already running (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "${existing_pid}" "${port}"
+        return 0
+      fi
+    else
+      rm -f "${pid_file}"
     fi
-    rm -f "${pid_file}"
   fi
 
   if is_loopback_port_open "${port}"; then
@@ -400,7 +410,13 @@ status_service() {
 }
 
 validate_offset
-validate_ports_fail_closed
+if [ "${MAC_BROKER_PORTS}" != "0" ]; then
+  echo "FAIL-CLOSED: MAC_BROKER_PORTS must be 0 on Mac (got '${MAC_BROKER_PORTS}')" >&2
+  exit 78
+fi
+if [ "${ACTION}" != "down" ]; then
+  validate_ports_fail_closed
+fi
 if [ "${ACTION}" = "up" ] || [ "${DRY_RUN}" = "1" ]; then
   check_host_broker_ports_closed
 fi

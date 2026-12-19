@@ -367,6 +367,32 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
         assert r_off.returncode == 0, r_off.stderr
         assert retired_url not in r_off.stdout
 
+    # Custom offset must shift marimo relative to 2718 without double-offsetting (199 -> 2917)
+    r_199 = subprocess.run(
+        [BASH_BIN, str(script), "up", "--dry-run", "--offset", "199"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_199.returncode == 0, r_199.stderr
+    assert "http://127.0.0.1:2917" in r_199.stdout
+
+    # `down` must stay allowed for legacy MAC_MARIMO_PORT=2718/2719 cleanup (no bind guard block)
+    with tempfile.TemporaryDirectory(prefix="mac_down_legacy_") as dtmp:
+        for legacy_port in ("2718", "2719"):
+            r_down_leg = subprocess.run(
+                [BASH_BIN, str(script), "down"],
+                env={
+                    **os.environ,
+                    "MAC_MARIMO_PORT": legacy_port,
+                    "MAC_SOTA_STATE_DIR": dtmp,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_down_leg.returncode == 0, r_down_leg.stderr
+
     # marimo runs passwordless strictly on --host 127.0.0.1 per owner directive,
     # and launch commands must use ';' after cd (never '&&') so $! is the service PID.
     portals_src = script.read_text(encoding="utf-8")
