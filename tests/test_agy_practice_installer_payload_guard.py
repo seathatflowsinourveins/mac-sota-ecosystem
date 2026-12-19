@@ -41,7 +41,7 @@ EXEC_REL = Path("scripts/pre_tool_fail_closed.py")
 SIGNED_AFC5F844_BLOB_PREFIXES: dict[Path, tuple[str, str]] = {
     HOOKS_REL: ("100755", "561f9c06"),
     EXEC_REL: ("100755", "28871b00"),
-    ROUTE_REL: ("100644", "c1703709"),
+    ROUTE_REL: ("100644", "95f780c5"),
 }
 NON_OWNER_EXEC_MODES: tuple[int, ...] = (0o645, 0o654, 0o655)
 OWNER_EXEC_MODES: tuple[int, ...] = (0o744, 0o745, 0o754, 0o755)
@@ -565,6 +565,7 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
     expected_blob_prefixes: dict[Path, tuple[str, str]] | None,
     source_label: str,
     version: str = "3.4.0",
+    expected_file_count: int = 25,
 ) -> None:
     """Assert full 25-file installer, dry-run, doctor, helper, and native-git mode parity.
 
@@ -609,7 +610,7 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
         paths.append(rel)
         blob_meta[Path(rel)] = (mode, oid)
 
-    assert len(paths) == 25
+    assert len(paths) == expected_file_count
     exec_entries = {p for p, (m, _oid) in blob_meta.items() if m == "100755"}
     assert exec_entries == {HOOKS_REL, EXEC_REL}
     assert blob_meta[ROUTE_REL][0] == "100644"
@@ -692,24 +693,28 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
                     f"Expected {expect_doctor_failure_text!r} in {doc_data['failures']}"
                 )
 
-    # 1. Clean 25-file tree -> PASS on native git, helpers, installer dry-run, and doctor.
-    _assert_state(True, 0, 25)
+    # 1. Clean tree -> PASS on native git, helpers, installer dry-run, and doctor.
+    _assert_state(True, 0, expected_file_count)
 
     # 2. Opposite-direction 100644 control on dispatch_route.py (96dbfb7f):
     #    - 0644/0645/0654/0655 (plus 0600) -> Git 100644 ACCEPTED
     #    - 0744/0745/0754/0755 -> Git 100755 REJECTED (incl. 0755 host mode drift)
     for ok_mode in (0o600, *NON_EXEC_AND_NON_OWNER_MODES):
         target.chmod(ok_mode)
-        _assert_state(True, 0, 25)
+        _assert_state(True, 0, expected_file_count)
     for bad_mode in OWNER_EXEC_MODES:
         target.chmod(bad_mode)
-        _assert_state(False, 1, 25, expect_doctor_failure_text="dispatch_route.py drift")
+        _assert_state(
+            False, 1, expected_file_count, expect_doctor_failure_text="dispatch_route.py drift"
+        )
     target.chmod(0o644)
-    _assert_state(True, 0, 25)
+    _assert_state(True, 0, expected_file_count)
     target.write_bytes(original + b"\n")
-    _assert_state(False, 1, 24, expect_doctor_failure_text="dispatch_route.py drift")
+    _assert_state(
+        False, 1, expected_file_count - 1, expect_doctor_failure_text="dispatch_route.py drift"
+    )
     target.write_bytes(original)
-    _assert_state(True, 0, 25)
+    _assert_state(True, 0, expected_file_count)
 
     # 3. BOTH actual 100755 executables (cross_session_hooks.py f1f86217 & pre_tool_fail_closed.py
     #    0604445d):
@@ -719,52 +724,62 @@ def _assert_25file_plugin_tree_executable_identity_matrix(
     for exec_target in (hooks_exec, non_route_exec):
         for bad_mode in (0o644, *NON_OWNER_EXEC_MODES):
             exec_target.chmod(bad_mode)
-            _assert_state(False, 1, 25, expect_doctor_failure_text="raw plugin tree drift")
+            _assert_state(
+                False, 1, expected_file_count, expect_doctor_failure_text="raw plugin tree drift"
+            )
         for ok_mode in OWNER_EXEC_MODES:
             exec_target.chmod(ok_mode)
-            _assert_state(True, 0, 25)
+            _assert_state(True, 0, expected_file_count)
         exec_target.chmod(0o755)
-        _assert_state(True, 0, 25)
+        _assert_state(True, 0, expected_file_count)
 
     # 4. Byte tampering, CRLF, missing file, and restore on pre_tool_fail_closed.py.
     non_route_exec.write_bytes(non_route_exec_bytes + b"# tampered\n")
-    _assert_state(False, 1, 24, expect_doctor_failure_text="raw plugin tree drift")
+    _assert_state(
+        False, 1, expected_file_count - 1, expect_doctor_failure_text="raw plugin tree drift"
+    )
     non_route_exec.write_bytes(non_route_exec_bytes.replace(b"\n", b"\r\n"))
-    _assert_state(False, 1, 24, expect_doctor_failure_text="raw plugin tree drift")
+    _assert_state(
+        False, 1, expected_file_count - 1, expect_doctor_failure_text="raw plugin tree drift"
+    )
     non_route_exec.unlink()
-    _assert_state(False, 1, 24, expect_doctor_failure_text="raw plugin tree drift")
+    _assert_state(
+        False, 1, expected_file_count - 1, expect_doctor_failure_text="raw plugin tree drift"
+    )
     non_route_exec.write_bytes(non_route_exec_bytes)
     non_route_exec.chmod(0o755)
-    _assert_state(True, 0, 25)
+    _assert_state(True, 0, expected_file_count)
 
     # 5. Non-route 100644 README.md mode flips, CRLF, and unallowlisted extra .DS_Store.
     readme_file.chmod(0o755)
-    _assert_state(False, 1, 25, expect_doctor_failure_text="raw plugin tree drift")
+    _assert_state(False, 1, expected_file_count, expect_doctor_failure_text="raw plugin tree drift")
     readme_file.chmod(0o645)
-    _assert_state(True, 0, 25)
+    _assert_state(True, 0, expected_file_count)
     readme_file.chmod(0o644)
     readme_file.write_bytes(readme_bytes.replace(b"\n", b"\r\n"))
-    _assert_state(False, 1, 24, expect_doctor_failure_text="raw plugin tree drift")
+    _assert_state(
+        False, 1, expected_file_count - 1, expect_doctor_failure_text="raw plugin tree drift"
+    )
     readme_file.write_bytes(readme_bytes)
     extra_ds = live / ".DS_Store"
     extra_ds.write_bytes(b"extra-ignored\n")
-    _assert_state(False, 1, 25, expect_doctor_failure_text="raw plugin tree drift")
+    _assert_state(False, 1, expected_file_count, expect_doctor_failure_text="raw plugin tree drift")
     extra_ds.unlink()
 
-    # 6. Older commit stamp with matching 25-file payload -> FAIL commit stamp only.
+    # 6. Older commit stamp with matching payload -> FAIL commit stamp only.
     stamp.write_text(OLDER_STAMP + "\n")
-    _assert_state(False, 0, 25, expect_doctor_failure_text="commit stamp")
+    _assert_state(False, 0, expected_file_count, expect_doctor_failure_text="commit stamp")
     stamp.write_text(commit_sha + "\n")
 
-    # 7. Restored clean 25-file tree -> PASS again.
-    _assert_state(True, 0, 25)
+    # 7. Restored clean tree -> PASS again.
+    _assert_state(True, 0, expected_file_count)
 
 
 def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path: Path) -> None:
-    """Real upstream 25-file PR #109 (cc9a9a39) payload control (NO synthetic fallback).
+    """Real upstream 27-file PR #114 (bca8f489) payload control (NO synthetic fallback).
 
-    Verifies the actual pinned AGY PR #109 plugin payload (`practice_plugin_commit_sha` /
-    `cc9a9a39` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
+    Verifies the actual pinned AGY PR #114 plugin payload (`practice_plugin_commit_sha` /
+    `bca8f489` from `UPSTREAM_MAP.toml`) against the real `scripts/doctor-mac-foundation.sh` and
     `scripts/install-mac-foundation.sh`. When the pinned AGY Git objects are absent (e.g. hosted
     CI checking out only `mac-sota-ecosystem`), NEVER substitutes a synthetic tree or mirrored
     doctor — explicitly skips as `unverified`.
@@ -804,8 +819,9 @@ def test_signed_agy_pr91_25file_plugin_tree_executable_identity_control(tmp_path
         route_sha256=pinned_route_sha256,
         doctor_script=DOCTOR,
         expected_blob_prefixes=SIGNED_AFC5F844_BLOB_PREFIXES,
-        source_label="real_signed_agy_pr91_checkout",
+        source_label="real_signed_agy_pr114_checkout",
         version=agy_gov["practice_plugin_version"],
+        expected_file_count=27,
     )
 
 
@@ -1356,9 +1372,7 @@ def _seed_clean_doctor_home(root: Path) -> tuple[Path, Path]:
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
-        )
+        cli_body = 'if [ "${1:-}" = --version ]; then echo 1.6.0; fi\n' if cli_name == "agy" else ""
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 

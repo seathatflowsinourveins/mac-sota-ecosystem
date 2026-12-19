@@ -68,19 +68,19 @@ spdx_license_firewall = [
 
 [agy_governance]
 repo = "seathatflowsinourveins/agy-sota-convergence"
-governance_pr = 109
-governance_commit_sha = "1cda3d75cafb6491ceb4b8b856e9832aad536efb"
-governance_short_sha = "1cda3d75"
-governance_root_tree_sha = "32e7dcfd1d1105fb783d1090c3a77ad9e15e8452"
+governance_pr = 114
+governance_commit_sha = "d4340680d3a5a6bebf821a4a8ccce162cf95bd3a"
+governance_short_sha = "d4340680"
+governance_root_tree_sha = "3474cbcd6edbb61ba64f0d71c29e2214bd595ac7"
 manifest_path = "manifest/compounding_manifest.v2.json"
 manifest_version = "3.4.6"
 manifest_schema_version = "2.3.0"
-manifest_file_sha256 = "2206e73211fbf0cd513a5b8997da960216c6063dc289065ae6983e5aba2c8926"
-canonical_root_seal_sha256 = "b4167706b112e54ec9e178f284a4966d3cea66bf06822a59d018c150edd30ee9"
-practice_plugin_version = "3.5.0"
-practice_plugin_commit_sha = "1cda3d75cafb6491ceb4b8b856e9832aad536efb"
-practice_plugin_tree_sha = "cc9a9a39e027ad15f20e07dd9edb9ae737cdd306"
-practice_plugin_dispatch_route_sha256 = "8176e7280ed37eca6ad4fb4c13e87683c5f48fac28216d331daa7477ef3c315e"
+manifest_file_sha256 = "3abe4af4e9f686857d29cbee1b8df1440696c825cb8d85da5b15db5e132ff972"
+canonical_root_seal_sha256 = "8adac2f6bac27a04eb293a6ec2a1ac7eea34b047bdf3773e505374c794729dfa"
+practice_plugin_version = "3.6.0"
+practice_plugin_commit_sha = "d4340680d3a5a6bebf821a4a8ccce162cf95bd3a"
+practice_plugin_tree_sha = "bca8f4895333da987892d4e79e8f7ba47aaba8c3"
+practice_plugin_dispatch_route_sha256 = "76ba88096de8390b4801cb4f3aee975b27dab38b9187e18a942e8a41a9d216a7"
 
 [non_osi_opt_in_boundaries]
 note = "First-party interactive CLIs and vendor-scoped tools are explicitly outside the pure-OSI layer winner tables and require explicit operator opt-in."
@@ -88,16 +88,16 @@ note = "First-party interactive CLIs and vendor-scoped tools are explicitly outs
 [[non_osi_opt_in_boundaries.entries]]
 name = "Antigravity"
 kind = "first-party-cli-and-app"
-version = "App 2.40.1 / agy CLI 1.5.30"
+version = "App 2.40.1 / agy CLI 1.6.0"
 license_class = "First-Party Proprietary (SDK google-antigravity Apache-2.0)"
-boundary = "Interactive macOS GUI & CLI host governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): verified live Mac agy 1.5.30 (2026-12-14; retained 1.5.22 preserved in mise prune.exclude for governed checks). All ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json. Governed shells export AGY_CLI_DISABLE_AUTO_UPDATE=true (Item 110; empirically honored by agy 1.5.22/1.5.25 while `agy update --help` exits 2 with zero flags) so pinned agy installs do not silently overwrite themselves in place."
+boundary = "Interactive macOS GUI & CLI host governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): verified live Mac agy 1.6.0 (2026-12-18; retained 1.5.22 preserved in mise prune.exclude for governed checks). All ecosystem plugins live off-repo under ~/.gemini/config/plugins/ and never mutate ~/.gemini/config/config.json. Governed shells export AGY_CLI_DISABLE_AUTO_UPDATE=true (Item 110; empirically honored by agy 1.5.22/1.5.25 while `agy update --help` exits 2 with zero flags) so pinned agy installs do not silently overwrite themselves in place."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "Claude Code"
 kind = "first-party-cli"
-version = "2.1.337 (Mac live 2.1.348)"
+version = "2.1.337 (Mac live 2.1.352)"
 license_class = "First-Party Proprietary"
-boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching settled signed AGY PR #109 (1cda3d75 / v3.5.0 plugin tree cc9a9a39) with verified live Mac 2.1.348 (2026-12-16), native /code-review & /eval-builder historical-PR eval workflows, --bare isolation, claude-opus-5-5 default, <= 50% weekly cap on claude-fable-5-2 alone (NOT Opus + Fable combined; Mac 519/e21282), and current operational default of 2 active Claude accounts until more are needed (AGY 91a41447 #73) within Orca 8-Claude pool; zero non-foundation domain MCPs."
+boundary = "Optional native OAuth CLI participant in 7-runtime symlink parity (~/.claude/CLAUDE.md -> ~/.agents/CHARTER.md), governed as an upstream-stable per-machine interactive harness (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): cleared governed pin 2.1.337 matching settled signed AGY PR #114 (d4340680 / v3.6.0 plugin tree bca8f489) with verified live Mac 2.1.352 (2026-12-18), native /code-review & /eval-builder historical-PR eval workflows, --bare isolation, claude-opus-5-5 default, <= 50% weekly cap on claude-fable-5-2 alone (NOT Opus + Fable combined; Mac 519/e21282), and current operational default of 2 active Claude accounts until more are needed (AGY 91a41447 #73) within Orca 8-Claude pool; zero non-foundation domain MCPs."
 
 [[non_osi_opt_in_boundaries.entries]]
 name = "TouchDesigner/TDMCP"
@@ -309,7 +309,7 @@ repo = "openai/codex"
 version = "0.177.3"
 license = "Apache-2.0"
 version_policy = "interactive-harness-upstream-stable-per-machine"
-harness_policy_note = "Upstream-stable per-machine interactive harness per ADR-0004 / agy-sota-convergence ADR-0006 (NOT a 7-day lockfile promotion): live Mac openai/codex rust-v0.177.3 with default model gpt-6.3-astra Standard service (model_reasoning_effort=high, service_tier=default, fast_mode=false, 24h Persistent Mode disabled, gpt-6.3-astra-fast explicitly rejected) per Owner 2026-12-11 22:57 EST directive authorizing balanced dual-family Mac orchestration alongside Antigravity."
+harness_policy_note = "Upstream-stable per-machine interactive harness per ADR-0004 / agy-sota-convergence ADR-0006 (NOT a 7-day lockfile promotion): repo cooldown pin openai/codex rust-v0.177.3 (verified live Mac host runs 0.179.0 on 2026-12-18 under upstream-stable-per-machine; cooldown pin held until 2026-12-24) with default model gpt-6.3-astra Standard service (model_reasoning_effort=high, service_tier=default, fast_mode=false, 24h Persistent Mode disabled, gpt-6.3-astra-fast explicitly rejected) per Owner 2026-12-11 22:57 EST directive authorizing balanced dual-family Mac orchestration alongside Antigravity."
 
 [pins.opencode]
 layer = "M2"
@@ -425,7 +425,7 @@ repo = "promptfoo/promptfoo"
 npm_package = "promptfoo"
 version = "0.127.0"
 license = "MIT"
-note = "Promoted in Wave 4 (matching AGY Wave B 1cda3d75; prior host early-adoption waiver retired); backs the 4/4 hermetic repo regression suite (evals/promptfoo_mac_eval.yaml: mac-eval-01..04; distinct from the 5/5 live host suite) paired with strict-enforced evals/sota_mac_genai_eval.py (0.126.0 retained in mise prune.exclude for study-harness)."
+note = "Promoted in Wave 4 (matching settled signed AGY PR #114 d4340680; prior host early-adoption waiver retired); backs the 4/4 hermetic repo regression suite (evals/promptfoo_mac_eval.yaml: mac-eval-01..04; distinct from the 5/5 live host suite) paired with strict-enforced evals/sota_mac_genai_eval.py (0.126.0 retained in mise prune.exclude for study-harness)."
 
 [pins."8beeeaaat/touchdesigner-mcp"]
 layer = "M4"
@@ -487,10 +487,10 @@ telemetry = "DISABLE_TELEMETRY=true"
 [pins.orca]
 layer = "M5"
 repo = "stablyai/orca"
-version = "1.4.312"
+version = "1.4.314"
 license = "MIT"
 version_policy = "interactive-harness-upstream-stable-per-machine"
-cross_plane_waiver_note = "Governed as an upstream-stable per-machine interactive harness under the Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): Mac darwin is qualified at verified upstream-stable 1.4.312 (peeled commit 9e391d93703592dabfb638e4a057bd48c2c52d3e, published 2026-12-16T13:35:41Z, CODESIGN_OK, CDHash 793324c370ef421af46be2d245315213d9e177bf, Notarized Developer ID, matching settled signed AGY PR #109 1cda3d75 / v3.5.0 plugin tree cc9a9a39 dispatch_route.py SHA-256 8176e7280ed37eca6ad4fb4c13e87683c5f48fac28216d331daa7477ef3c315e with strict Darwin terminal.verdict=='exited' and dual-scope post-15m Codex re-list 1797475470318 -> 1797482036360) with no downgrade while paired WSL runs linux/1.4.304 and native Windows keeps compat pin win32/1.4.295 (cross-plane waiver review-by 2026-12-26); doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
+cross_plane_waiver_note = "Governed as an upstream-stable per-machine interactive harness under the Lockfiles-7d / Harnesses-Upstream-Stable-Per-Machine rule (ADR-0004 / agy-sota-convergence ADR-0006, NOT a 7-day lockfile promotion): Mac darwin is qualified at verified upstream-stable 1.4.314 (peeled commit 822f479c1040e6e534018c9a62a35640fd69a00a, published 2026-12-18T14:55:40Z, CODESIGN_OK, CDHash 5c33ef1a70ec6ffcea90fce181b939226ef0134f, Notarized Developer ID, matching settled signed AGY PR #114 d4340680 / v3.6.0 plugin tree bca8f489 dispatch_route.py SHA-256 76ba88096de8390b4801cb4f3aee975b27dab38b9187e18a942e8a41a9d216a7 with strict Darwin terminal.verdict=='exited' and live dual-scope Codex origin='probe' fetchedAt=1797629283226 + Antigravity origin='live-session' fetchedAt=1797629129287) with no downgrade while paired WSL runs linux/1.4.304 and native Windows keeps compat pin win32/1.4.295 (cross-plane waiver review-by 2026-12-26); doctor flags record-vs-machine harness drift as WARN and live sessions follow Never restart. Empirically observed Electron + Squirrel.framework + electron-updater (zero Sparkle Info.plist keys, no macOS defaults plist switch or CLI env var); desktop app settings expose automaticUpdateMode ('off'|'notify'|'auto') and updateDelayDays (0..90)."
 
 [pins.prek]
 layer = "M6"

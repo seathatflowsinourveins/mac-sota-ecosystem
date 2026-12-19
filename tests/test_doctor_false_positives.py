@@ -88,9 +88,7 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
-        )
+        cli_body = 'if [ "${1:-}" = --version ]; then echo 1.6.0; fi\n' if cli_name == "agy" else ""
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
@@ -151,7 +149,7 @@ def _write_mock_agy_validate(mock_bin: Path, payload: dict[str, Any], exit_code:
     raw_json = json.dumps(payload)
     agy_bin.write_text(
         "#!/usr/bin/env bash\n"
-        'if [ "${1:-}" = --version ]; then echo 1.5.30; exit 0; fi\n'
+        'if [ "${1:-}" = --version ]; then echo 1.6.0; exit 0; fi\n'
         'if [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
         "  cat <<'JSON_EOF'\n"
         f"{raw_json}\n"

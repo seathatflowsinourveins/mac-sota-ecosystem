@@ -137,14 +137,14 @@ def _make_clean_doctor_home(tmp_path: Path) -> tuple[Path, Path]:
         ),
         "xerj": "echo 'xerj 0.1.0'",
         "agy": (
-            'if [ "${1:-}" = --version ]; then\n  echo "1.5.30"\n'
+            'if [ "${1:-}" = --version ]; then\n  echo "1.6.0"\n'
             'elif [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
             '  echo \'{"errors":[],"warnings":[]}\'\nfi'
         ),
         "codex": "echo 'codex-cli 0.177.3'",
         "opencode": "echo '2.5.1'",
-        "claude": "echo '2.1.348 (Claude Code)'",
-        "orca": "echo '1.4.312'",
+        "claude": "echo '2.1.352 (Claude Code)'",
+        "orca": "echo '1.4.314'",
         "lsof": "exit 1",
         "curl": "printf '200'",
         "tailscale": "echo '{}'",
@@ -637,10 +637,10 @@ def test_doctor_handles_tui_nux_and_fails_closed_on_escaped_models_and_hooks(
 
 def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     doctor_text = (SCRIPTS_DIR / "doctor-mac-foundation.sh").read_text(encoding="utf-8")
-    assert 'readonly RECORDED_MAC_AGY_VERSION="1.5.30"' in doctor_text
+    assert 'readonly RECORDED_MAC_AGY_VERSION="1.6.0"' in doctor_text
     assert 'readonly RECORDED_MAC_CODEX_VERSION="0.177.3"' in doctor_text
-    assert 'readonly RECORDED_MAC_CLAUDE_VERSION="2.1.348"' in doctor_text
-    assert 'readonly RECORDED_MAC_ORCA_VERSION="1.4.312"' in doctor_text
+    assert 'readonly RECORDED_MAC_CLAUDE_VERSION="2.1.352"' in doctor_text
+    assert 'readonly RECORDED_MAC_ORCA_VERSION="1.4.314"' in doctor_text
     assert 'readonly RECORDED_MAC_GEMINI_CLI_VERSION="0.72.0"' in doctor_text
 
     codex_cfg = tomllib.loads(
@@ -670,13 +670,13 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     contract = json.loads(
         (REPO_ROOT / "templates" / "noesis_federation_contract.json").read_text(encoding="utf-8")
     )
-    assert contract["as_of"] == "2026-12-16"
+    assert contract["as_of"] == "2026-12-19"
     baselines = contract["peers"]["mac"]["harness_version_policy"]["recorded_mac_harnesses"]
-    assert baselines["claude"] == "2.1.348"
+    assert baselines["claude"] == "2.1.352"
     assert baselines["codex"] == "0.177.3"
-    assert baselines["agy"] == "1.5.30"
+    assert baselines["agy"] == "1.6.0"
     assert baselines["gemini-cli"] == "0.72.0"
-    assert baselines["orca"] == "1.4.312"
+    assert baselines["orca"] == "1.4.314"
 
     gov = contract["peers"]["mac"]["native_cli_and_pool_governance"]
     assert gov["codex_0_177_3"]["features"] == ["multi_agent_v2", "goals", "memories"]
@@ -688,7 +688,7 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     assert gov["claude_2_1_348"]["active_accounts_operational_default"] == 2
     assert gov["claude_2_1_348"]["active_accounts_source"] == "AGY 91a41447 #73"
     agy_gem = gov["agy_1_5_30_and_gemini_cli_0_72_0"]
-    assert agy_gem["agy_version"] == "1.5.30"
+    assert agy_gem["agy_version"] == "1.6.0"
     assert agy_gem["agy_swarm_coordination"] == "/swarm"
     assert agy_gem["gemini_cli_version"] == "0.72.0"
     assert agy_gem["models"] == [
@@ -706,7 +706,7 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
     for text in (review_md, adr4):
         text_lower = text.lower()
         for tok in (
-            "2.1.348",
+            "2.1.352",
             "0.177.3",
             "0.72.0",
             "gpt-6.3-astra",
@@ -770,7 +770,7 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "if '--version' in sys.argv:\n"
-        "    print('2.1.348 (Claude Code)')\n"
+        "    print('2.1.352 (Claude Code)')\n"
         "    sys.exit(0)\n"
         "if 'auth' in sys.argv and 'status' in sys.argv:\n"
         "    print('{\"loggedIn\": true}')\n"
@@ -955,7 +955,7 @@ def _make_mini_loop_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]
         "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "if '--version' in sys.argv:\n"
-        "    print('2.1.348 (Claude Code)')\n"
+        "    print('2.1.352 (Claude Code)')\n"
         "    sys.exit(0)\n"
         "with open(os.environ['CAPTURE_FILE'], 'a', encoding='utf-8') as fh:\n"
         "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"

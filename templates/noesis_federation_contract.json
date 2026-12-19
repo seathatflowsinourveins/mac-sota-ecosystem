@@ -1,6 +1,6 @@
 {
   "schema_version": "mac.noesis-federation-contract.v1",
-  "as_of": "2026-12-16",
+  "as_of": "2026-12-19",
   "sovereignty_model": "bidirectional-independent-peers",
   "peers": {
     "mac": {
@@ -18,10 +18,10 @@
         "bridge_plugin_default_disabled": true
       },
       "orca_server": {
-        "version_pin": "1.4.312",
+        "version_pin": "1.4.314",
         "cross_plane_waiver": {
-          "date": "2026-12-16",
-          "mac_version": "1.4.312",
+          "date": "2026-12-18",
+          "mac_version": "1.4.314",
           "paired_wsl_version": "1.4.304",
           "paired_win32_wsl_version": "1.4.295",
           "paired_win32_wsl_observed_live": "1.4.304",
@@ -33,7 +33,7 @@
             "automaticUpdateMode": ["off", "notify", "auto"],
             "updateDelayDays_range": [0, 90]
           },
-          "live_receipt_verified_at": "2026-12-16"
+          "live_receipt_verified_at": "2026-12-18"
         },
         "port": 6768,
         "host_name": "Mac-SOTA",
@@ -72,7 +72,7 @@
           "isolation_flag": "--bare"
         },
         "agy_1_5_30_and_gemini_cli_0_72_0": {
-          "agy_version": "1.5.30",
+          "agy_version": "1.6.0",
           "agy_swarm_coordination": "/swarm",
           "gemini_cli_version": "0.72.0",
           "models": [
@@ -104,9 +104,9 @@
         "never_restart_live_sessions": true,
         "drift_diagnostic_level": "WARN",
         "recorded_mac_harnesses": {
-          "orca": "1.4.312",
-          "agy": "1.5.30",
-          "claude": "2.1.348",
+          "orca": "1.4.314",
+          "agy": "1.6.0",
+          "claude": "2.1.352",
           "codex": "0.177.3",
           "opencode": "2.5.1",
           "gemini-cli": "0.72.0"
