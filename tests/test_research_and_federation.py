@@ -400,6 +400,46 @@ def test_research_portals_dry_run_and_airplay_broker_refusals() -> None:
     assert "--token-password-file" not in portals_src
     assert "&& nohup " not in portals_src
 
+    # Pidfile custody: an owned live process not listening on the requested port (e.g. warming or
+    # port-override switch) MUST fail closed WITHOUT deleting its pidfile or spawning a duplicate.
+    with tempfile.TemporaryDirectory(prefix="mac_pid_custody_") as ctmp:
+        cstate = Path(ctmp) / "state"
+        (cstate / "portals").mkdir(parents=True)
+        # argv[1:] includes "marimo run" so is_owned_service_pid matches without launching marimo.
+        warming = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", "marimo", "run"]
+        )
+        try:
+            pid_file = cstate / "portals" / "marimo.pid"
+            pid_file.write_text(f"{warming.pid}\n", encoding="utf-8")
+            # Call start_service directly via minimal extracted harness to avoid starting other svcs
+            script_src = script.read_text(encoding="utf-8")
+            body = script_src[
+                script_src.index("is_pid_alive()") : script_src.index("validate_offset\n")
+            ]
+            probe = (
+                "set -euo pipefail\n"
+                f'STATE_ROOT="{cstate}"\nPORTAL_STATE_DIR="{cstate}/portals"\n'
+                f'RESEARCH_DATA_DIR="{cstate}/research-data"\n'
+                f'REPO_ROOT="{REPO_ROOT}"\n'
+                f"{body}\n"
+                "start_service marimo 2918\n"
+            )
+            r_custody = subprocess.run(
+                [BASH_BIN, "-c", probe],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert r_custody.returncode != 0, r_custody.stdout + r_custody.stderr
+            assert "preserving pidfile" in r_custody.stderr
+            assert pid_file.exists()
+            assert pid_file.read_text(encoding="utf-8").strip() == str(warming.pid)
+            assert warming.poll() is None
+        finally:
+            warming.terminate()
+            warming.wait(timeout=5)
+
     # stop_service must NOT kill an unrelated live PID recycled into a stale pidfile,
     # and `down` must still succeed even if `lsof` fails with exit 2.
     with tempfile.TemporaryDirectory(prefix="mac_pidtest_") as ptmp:

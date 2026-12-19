@@ -301,12 +301,11 @@ start_service() {
     existing_pid="$(cat "${pid_file}" 2>/dev/null || true)"
     if is_owned_service_pid "${svc}" "${existing_pid}"; then
       if ! is_pid_tree_listening_on_port "${existing_pid}" "${port}"; then
-        printf '  %-10s pid=%s (and descendants) not listening on expected port 127.0.0.1:%s; treating pidfile as stale\n' "${svc}" "${existing_pid}" "${port}"
-        rm -f "${pid_file}"
-      else
-        printf '  %-10s already running (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "${existing_pid}" "${port}"
-        return 0
+        printf 'FAIL: %-10s already running (pid=%s) but not listening on expected port 127.0.0.1:%s; preserving pidfile (wait if warming or run down first)\n' "${svc}" "${existing_pid}" "${port}" >&2
+        return 1
       fi
+      printf '  %-10s already running (pid=%s url=http://127.0.0.1:%s)\n' "${svc}" "${existing_pid}" "${port}"
+      return 0
     else
       rm -f "${pid_file}"
     fi

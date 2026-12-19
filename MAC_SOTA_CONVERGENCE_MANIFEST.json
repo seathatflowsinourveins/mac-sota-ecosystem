@@ -331,7 +331,7 @@
     },
     {
       "path": "scripts/research_portals.sh",
-      "sha256": "06e369ff767b5ffc8d873c63e00f765fcfabe473ca9c3cb6a2ec03d205f01aaa"
+      "sha256": "4fc022ec8623a36358395c0027aa3b4d9618b1697715aa10e73d44fcad60e1e6"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
@@ -826,8 +826,8 @@
     },
     {
       "path": "scripts/research_portals.sh",
-      "bytes": 15454,
-      "sha256": "06e369ff767b5ffc8d873c63e00f765fcfabe473ca9c3cb6a2ec03d205f01aaa"
+      "bytes": 15469,
+      "sha256": "4fc022ec8623a36358395c0027aa3b4d9618b1697715aa10e73d44fcad60e1e6"
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "4fffcfa22b5bec3c31e37146b17807c2bf3fb5db429dc75df13968c40910028e"
+  "corpus_sha256": "876ecabfab8daec537cdb08685d7d166a86be8bb6c1bbf22191eeb768ce0bc2f"
 }
