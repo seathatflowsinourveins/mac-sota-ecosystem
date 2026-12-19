@@ -947,7 +947,7 @@ PY
     if [[ "${bleed_rc}" -ge 2 ]]; then
       fail "Unable to scan ${cfg} for domain/host bleed (grep exit=${bleed_rc}; unreadable or error)"
       bleed_errors=$((bleed_errors + 1))
-    elif [[ "${cfg}" == "${HOME}/.claude/settings.json" ]]; then
+    elif [[ "${cfg}" == "${HOME}/.claude/settings.json" || "${cfg}" == "${HOME}/.gemini/antigravity-cli/settings.json" ]]; then
       if [[ ! -r "${cfg}" ]]; then
         fail "Unable to scan ${cfg} for domain/host bleed (permission denied)"
         bleed_errors=$((bleed_errors + 1))
@@ -994,6 +994,36 @@ def _scan(node, path, hits, *, is_root=False):
                             _scan(item, f"{ppath}[{idx}]", hits)
                     else:
                         _scan(pval, ppath, hits)
+            elif is_root and key == "sandbox" and isinstance(val, dict):
+                for raw_sk, sval in val.items():
+                    skey = str(raw_sk)
+                    spath = f"{kpath}.{skey}"
+                    if bleed_re.search(skey):
+                        hits.append(f"key:{spath}")
+                    if skey == "credentials" and isinstance(sval, dict):
+                        for raw_ck, cval in sval.items():
+                            ckey = str(raw_ck)
+                            cpath = f"{spath}.{ckey}"
+                            if bleed_re.search(ckey):
+                                hits.append(f"key:{cpath}")
+                            if ckey == "envVars" and isinstance(cval, list):
+                                for idx, item in enumerate(cval):
+                                    ipath = f"{cpath}[{idx}]"
+                                    if isinstance(item, dict) and item.get("mode") == "deny":
+                                        for raw_ek, eval_v in item.items():
+                                            ekey = str(raw_ek)
+                                            epath = f"{ipath}.{ekey}"
+                                            if bleed_re.search(ekey):
+                                                hits.append(f"key:{epath}")
+                                            if ekey == "name" and isinstance(eval_v, str):
+                                                continue
+                                            _scan(eval_v, epath, hits)
+                                        continue
+                                    _scan(item, ipath, hits)
+                            else:
+                                _scan(cval, cpath, hits)
+                    else:
+                        _scan(sval, spath, hits)
             else:
                 _scan(val, kpath, hits)
     elif isinstance(node, list):
@@ -1908,7 +1938,7 @@ check_agy_plugins() {
     elif [[ -n "${PYTHON_BIN}" && -n "${val_out}" ]]; then
       local val_class=""
       val_class="$("${PYTHON_BIN}" -I - "${val_out}" <<'PY' 2>/dev/null || echo "FAIL"
-import json, sys
+import json, re, sys
 
 try:
     doc = json.loads(sys.argv[1])
@@ -1923,6 +1953,7 @@ if not isinstance(findings, list) or not findings:
     print("FAIL")
     sys.exit(0)
 prefix_warnings = 0
+skill_body_warnings = 0
 for item in findings:
     if not isinstance(item, dict):
         print("FAIL")
@@ -1930,20 +1961,38 @@ for item in findings:
     sev = str(item.get("severity", "")).lower()
     fname = str(item.get("file", ""))
     msg = str(item.get("message", ""))
+    skill_match = re.fullmatch(r"skills/([^/]+)/SKILL\.md", fname)
     if (
         sev == "warning"
         and fname == "mcp_config.json"
         and "and a tool name can have at most 64" in msg
     ):
         prefix_warnings += 1
+    elif (
+        sev == "warning"
+        and skill_match is not None
+        and skill_match.group(1) not in (".", "..")
+        and "only the first 24000 are loaded" in msg
+    ):
+        skill_body_warnings += 1
     else:
         print("FAIL")
         sys.exit(0)
-print(f"PREFIX_WARN:{prefix_warnings}")
+if skill_body_warnings == 0:
+    print(f"PREFIX_WARN:{prefix_warnings}")
+elif prefix_warnings == 0:
+    print(f"SKILL_BODY_WARN:{skill_body_warnings}")
+else:
+    print(f"COMBINED_WARN:{prefix_warnings}:{skill_body_warnings}")
 PY
 )"
       if [[ "${val_class}" == PREFIX_WARN:* ]]; then
         warn "agy plugin validate --strict WARN (0 errors; ${val_class#PREFIX_WARN:} MCP 64-char prefix-length warning(s) on agy 1.5.27+): ${pname}"
+      elif [[ "${val_class}" == SKILL_BODY_WARN:* ]]; then
+        warn "agy plugin validate --strict WARN (0 errors; ${val_class#SKILL_BODY_WARN:} SKILL.md 24KB body truncation warning(s)): ${pname}"
+      elif [[ "${val_class}" == COMBINED_WARN:* ]]; then
+        local warn_counts="${val_class#COMBINED_WARN:}"
+        warn "agy plugin validate --strict WARN (0 errors; ${warn_counts%%:*} MCP 64-char prefix-length warning(s) on agy 1.5.27+, ${warn_counts#*:} SKILL.md 24KB body truncation warning(s)): ${pname}"
       else
         fail "agy plugin validate --strict FAILED: ${pname}"
       fi
