@@ -947,7 +947,7 @@ PY
     if [[ "${bleed_rc}" -ge 2 ]]; then
       fail "Unable to scan ${cfg} for domain/host bleed (grep exit=${bleed_rc}; unreadable or error)"
       bleed_errors=$((bleed_errors + 1))
-    elif [[ "${cfg}" == "${HOME}/.claude/settings.json" ]]; then
+    elif [[ "${cfg}" == "${HOME}/.claude/settings.json" || "${cfg}" == "${HOME}/.gemini/antigravity-cli/settings.json" ]]; then
       if [[ ! -r "${cfg}" ]]; then
         fail "Unable to scan ${cfg} for domain/host bleed (permission denied)"
         bleed_errors=$((bleed_errors + 1))
@@ -1923,6 +1923,7 @@ if not isinstance(findings, list) or not findings:
     print("FAIL")
     sys.exit(0)
 prefix_warnings = 0
+skill_body_warnings = 0
 for item in findings:
     if not isinstance(item, dict):
         print("FAIL")
@@ -1936,14 +1937,31 @@ for item in findings:
         and "and a tool name can have at most 64" in msg
     ):
         prefix_warnings += 1
+    elif (
+        sev == "warning"
+        and fname.startswith("skills/")
+        and fname.endswith("/SKILL.md")
+        and "only the first 24000 are loaded" in msg
+    ):
+        skill_body_warnings += 1
     else:
         print("FAIL")
         sys.exit(0)
-print(f"PREFIX_WARN:{prefix_warnings}")
+if skill_body_warnings == 0:
+    print(f"PREFIX_WARN:{prefix_warnings}")
+elif prefix_warnings == 0:
+    print(f"SKILL_BODY_WARN:{skill_body_warnings}")
+else:
+    print(f"COMBINED_WARN:{prefix_warnings}:{skill_body_warnings}")
 PY
 )"
       if [[ "${val_class}" == PREFIX_WARN:* ]]; then
         warn "agy plugin validate --strict WARN (0 errors; ${val_class#PREFIX_WARN:} MCP 64-char prefix-length warning(s) on agy 1.5.27+): ${pname}"
+      elif [[ "${val_class}" == SKILL_BODY_WARN:* ]]; then
+        warn "agy plugin validate --strict WARN (0 errors; ${val_class#SKILL_BODY_WARN:} SKILL.md 24KB body truncation warning(s)): ${pname}"
+      elif [[ "${val_class}" == COMBINED_WARN:* ]]; then
+        local warn_counts="${val_class#COMBINED_WARN:}"
+        warn "agy plugin validate --strict WARN (0 errors; ${warn_counts%%:*} MCP 64-char prefix-length warning(s) on agy 1.5.27+, ${warn_counts#*:} SKILL.md 24KB body truncation warning(s)): ${pname}"
       else
         fail "agy plugin validate --strict FAILED: ${pname}"
       fi
