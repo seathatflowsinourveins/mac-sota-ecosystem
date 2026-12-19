@@ -500,6 +500,74 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
             '"permissions":{"defaultMode":"bypassPermissions",'
             '"deny":["Bash(git clean *)",null],"ask":[]}}',
         ),
+        (
+            "escaped_ufeff_only",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions","deny":["\\ufeff"],"ask":[]}}',
+        ),
+        (
+            "literal_ufeff_only",
+            json.dumps(
+                {
+                    "sandbox": base_sandbox,
+                    "permissions": {
+                        "defaultMode": "bypassPermissions",
+                        "deny": ["\ufeff"],
+                        "ask": [],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ),
+        (
+            "mixed_valid_and_literal_ufeff",
+            json.dumps(
+                {
+                    "sandbox": base_sandbox,
+                    "permissions": {
+                        "defaultMode": "bypassPermissions",
+                        "deny": ["Bash(git clean *)", "\ufeff"],
+                        "ask": [],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ),
+        (
+            "literal_zwsp_u200b_only",
+            json.dumps(
+                {
+                    "sandbox": base_sandbox,
+                    "permissions": {
+                        "defaultMode": "bypassPermissions",
+                        "deny": ["\u200b"],
+                        "ask": [],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ),
+        (
+            "mixed_valid_and_literal_zwj_u200d",
+            json.dumps(
+                {
+                    "sandbox": base_sandbox,
+                    "permissions": {
+                        "defaultMode": "bypassPermissions",
+                        "deny": ["Bash(git clean *)", "\u200c\u200d"],
+                        "ask": [],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ),
+        (
+            "escaped_u200d_only",
+            '{"sandbox":{"enabled":true,"failIfUnavailable":true,'
+            '"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true},'
+            '"permissions":{"defaultMode":"bypassPermissions","deny":["\\u200d"],"ask":[]}}',
+        ),
     ]
     for flag_key, str_val in (
         ("enabled", "true"),

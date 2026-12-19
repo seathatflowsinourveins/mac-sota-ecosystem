@@ -96,7 +96,7 @@ rule:
                           has:
                             any:
                               - kind: string
-                                regex: '^"(?:\s|\\[tnrf]|\\u00(?:0[9aAbBcCdD]|20|85|[aA]0)|\\u(?:1680|200[0-9aAbB]|202[89fF]|205[fF]|3000|[fF][eE][fF][fF]))*"$'
+                                regex: '^"(?:[\s\u{001C}-\u{001F}\u{200B}-\u{200D}\u{FEFF}]|\\[tnrf]|\\u00(?:0[9a-dA-D]|1[c-fC-F]|20|85|[aA]0)|\\u(?:1680|200[0-9a-dA-D]|202[89fF]|205[fF]|3000|[fF][eE][fF][fF]))*"$'
                               - kind: number
                               - kind: "null"
                               - kind: "true"
