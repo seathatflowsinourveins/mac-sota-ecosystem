@@ -1,0 +1,201 @@
+id: no-claude-unharnessed-bypass-permissions-json
+language: json
+severity: error
+message: >-
+  Claude Code settings using defaultMode "bypassPermissions" must be harnessed with
+  sandbox.{enabled:true, failIfUnavailable:true, allowUnsandboxedCommands:false,
+  autoAllowBashIfSandboxed:true} and a non-empty permissions.deny list containing
+  only non-blank strings.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: object
+    - has:
+        kind: pair
+        all:
+          - has: { field: key, regex: '^"permissions"$' }
+          - has:
+              field: value
+              kind: object
+              has:
+                kind: pair
+                all:
+                  - has: { field: key, regex: '^"defaultMode"$' }
+                  - has: { field: value, regex: '^"bypassPermissions"$' }
+    - any:
+        - not:
+            has:
+              kind: pair
+              all:
+                - has: { field: key, regex: '^"sandbox"$' }
+                - has:
+                    field: value
+                    kind: object
+                    all:
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"enabled"$' }
+                            - has: { field: value, kind: "true" }
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"failIfUnavailable"$' }
+                            - has: { field: value, kind: "true" }
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"allowUnsandboxedCommands"$' }
+                            - has: { field: value, kind: "false" }
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"autoAllowBashIfSandboxed"$' }
+                            - has: { field: value, kind: "true" }
+        - not:
+            has:
+              kind: pair
+              all:
+                - has: { field: key, regex: '^"permissions"$' }
+                - has:
+                    field: value
+                    kind: object
+                    has:
+                      kind: pair
+                      all:
+                        - has: { field: key, regex: '^"deny"$' }
+                        - has:
+                            field: value
+                            kind: array
+                            has:
+                              kind: string
+        - has:
+            kind: pair
+            all:
+              - has: { field: key, regex: '^"permissions"$' }
+              - has:
+                  field: value
+                  kind: object
+                  has:
+                    kind: pair
+                    all:
+                      - has: { field: key, regex: '^"deny"$' }
+                      - has:
+                          field: value
+                          kind: array
+                          has:
+                            any:
+                              - kind: string
+                                regex: '^"(?:[\s\u{001C}-\u{001F}\u{200B}-\u{200D}\u{FEFF}]|\\[tnrf]|\\u00(?:0[9a-dA-D]|1[c-fC-F]|20|85|[aA]0)|\\u(?:1680|200[0-9a-dA-D]|202[89fF]|205[fF]|3000|[fF][eE][fF][fF]))*"$'
+                              - kind: number
+                              - kind: "null"
+                              - kind: "true"
+                              - kind: "false"
+                              - kind: object
+                              - kind: array
+---
+id: no-claude-sandbox-fail-open-json
+language: json
+severity: error
+message: Claude Code settings must not set sandbox.failIfUnavailable to false; keep OS-level sandboxing fail-closed.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: pair
+    - has: { field: key, regex: '^"sandbox"$' }
+    - has:
+        field: value
+        kind: object
+        has:
+          kind: pair
+          all:
+            - has: { field: key, regex: '^"failIfUnavailable"$' }
+            - has: { field: value, regex: '(?i)^(false|"false")$' }
+---
+id: no-claude-unsandboxed-commands-json
+language: json
+severity: error
+message: Claude Code settings must not set allowUnsandboxedCommands to true; keep OS-level sandboxing fail-closed.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: pair
+    - has: { field: key, regex: '^"allowUnsandboxedCommands"$' }
+    - has: { field: value, regex: '(?i)^(true|"true")$' }
+---
+id: no-claude-sandbox-disabled-json
+language: json
+severity: error
+message: Claude Code settings must not set sandbox.enabled to false; keep OS-level sandboxing enabled.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: pair
+    - has: { field: key, regex: '^"sandbox"$' }
+    - has:
+        field: value
+        kind: object
+        has:
+          kind: pair
+          all:
+            - has: { field: key, regex: '^"enabled"$' }
+            - has: { field: value, regex: '(?i)^(false|"false")$' }
+---
+id: no-banned-wrapper-hooks-json
+language: json
+severity: error
+message: Banned third-party wrapper orchestrators (oh-my-claudecode, oh-my-codex, claude-flow) are prohibited in JSON configs.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  kind: string
+  regex: '(?i)\b(?:oh-my-claudecode|oh-my-codex|claude-flow)\b'

@@ -994,6 +994,36 @@ def _scan(node, path, hits, *, is_root=False):
                             _scan(item, f"{ppath}[{idx}]", hits)
                     else:
                         _scan(pval, ppath, hits)
+            elif is_root and key == "sandbox" and isinstance(val, dict):
+                for raw_sk, sval in val.items():
+                    skey = str(raw_sk)
+                    spath = f"{kpath}.{skey}"
+                    if bleed_re.search(skey):
+                        hits.append(f"key:{spath}")
+                    if skey == "credentials" and isinstance(sval, dict):
+                        for raw_ck, cval in sval.items():
+                            ckey = str(raw_ck)
+                            cpath = f"{spath}.{ckey}"
+                            if bleed_re.search(ckey):
+                                hits.append(f"key:{cpath}")
+                            if ckey == "envVars" and isinstance(cval, list):
+                                for idx, item in enumerate(cval):
+                                    ipath = f"{cpath}[{idx}]"
+                                    if isinstance(item, dict) and item.get("mode") == "deny":
+                                        for raw_ek, eval_v in item.items():
+                                            ekey = str(raw_ek)
+                                            epath = f"{ipath}.{ekey}"
+                                            if bleed_re.search(ekey):
+                                                hits.append(f"key:{epath}")
+                                            if ekey == "name" and isinstance(eval_v, str):
+                                                continue
+                                            _scan(eval_v, epath, hits)
+                                        continue
+                                    _scan(item, ipath, hits)
+                            else:
+                                _scan(cval, cpath, hits)
+                    else:
+                        _scan(sval, spath, hits)
             else:
                 _scan(val, kpath, hits)
     elif isinstance(node, list):
@@ -1908,7 +1938,7 @@ check_agy_plugins() {
     elif [[ -n "${PYTHON_BIN}" && -n "${val_out}" ]]; then
       local val_class=""
       val_class="$("${PYTHON_BIN}" -I - "${val_out}" <<'PY' 2>/dev/null || echo "FAIL"
-import json, sys
+import json, re, sys
 
 try:
     doc = json.loads(sys.argv[1])
@@ -1931,6 +1961,7 @@ for item in findings:
     sev = str(item.get("severity", "")).lower()
     fname = str(item.get("file", ""))
     msg = str(item.get("message", ""))
+    skill_match = re.fullmatch(r"skills/([^/]+)/SKILL\.md", fname)
     if (
         sev == "warning"
         and fname == "mcp_config.json"
@@ -1939,8 +1970,8 @@ for item in findings:
         prefix_warnings += 1
     elif (
         sev == "warning"
-        and fname.startswith("skills/")
-        and fname.endswith("/SKILL.md")
+        and skill_match is not None
+        and skill_match.group(1) not in (".", "..")
         and "only the first 24000 are loaded" in msg
     ):
         skill_body_warnings += 1

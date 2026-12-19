@@ -237,6 +237,16 @@ def test_doctor_antigravity_cli_settings_exempts_permissions_deny_only(tmp_path:
             '{"permissions":{"deny":["Bash(*alpaca*)"]},"permissions":{"deny":[]}}',
             "Unable to scan",
         ),
+        (
+            "nested_deny_wrong_level",
+            json.dumps({"profile": {"permissions": {"deny": ["Bash(*alpaca*)"]}}}),
+            "profile.permissions.deny[0]",
+        ),
+        (
+            "duplicate_deny_key_in_permissions",
+            '{"permissions": {"deny": ["Bash(*alpaca*)"], "deny": []}}',
+            "Unable to scan",
+        ),
     ],
 )
 def test_doctor_antigravity_cli_settings_fails_closed_outside_permissions_deny(
@@ -373,6 +383,71 @@ def test_doctor_agy_plugin_validate_warns_on_skill_body_truncation(
                 }
             ],
         ),
+        (
+            "skill_md_missing_subdir",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_md_nested_subdirs",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/a/b/SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_md_parent_traversal",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/../x/SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_md_dot_segment",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/./SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_md_dotdot_segment",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/../SKILL.md",
+                    "message": "the body is 25000 bytes; only the first 24000 are loaded",
+                }
+            ],
+        ),
+        (
+            "skill_warning_mixed_with_unrecognized_warning",
+            [
+                {
+                    "severity": "warning",
+                    "file": "skills/gemini-api-dev/SKILL.md",
+                    "message": "the body is 46080 bytes; only the first 24000 are loaded",
+                },
+                {
+                    "severity": "warning",
+                    "file": "skills/gemini-api-dev/SKILL.md",
+                    "message": "unexpected frontmatter field detected",
+                },
+            ],
+        ),
     ],
 )
 def test_doctor_agy_plugin_validate_fails_closed_on_error_or_unknown_warning(
@@ -390,3 +465,115 @@ def test_doctor_agy_plugin_validate_fails_closed_on_error_or_unknown_warning(
     assert any(
         "agy plugin validate --strict FAILED: sample-plugin" in msg for msg in data["failures"]
     ), f"{case_id} missing plugin validate failure: {data['failures']}"
+
+
+def test_doctor_claude_sandbox_env_vars_exempts_mode_deny_only(tmp_path: Path) -> None:
+    """Root sandbox.credentials.envVars entries with mode=='deny' PASS."""
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(
+        json.dumps(
+            {
+                "fastMode": False,
+                "model": "claude-opus-5-5",
+                "sandbox": {
+                    "credentials": {
+                        "envVars": [
+                            {"name": "ALPACA_API_KEY", "mode": "deny"},
+                            {"name": "IBKR_PASSWORD", "mode": "deny"},
+                        ]
+                    }
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc == 0, f"mode=='deny' sandbox envVars falsely failed doctor: {data}"
+    assert data["verdict"] == "PASS"
+    assert data["fail_count"] == 0
+    assert data["failures"] == []
+
+
+@pytest.mark.parametrize(
+    ("case_id", "payload", "expected_fragment"),
+    [
+        (
+            "mode_allow_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {
+                    "credentials": {"envVars": [{"name": "ALPACA_API_KEY", "mode": "allow"}]}
+                },
+            },
+            "sandbox.credentials.envVars[0].name",
+        ),
+        (
+            "nested_profile_sandbox_rejected",
+            {
+                "fastMode": False,
+                "profile": {
+                    "sandbox": {
+                        "credentials": {"envVars": [{"name": "ALPACA_API_KEY", "mode": "deny"}]}
+                    }
+                },
+            },
+            "profile.sandbox.credentials.envVars[0].name",
+        ),
+        (
+            "missing_mode_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {"credentials": {"envVars": [{"name": "ALPACA_API_KEY"}]}},
+            },
+            "sandbox.credentials.envVars[0].name",
+        ),
+        (
+            "non_dict_entry_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {"credentials": {"envVars": ["ALPACA_API_KEY"]}},
+            },
+            "sandbox.credentials.envVars[0]",
+        ),
+        (
+            "key_name_bleed_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {"credentials": {"envVars": [{"mode": "deny", "alpaca_secret": "x"}]}},
+            },
+            "key:sandbox.credentials.envVars[0].alpaca_secret",
+        ),
+        (
+            "other_field_bleed_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {
+                    "credentials": {
+                        "envVars": [{"mode": "deny", "name": "SAFE_VAR", "source": "alpaca"}]
+                    }
+                },
+            },
+            "sandbox.credentials.envVars[0].source",
+        ),
+    ],
+)
+def test_doctor_claude_sandbox_env_vars_fails_closed_non_deny_or_nested(
+    tmp_path: Path,
+    case_id: str,
+    payload: dict[str, Any],
+    expected_fragment: str,
+) -> None:
+    """Non-deny, malformed, key-bleed, extra-field, or nested envVars must FAIL closed."""
+    fake_home, mock_bin = _make_clean_home(tmp_path)
+    claude_cfg = fake_home / ".claude" / "settings.json"
+    claude_cfg.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+    rc, data = _run_doctor_json(fake_home, mock_bin)
+    assert rc != 0, f"{case_id} should have failed closed: {data}"
+    assert data["verdict"] == "FAIL"
+    assert any(
+        ".claude/settings.json" in msg and expected_fragment in msg for msg in data["failures"]
+    ), f"{case_id} missing expected failure fragment {expected_fragment!r}: {data['failures']}"

@@ -39,7 +39,7 @@ Never claim a network works until ALL three checks pass:
 2. **Visual Verification:** Call `get_top_image` on the terminal `nullTOP` (or intermediate stage TOPs if output is unexpectedly black/blank) to visually confirm framing, alpha, dynamic range, and motion.
 3. **Cook-Time Profiling:** For heavy real-time chains (60 FPS budget = `16.67 ms` total frame time), run a lightweight read-only cook audit via `execute_python_script`:
    ```python
-   target = op('/project1')
+   target = op("/project1")
    stats = sorted(
        [(c.path, round(c.cookTime, 3), round(c.gpuCookTime, 3)) for c in target.findChildren(depth=3)],
        key=lambda x: x[1] + x[2],
