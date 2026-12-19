@@ -45,17 +45,26 @@ rule:
                           kind: pair
                           all:
                             - has: { field: key, regex: '^"enabled"$' }
-                            - has: { field: value, regex: '(?i)^(true|"true")$' }
+                            - has: { field: value, kind: "true" }
                       - has:
                           kind: pair
                           all:
                             - has: { field: key, regex: '^"failIfUnavailable"$' }
-                            - has: { field: value, regex: '(?i)^(true|"true")$' }
+                            - has: { field: value, kind: "true" }
                       - has:
                           kind: pair
                           all:
                             - has: { field: key, regex: '^"allowUnsandboxedCommands"$' }
-                            - has: { field: value, regex: '(?i)^(false|"false")$' }
+                            - has: { field: value, kind: "false" }
+                      - has:
+                          kind: pair
+                          all:
+                            - has: { field: key, regex: '^"autoAllowBashIfSandboxed"$' }
+                            - has:
+                                field: value
+                                any:
+                                  - kind: "true"
+                                  - kind: "false"
         - not:
             has:
               kind: pair
@@ -73,6 +82,7 @@ rule:
                             kind: array
                             has:
                               kind: string
+                              regex: '^".*\S.*"$'
 ---
 id: no-claude-sandbox-fail-open-json
 language: json

@@ -37,31 +37,73 @@ def test_cli_native_guard_ruleset_schema() -> None:
         )
 
 
+def _loads_no_duplicate_keys(raw: str) -> dict[str, object]:
+    def _hook(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        out: dict[str, object] = {}
+        for k, v in pairs:
+            if k in out:
+                raise ValueError(f"Duplicate JSON key: {k!r}")
+            out[k] = v
+        return out
+
+    loaded = json.loads(raw, object_pairs_hook=_hook)
+    assert isinstance(loaded, dict)
+    return loaded
+
+
 def test_claude_settings_and_codeowners_contracts() -> None:
     settings_path = REPO_ROOT / ".claude" / "settings.json"
     assert settings_path.is_file()
-    cfg = json.loads(settings_path.read_text(encoding="utf-8"))
+    cfg = _loads_no_duplicate_keys(settings_path.read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        _loads_no_duplicate_keys('{"sandbox": {}, "sandbox": {}}')
 
     assert "hooks" not in cfg, ".claude/settings.json must not define repo-level hooks"
     perms = cfg.get("permissions", {})
+    assert isinstance(perms, dict)
     assert perms.get("defaultMode") == "bypassPermissions"
     assert perms.get("ask") == []
-    deny = set(perms.get("deny", []))
+    deny_list = perms.get("deny", [])
+    assert isinstance(deny_list, list)
+    assert len(deny_list) == len(set(deny_list)) == 56, (
+        f"Expected 56 unique deny entries, got len={len(deny_list)} unique={len(set(deny_list))}"
+    )
+    assert not any("~/" in entry for entry in deny_list), (
+        "Project .claude/settings.json must not contain tilde (~/) deny paths (AGENTS.md)"
+    )
 
-    required_denies = {
+    expected_denies = {
         "Read(.env)",
         "Read(.env.*)",
         "Read(**/.env)",
         "Read(**/.env.*)",
+        "Edit(.env)",
+        "Edit(.env.*)",
+        "Edit(**/.env)",
+        "Edit(**/.env.*)",
+        "Write(.env)",
+        "Write(.env.*)",
+        "Write(**/.env)",
+        "Write(**/.env.*)",
+        "Read(age.txt)",
         "Read(**/age.txt)",
         "Read(**/.config/fnox/age.txt)",
-        "Read(~/.ssh/**)",
-        "Edit(~/.ssh/**)",
-        "Write(~/.ssh/**)",
-        "Read(~/.gemini/config/config.json)",
-        "Read(~/.codex/auth.json)",
-        "Read(~/Documents/upstream/**)",
-        "Edit(~/Documents/upstream/**)",
+        "Edit(age.txt)",
+        "Edit(**/age.txt)",
+        "Write(age.txt)",
+        "Write(**/age.txt)",
+        "Read(**/.ssh/**)",
+        "Edit(**/.ssh/**)",
+        "Write(**/.ssh/**)",
+        "Read(**/.gemini/config/config.json)",
+        "Edit(**/.gemini/config/config.json)",
+        "Write(**/.gemini/config/config.json)",
+        "Read(**/.codex/auth.json)",
+        "Edit(**/.codex/auth.json)",
+        "Write(**/.codex/auth.json)",
+        "Read(**/Documents/upstream/**)",
+        "Edit(**/Documents/upstream/**)",
+        "Write(**/Documents/upstream/**)",
         "Bash(*:4001*)",
         "Bash(*:4002*)",
         "Bash(*:7496*)",
@@ -76,6 +118,7 @@ def test_claude_settings_and_codeowners_contracts() -> None:
         "Bash(*git*push*--force*)",
         "Bash(*git*push* -f*)",
         "Bash(*git*push* +*)",
+        "Bash(*--no-verify*)",
         "Bash(gh pr merge *)",
         "Bash(gh api *merge*)",
         "Edit(.claude/settings*.json)",
@@ -87,8 +130,7 @@ def test_claude_settings_and_codeowners_contracts() -> None:
         "Write(.claude/hooks/**)",
         "Write(/.claude/hooks/**)",
     }
-    missing = sorted(required_denies - deny)
-    assert not missing, f".claude/settings.json missing required deny entries: {missing}"
+    assert set(deny_list) == expected_denies
 
     sandbox = cfg.get("sandbox", {})
     assert sandbox.get("enabled") is True
@@ -272,6 +314,125 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
     assert "no-claude-unharnessed-bypass-permissions-json" in empty_deny_out, (
         f"Expected unharnessed bypass rule on empty deny list; got:\n{empty_deny_out}"
     )
+
+    # 4b. Blank/whitespace-only deny entries and stringified sandbox booleans under
+    # bypassPermissions must BOTH fail closed as unharnessed.
+    for case_name, payload in (
+        (
+            "blank_deny",
+            {
+                "sandbox": {
+                    "enabled": True,
+                    "failIfUnavailable": True,
+                    "allowUnsandboxedCommands": False,
+                    "autoAllowBashIfSandboxed": True,
+                },
+                "permissions": {
+                    "defaultMode": "bypassPermissions",
+                    "deny": ["", "   "],
+                    "ask": [],
+                },
+            },
+        ),
+        (
+            "stringified_sandbox_booleans",
+            {
+                "sandbox": {
+                    "enabled": "true",
+                    "failIfUnavailable": "true",
+                    "allowUnsandboxedCommands": "false",
+                    "autoAllowBashIfSandboxed": "true",
+                },
+                "permissions": {
+                    "defaultMode": "bypassPermissions",
+                    "deny": ["Bash(git clean *)"],
+                    "ask": [],
+                },
+            },
+        ),
+    ):
+        hidden_settings.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        strict_proc = subprocess.run(
+            [
+                ast_grep_bin,
+                "scan",
+                "--config",
+                str(tmp_path / "sgconfig.yml"),
+                "--no-ignore",
+                "hidden",
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        strict_out = strict_proc.stdout + strict_proc.stderr
+        assert strict_proc.returncode != 0, f"Expected {case_name} to fail closed"
+        assert "no-claude-unharnessed-bypass-permissions-json" in strict_out, (
+            f"Expected unharnessed bypass rule on {case_name}; got:\n{strict_out}"
+        )
+
+    # 4c. Individual missing-key matrix: omitting sandbox or any of the 4 required flags
+    # under bypassPermissions must fail closed.
+    base_sandbox = {
+        "enabled": True,
+        "failIfUnavailable": True,
+        "allowUnsandboxedCommands": False,
+        "autoAllowBashIfSandboxed": True,
+    }
+    missing_cases: list[tuple[str, dict[str, object]]] = [
+        (
+            "missing_sandbox",
+            {
+                "permissions": {
+                    "defaultMode": "bypassPermissions",
+                    "deny": ["Bash(git clean *)"],
+                    "ask": [],
+                },
+            },
+        ),
+    ]
+    for omitted_key in (
+        "enabled",
+        "failIfUnavailable",
+        "allowUnsandboxedCommands",
+        "autoAllowBashIfSandboxed",
+    ):
+        sb_copy = {k: v for k, v in base_sandbox.items() if k != omitted_key}
+        missing_cases.append(
+            (
+                f"missing_{omitted_key}",
+                {
+                    "sandbox": sb_copy,
+                    "permissions": {
+                        "defaultMode": "bypassPermissions",
+                        "deny": ["Bash(git clean *)"],
+                        "ask": [],
+                    },
+                },
+            )
+        )
+    for case_name, payload in missing_cases:
+        hidden_settings.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        miss_proc = subprocess.run(
+            [
+                ast_grep_bin,
+                "scan",
+                "--config",
+                str(tmp_path / "sgconfig.yml"),
+                "--no-ignore",
+                "hidden",
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        miss_out = miss_proc.stdout + miss_proc.stderr
+        assert miss_proc.returncode != 0, f"Expected {case_name} to fail closed"
+        assert "no-claude-unharnessed-bypass-permissions-json" in miss_out, (
+            f"Expected unharnessed bypass rule on {case_name}; got:\n{miss_out}"
+        )
 
     # 5. String-typed "true"/"false" variants (incl. failIfUnavailable: "false") must fail closed.
     hidden_settings.write_text(
