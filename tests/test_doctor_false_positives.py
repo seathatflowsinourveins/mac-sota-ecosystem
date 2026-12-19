@@ -522,6 +522,42 @@ def test_doctor_claude_sandbox_env_vars_exempts_mode_deny_only(tmp_path: Path) -
             },
             "profile.sandbox.credentials.envVars[0].name",
         ),
+        (
+            "missing_mode_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {"credentials": {"envVars": [{"name": "ALPACA_API_KEY"}]}},
+            },
+            "sandbox.credentials.envVars[0].name",
+        ),
+        (
+            "non_dict_entry_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {"credentials": {"envVars": ["ALPACA_API_KEY"]}},
+            },
+            "sandbox.credentials.envVars[0]",
+        ),
+        (
+            "key_name_bleed_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {"credentials": {"envVars": [{"mode": "deny", "alpaca_secret": "x"}]}},
+            },
+            "key:sandbox.credentials.envVars[0].alpaca_secret",
+        ),
+        (
+            "other_field_bleed_rejected",
+            {
+                "fastMode": False,
+                "sandbox": {
+                    "credentials": {
+                        "envVars": [{"mode": "deny", "name": "SAFE_VAR", "source": "alpaca"}]
+                    }
+                },
+            },
+            "sandbox.credentials.envVars[0].source",
+        ),
     ],
 )
 def test_doctor_claude_sandbox_env_vars_fails_closed_non_deny_or_nested(
@@ -530,7 +566,7 @@ def test_doctor_claude_sandbox_env_vars_fails_closed_non_deny_or_nested(
     payload: dict[str, Any],
     expected_fragment: str,
 ) -> None:
-    """mode != 'deny' or nested sandbox.credentials.envVars must FAIL closed."""
+    """Non-deny, malformed, key-bleed, extra-field, or nested envVars must FAIL closed."""
     fake_home, mock_bin = _make_clean_home(tmp_path)
     claude_cfg = fake_home / ".claude" / "settings.json"
     claude_cfg.write_text(json.dumps(payload) + "\n", encoding="utf-8")
