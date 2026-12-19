@@ -121,8 +121,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 31022,
-      "sha256": "21f0a29b6a177130136e2817c2c2192cbca25b561cdbc7a51f529d1b3db12ff4"
+      "bytes": 31323,
+      "sha256": "36e5c76e9cac93c897e2571ea327ccf1a5e461d2c62d1ec88f808b9489ef48a7"
     },
     {
       "id": "ADR-0003",
@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 26590,
-      "sha256": "eb0b49205acea406dc39228e6ae0f394da8ef7d39514c469488d62205657d009"
+      "bytes": 26892,
+      "sha256": "e30e213cedf31353103f2cc7ab3f989de721141b821e4616d6a224a55ec4aedd"
     },
     {
       "id": "ADR-0006",
@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 35914,
-      "sha256": "403e4389c5b0e249c9a969b36888b826f151c43954b4f33bdfa7c4b1e6c6064c"
+      "bytes": 36111,
+      "sha256": "7b49d5f97d46a581867d0f6881768e769c070377d8ca186087218e578658c92e"
     }
   ],
   "plugins": [
@@ -373,7 +373,7 @@
   "pyproject_groups": {
     "cloud": [
       "dbos==3.7.0",
-      "pydantic-ai==2.79.0"
+      "pydantic-ai==2.81.0"
     ],
     "dev": [
       "hypothesis>=6.170.24",
@@ -394,7 +394,7 @@
     "genai-eval": [
       "opentelemetry-api==1.45.2",
       "opentelemetry-sdk==1.45.2",
-      "pydantic-ai-slim==2.79.0",
+      "pydantic-ai-slim==2.81.0",
       "pydantic>=2.14.4"
     ],
     "research": [
@@ -403,7 +403,7 @@
       "gepa>=0.1.4",
       "inspect-ai>=0.3.297",
       "marimo>=0.26.1",
-      "mlflow>=3.18.0",
+      "mlflow>=3.18.1",
       "optuna-dashboard>=0.21.0",
       "optuna>=5.1.0",
       "polars>=2.2.0",
@@ -466,13 +466,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 19156,
-      "sha256": "c636c80627b68158493c1442d466526810cd9766eedcfada9497816ba6d2df19"
+      "bytes": 19673,
+      "sha256": "4407ed6a2f9c15af9510d49319c515243d7635957d734d982c2ffe4194f4512e"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 20774,
-      "sha256": "54400b11e3178b3e0d4df530de5cea80d0f3f0f5962acf2ccbec1be99f297f05"
+      "sha256": "35340a83f0e46dd09810c951890d7feb8ac2a863fbacc7ed7fce3b9e5b1625b7"
     },
     {
       "path": "core/CHARTER.md",
@@ -526,8 +526,8 @@
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 31022,
-      "sha256": "21f0a29b6a177130136e2817c2c2192cbca25b561cdbc7a51f529d1b3db12ff4"
+      "bytes": 31323,
+      "sha256": "36e5c76e9cac93c897e2571ea327ccf1a5e461d2c62d1ec88f808b9489ef48a7"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -541,8 +541,8 @@
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 26590,
-      "sha256": "eb0b49205acea406dc39228e6ae0f394da8ef7d39514c469488d62205657d009"
+      "bytes": 26892,
+      "sha256": "e30e213cedf31353103f2cc7ab3f989de721141b821e4616d6a224a55ec4aedd"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 35914,
-      "sha256": "403e4389c5b0e249c9a969b36888b826f151c43954b4f33bdfa7c4b1e6c6064c"
+      "bytes": 36111,
+      "sha256": "7b49d5f97d46a581867d0f6881768e769c070377d8ca186087218e578658c92e"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -752,7 +752,7 @@
     {
       "path": "pyproject.toml",
       "bytes": 1992,
-      "sha256": "b6f588b90cf1d3ca894259ab5dbc0f7863c1b176437265dceee0379211f24df5"
+      "sha256": "659bd0261d6476257ffaf2979fb5a2f7e881bf3f0dfa0e8af15c4f0ee1e4a2a2"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -896,8 +896,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 236971,
-      "sha256": "55d0c96fe92620a708b3197bdbe4512641c4826d1d59922a696dc8459daba7cc"
+      "bytes": 236967,
+      "sha256": "e651d390f96e7ec3dc40bd5dd11435ca8da8170cec41c1657cd4336347edfcbb"
     },
     {
       "path": "zensical.toml",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "185118f5f28c5409c9aaa9ee0b6b40adcc1a8cdf974595748ddfe5976f540670"
+  "corpus_sha256": "0131ab9b961b0a062cb97d573cce87537ba9cbb4f2f4c566c465408dbcb18594"
 }
