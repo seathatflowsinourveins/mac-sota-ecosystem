@@ -38,7 +38,35 @@ rule:
   all:
     - kind: pair
     - has: { field: key, regex: '^"allowUnsandboxedCommands"$' }
-    - has: { field: value, regex: '^true$' }
+    - has: { field: value, regex: '^(true|"true")$' }
+---
+id: no-claude-sandbox-disabled-json
+language: json
+severity: error
+message: Claude Code settings must not set sandbox.enabled to false; keep OS-level sandboxing enabled.
+ignores:
+  - 'tests/**'
+  - 'docs/**'
+  - 'rules/**'
+  - '.venv/**'
+  - '.git/**'
+  - '.cache/**'
+  - '.pytest_cache/**'
+  - '.ruff_cache/**'
+  - '.hypothesis/**'
+  - 'site/**'
+rule:
+  all:
+    - kind: pair
+    - has: { field: key, regex: '^"sandbox"$' }
+    - has:
+        field: value
+        kind: object
+        has:
+          kind: pair
+          all:
+            - has: { field: key, regex: '^"enabled"$' }
+            - has: { field: value, regex: '^(false|"false")$' }
 ---
 id: no-banned-wrapper-hooks-json
 language: json

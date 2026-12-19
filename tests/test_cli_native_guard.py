@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_RULE_IDS = {
     "no-claude-bypass-permissions-json",
     "no-claude-unsandboxed-commands-json",
+    "no-claude-sandbox-disabled-json",
     "no-banned-wrapper-hooks-json",
 }
 
@@ -144,6 +145,7 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
         json.dumps(
             {
                 "sandbox": {"enabled": True, "allowUnsandboxedCommands": False},
+                "otherPlugin": {"enabled": False},
                 "permissions": {"defaultMode": "auto", "deny": ["Read(.env)"], "ask": []},
             },
             indent=2,
@@ -170,11 +172,11 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
         f"{pos_proc.stdout}\n{pos_proc.stderr}"
     )
 
-    # 3. Negative fixtures in hidden .claude/settings.json must trigger all 3 rules.
+    # 3. Negative fixtures in hidden .claude/settings.json must trigger all 4 rules.
     hidden_settings.write_text(
         json.dumps(
             {
-                "sandbox": {"allowUnsandboxedCommands": True},
+                "sandbox": {"enabled": False, "allowUnsandboxedCommands": True},
                 "permissions": {"defaultMode": "bypassPermissions"},
                 "hooks": {
                     "PreToolUse": [
@@ -211,7 +213,39 @@ def test_cli_native_guard_positive_negative_and_live_hidden_scan(tmp_path: Path)
             f"Expected {rule_id} to trigger on hidden .claude/settings.json; got:\n{neg_hidden_out}"
         )
 
-    # 4. Also verify oh-my-codex and claude-flow individually trigger no-banned-wrapper-hooks-json.
+    # 4. String-typed "true"/"false" variants must also fail closed.
+    hidden_settings.write_text(
+        json.dumps(
+            {
+                "sandbox": {"enabled": "false", "allowUnsandboxedCommands": "true"},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    str_neg_proc = subprocess.run(
+        [
+            ast_grep_bin,
+            "scan",
+            "--config",
+            str(tmp_path / "sgconfig.yml"),
+            "--no-ignore",
+            "hidden",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    str_neg_out = str_neg_proc.stdout + str_neg_proc.stderr
+    assert str_neg_proc.returncode != 0
+    for rule_id in ("no-claude-unsandboxed-commands-json", "no-claude-sandbox-disabled-json"):
+        assert rule_id in str_neg_out, (
+            f"Expected {rule_id} to trigger on string-typed boolean; got:\n{str_neg_out}"
+        )
+
+    # 5. Also verify oh-my-codex and claude-flow individually trigger no-banned-wrapper-hooks-json.
     for wrapper in ("oh-my-codex", "claude-flow"):
         hidden_settings.write_text(
             json.dumps({"mcpServers": {"bad": {"command": wrapper}}}, indent=2) + "\n",
