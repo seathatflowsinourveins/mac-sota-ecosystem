@@ -832,10 +832,10 @@ def test_owner_rule4_dual_workhorse_bmad_ban_and_runtime_pin_parity() -> None:
     ):
         assert tok in adr4, f"ADR-0004 missing {tok!r}"
     for tok in (
-        "2.1.348",
+        "2.1.352",
         "0.177.3",
-        "1.5.30",
-        "1.4.312",
+        "1.6.0",
+        "1.4.314",
         "2.5.1",
         "19.6.0",
         "1.9.0",
@@ -1637,9 +1637,7 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
-        )
+        cli_body = 'if [ "${1:-}" = --version ]; then echo 1.6.0; fi\n' if cli_name == "agy" else ""
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
@@ -1837,9 +1835,7 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
-        )
+        cli_body = 'if [ "${1:-}" = --version ]; then echo 1.6.0; fi\n' if cli_name == "agy" else ""
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 

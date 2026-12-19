@@ -34,13 +34,13 @@ readonly OLLAMA_NUM_PARALLEL_CAP="1"
 readonly CODEX_DEFAULT_MODEL="gpt-6.3-astra"
 readonly CODEX_DEFAULT_REASONING_EFFORT="high"
 readonly CODEX_DEFAULT_SERVICE_TIER="default"
-# Recorded Mac upstream-stable interactive harness baselines (2026-12-16; 7-kept-runtime parity, ADR-0004).
+# Recorded Mac upstream-stable interactive harness baselines (2026-12-19; 7-kept-runtime parity, ADR-0004).
 # Harnesses follow upstream stable per machine (NOT 7-day lockfile promotions); drift emits WARN (never fatal FAIL).
-readonly RECORDED_MAC_AGY_VERSION="1.5.30"
+readonly RECORDED_MAC_AGY_VERSION="1.6.0"
 readonly RECORDED_MAC_CODEX_VERSION="0.177.3"
 readonly RECORDED_MAC_OPENCODE_VERSION="2.5.1"
-readonly RECORDED_MAC_CLAUDE_VERSION="2.1.348"
-readonly RECORDED_MAC_ORCA_VERSION="1.4.312"
+readonly RECORDED_MAC_CLAUDE_VERSION="2.1.352"
+readonly RECORDED_MAC_ORCA_VERSION="1.4.314"
 readonly RECORDED_MAC_OMP_VERSION="19.6.0"
 readonly RECORDED_MAC_HERMES_VERSION="1.0.0"
 readonly RECORDED_MAC_GEMINI_CLI_VERSION="0.72.0"

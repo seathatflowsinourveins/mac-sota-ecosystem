@@ -96,9 +96,7 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "skillevaluator",
     ):
         cli_path = mock_bin / cli_name
-        cli_body = (
-            'if [ "${1:-}" = --version ]; then echo 1.5.30; fi\n' if cli_name == "agy" else ""
-        )
+        cli_body = 'if [ "${1:-}" = --version ]; then echo 1.6.0; fi\n' if cli_name == "agy" else ""
         cli_path.write_text(f"#!/usr/bin/env bash\n{cli_body}exit 0\n", encoding="utf-8")
         cli_path.chmod(0o755)
 
@@ -526,10 +524,10 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
     manifest = practice / "plugin.json"
     stamp = fake_home / ".local/state/mac-sota/agy-sota-practice.commit-sha"
     stamp.parent.mkdir(parents=True)
-    # AGY PR #109 governance revision is 1cda3d75cafb6491ceb4b8b856e9832aad536efb;
-    # PR #109 agy-sota-practice v3.5.0 plugin-stamp pins tree cc9a9a39.
-    version = "3.5.0"
-    sha = "1cda3d75cafb6491ceb4b8b856e9832aad536efb"  # PR #109 plugin-bump commit
+    # AGY PR #114 governance revision is d4340680d3a5a6bebf821a4a8ccce162cf95bd3a;
+    # PR #114 agy-sota-practice v3.6.0 plugin-stamp pins tree bca8f489.
+    version = "3.6.0"
+    sha = "d4340680d3a5a6bebf821a4a8ccce162cf95bd3a"  # PR #114 plugin-bump commit
     manifest.write_text(json.dumps({"version": version}) + "\n", encoding="utf-8")
     stamp.write_text(sha + "\n", encoding="utf-8")
 
@@ -658,7 +656,7 @@ def test_doctor_checks_practice_version_and_commit_independently(tmp_path: Path)
 
 
 def test_agy_cli_pin_parity_and_mismatch_warning(tmp_path: Path) -> None:
-    version = "1.5.30"
+    version = "1.6.0"
     for name in (
         "README.md",
         "UPSTREAM.md",
@@ -681,11 +679,11 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
 ) -> None:
     fake_home, mock_bin = _make_clean_home(tmp_path)
     matching_mocks = {
-        "agy": "1.5.30",
+        "agy": "1.6.0",
         "codex": "codex-cli 0.177.3",
         "opencode": "opencode v2.5.1",
-        "claude": "2.1.348 (Claude Code)",
-        "orca": "1.4.312",
+        "claude": "2.1.352 (Claude Code)",
+        "orca": "1.4.314",
         "gemini": "0.72.0",
     }
     for bin_name, version_str in matching_mocks.items():
@@ -722,7 +720,7 @@ def test_doctor_interactive_harness_baselines_pass_and_drift_warns_not_fails(
     assert data_drift["verdict"] == "PASS"
     assert data_drift["fail_count"] == 0
     assert data_drift["warn_count"] == 2
-    assert any("orca CLI" in msg and "1.4.312" in msg for msg in data_drift["warnings"])
+    assert any("orca CLI" in msg and "1.4.314" in msg for msg in data_drift["warnings"])
     assert any("codex CLI" in msg and "0.177.3" in msg for msg in data_drift["warnings"])
 
 
@@ -750,7 +748,7 @@ def test_doctor_agy_plugin_validate_prefix_warning_warns_while_errors_fail_close
     agy_bin = mock_bin / "agy"
     agy_bin.write_text(
         "#!/usr/bin/env bash\n"
-        'if [ "${1:-}" = --version ]; then echo 1.5.30; exit 0; fi\n'
+        'if [ "${1:-}" = --version ]; then echo 1.6.0; exit 0; fi\n'
         'if [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
         "  cat <<'JSON_EOF'\n"
         f"{prefix_warn_payload}\n"
@@ -786,7 +784,7 @@ def test_doctor_agy_plugin_validate_prefix_warning_warns_while_errors_fail_close
     )
     agy_bin.write_text(
         "#!/usr/bin/env bash\n"
-        'if [ "${1:-}" = --version ]; then echo 1.5.30; exit 0; fi\n'
+        'if [ "${1:-}" = --version ]; then echo 1.6.0; exit 0; fi\n'
         'if [ "${1:-}" = plugin ] && [ "${2:-}" = validate ]; then\n'
         "  cat <<'JSON_EOF'\n"
         f"{err_payload}\n"
