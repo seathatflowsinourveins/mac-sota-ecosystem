@@ -66,7 +66,7 @@ Commands:
           [--base-ref origin/main] [--memory-high 16G] [--memory-max 24G] [--cpu-quota 800%] [--readonly]
   tmux-job --id <id> --cmd <shell-cmd>    Detached tmux job in an isolated remote project worktree
            [--base-ref origin/main] [--readonly]
-  portal-tunnel start|stop|status         Manage SSH LocalForward tunnel (1420,8000,6900,4213,2718; zero broker ports)
+  portal-tunnel start|stop|status         Manage SSH LocalForward tunnel (1420,8000,6900,4213; zero broker ports)
   sync-mirror                             Bounded read-only mirror of NOESIS_MANIFESTS_ROOT (native_dashboard, H111..H113, persymbol_e2e) & tearsheets
   queue-add --id <id> --cmd <shell-cmd>   Append offline job intent to ~/.local/state/noesis-queue/pending_jobs.jsonl
             [--kind systemd|tmux] [--base-ref origin/main] [--readonly]
@@ -209,7 +209,7 @@ import sys
 forbidden_ports = {"4001", "4002", "7496", "7497", "8796", "8798", "9223"}
 forbidden_airplay_ports = {"5000", "7000"}
 forbidden_studio_ports = {"9981", "9870", "9876", "13316", "9877", "57120", "57110"}
-allowed_portal_ports = {"1420", "8000", "6900", "4213", "2718"}
+allowed_portal_ports = {"1420", "8000", "6900", "4213"}
 loopback = {"127.0.0.1", "localhost", "::1"}
 
 def is_forbidden_broker_host(host: str) -> bool:
