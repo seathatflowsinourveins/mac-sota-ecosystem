@@ -642,7 +642,7 @@ def _unquote_yaml_scalar(raw: str) -> str:
 def parse_workflow_steps(
     wf_text: str,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, str, str, str]]]:
-    """Pure-stdlib GitHub Actions job/step parser for `uses:`, `with:`, and `env:`."""
+    """Pure-stdlib GitHub Actions job/step parser for Action inputs and literal run blocks."""
     steps: list[dict[str, Any]] = []
     uses_entries: list[tuple[int, str, str, str]] = []
 
@@ -656,6 +656,7 @@ def parse_workflow_steps(
     sub_block: str | None = None
     sub_indent: int | None = None
     block_scalar_indent: int | None = None
+    run_lines: list[str] | None = None
 
     for lineno, raw_line in enumerate(wf_text.splitlines(), start=1):
         stripped = raw_line.strip()
@@ -665,8 +666,11 @@ def parse_workflow_steps(
 
         if block_scalar_indent is not None:
             if indent > block_scalar_indent:
+                if run_lines is not None:
+                    run_lines.append(stripped)
                 continue
             block_scalar_indent = None
+            run_lines = None
 
         if indent == 0:
             if re.match(r"^jobs:\s*(?:#.*)?$", stripped):
@@ -779,6 +783,14 @@ def parse_workflow_steps(
                 sub_block = sub_m.group(1)
                 sub_indent = effective_indent
                 continue
+
+            if step_indent is not None and effective_indent == step_indent + 2:
+                kv = _YAML_KV_RE.match(effective_stripped)
+                if kv and kv.group(1) == "run" and kv.group(2) in ("|", "|-"):
+                    run_lines = []
+                    current_step["run"] = run_lines
+                elif kv and kv.group(1) in ("shell", "if", "continue-on-error"):
+                    current_step[kv.group(1)] = _unquote_yaml_scalar(kv.group(2))
 
         if _YAML_BLOCK_SCALAR_RE.match(effective_stripped):
             block_scalar_indent = effective_indent
@@ -1204,17 +1216,48 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     f"{wf_name!r}, but {wf_name!r} does not use it"
                 )
 
+    # The CLI is MIT licensed. Reject the separately licensed Action even if re-registered.
+    for action_repo in pinned_actions:
+        if action_repo.casefold() == f"{pins['gitleaks']['repo']}-action".casefold():
+            errors.append(f"UPSTREAM.md: use the pinned CLI instead of {action_repo}")
+
+    expected_scan = [
+        "set -euo pipefail",
+        f'test "$(gitleaks version)" = "{pins["gitleaks"]["version"]}"',
+        'gitleaks git --redact --config .gitleaks.toml --no-banner --log-opts="--all" .',
+        "gitleaks dir --redact --config .gitleaks.toml --no-banner .",
+    ]
+    full_history = installed = scanned = False
+    for step in ci_steps:
+        if (
+            step["job"] != "linux-gates"
+            or "if" in step
+            or step.get("continue-on-error", "false") != "false"
+        ):
+            continue
+        action = (step["uses_target"] or "").partition("@")[0]
+        inputs = step["with"]
+        if action == "actions/checkout":
+            full_history = inputs.get("fetch-depth") == "0"
+        elif action == "jdx/mise-action":
+            installed = (
+                full_history
+                and inputs.get("install", "true") == "true"
+                and "gitleaks" in inputs.get("install_args", "").split()
+            )
+        elif installed and step.get("shell") == "bash" and step.get("run") == expected_scan:
+            scanned = True
+    if not scanned:
+        errors.append(
+            f"ci.yml (job linux-gates): require full checkout, mise install of gitleaks "
+            f"{pins['gitleaks']['version']} and both redacted CLI scans in order"
+        )
+
     # Validate EVERY job/step tool version pin in .github/workflows/ci.yml
     # (prevents a stale second job or second step from passing via a single substring match).
     ci_tool_expectations: dict[str, tuple[str, str, str, str]] = {
         "astral-sh/setup-uv": ("with", "version", str(pins["uv"]["version"]), "uv"),
         "jdx/mise-action": ("with", "version", str(pins["mise"]["version"]), "mise"),
-        "gitleaks/gitleaks-action": (
-            "env",
-            "GITLEAKS_VERSION",
-            str(pins["gitleaks"]["version"]),
-            "gitleaks",
-        ),
         "zizmorcore/zizmor-action": ("with", "version", str(pins["zizmor"]["version"]), "zizmor"),
         "aquasecurity/trivy-action": (
             "with",

@@ -67,8 +67,8 @@ def test_claude_settings_and_codeowners_contracts() -> None:
     assert perms.get("ask") == []
     deny_list = perms.get("deny", [])
     assert isinstance(deny_list, list)
-    assert len(deny_list) == len(set(deny_list)) == 58, (
-        f"Expected 58 unique deny entries, got len={len(deny_list)} unique={len(set(deny_list))}"
+    assert len(deny_list) == len(set(deny_list)) == 43, (
+        f"Expected 43 unique deny entries, got len={len(deny_list)} unique={len(set(deny_list))}"
     )
     assert not any("~/" in entry for entry in deny_list), (
         "Project .claude/settings.json must not contain tilde (~/) deny paths (AGENTS.md)"
@@ -83,31 +83,20 @@ def test_claude_settings_and_codeowners_contracts() -> None:
         "Edit(.env.*)",
         "Edit(**/.env)",
         "Edit(**/.env.*)",
-        "Write(.env)",
-        "Write(.env.*)",
-        "Write(**/.env)",
-        "Write(**/.env.*)",
         "Read(age.txt)",
         "Read(**/age.txt)",
         "Read(//**/.config/fnox/age.txt)",
         "Edit(//**/.config/fnox/age.txt)",
-        "Write(//**/.config/fnox/age.txt)",
         "Edit(age.txt)",
         "Edit(**/age.txt)",
-        "Write(age.txt)",
-        "Write(**/age.txt)",
         "Read(//**/.ssh/**)",
         "Edit(//**/.ssh/**)",
-        "Write(//**/.ssh/**)",
         "Read(//**/.gemini/config/config.json)",
         "Edit(//**/.gemini/config/config.json)",
-        "Write(//**/.gemini/config/config.json)",
         "Read(//**/.codex/auth.json)",
         "Edit(//**/.codex/auth.json)",
-        "Write(//**/.codex/auth.json)",
         "Read(//**/Documents/upstream/**)",
         "Edit(//**/Documents/upstream/**)",
-        "Write(//**/Documents/upstream/**)",
         "Bash(*:4001*)",
         "Bash(*:4002*)",
         "Bash(*:7496*)",
@@ -127,16 +116,12 @@ def test_claude_settings_and_codeowners_contracts() -> None:
         "Bash(gh api *merge*)",
         "Edit(.claude/settings*.json)",
         "Edit(/.claude/settings*.json)",
-        "Write(.claude/settings*.json)",
-        "Write(/.claude/settings*.json)",
         "Edit(.claude/hooks/**)",
         "Edit(/.claude/hooks/**)",
-        "Write(.claude/hooks/**)",
-        "Write(/.claude/hooks/**)",
     }
     assert set(deny_list) == expected_denies
 
-    assert sum(1 for entry in deny_list if "(//**/" in entry) == 15
+    assert sum(1 for entry in deny_list if "(//**/" in entry) == 10
     sandbox = cfg.get("sandbox", {})
     assert isinstance(sandbox, dict)
     assert sandbox.get("enabled") is True

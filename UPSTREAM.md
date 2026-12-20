@@ -54,7 +54,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M6** | `ruff` | [astral-sh/ruff](https://github.com/astral-sh/ruff) | MIT | `0.17.7` | Fast Python linter & formatter (`8.44d`, `2026-12-10T16:21:38Z`, `0` yanks; `0.17.8` held `1.41d`) |
 | **M6** | `ty` | [astral-sh/ty](https://github.com/astral-sh/ty) | MIT | `1.4.0` | Fast Rust Python static type checker (`8.23d`, `2026-12-10T21:25:31Z`, `0` yanks; `1.5.0` held `1.69d`) |
 | **M6** | `ast-grep` | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep) | MIT | `0.51.3` | Structural AST rule scanner (`sgconfig.yml`) |
-| **M6** | `gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | MIT | `8.30.1` | Secret leak detector (working tree & git history) |
+| **M6** | `gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | MIT | `8.30.1` | Linux CI runs the mise-pinned CLI with redaction for all refs (`git`) and the working tree (`dir`) |
 | **M6** | `trivy` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | Apache-2.0 | `0.77.0` | Filesystem CVE, misconfig, secret & SPDX license scanner |
 | **M6** | `zizmor` | [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor) | MIT | `1.33.1` | GitHub Actions static security auditor (`--persona=pedantic`) |
 | **M6** | `osv-scanner` | [google/osv-scanner](https://github.com/google/osv-scanner) | Apache-2.0 | `2.7.1` | OSV lockfile vulnerability scanner (`uv.lock`; `.github/osv-scanner.toml` records time-bounded transitive exceptions `CVE-2025-69872` / `GHSA-w8v5-vhqr-4h9v` on `diskcache==5.6.3` until `2027-02-28` and `PYSEC-2026-4403..4406` on `orjson==3.13.0` until `2027-01-15`) |
@@ -85,13 +85,14 @@ Commit-pinned OSI Agent Skills tracked in [`UPSTREAM_MAP.toml`](./UPSTREAM_MAP.t
 
 ## Pinned GitHub Actions
 
+The two workflows use seven distinct SHA-pinned Actions.
+
 | Action | Pinned Tag | 40-Char Commit SHA | Workflows |
 | :--- | :--- | :--- | :--- |
 | `step-security/harden-runner` | `v2.24.0` | `a0aec960f8e7f7f2a0335a089fb53d28a4bedeab` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `astral-sh/setup-uv` | `v10.4.2` | `36300bab3f61b84e19f32b6bd26b7897f3c7e951` | `ci.yml` |
 | `jdx/mise-action` | `v5.5.0` | `7e2b3c3d1450331892809a84e22e30e3f52c1e92` | `ci.yml` |
-| `gitleaks/gitleaks-action` | `v3.0.0` | `e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e` | `ci.yml` |
 | `zizmorcore/zizmor-action` | `v0.9.2` | `1b4550e929643b8b26a62303c6bd64814271a4f1` | `ci.yml` |
 | `aquasecurity/trivy-action` | `v0.36.0` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` | `ci.yml` |
 | `actions/upload-artifact` | `v7.0.2` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | `weekly-upstream-drift.yml` |

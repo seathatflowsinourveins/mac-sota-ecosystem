@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 36111,
-      "sha256": "7b49d5f97d46a581867d0f6881768e769c070377d8ca186087218e578658c92e"
+      "bytes": 36995,
+      "sha256": "7a56e0bc55f0f99bad94cddd55a685a1960c85e3b3d848d52be0fe722206e321"
     }
   ],
   "plugins": [
@@ -441,8 +441,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 10228,
-      "sha256": "fd79991d1e422ccac82e71c0084f0451f7b35634e06c178b9d2e4f7c635794ca"
+      "bytes": 10218,
+      "sha256": "3f2ab71bfe6db963a1a5ad7a575266a1d7955ea8eab3671104169b1b7c2e3dc4"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -466,8 +466,8 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 19673,
-      "sha256": "4407ed6a2f9c15af9510d49319c515243d7635957d734d982c2ffe4194f4512e"
+      "bytes": 19682,
+      "sha256": "45b86c61df6e64bfdfbdda4ecabe3cb3f54328812081bd2d7b91c9de265943b0"
     },
     {
       "path": "UPSTREAM_MAP.toml",
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 36111,
-      "sha256": "7b49d5f97d46a581867d0f6881768e769c070377d8ca186087218e578658c92e"
+      "bytes": 36995,
+      "sha256": "7a56e0bc55f0f99bad94cddd55a685a1960c85e3b3d848d52be0fe722206e321"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -761,8 +761,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 87077,
-      "sha256": "45f56d8ef70ef2d17177ac1f1e77b44f9060d584f5f74be171376e6d4da5e65e"
+      "bytes": 89173,
+      "sha256": "4d40e716c3d273637427d7fea340ddf5e68fe4a7a7d3227df9df904437983cdf"
     },
     {
       "path": "scripts/deadman_precheck.sh",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "b64a0f5c2959d8aa486c85eeb308d973cc33b49790e230a46635711f8cead942"
+  "corpus_sha256": "5d82bee432ada506c80c7862b40dd6bd370a34b1d8f6ef0c443c31d34c372f3d"
 }
