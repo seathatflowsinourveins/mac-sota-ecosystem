@@ -155,7 +155,7 @@
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
       "bytes": 26892,
-      "sha256": "e30e213cedf31353103f2cc7ab3f989de721141b821e4616d6a224a55ec4aedd"
+      "sha256": "f32e59e593279a33218ca4080aa6f3010eb63c595a5bd7c6ecd2ddd14229c6d1"
     },
     {
       "id": "ADR-0006",
@@ -188,7 +188,7 @@
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
       "bytes": 36111,
-      "sha256": "7b49d5f97d46a581867d0f6881768e769c070377d8ca186087218e578658c92e"
+      "sha256": "67c87b71f4dca1cb13201b09f0abe9bf82384830a506383fcb1c6360dd028bb9"
     }
   ],
   "plugins": [
@@ -467,7 +467,7 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 19673,
-      "sha256": "45bdb4ca3bc90caa4f5a9e616ee9594238c25ab51f25c9c562a26ea1120c571a"
+      "sha256": "025ec6118ca7153faa0aab97935c6f97c379efcd8a4c88cd5ffbfcabc464daed"
     },
     {
       "path": "UPSTREAM_MAP.toml",
@@ -542,7 +542,7 @@
     {
       "path": "docs/adr/ADR-0005.md",
       "bytes": 26892,
-      "sha256": "e30e213cedf31353103f2cc7ab3f989de721141b821e4616d6a224a55ec4aedd"
+      "sha256": "f32e59e593279a33218ca4080aa6f3010eb63c595a5bd7c6ecd2ddd14229c6d1"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -557,7 +557,7 @@
     {
       "path": "docs/adr/ADR-0008.md",
       "bytes": 36111,
-      "sha256": "7b49d5f97d46a581867d0f6881768e769c070377d8ca186087218e578658c92e"
+      "sha256": "67c87b71f4dca1cb13201b09f0abe9bf82384830a506383fcb1c6360dd028bb9"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "fc7485c3f4bae95d2b5aa39c9388f798336c917ad982328a16c5c03704a38e75"
+  "corpus_sha256": "962993e36729f657773704e274ef8516f2fce028311800385a61892f5c6c5583"
 }
