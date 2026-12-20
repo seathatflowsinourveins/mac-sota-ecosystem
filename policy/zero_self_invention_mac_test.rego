@@ -54,6 +54,7 @@ test_empty_input_denied_fail_closed if {
 }
 
 test_empty_bind_hosts_denied if {
+	not zsi.allow with input as object.remove(base_input, ["bind_hosts"])
 	bad := json.patch(base_input, [{"op": "replace", "path": "/bind_hosts", "value": []}])
 	not zsi.allow with input as bad
 }
@@ -116,6 +117,8 @@ test_broker_port_denied if {
 }
 
 test_non_loopback_bind_denied if {
-	bad := json.patch(base_input, [{"op": "replace", "path": "/bind_hosts/0", "value": "192.0.2.1"}])
-	not zsi.allow with input as bad
+	every host in ["192.0.2.1", "localhost", "::1", "::", "[::]"] {
+		bad := json.patch(base_input, [{"op": "add", "path": "/bind_hosts/-", "value": host}])
+		not zsi.allow with input as bad
+	}
 }

@@ -24,10 +24,13 @@ import re
 import shutil
 import subprocess
 import tomllib
+from datetime import date
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from packaging.licenses import InvalidLicenseExpression, canonicalize_license_expression
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM_MAP_PATH = REPO_ROOT / "UPSTREAM_MAP.toml"
@@ -39,6 +42,12 @@ ALLOWED_DISPOSITIONS: frozenset[str] = frozenset(
 )
 ADR_ID_RE = re.compile(r"^ADR-\d{4}$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# Reviewed pin licenses only. SPDX syntax alone also admits non-OSI licenses.
+PIN_LICENSES = frozenset({"Apache-2.0", "BSD-3-Clause", "MIT", "MPL-2.0"})
+CLI_LICENSES = {
+    ("just", "casey/just"): "CC0-1.0",
+    ("shellcheck", "koalaman/shellcheck"): "GPL-3.0-or-later",
+}
 
 DEBT_POLICY = "ratchet_only_delete_to_add"
 DEBT_RUNNER_STATUS = "frozen_delete_to_add"
@@ -181,6 +190,15 @@ def load_verified_osi_upstreams(upstream_doc: dict[str, Any]) -> set[str]:
     if not isinstance(pins, dict) or not isinstance(layers, dict):
         return set()
 
+    firewall = rules.get("spdx_license_firewall") if isinstance(rules, dict) else None
+    if not isinstance(firewall, list) or not firewall:
+        return set()
+    blocked: set[str] = set()
+    for rule in firewall:
+        if not isinstance(rule, dict) or not isinstance(rule.get("license"), str):
+            return set()
+        blocked.add(rule["license"].strip().lower())
+
     banned: set[str] = set()
     if isinstance(rules, dict) and isinstance(rules.get("banned_packages"), list):
         banned = {str(pkg).strip().lower() for pkg in rules["banned_packages"] if str(pkg).strip()}
@@ -208,7 +226,14 @@ def load_verified_osi_upstreams(upstream_doc: dict[str, Any]) -> set[str]:
         layer = str(entry.get("layer", "")).strip()
         if not (lic and repo and ver and layer):
             continue
-        if "NOASSERTION" in lic.upper() or "PROPRIETARY" in lic.upper():
+        try:
+            expression = canonicalize_license_expression(lic)
+        except InvalidLicenseExpression:
+            continue
+        terms = set(expression.replace("(", " ").replace(")", " ").split()) - {"AND", "OR"}
+        if any(term.lower() in blocked for term in terms):
+            continue
+        if not terms <= PIN_LICENSES and expression != CLI_LICENSES.get((pin_id, repo)):
             continue
         verified.add(pin_id)
     return verified
@@ -454,7 +479,11 @@ def validate_self_invention_debt_register(
             if r_entry.get("status") != RETIRED_RUNNER_STATUS:
                 errors.append(f"retired_runner_invalid_status:{r_rel}:{r_entry.get('status')!r}")
             r_date = r_entry.get("retired_date")
-            if not isinstance(r_date, str) or not ISO_DATE_RE.fullmatch(r_date):
+            try:
+                if not isinstance(r_date, str) or not ISO_DATE_RE.fullmatch(r_date):
+                    raise ValueError
+                date.fromisoformat(r_date)
+            except ValueError:
                 errors.append(f"retired_runner_invalid_date:{r_rel}:{r_date!r}")
             r_loc = r_entry.get("retired_loc")
             if isinstance(r_loc, bool) or not isinstance(r_loc, int) or r_loc <= 0:
@@ -504,6 +533,49 @@ def _load_live_upstream_doc() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Live Repository Gate Tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("license_expression", "allowed"),
+    [
+        ("MIT", True),
+        ("Apache-2.0", True),
+        ("MIT OR Apache-2.0", True),
+        ("Apache-2.0 AND MIT", True),
+        ("MIT AND (Apache-2.0 OR BSD-3-Clause)", True),
+        ("AGPL-3.0", False),
+        ("ELv2", False),
+        ("MIT OR AGPL-3.0-only", False),
+        ("Apache-2.0 AND (MIT OR ELv2)", False),
+        ("MIT AND LicenseRef-Unknown", False),
+        ("MIT OR", False),
+        ("GPL-3.0-or-later", False),
+    ],
+)
+def test_pin_license_firewall(license_expression: str, allowed: bool) -> None:
+    doc = _load_live_upstream_doc()
+    doc["pins"]["mise"]["license"] = license_expression
+    _require(("mise" in load_verified_osi_upstreams(doc)) == allowed, license_expression)
+
+
+def test_firewall_overrides_accepted_pin_license() -> None:
+    doc = _load_live_upstream_doc()
+    doc["rules"]["spdx_license_firewall"].append({"license": "MIT"})
+    _require("mise" not in load_verified_osi_upstreams(doc), "firewalled MIT accepted")
+
+
+@pytest.mark.parametrize(
+    ("value", "valid"),
+    [("2026-02-30", False), ("2026-13-45", False), ("20261220", False), ("2026-12-20", True)],
+)
+def test_retired_calendar_date(value: str, valid: bool) -> None:
+    doc = _load_live_upstream_doc()
+    doc["self_invention_debt_register"]["retired_runners"][0]["retired_date"] = value
+    errors = validate_self_invention_debt_register(
+        doc, REPO_ROOT, load_accepted_adr_ids(REPO_ROOT), load_verified_osi_upstreams(doc)
+    )
+    invalid = any(error.startswith("retired_runner_invalid_date:") for error in errors)
+    _require(invalid != valid, f"{value}: {errors}")
 
 
 def test_live_repo_tracked_non_test_py_provenance_gate() -> None:

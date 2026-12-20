@@ -26,16 +26,33 @@ def _write_json(path: Path, data: Any) -> Path:
     return path
 
 
-def _write_clean_artifacts(reports_dir: Path) -> dict[str, Any]:
+@pytest.mark.parametrize("mode", ["directory", "default", "live"])
+def test_retired_live_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    legacy = "sota-ecosystem-lead-manifest-latest.json"
     eco = mod._build_synthetic_scenario("synthetic_clean")
-    _write_json(reports_dir / mod.AUDITED_ARTIFACT_FILES[0], eco)
-    return eco
+    assert eco["invariants"]["all_invariants_ok"] is True
+    assert eco["summary"]["overall_verdict"] == "HEALTHY"
+    _write_json(tmp_path / legacy, eco)
+    monkeypatch.setenv("SOTA_REPORTS_DIR", str(tmp_path))
+    if mode == "directory":
+        receipt = mod.evaluate_reports_dir(tmp_path)
+    else:
+        args = ["--promptfoo-mode", '{"mode":"live"}'] if mode == "live" else []
+        assert mod.main(["--strict-exit", "--no-write", *args]) == 1
+        receipt = mod.MacGenAiEvalReceipt.model_validate_json(capsys.readouterr().out)
+    assert receipt.overall_verdict == "FAIL"
+    assert receipt.artifacts_audited == []
+    reason = receipt.assertions[0].reason
+    assert legacy in reason and "retired" in reason
+    assert "scripts/sota_ecosystem_lead_manifest.py" in reason
+    assert "no live evidence source" in reason
 
 
-def test_clean_artifacts_pass_all_6_typed_assertions_and_otel_span(tmp_path: Path) -> None:
+def test_live_failure_receipt_is_private(tmp_path: Path) -> None:
     reports = tmp_path / "reports"
     out_json = tmp_path / "out" / "sota-mac-genai-eval-latest.json"
-    _write_clean_artifacts(reports)
 
     rc = mod.main(
         [
@@ -50,6 +67,11 @@ def test_clean_artifacts_pass_all_6_typed_assertions_and_otel_span(tmp_path: Pat
     assert stat.S_IMODE(out_json.stat().st_mode) == 0o600
 
     receipt = mod.MacGenAiEvalReceipt.model_validate_json(out_json.read_text(encoding="utf-8"))
+    assert receipt.overall_verdict == "FAIL"
+
+
+def test_synthetic_clean_passes_all_6_typed_assertions_and_otel_span(tmp_path: Path) -> None:
+    receipt = mod._resolve_promptfoo_request('{"mode":"synthetic_clean"}', tmp_path)
     assert receipt.schema_version == mod.SCHEMA_VERSION
     assert receipt.overall_verdict == "PASS"
     assert receipt.assertions_passed == 6
@@ -85,48 +107,41 @@ def test_clean_artifacts_pass_all_6_typed_assertions_and_otel_span(tmp_path: Pat
     }.issubset(span_attr_keys)
 
 
-def test_negative_controls_fail_closed_for_every_gate(tmp_path: Path) -> None:
+def test_negative_controls_fail_closed_for_every_gate() -> None:
     # 1. MAC_BROKER_PORTS > 0
-    d1 = tmp_path / "broker_port"
-    eco1 = _write_clean_artifacts(d1)
+    eco1 = mod._build_synthetic_scenario("synthetic_clean")
     eco1["invariants"]["mac_broker_ports"] = 1
     eco1["lanes"]["mac_foundation_isolation"]["mac_broker_ports"] = 1
     eco1["lanes"]["mac_foundation_isolation"]["broker_port_hits"] = [{"port": 4002}]
     eco1["lanes"]["fleet_and_harness"]["mac_isolation"]["mac_broker_ports"] = 1
-    _write_json(d1 / mod.AUDITED_ARTIFACT_FILES[0], eco1)
-    r1 = mod.evaluate_reports_dir(d1)
+    r1 = mod.evaluate_artifact_dicts(ecosystem_doc=eco1, reports_dir_label="synthetic://test")
     assert r1.overall_verdict == "FAIL"
     assert "mac_broker_ports_zero" in r1.failed_assertion_ids
     assert r1.mac_broker_ports == 1
 
     # 2. Layer-A domain MCP bleed
-    d2 = tmp_path / "domain_bleed"
-    eco2 = _write_clean_artifacts(d2)
+    eco2 = mod._build_synthetic_scenario("synthetic_clean")
     eco2["invariants"]["domain_bleed_count"] = 1
     eco2["lanes"]["mac_foundation_isolation"]["mcp_isolation"]["isolation_verified"] = False
     eco2["lanes"]["mac_foundation_isolation"]["mcp_isolation"]["root_unexpected_servers"] = [
         "non_foundation_mcp"
     ]
-    _write_json(d2 / mod.AUDITED_ARTIFACT_FILES[0], eco2)
-    r2 = mod.evaluate_reports_dir(d2)
+    r2 = mod.evaluate_artifact_dicts(ecosystem_doc=eco2, reports_dir_label="synthetic://test")
     assert r2.overall_verdict == "FAIL"
     assert "layer_a_domain_neutrality" in r2.failed_assertion_ids
 
     # 3. Wildcard portal bind & AirPlay conflict
-    d3 = tmp_path / "wildcard_portal"
-    eco3 = _write_clean_artifacts(d3)
+    eco3 = mod._build_synthetic_scenario("synthetic_clean")
     eco3["invariants"]["wildcard_portal_binds_count"] = 1
     eco3["lanes"]["mac_foundation_isolation"]["wildcard_portal_hits"] = [
         {"host": "*", "port": 2719}
     ]
-    _write_json(d3 / mod.AUDITED_ARTIFACT_FILES[0], eco3)
-    r3 = mod.evaluate_reports_dir(d3)
+    r3 = mod.evaluate_artifact_dicts(ecosystem_doc=eco3, reports_dir_label="synthetic://test")
     assert r3.overall_verdict == "FAIL"
     assert "loopback_only_isolation" in r3.failed_assertion_ids
 
     # 4. Anti-false-green: manifest claims HEALTHY despite unwired runtime & retired harbor active
-    d4 = tmp_path / "false_green"
-    eco4 = _write_clean_artifacts(d4)
+    eco4 = mod._build_synthetic_scenario("synthetic_clean")
     for row in eco4["lanes"]["sota_frameworks_eval"]["framework_wiring_matrix"]:
         if row["component_id"] == "pydantic_ai":
             row["wiring_state"] = "LIVE_SMOKE_PROVEN"
@@ -135,24 +150,18 @@ def test_negative_controls_fail_closed_for_every_gate(tmp_path: Path) -> None:
             row["persistent_required"] = True
     eco4["summary"]["overall_verdict"] = "HEALTHY"
     eco4["lanes"]["sota_frameworks_eval"]["status"] = "HEALTHY"
-    _write_json(d4 / mod.AUDITED_ARTIFACT_FILES[0], eco4)
-    r4 = mod.evaluate_reports_dir(d4)
+    r4 = mod.evaluate_artifact_dicts(ecosystem_doc=eco4, reports_dir_label="synthetic://test")
     assert r4.overall_verdict == "FAIL"
     assert "upstream_framework_wiring_honesty" in r4.failed_assertion_ids
     assert "anti_false_green_degraded_honesty" in r4.failed_assertion_ids
-
-    # 5. --strict-exit returns 1 on FAIL
-    rc_strict = mod.main(["--reports-dir", str(d4), "--no-write", "--strict-exit"])
-    assert rc_strict == 1
 
 
 def test_fail_closed_policy_docs_never_fail_soft_on_live_or_explicit_repo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 1. Explicit real repo root passes strict_enforced
-    reports = tmp_path / "reports"
-    _write_clean_artifacts(reports)
-    rec_real = mod.evaluate_reports_dir(reports, repo_root=REPO_ROOT)
+    eco = mod._build_synthetic_scenario("synthetic_clean")
+    rec_real = mod.evaluate_artifact_dicts(ecosystem_doc=eco, repo_root=REPO_ROOT)
     assert rec_real.overall_verdict == "PASS"
     g6 = next(
         a for a in rec_real.assertions if a.assertion_id == "upstream_convergence_policy_always"
@@ -164,7 +173,7 @@ def test_fail_closed_policy_docs_never_fail_soft_on_live_or_explicit_repo(
     # 2. Explicit empty repo root MUST fail closed (never synthetic_fixture_fail_soft)
     empty_repo = tmp_path / "empty_repo"
     empty_repo.mkdir()
-    rec_missing = mod.evaluate_reports_dir(reports, repo_root=empty_repo)
+    rec_missing = mod.evaluate_artifact_dicts(ecosystem_doc=eco, repo_root=empty_repo)
     assert rec_missing.overall_verdict == "FAIL"
     g6_miss = next(
         a for a in rec_missing.assertions if a.assertion_id == "upstream_convergence_policy_always"
@@ -175,7 +184,6 @@ def test_fail_closed_policy_docs_never_fail_soft_on_live_or_explicit_repo(
 
     # 3. Live SOTA_REPORTS_DIR MUST fail closed even without explicit repo_root
     live_dir = tmp_path / "live_reports"
-    _write_clean_artifacts(live_dir)
     monkeypatch.setenv("SOTA_REPORTS_DIR", str(live_dir))
     assert mod._is_live_reports_dir(live_dir) is True
     rec_live = mod.evaluate_reports_dir(live_dir)
@@ -186,7 +194,6 @@ def test_fail_closed_policy_docs_never_fail_soft_on_live_or_explicit_repo(
 
     # 4. Promptfoo mode="live" MUST force strict_enforced even on arbitrary dir without policy docs
     isolated_dir = tmp_path / "isolated_reports"
-    _write_clean_artifacts(isolated_dir)
     monkeypatch.delenv("SOTA_REPORTS_DIR", raising=False)
     rec_pf_live = mod._resolve_promptfoo_request(
         json.dumps({"mode": "live", "reports_dir": str(isolated_dir)}),
@@ -208,7 +215,6 @@ def test_external_assertions_hook_and_missing_artifacts_fail_closed(tmp_path: Pa
     assert len(receipt.failed_assertion_ids) == 6
 
     reports = tmp_path / "with_hooks"
-    _write_clean_artifacts(reports)
     hook_ok = _write_json(
         tmp_path / "extra_ok.json",
         {
@@ -224,7 +230,9 @@ def test_external_assertions_hook_and_missing_artifacts_fail_closed(tmp_path: Pa
         },
     )
     rec_ok = mod.evaluate_reports_dir(reports, extra_assertions_json=hook_ok)
-    assert rec_ok.overall_verdict == "PASS"
+    assert rec_ok.overall_verdict == "FAIL"
+    assert rec_ok.assertions_passed == 1
+    assert "custom_domain_gate" not in rec_ok.failed_assertion_ids
     assert rec_ok.assertions_total == 7
 
     hook_fail = _write_json(
@@ -330,7 +338,6 @@ def test_otlp_loopback_http_and_single_shlex_ssh_validation(
     monkeypatch.setattr(mod.urllib.request, "urlopen", _fake_urlopen)
 
     reports = tmp_path / "reports"
-    _write_clean_artifacts(reports)
     receipt = mod.evaluate_reports_dir(
         reports,
         export_otlp=True,
@@ -465,7 +472,6 @@ def test_ssh_timeout_expired_scrubs_raw_host_from_receipt_and_error_detail(
 ) -> None:
     """PR #63 R2 NB-1: TimeoutExpired / non-zero SSH outputs never leak raw hosts into receipts."""
     reports = tmp_path / "reports"
-    _write_clean_artifacts(reports)
 
     def _raise_timeout(cmd: list[str], **_kwargs: Any) -> Any:
         raise subprocess.TimeoutExpired(cmd=cmd, timeout=12)
@@ -545,7 +551,6 @@ def test_ssh_scrub_host_case_insensitive_and_ssh_g_resolved_hostname(
     )
 
     reports = tmp_path / "reports"
-    _write_clean_artifacts(reports)
 
     class _SshGProc:
         returncode = 0
@@ -634,7 +639,7 @@ def test_ssh_scrub_host_case_insensitive_and_ssh_g_resolved_hostname(
 
 
 def test_ssh_g_timeout_and_nonzero_fallback_scrubs_hosts_and_standalone_users(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Item 414 P2: ssh -G timeouts/non-zero partial outputs and standalone usernames never leak."""
     # 1. Direct boundary-safe standalone username scrubbing:
@@ -663,9 +668,6 @@ def test_ssh_g_timeout_and_nonzero_fallback_scrubs_hosts_and_standalone_users(
         == "stops working for <redacted> (no-ops mode, user=<redacted>, /opt/<redacted>/.ssh)"
     )
 
-    reports = tmp_path / "reports"
-    _write_clean_artifacts(reports)
-
     # 2. ssh -G TimeoutExpired WITH empty stdout:
     #    - mixed-case input user@host + configured env hostname + local USER still scrubbed
     #    - OpenSSH stderr resolved hostname is scrubbed even without ssh -G output
@@ -686,8 +688,8 @@ def test_ssh_g_timeout_and_nonzero_fallback_scrubs_hosts_and_standalone_users(
         return _TimeoutFallbackFailProc()
 
     monkeypatch.setattr(mod.subprocess, "run", _run_ssh_g_timeout_empty)
-    rec_timeout_empty = mod.evaluate_reports_dir(
-        reports,
+    rec_timeout_empty = mod.evaluate_artifact_dicts(
+        ecosystem_doc=mod._build_synthetic_scenario("synthetic_clean"),
         export_otlp_ssh_remote=True,
         remote_ssh_host="OpS-User@MiXeD-Host.Example.Org",
     )
@@ -903,7 +905,6 @@ def test_ssh_quoted_diagnostics_scrub_permanently_added_and_authenticity_without
 
     monkeypatch.setattr(mod.subprocess, "run", _run_hostname_only)
     reports = tmp_path / case_id
-    _write_clean_artifacts(reports)
     receipt = mod.evaluate_reports_dir(
         reports,
         export_otlp_ssh_remote=True,

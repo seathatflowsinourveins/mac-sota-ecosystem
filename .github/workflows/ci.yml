@@ -99,6 +99,8 @@ jobs:
 
       - name: Run OPA Rego v1 Zero-Self-Invention Gate (SHA-256 pinned v1.23.3)
         shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'workflow_dispatch' && 'HEAD^' || github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/opa \
@@ -107,7 +109,8 @@ jobs:
           chmod +x /tmp/opa
           /tmp/opa test --fail-on-empty policy -v
           uv run --no-sync python - <<'PY' > /tmp/opa-mac-input.json
-          import json, pathlib, plistlib, subprocess, tomllib
+          import json, os, pathlib, subprocess, tomllib
+          from tests.test_mac_foundation import launchd_service
           from packaging.requirements import Requirement
           root = pathlib.Path(".")
           umap = tomllib.loads((root / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
@@ -131,41 +134,28 @@ jobs:
           deps = sorted({Requirement(s).name for s in raw_deps})
           bind_hosts, bound_ports = [], []
           for tpl in sorted((root / "launchd").glob("*.plist.template")):
-              args = plistlib.loads(tpl.read_bytes()).get("ProgramArguments", [])
-              for idx, tok in enumerate(args[:-1]):
-                  if tok in ("-host", "--host", "--bind"):
-                      bind_hosts.append(str(args[idx + 1]))
-                  elif tok in ("-port", "--port"):
-                      bound_ports.append(int(args[idx + 1]))
-          if not bind_hosts:
-              raise SystemExit("FAIL: no bind_hosts extracted from launchd/*.plist.template")
-          prev_cap = 4
-          prev_max = {
-              "scripts/mac_account_rotation_precheck.py": 3749,
-              "scripts/check_upstream_drift.py": 2328,
-              "evals/sota_mac_genai_eval.py": 1801,
-              "scripts/sync_mac_manifest.py": 1023,
-          }
-          base_show = subprocess.run(
-              ["git", "show", "origin/main:UPSTREAM_MAP.toml"],
-              capture_output=True, text=True, check=False,
-          )
-          if base_show.returncode == 0:
-              base_reg = tomllib.loads(base_show.stdout)["self_invention_debt_register"]
-              prev_cap = int(base_reg["ratchet_cap"])
-              prev_max = {r["path"]: int(r["max_loc"]) for r in base_reg["runners"]}
+              _, hosts, ports = launchd_service(tpl)
+              bind_hosts.extend(hosts)
+              bound_ports.extend(ports)
+          base = os.environ["BASE_SHA"]
+          if not base:
+              raise SystemExit("FAIL: missing base revision for UPSTREAM_MAP.toml")
+          if base == "0" * 40:
+              base = "HEAD^"
+          base_map = subprocess.check_output(["git", "show", f"{base}:UPSTREAM_MAP.toml"])
+          base_reg = tomllib.loads(base_map.decode())["self_invention_debt_register"]
           payload = {
               "tracked_non_test_py": tracked,
-              "previous_ratchet_cap": prev_cap,
-              "previous_max_loc": prev_max,
+              "previous_ratchet_cap": base_reg["ratchet_cap"],
+              "previous_max_loc": {r["path"]: r["max_loc"] for r in base_reg["runners"]},
               "debt_register": {
                   "ratchet_cap": reg["ratchet_cap"],
                   "runners": [{"path": r["path"], "max_loc": r["max_loc"]} for r in reg["runners"]],
               },
               "file_loc": file_loc,
               "dependencies": deps,
-              "bound_ports": bound_ports,
               "bind_hosts": bind_hosts,
+              "bound_ports": bound_ports,
           }
           print(json.dumps(payload))
           PY

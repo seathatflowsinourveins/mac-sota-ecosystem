@@ -11,6 +11,8 @@ prompts:
 providers:
   - id: "exec:uv run --locked --group genai-eval python evals/sota_mac_genai_eval.py --promptfoo-mode"
     label: "mac-pydantic-otel-eval"
+    config:
+      basePath: "."
 
 defaultTest:
   metadata:

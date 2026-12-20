@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import functools
 import json
 import os
@@ -124,10 +125,106 @@ def test_root_agents_md_substance_rule_and_zero_layer_b_bleed() -> None:
             _validate(agents_text + f"\n{bleed_token}\n")
 
 
+def launchd_service(template: Path) -> tuple[dict[str, Any], list[str], list[int]]:
+    """Validate each service's arguments and supply its hosts and ports to OPA."""
+    raw = template.read_bytes()
+    if WILDCARD_BIND in raw.decode("utf-8"):
+        raise ValueError(f"{template.name}: wildcard bind in template")
+    service = plistlib.loads(raw)
+    args = service["ProgramArguments"]
+    if not isinstance(args, list) or not args or not all(isinstance(arg, str) for arg in args):
+        raise ValueError(f"{template.name}: invalid ProgramArguments")
+    forbidden = {WILDCARD_BIND, "::", "[::]", "::1", "localhost"}
+    if args[0].startswith("-") or any(arg.rsplit("=", 1)[-1].lower() in forbidden for arg in args):
+        raise ValueError(f"{template.name}: forbidden launch argument")
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    if service["Label"] == "org.xerj.local":
+        bind_flags = ("-b", "--bind")
+        port_flag = "--port"
+        parser.add_argument("--data-dir")
+        parser.add_argument("--disable-feedback", action="store_true")
+    elif service["Label"] == "org.bifrost.local":
+        bind_flags = ("-host",)
+        port_flag = "-port"
+        parser.add_argument("-app-dir")
+    else:
+        raise ValueError(f"{template.name}: unknown LaunchAgent")
+    parser.add_argument(
+        *bind_flags, dest="bind", action="append", required=True, choices=["127.0.0.1"]
+    )
+    parser.add_argument(port_flag, action="append", type=int, default=[])
+    try:
+        options = parser.parse_args(args[1:])
+    except argparse.ArgumentError as exc:
+        raise ValueError(f"{template.name}: {exc}") from exc
+    return service, options.bind, options.port
+
+
+@pytest.mark.parametrize(
+    ("bind", "valid"),
+    [
+        (["-b", "192.0.2.10"], False),
+        (["--bind=192.0.2.10"], False),
+        (["--bind", "192.0.2.10"], False),
+        (["-b=192.0.2.10"], False),
+        (["-b192.0.2.10"], False),
+        (["--bind", WILDCARD_BIND], False),
+        (["--bind", "127.0.0.1", "-b192.0.2.10"], False),
+        (["--bind"], False),
+        (["-b", ""], False),
+        (["--bind="], False),
+        ([], False),
+        (["--bind", "127.0.0.1"], True),
+        (["-b", "127.0.0.1"], True),
+        (["--bind=127.0.0.1"], True),
+        (["-b=127.0.0.1"], True),
+        (["-b127.0.0.1"], True),
+        (["-b=localhost"], False),
+        (["-b::1"], False),
+        (["--listen", WILDCARD_BIND, "--bind", "127.0.0.1"], False),
+        (["-H", WILDCARD_BIND, "--bind", "127.0.0.1"], False),
+        ([f"--address={WILDCARD_BIND}", "--bind", "127.0.0.1"], False),
+        (["-xb", WILDCARD_BIND, "--bind", "127.0.0.1"], False),
+        (["--bind", "127.0.0.1", "--", "--bind", WILDCARD_BIND], False),
+        (["--bind", "127.0.0.1", "--", "--bind", "192.0.2.10"], False),
+        (["--listen", "127.0.0.1", "--bind", "127.0.0.1"], False),
+        (["-H", "192.0.2.10", "--bind", "127.0.0.1"], False),
+        (["--address=192.0.2.10", "--bind", "127.0.0.1"], False),
+        (["--bind-address=127.0.0.1", "--bind", "127.0.0.1"], False),
+        (["-xb127.0.0.1", "--bind", "127.0.0.1"], False),
+        (["--bind", "127.0.0.1", "::"], False),
+        (["--bind", "127.0.0.1", "[::]"], False),
+        (["--bind", "127.0.0.1", "localhost"], False),
+        (["--bind", "127.0.0.1", "--data-dir", "::"], False),
+        (["--bind", "127.0.0.1", "--data-dir=[::]"], False),
+        (["--bind", "127.0.0.1", "--data-dir=localhost"], False),
+    ],
+)
+def test_launchd_bind_arguments(tmp_path: Path, bind: list[str], valid: bool) -> None:
+    template = tmp_path / "org.xerj.local.plist.template"
+    raw = (REPO_ROOT / "launchd" / template.name).read_text()
+    original = "<string>--bind</string>\n    <string>127.0.0.1</string>"
+    assert original in raw and "127.0.0.1" in raw.split("<plist", 1)[0]
+    template.write_text(raw.replace(original, "".join(f"<string>{arg}</string>" for arg in bind)))
+    if valid:
+        assert launchd_service(template)[1:] == (["127.0.0.1"], [9200])
+    else:
+        with pytest.raises(ValueError, match=template.name):
+            launchd_service(template)
+
+
+def test_launchd_bind_arguments_reject_raw_wildcard(tmp_path: Path) -> None:
+    template = tmp_path / "org.xerj.local.plist.template"
+    raw = (REPO_ROOT / "launchd" / template.name).read_text()
+    template.write_text(raw.replace("127.0.0.1:9200", f"{WILDCARD_BIND}:9200"))
+    with pytest.raises(ValueError, match=template.name):
+        launchd_service(template)
+
+
 def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
-        "org.xerj.local.plist.template": ("org.xerj.local", True, True),
-        "org.bifrost.local.plist.template": ("org.bifrost.local", True, False),
+        "org.xerj.local.plist.template": ("org.xerj.local", True),
+        "org.bifrost.local.plist.template": ("org.bifrost.local", False),
     }
     launchd_dir = REPO_ROOT / "launchd"
     found = sorted(p.name for p in launchd_dir.glob("*.plist.template"))
@@ -136,15 +233,10 @@ def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     assert "org.omniroute.local.plist.template" not in found
     assert not (REPO_ROOT / "core" / "org.xerj.local.plist.template").exists()
 
-    for fname, (expected_label, requires_loopback, is_keepalive) in expected.items():
-        raw = (launchd_dir / fname).read_bytes()
-        parsed = plistlib.loads(raw)
+    for fname, (expected_label, is_keepalive) in expected.items():
+        parsed, bind_hosts, _ = launchd_service(launchd_dir / fname)
+        assert bind_hosts == ["127.0.0.1"]
         assert parsed["Label"] == expected_label
-        assert parsed["ProgramArguments"]
-        text = raw.decode("utf-8")
-        assert WILDCARD_BIND not in text
-        if requires_loopback:
-            assert "127.0.0.1" in text, f"{fname} must explicitly bind 127.0.0.1"
         if is_keepalive:
             assert parsed.get("KeepAlive") is True
             assert parsed.get("ThrottleInterval") == 30
