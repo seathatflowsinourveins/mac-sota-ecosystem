@@ -155,7 +155,7 @@
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
       "bytes": 26892,
-      "sha256": "e30e213cedf31353103f2cc7ab3f989de721141b821e4616d6a224a55ec4aedd"
+      "sha256": "f32e59e593279a33218ca4080aa6f3010eb63c595a5bd7c6ecd2ddd14229c6d1"
     },
     {
       "id": "ADR-0006",
@@ -188,7 +188,7 @@
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
       "bytes": 36995,
-      "sha256": "7a56e0bc55f0f99bad94cddd55a685a1960c85e3b3d848d52be0fe722206e321"
+      "sha256": "91558e6c00a472de1e639a8aab5f7c4bc116fd249dc46282fe629d4a4540c1ba"
     }
   ],
   "plugins": [
@@ -376,7 +376,7 @@
       "pydantic-ai==2.81.0"
     ],
     "dev": [
-      "hypothesis>=6.170.24",
+      "hypothesis>=6.170.32",
       "jsonschema>=4.23.0",
       "opentelemetry-api==1.45.2",
       "opentelemetry-sdk==1.45.2",
@@ -467,12 +467,12 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 19682,
-      "sha256": "45b86c61df6e64bfdfbdda4ecabe3cb3f54328812081bd2d7b91c9de265943b0"
+      "sha256": "164a5b269ff501718c1b4c7d2e453ad1eff48ee1fba69df5119774074012a08f"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 20774,
-      "sha256": "35340a83f0e46dd09810c951890d7feb8ac2a863fbacc7ed7fce3b9e5b1625b7"
+      "sha256": "211fd495d8e63a0f5bc60cf1bcb1cc478ea7653af8d65ba0bc4af8ff8131151d"
     },
     {
       "path": "core/CHARTER.md",
@@ -542,7 +542,7 @@
     {
       "path": "docs/adr/ADR-0005.md",
       "bytes": 26892,
-      "sha256": "e30e213cedf31353103f2cc7ab3f989de721141b821e4616d6a224a55ec4aedd"
+      "sha256": "f32e59e593279a33218ca4080aa6f3010eb63c595a5bd7c6ecd2ddd14229c6d1"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -557,7 +557,7 @@
     {
       "path": "docs/adr/ADR-0008.md",
       "bytes": 36995,
-      "sha256": "7a56e0bc55f0f99bad94cddd55a685a1960c85e3b3d848d52be0fe722206e321"
+      "sha256": "91558e6c00a472de1e639a8aab5f7c4bc116fd249dc46282fe629d4a4540c1ba"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -752,7 +752,7 @@
     {
       "path": "pyproject.toml",
       "bytes": 1992,
-      "sha256": "659bd0261d6476257ffaf2979fb5a2f7e881bf3f0dfa0e8af15c4f0ee1e4a2a2"
+      "sha256": "cc30b9a80f1162991b226e5c5a47c16c552ae719ac3106c3f7765a3d8dd9792d"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -896,8 +896,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 236967,
-      "sha256": "e651d390f96e7ec3dc40bd5dd11435ca8da8170cec41c1657cd4336347edfcbb"
+      "bytes": 236968,
+      "sha256": "7e44d5310af9cf5af5579758e2e374e02b59eca60641edf64d3bae0d5dc80690"
     },
     {
       "path": "zensical.toml",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "57c87e6a60b79f61f3d1564016ce9e4a738393d0d9e2ee12aa514e399f83c363"
+  "corpus_sha256": "fa879ccddd253b2eb68a1afc4d3fa4cb2647c7a1faba374237e71220da9b2de1"
 }
