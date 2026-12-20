@@ -4,7 +4,7 @@ import rego.v1
 
 # Declarative OSI OPA Rego v1 policy enforcing sovereign Mac Layer-A
 # zero-self-invention, monotonic debt ratchet ceiling (<= 4), zero resurrection
-# of retired monoliths, MAC_BROKER_PORTS=0, loopback-only binds, and normalized
+# of retired monoliths, MAC_BROKER_PORTS=0, and normalized
 # banned trading/wrapper framework isolation. Fails closed on missing/malformed inputs.
 
 retired_runners := {
@@ -64,8 +64,6 @@ required_input_valid if {
 		port >= 1
 		port <= 65535
 	}
-	is_array(input.bind_hosts)
-	count(input.bind_hosts) > 0
 	every runner in input.debt_register.runners {
 		is_string(runner.path)
 		is_number(runner.max_loc)
@@ -149,10 +147,4 @@ deny contains msg if {
 	some port in input.bound_ports
 	port in forbidden_broker_and_cdp_ports
 	msg := sprintf("broker/CDP port prohibited under MAC_BROKER_PORTS=0: %d", [port])
-}
-
-deny contains msg if {
-	some host in input.bind_hosts
-	host != "127.0.0.1"
-	msg := sprintf("non-loopback bind host prohibited: %s", [host])
 }

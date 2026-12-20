@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 27186,
-      "sha256": "d929db258554506df4f209a355b66f6aebe760fa15d17c338371b303444db84d"
+      "bytes": 27584,
+      "sha256": "4e22534580132acb0ae961d86af3516f9e7f6b7ebb4e36fcf5a430124dacaae9"
     },
     {
       "id": "ADR-0006",
@@ -441,8 +441,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 15199,
-      "sha256": "4e9218f5c4b33401b372fd4f0d2d25f2d5794385053d80bc27fa29b1fc486970"
+      "bytes": 14598,
+      "sha256": "1534d4e46f1443c4015fff61219a554e5ab04532c8d08be3a099b1a8de77de7f"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -541,8 +541,8 @@
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 27186,
-      "sha256": "d929db258554506df4f209a355b66f6aebe760fa15d17c338371b303444db84d"
+      "bytes": 27584,
+      "sha256": "4e22534580132acb0ae961d86af3516f9e7f6b7ebb4e36fcf5a430124dacaae9"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -566,18 +566,18 @@
     },
     {
       "path": "evals/promptfoo_mac_eval.yaml",
-      "bytes": 4879,
-      "sha256": "a77139c03fd9993874567aaffab2457621c9e00af50e8fa5cd7e89c1b6091533"
+      "bytes": 4911,
+      "sha256": "aa1e91909ca32955bb79af951e37d99723b1f0b4b726fa1b3ddc441a35e3fdf9"
     },
     {
       "path": "evals/sota_mac_genai_eval.py",
-      "bytes": 68054,
-      "sha256": "5141e4235c972b74c1d48aeda4cf497f3b8b690d6f421fa26d1c6f6f19e0e5b0"
+      "bytes": 67380,
+      "sha256": "9ad64131a87c5d76ad1a23e00cc459a19fb60b3e28747877afdf542730ce0ed2"
     },
     {
       "path": "justfile",
-      "bytes": 8791,
-      "sha256": "a8e11ca143adc3b9a4b5602291a0d254964510c6b784391a855f999fdd8e5e88"
+      "bytes": 8924,
+      "sha256": "ec6835214ffe1802e7432c84a87b906ad94bd78051c313076543d92e51ee461c"
     },
     {
       "path": "launchd/org.bifrost.local.plist.template",
@@ -751,13 +751,13 @@
     },
     {
       "path": "policy/zero_self_invention_mac.rego",
-      "bytes": 4318,
-      "sha256": "4220a4c6a8ff5fec31ad73ac51dc9fdf99e3a45c6b61a4a8d0850cbf22408992"
+      "bytes": 4097,
+      "sha256": "aeeb5d1f6b56a53142621f2c768e949177918802be832e737100f48e88e99802"
     },
     {
       "path": "policy/zero_self_invention_mac_test.rego",
-      "bytes": 4056,
-      "sha256": "dea2c6534c3f813d8265a261c0fdc13a9b611aa9e5e041382cee4380ee3bc72c"
+      "bytes": 3698,
+      "sha256": "9bcbf177424ca7be5fbfc0dead833bb4f4f13c8f6ab75d1a394083e7ab4ddf1d"
     },
     {
       "path": "pyproject.toml",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "3213dbd74a58e07eb80a1c3a6c92ea2be33ccc83232b0dfd747c4348ad816bd7"
+  "corpus_sha256": "95d25531f533df1b410be99901049c3d6317ad83ed05225b68b5b194936f69d5"
 }

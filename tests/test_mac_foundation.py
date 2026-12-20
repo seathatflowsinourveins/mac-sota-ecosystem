@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import functools
 import json
 import os
@@ -124,10 +125,63 @@ def test_root_agents_md_substance_rule_and_zero_layer_b_bleed() -> None:
             _validate(agents_text + f"\n{bleed_token}\n")
 
 
+def launchd_service(template: Path) -> tuple[dict[str, Any], list[int]]:
+    """Validate each service's own bindings and supply its ports to OPA."""
+    service = plistlib.loads(template.read_bytes())
+    args = service["ProgramArguments"]
+    if not isinstance(args, list) or not args or not all(isinstance(arg, str) for arg in args):
+        raise ValueError(f"{template.name}: invalid ProgramArguments")
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("-b", "--bind", "-host", "--host", action="append", required=True)
+    parser.add_argument("-port", "--port", action="append", type=int, default=[])
+    try:
+        options, _ = parser.parse_known_args(args[1:])
+    except argparse.ArgumentError as exc:
+        raise ValueError(f"{template.name}: {exc}") from exc
+    for host in options.bind:
+        if host not in {"127.0.0.1", "::1", "localhost"}:
+            raise ValueError(f"{template.name}: invalid loopback bind {host!r}")
+    return service, options.port
+
+
+@pytest.mark.parametrize(
+    ("bind", "valid"),
+    [
+        (["-b", "192.0.2.10"], False),
+        (["--bind=192.0.2.10"], False),
+        (["--bind", "192.0.2.10"], False),
+        (["-b=192.0.2.10"], False),
+        (["-b192.0.2.10"], False),
+        (["--bind", WILDCARD_BIND], False),
+        (["--bind", "127.0.0.1", "-b192.0.2.10"], False),
+        (["--bind"], False),
+        (["-b", ""], False),
+        (["--bind="], False),
+        ([], False),
+        (["--bind", "127.0.0.1"], True),
+        (["-b", "127.0.0.1"], True),
+        (["--bind=127.0.0.1"], True),
+        (["-b=localhost"], True),
+        (["-b::1"], True),
+    ],
+)
+def test_launchd_bind_arguments(tmp_path: Path, bind: list[str], valid: bool) -> None:
+    template = tmp_path / "org.xerj.local.plist.template"
+    raw = (REPO_ROOT / "launchd" / template.name).read_text()
+    original = "<string>--bind</string>\n    <string>127.0.0.1</string>"
+    assert original in raw and "127.0.0.1" in raw.split("<plist", 1)[0]
+    template.write_text(raw.replace(original, "".join(f"<string>{arg}</string>" for arg in bind)))
+    if valid:
+        assert launchd_service(template)[1] == [9200]
+    else:
+        with pytest.raises(ValueError, match=template.name):
+            launchd_service(template)
+
+
 def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     expected = {
-        "org.xerj.local.plist.template": ("org.xerj.local", True, True),
-        "org.bifrost.local.plist.template": ("org.bifrost.local", True, False),
+        "org.xerj.local.plist.template": ("org.xerj.local", True),
+        "org.bifrost.local.plist.template": ("org.bifrost.local", False),
     }
     launchd_dir = REPO_ROOT / "launchd"
     found = sorted(p.name for p in launchd_dir.glob("*.plist.template"))
@@ -136,15 +190,9 @@ def test_launchd_plist_valid_xml_and_loopback_only() -> None:
     assert "org.omniroute.local.plist.template" not in found
     assert not (REPO_ROOT / "core" / "org.xerj.local.plist.template").exists()
 
-    for fname, (expected_label, requires_loopback, is_keepalive) in expected.items():
-        raw = (launchd_dir / fname).read_bytes()
-        parsed = plistlib.loads(raw)
+    for fname, (expected_label, is_keepalive) in expected.items():
+        parsed, _ = launchd_service(launchd_dir / fname)
         assert parsed["Label"] == expected_label
-        assert parsed["ProgramArguments"]
-        text = raw.decode("utf-8")
-        assert WILDCARD_BIND not in text
-        if requires_loopback:
-            assert "127.0.0.1" in text, f"{fname} must explicitly bind 127.0.0.1"
         if is_keepalive:
             assert parsed.get("KeepAlive") is True
             assert parsed.get("ThrottleInterval") == 30
