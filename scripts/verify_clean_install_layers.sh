@@ -41,6 +41,7 @@ import sys
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import unquote
 
 repo_root = Path(sys.argv[1]).resolve()
 errors: list[str] = []
@@ -90,11 +91,23 @@ def _pep503_norm(name: str) -> str:
 
 
 def _is_banned_bmad_token(raw: str) -> bool:
-    # Match package, scope and repository components, never identifier substrings.
-    return bool(re.search(
-        r"(?:^|[:/@\s])(?:@bmad/|bmad(?:[-_.]+(?:method|core|code[-_.]+org))?"
-        r"(?=$|[@/:?#\s]|\.(?:git|whl|tar\.gz)$))", raw.strip(), re.I,
-    ))
+    # Separate URL components, scopes, refs and fragments before normalizing.
+    # A distribution filename starts with the project name, then -<version>.
+    banned_names = {"bmad", "bmad-method", "bmad-core", "bmad-code-org"}
+    source = re.sub(r"^[\w+.-]+://[^/]*", "", raw.strip())
+    for part in re.split(r"[:/@?#=\s]", unquote(source)):
+        name, *version = re.split(r"-v?(?=\d)", part, maxsplit=1, flags=re.I)
+        if _pep503_norm(name) in banned_names:
+            return True
+        # Only unversioned files need suffix removal. For a versioned wheel
+        # the entire distribution name (including dots) is significant.
+        if not version and "." in part:
+            stem = Path(part).stem
+            if _pep503_norm(stem) in banned_names:
+                return True
+            if "." in stem and _pep503_norm(Path(stem).stem) in banned_names:
+                return True
+    return False
 
 
 def _iter_strings(obj: object):
@@ -241,7 +254,8 @@ def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
             i += 1
         elif in_d:
             if ch == "\\" and i + 1 < n:
-                buf.append(cmd[i + 1])
+                if cmd[i + 1] != "\n":
+                    buf.append(cmd[i + 1])
                 i += 2
             elif ch == '"':
                 in_d = False
@@ -634,8 +648,9 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
 for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
-if any(_has_retired_hook_command(line, bmad_only=True)
-       for line in installer_text.replace("\\\n", "").splitlines()):
+# The tokenizer must see physical newlines to terminate comments before
+# discarding backslash-newline pairs in unquoted or double-quoted words.
+if _has_retired_hook_command(installer_text, bmad_only=True):
     errors.append("M1/M2: scripts/install-mac-foundation.sh must not execute or install banned BMAD-METHOD / bmad-method")
 if any("org.omniroute.local" in line and
        re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):

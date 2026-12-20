@@ -428,6 +428,9 @@ def test_sync_mac_manifest_repo_check() -> None:
     assert "trusted base revision" in review_md
     assert "skipped checks and partial runs block approval" in review_md
     assert "ruff format --check tests scripts evals" in review_md
+    assert "ruff check tests scripts evals" in review_md
+    assert "find scripts plugins -type f -name '*.sh' -exec shellcheck {} +" in review_md
+    assert "dependency sections, `overrides` and `scripts`" in review_md
     for tok in (
         "MAC_BROKER_PORTS=0",
         "127.0.0.1:20128",
@@ -2883,7 +2886,9 @@ def test_layer_a_framework_pin_parity() -> None:
     assert not (banned & set(locked.keys()))
 
 
-def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
+def test_workflow_action_and_job_tool_parity_item_227(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Item 227: fail closed on one-job action SHA/tag or tool-version drift; pass on matching."""
     from scripts import check_upstream_drift
 
@@ -3139,6 +3144,44 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
         assert any("linux-gates" in e and "gitleaks" in e for e in errors), (old, errors)
 
     marker = scan_name + "\n        shell: bash\n        run: |"
+    before, tail = ci_base.split(marker)
+    scan_body, after = tail.split("\n\n", 1)
+    scan_first = before + "      - run: |" + scan_body + "\n        shell: bash"
+    root_env = '  PYTHONDONTWRITEBYTECODE: "1"'
+    quoted = json.dumps("\n".join(line[10:] for line in scan_body.splitlines()[1:]) + "\n")
+    quoted_run = ci_base.replace(marker + scan_body, marker[:-1] + quoted)
+    assert yaml.safe_load(quoted_run) == yaml.safe_load(ci_base)
+    for bad in (
+        scan_first + "\n        run: true\n\n" + after,
+        scan_first + "\n        run: |\n          true\n\n" + after,
+        quoted_run,
+        ci_base.replace(root_env, root_env + '\n  GITLEAKS_CONFIG: "/dev/null"'),
+        ci_base.replace(root_env, '  PYTHONDONTWRITEBYTECODE: "0"'),
+        ci_base.replace(root_env, root_env + "\n" + root_env),
+        ci_base + "\npermissions: {}\n",
+        ci_base.replace("permissions: {}", "permissions: {contents: read, contents: read}"),
+        ci_base.replace("  push:", "  push:\n  push:"),
+        ci_base.replace(
+            "    timeout-minutes: 20", "    timeout-minutes: 20\n    timeout-minutes: 20"
+        ),
+        ci_base.replace("fetch-depth: 0", "fetch-depth: 0\n          fetch-depth: 0"),
+        ci_base.replace(
+            "      - name: Checkout repository\n" + checkout,
+            "      - " + checkout.strip() + "\n" + checkout,
+            1,
+        ),
+    ):
+        assert bad != ci_base
+        ci_scan.write_text(bad)
+        assert check_upstream_drift.check_parity(t_scan)[0], bad
+        with monkeypatch.context() as bare:
+            bare.setenv("PATH", str(tmp_path / "no-tools"))
+            assert check_upstream_drift.check_parity(t_scan)[0], bad
+    ci_scan.write_text(scan_first + "\n\n" + after)
+    assert check_upstream_drift.check_parity(t_scan)[0] == []
+    with monkeypatch.context() as bare:
+        bare.setenv("PATH", str(tmp_path / "no-tools"))
+        assert check_upstream_drift.check_parity(t_scan)[0] == []
     commented = ci_base.replace(marker, marker + " # scan both")
     assert commented != ci_base and yaml.safe_load(commented) == yaml.safe_load(ci_base)
     ci_scan.write_text(commented)

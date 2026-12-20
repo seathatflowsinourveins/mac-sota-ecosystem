@@ -347,7 +347,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "e25b93c2cda92fd2eb4280d90ac5f764153f9540eca343b4055a931aad82c21d"
+      "sha256": "78d1dc0c411a4401dc6cb637c182623ab7c624681ac6fa59e64cf1f97798d724"
     }
   ],
   "mise_tools": {
@@ -456,8 +456,8 @@
     },
     {
       "path": "REVIEW.md",
-      "bytes": 9432,
-      "sha256": "34d7258df6121463d361cc7f786bc8ae560b66d02b9330c1da742726740d248b"
+      "bytes": 9503,
+      "sha256": "957906fcd2261fe1c4ba3af1a566d2d1f85a7178db7e18de8adb057f00d88d60"
     },
     {
       "path": "SECURITY.md",
@@ -576,8 +576,8 @@
     },
     {
       "path": "justfile",
-      "bytes": 8229,
-      "sha256": "4745197977e3db20ff35d33236ebec84e312d341d0f270c13cb012bf06cf682e"
+      "bytes": 8674,
+      "sha256": "ed91ce7f73730a4cbcff7f4433ef1f8beee6b6cf3fcddeea36f8c14f2c45d1d1"
     },
     {
       "path": "launchd/org.bifrost.local.plist.template",
@@ -761,8 +761,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 93463,
-      "sha256": "e87f8ad09fd7675e4b9a06cfc3870bbe0378bdf2ef630987e929e75004f51e7c"
+      "bytes": 94856,
+      "sha256": "71903cf21d1bbddde68c7fa6eb219e1a699f94362b496d4eb86847e8746200f1"
     },
     {
       "path": "scripts/deadman_precheck.sh",
@@ -861,8 +861,8 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 38069,
-      "sha256": "e25b93c2cda92fd2eb4280d90ac5f764153f9540eca343b4055a931aad82c21d"
+      "bytes": 38880,
+      "sha256": "78d1dc0c411a4401dc6cb637c182623ab7c624681ac6fa59e64cf1f97798d724"
     },
     {
       "path": "scripts/xerj_scope_guard.py",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "914a1e8b650426b19b835742539215122a373b34ea4dece144e09b91c4ab937b"
+  "corpus_sha256": "8cce9e65c13f21ec0dec3a6a11065c00b27c9a1f5ada26acf1cbfd6ed25d145e"
 }

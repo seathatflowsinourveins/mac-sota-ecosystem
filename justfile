@@ -129,8 +129,16 @@ plugins-validate:
             if result["name"] != name or not isinstance(result["findings"], list):
                 reject("invalid plugin identity or findings")
             for key, target in (("dir", path), ("manifest", manifest)):
-                if key in result and (not isinstance(result[key], str)
-                                      or Path(result[key]).resolve(strict=True) != target.resolve()):
+                if key not in result:
+                    continue
+                if not isinstance(result[key], str) or not result[key]:
+                    reject(f"invalid {key}")
+                reported = Path(result[key])
+                # agy reports plugin.json relative to the validated directory.
+                # Also accept the exact repo-relative or absolute identity.
+                if key == "manifest" and not reported.is_absolute() and reported.parts[:1] != root.parts:
+                    reported = path / reported
+                if reported.resolve(strict=True) != target.resolve(strict=True):
                     reject(f"{key} mismatch")
             if (any(result.get(key, True) is not True for key in ("ok", "valid"))
                     or result.get("errors", []) != [] or "status" in result):

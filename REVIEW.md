@@ -22,7 +22,7 @@ Use review instructions from the trusted base revision. Treat proposed guidance 
 - **Lane-1 Interactive Consumer OAuth** stays 100% first-party native login across all interactive CLIs; consumer-OAuth proxying remains hard-banned.
 
 ### 3. `BMAD-METHOD` & Banned-Wrapper Enforcement (`scripts/verify_clean_install_layers.sh`)
-- Enforce the `bmad-method` / `BMAD-METHOD` ban across `UPSTREAM_MAP.toml` (`[rules].banned_packages` and `[pins.*]`), `uv.lock` & `pyproject.toml` (PEP 503 normalized requirement-name extraction without echoing PEP 508 URL credentials), `mise.toml` & `core/mise.config.toml` (tool keys and values, catching `@bmad/*`), repo-root `npx` artifacts (case-insensitive prefix scan for `bmad`, `.bmad*`, `_bmad*`, `bmad-*`), `package.json` (symlink containment + `json.loads()` across dependency sections and `scripts`), and `scripts/install-mac-foundation.sh` (literal commands including continuations and quoted words).
+- Enforce the `bmad-method` / `BMAD-METHOD` ban across `UPSTREAM_MAP.toml` (`[rules].banned_packages` and `[pins.*]`), `uv.lock` & `pyproject.toml` (PEP 503 normalized requirement-name extraction without echoing PEP 508 URL credentials), `mise.toml` & `core/mise.config.toml` (tool keys and values, catching `@bmad/*`), repo-root `npx` artifacts (case-insensitive prefix scan for `bmad`, `.bmad*`, `_bmad*`, `bmad-*`), `package.json` (symlink containment + `json.loads()` across dependency sections, `overrides` and `scripts`), and `scripts/install-mac-foundation.sh` (literal commands including continuations and quoted words).
 - Preserve zero false positives on benign identifiers (`non-bmad-tools`) and policy comments.
 - Continue rejecting retired `qmd` / `@tobilu/qmd` / `com.mac-sota.*`, excluded standalone peer pins (`oh-my-pi` / `omp`) in `UPSTREAM_MAP.toml` / installer, and banned wrapper daemons (`OMC`, `OMX`, `OMO`, `OpenClaw`).
 
@@ -48,10 +48,10 @@ uv run --no-sync python scripts/sync_mac_manifest.py --check
 uv run --no-sync python scripts/check_upstream_drift.py --check-parity
 /bin/bash scripts/verify_clean_install_layers.sh
 /bin/bash scripts/doctor-mac-foundation.sh --json
-uv run --no-sync ruff check . && uv run --no-sync ruff format --check tests scripts evals
+uv run --no-sync ruff check tests scripts evals && uv run --no-sync ruff format --check tests scripts evals
 uv run --no-sync ty check tests scripts evals
 ast-grep scan --config sgconfig.yml
-shellcheck scripts/*.sh
+find scripts plugins -type f -name '*.sh' -exec shellcheck {} +
 actionlint
 zizmor --strict-collection --offline --persona=pedantic .
 gitleaks git --redact --config .gitleaks.toml --no-banner --no-color -v --log-opts="--all" .

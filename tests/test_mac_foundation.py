@@ -668,6 +668,43 @@ def test_clean_layers_refuse_retired_qmd_pin_aliases(tmp_path: Path, addition: s
         ("create_file", "package.json", '{"scripts":{"prepare":"env bmad install"}}'),
         ("create_file", "package.json", '{"overrides":{"parent":{"child":"npm:bmad-method@6"}}}'),
         ("create_file", "package.json", '{"peerDependencies":{"alias":"npm:bmad@6"}}'),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "foo @ https://example.com/bmad_method-6.0.0-py3-none-any.whl",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "foo @ git+https://github.com/someone/bmad-method.git@main",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "foo @ git+https://github.com/someone/bmad-method.git#egg=foo",
+        ),
+        (
+            "pyproject_dep",
+            "pyproject.toml",
+            "foo @ https://example.org/BMAD.Core-7.0.zip?download=1",
+        ),
+        (
+            "create_file",
+            "package.json",
+            '{"dependencies":{"alias":"git+https://example.org/org/bmad-method.git#v6"}}',
+        ),
+        (
+            "append",
+            "scripts/install-mac-foundation.sh",
+            "# policy note ending with backslash \\\nnpx bmad-method install",
+        ),
+        (
+            "append",
+            "scripts/install-mac-foundation.sh",
+            "echo ok # note \\\nnpx bmad-method install",
+        ),
+        ("append", "scripts/install-mac-foundation.sh", 'npx "bmad-\\\nmethod" install'),
+        ("append", "scripts/install-mac-foundation.sh", 'echo "#" && npx \\\nbmad-method install'),
         ("append", "scripts/install-mac-foundation.sh", "npx bmad-method install"),
         ("append", "scripts/install-mac-foundation.sh", "npx @bmad/core init"),
         ("append", "scripts/install-mac-foundation.sh", "npm install bmad"),
@@ -908,7 +945,13 @@ def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) 
             {
                 "name": "benign-fixture",
                 "description": "Policy note: bmad-method is explicitly banned",
-                "dependencies": {"non-bmad-methods": "1.0.0"},
+                "dependencies": {
+                    "non-bmad-methods": "1.0.0",
+                    "safe": "git+https://example.org/org/non-bmad-method.git#v6",
+                    "domain": "https://bmad.example.org/tools/benign-6.0.tar.gz",
+                    "other": "https://example.org/bmad_method_tools-6.0-py3-none-any.whl",
+                    "dotted": "https://example.org/bmad.method.tools-6.0-py3-none-any.whl",
+                },
                 "scripts": {"test": "npx non-bmad-tools --check; echo bmad-method # bmad"},
             }
         ),
@@ -925,6 +968,9 @@ def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) 
         stream.write(
             "\n# Policy comment: bmad-method and @bmad/core are banned.\n"
             "echo ok # bmad-method inline comment\n"
+            "echo '# npx bmad-method' # ignore \\\n"
+            'echo "npx bmad-\\\nmethod install"\n'
+            "npx non-bmad-\\\nmethod --help\n"
             "npx non-bmad-tools --help\n"
         )
     for item in (REPO_ROOT / "scripts").iterdir():
@@ -1201,8 +1247,10 @@ def test_justfile_plugins_validate_prefix_warn_and_fail_closed(tmp_path: Path) -
             finding = {"severity": "warning", "file": "mcp_config.json", "message": message}
             result = {
                 "name": name,
-                "dir": f"./{path.relative_to(tmp_path)}",
-                "manifest": str(path / "plugin.json"),
+                "dir": str(path.relative_to(tmp_path)),
+                "manifest": "plugin.json",
+                "agentPluginsSpec": False,
+                "components": {"mcpServers": len(config["mcpServers"])},
                 "findings": [finding] if warning else [],
             }
             (path / "result").write_text(json.dumps(result))
@@ -1221,6 +1269,15 @@ def test_justfile_plugins_validate_prefix_warn_and_fail_closed(tmp_path: Path) -
         assert good.stderr.count("WARN: plugins/") == 4 * warning
         raw = (first / "result").read_text()
         data = json.loads(raw)
+        for spelling in (
+            "./plugin.json",
+            str(first / "plugin.json"),
+            f"./plugins/{first.name}/plugin.json",
+            f"../{first.name}/plugin.json",
+        ):
+            report = data | {"dir": f"./plugins/{first.name}", "manifest": spelling}
+            (first / "result").write_text(json.dumps(report))
+            assert invoke().returncode == 0, spelling
         (first / "result").write_text(json.dumps(data | {"ok": True, "valid": True, "errors": []}))
         assert invoke().returncode == 0
         err = diagnostic if warning else ""
@@ -1269,6 +1326,11 @@ def test_justfile_plugins_validate_prefix_warn_and_fail_closed(tmp_path: Path) -
             {"name": EXPECTED_PLUGINS[1]},
             {"dir": "."},
             {"manifest": "justfile"},
+            {"manifest": f"../{EXPECTED_PLUGINS[1]}/plugin.json"},
+            {"manifest": f"plugins/{EXPECTED_PLUGINS[1]}/plugin.json"},
+            {"manifest": str(plugins / EXPECTED_PLUGINS[1] / "plugin.json")},
+            {"manifest": "mcp_config.json"},
+            {"manifest": None},
             {"ok": False, "valid": False, "errors": ["error"], "status": "failed"},
         ):
             cases.append((json.dumps(data | change), rc, err))

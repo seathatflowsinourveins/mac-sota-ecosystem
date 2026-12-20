@@ -648,7 +648,24 @@ def parse_workflow_steps(
     steps: list[dict[str, Any]] = []
     uses_entries: list[tuple[int, str, str, str]] = []
 
-    seen: dict[int, set[str]] = {}
+    # Linux provisions actionlint. macOS runs parity before mise, and the
+    # weekly job runs bare Python, so neither can require the executable.
+    actionlint = shutil.which("actionlint") if strict_ci else None
+    if actionlint:
+        try:
+            subprocess.run(
+                [actionlint, "-shellcheck=", "-pyflakes=", "-"],
+                input=wf_text,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("actionlint rejected CI workflow or could not run") from exc
+    bare_keys: dict[int, set[str]] = {}
+    root_key = ""
+    root_env: dict[str, str] = {}
     in_jobs = False
     job_indent: int | None = None
     current_job: str | None = None
@@ -691,17 +708,25 @@ def parse_workflow_steps(
             if not field or indent % 2:
                 raise ValueError(f"unsupported CI mapping at line {lineno}")
             key, value = field.groups()
-            if is_step:
-                seen.pop(6, None)
-            for level in list(seen):
-                if level > indent:
-                    del seen[level]
-            keys = seen.setdefault(indent, set())
-            if key.casefold() in keys or value.startswith(("&", "*", "!")):
-                raise ValueError(f"ambiguous CI field at line {lineno}")
-            keys.add(key.casefold())
+            if not actionlint:
+                # In the bare subset, "- key:" belongs to the mapping two
+                # columns past the dash, just like the rest of that step.
+                while bare_keys and max(bare_keys) > indent:
+                    bare_keys.pop(max(bare_keys))
+                keys = bare_keys.setdefault(indent + 2 if is_step else indent, set())
+                if key.casefold() in keys:
+                    raise ValueError(f"duplicate CI field at line {lineno}")
+                keys.add(key.casefold())
+            if indent == 0:
+                root_key = key
+            elif root_key == "env":
+                if indent != 2:
+                    raise ValueError(f"unsupported CI environment at line {lineno}")
+                root_env[key] = _unquote_yaml_scalar(value)
             if (
                 key == "defaults"
+                or value.startswith(("&", "*", "!"))
+                or (value.startswith(("{", "[")) and value not in {"{}", "[main]"})
                 or (key in {"env", "with", "steps"} and value)
                 or (
                     in_jobs
@@ -843,6 +868,8 @@ def parse_workflow_steps(
         if _YAML_BLOCK_SCALAR_RE.match(effective_stripped):
             block_scalar_indent = effective_indent
 
+    if strict_ci and root_env != {"PYTHONDONTWRITEBYTECODE": "1"}:
+        raise ValueError("unexpected workflow-level CI environment")
     return steps, uses_entries
 
 
