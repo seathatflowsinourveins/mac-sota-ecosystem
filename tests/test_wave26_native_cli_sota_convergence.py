@@ -1270,8 +1270,47 @@ def test_p2_1_upstream_map_revalidation_rejects_retired_default_and_pool_9(
     assert "orca_managed_account_pools.claude" in r_layer_p9.stderr
 
 
+REDIRECTED_HOOKS = {
+    "attached-output": "omx>/dev/null",
+    "attached-input": "true && omx</dev/null",
+    "leading": "2>/dev/null omx",
+    "adjustment": "nice -n 5 omx",
+    "combined": 'A=ok 3<"input file" env -u NAME nice -n 5 2>&1 "o"mx>>log',
+    "operand": "env -C . nice --adjustment 5 -- omx",
+    "descriptor": "0<&3 2>&- omx",
+}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *REDIRECTED_HOOKS.values(),
+        ">out <in nice -n5 omx",
+        "nice --adjustment=5 omx&>>log",
+        r"o\mx>|log",
+        "echo ok >$(omx)",
+        "timeout -s TERM 5 omx",
+        'nice -n "5">out omx',
+        "sudo -u user omx",
+        "exec -a alias omx",
+        "/usr/bin/time -o timings xargs -n 1 omx",
+        "nice -n 5 sh -c '2>&1 omx'",
+    ],
+)
+def test_retired_hook_command_position(command: str) -> None:
+    assert sync_mac_manifest.contains_retired_hook_command(command)
+
+
+def test_redirects_preserve_arguments_and_quoted_descriptors() -> None:
+    commands, embedded = sync_mac_manifest._split_shell_commands(
+        r"""echo 2 >omx "3">out \4>log 5>&1 'a>b' a\<b ""; <"omx" cat ./omx"""
+    )
+    assert commands == [["echo", "2", "3", "4", "a>b", "a<b", ""], ["cat", "./omx"]]
+    assert embedded == []
+
+
 def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_command(
-    tmp_path: Path,
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """All 6 separators + 8 retired wrappers fail all 4 checks; permitted cmd passes all 4."""
     # Unit verify all 8 retired wrappers directly through tokenizer.
@@ -1301,8 +1340,15 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         "newline": "echo ok\nomx",
         "subshell": "(omx; true)",
         "cmdsub": "echo $(omx)",
+        **REDIRECTED_HOOKS,
     }
-    permitted_cmd = 'echo "ok" && git status --short'
+    permitted_cmd = (
+        'echo "ok" && git status --short; '
+        'nice -n 5 echo "omx>/dev/null" 2>&1; '
+        'A=omx <omx cat >>"omx"; env -u omx echo omx; '
+        r"echo literal\>omx; echo ok &>omx; cat ./omx; "
+        r'printf "%s" "a > b" && echo 2 >omx; nice -n 5 echo "omx"'
+    )
 
     # Prepare clean doctor fake home + isolated git repo copy for sync/verify/w26 checks.
     fake_home, mock_bin = _make_clean_doctor_home(tmp_path / "doc")
@@ -1338,6 +1384,7 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         "PYTHON_BIN": sys.executable,
     }
     layer_script = tmp_repo / "scripts" / "verify_clean_install_layers.sh"
+    repo_args = ["--repo-root", str(tmp_repo)]
 
     for label, cmd in separator_payloads.items():
         # 1. doctor-mac-foundation.sh --json
@@ -1370,6 +1417,9 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         hyg = sync_mac_manifest._scan_hygiene(tmp_repo)
         assert hyg["retiring_model_hits"] >= 1, f"sync_mac_manifest missed {label}"
         assert "core/runtime-configs/claude-settings.json" in hyg["retiring_model_files"]
+        if label == "attached-output":
+            assert sync_mac_manifest.main(["--check", *repo_args]) == 1
+            assert "retiring_model_hits=1" in capsys.readouterr().err
 
         r_ver = subprocess.run(
             [BASH_BIN, str(layer_script)],
@@ -1412,6 +1462,10 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
     ok_doc["hooks"] = {"Stop": [{"hooks": [{"type": "command", "command": permitted_cmd}]}]}
     repo_claude.write_text(json.dumps(ok_doc, indent=2) + "\n", encoding="utf-8")
     assert sync_mac_manifest._scan_hygiene(tmp_repo)["retiring_model_hits"] == 0
+    assert sync_mac_manifest.main(["--check", *repo_args]) == 1
+    assert "drift detected" in capsys.readouterr().err
+    assert sync_mac_manifest.main(["--write", *repo_args]) == 0
+    assert sync_mac_manifest.main(["--check", *repo_args]) == 0
     r_ver_ok = subprocess.run(
         [BASH_BIN, str(layer_script)],
         env=verify_env,

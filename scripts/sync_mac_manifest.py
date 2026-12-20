@@ -95,8 +95,18 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
 _COMMAND_PREFIXES = frozenset(
-    {"env", "command", "builtin", "exec", "nohup", "nice", "time", "sudo", "xargs"}
+    {"env", "command", "builtin", "exec", "nohup", "nice", "time", "sudo", "xargs", "timeout"}
 )
+_PREFIX_OPERANDS = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"},
+    "nice": {"-n", "--adjustment"},
+    "exec": {"-a"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+    "sudo": {"-u", "--user", "-g", "--group", "-C", "--close-from", "-D", "--chdir"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "xargs": {"-n", "-P", "-I", "-L", "-s", "-d", "-a"},
+}
+_REDIRECT_RE = re.compile(r"&>>?|<<<|<<-?|<>|<&|>>|>[&|]|[<>]")
 _SHELL_KEYWORDS = frozenset(
     {"!", "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "{", "}"}
 )
@@ -201,102 +211,74 @@ def _split_shell_commands(cmd: str) -> tuple[list[list[str]], list[str]]:
     embedded: list[str] = []
     current: list[str] = []
     buf: list[str] = []
-    in_token = False
-    in_single = False
-    in_double = False
-    n = len(cmd)
-    i = 0
+    quote = ""
+    quoted = redirect = False
+    n, i = len(cmd), 0
 
-    def flush_token() -> None:
-        nonlocal in_token
-        if in_token:
-            current.append("".join(buf))
+    def flush_token(descriptor: bool = False) -> None:
+        nonlocal quoted, redirect
+        if buf or quoted:
+            word = "".join(buf)
+            # Only an unquoted descriptor immediately before < or > belongs to the operator.
+            if not redirect and not (
+                descriptor and not quoted and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word)
+            ):
+                current.append(word)
             buf.clear()
-            in_token = False
+            quoted = redirect = False
 
     def flush_cmd() -> None:
-        nonlocal current
+        nonlocal current, redirect
         flush_token()
+        redirect = False
         if current:
             commands.append(current)
             current = []
 
     while i < n:
         ch = cmd[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            else:
-                buf.append(ch)
+        if quote and ch == quote:
+            quote = ""
+        elif quote == "'":
+            buf.append(ch)
+        elif ch == "\\" and i + 1 < n:
             i += 1
-        elif in_double:
-            if ch == "\\" and i + 1 < n:
-                buf.append(cmd[i + 1])
-                i += 2
-            elif ch == '"':
-                in_double = False
+            if cmd[i] != "\n":
+                quoted = True
+                if quote and cmd[i] not in '$`"\\':
+                    buf.append("\\")
+                buf.append(cmd[i])
+        elif not quote and ch in "'\"":
+            quoted = True
+            quote = ch
+        elif cmd.startswith("$(", i):
+            inner, i = _extract_cmdsub(cmd, i + 2)
+            embedded.append(inner)
+            buf.append(f"$({inner})")
+            continue
+        elif ch == "`":
+            inner, i = _extract_backtick(cmd, i + 1)
+            embedded.append(inner)
+            buf.append(f"`{inner}`")
+            continue
+        elif quote:
+            buf.append(ch)
+        elif ch == "#" and not (buf or quoted):
+            while i < n and cmd[i] != "\n":
                 i += 1
-            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
-                inner, next_i = _extract_cmdsub(cmd, i + 2)
-                embedded.append(inner)
-                buf.append(f"$({inner})")
-                i = next_i
-            elif ch == "`":
-                inner, next_i = _extract_backtick(cmd, i + 1)
-                embedded.append(inner)
-                buf.append(f"`{inner}`")
-                i = next_i
-            else:
-                buf.append(ch)
-                i += 1
+            flush_cmd()
+        elif op := _REDIRECT_RE.match(cmd, i):
+            flush_token(descriptor=ch != "&")
+            redirect = True
+            i = op.end()
+            continue
+        elif ch in ";\n\r()&|":
+            flush_cmd()
+        elif ch in " \t":
+            flush_token()
         else:
-            if ch == "\\" and i + 1 < n:
-                if cmd[i + 1] == "\n":
-                    i += 2
-                    continue
-                in_token = True
-                buf.append(cmd[i + 1])
-                i += 2
-            elif ch == "'":
-                in_token = True
-                in_single = True
-                i += 1
-            elif ch == '"':
-                in_token = True
-                in_double = True
-                i += 1
-            elif ch == "#" and not in_token:
-                while i < n and cmd[i] != "\n":
-                    i += 1
-                flush_cmd()
-            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
-                in_token = True
-                inner, next_i = _extract_cmdsub(cmd, i + 2)
-                embedded.append(inner)
-                buf.append(f"$({inner})")
-                i = next_i
-            elif ch == "`":
-                in_token = True
-                inner, next_i = _extract_backtick(cmd, i + 1)
-                embedded.append(inner)
-                buf.append(f"`{inner}`")
-                i = next_i
-            elif ch in ";\n\r()":
-                flush_cmd()
-                i += 1
-            elif ch in "&|":
-                flush_cmd()
-                if i + 1 < n and cmd[i + 1] in "&|":
-                    i += 2
-                else:
-                    i += 1
-            elif ch in " \t":
-                flush_token()
-                i += 1
-            else:
-                in_token = True
-                buf.append(ch)
-                i += 1
+            buf.append(ch)
+        i += 1
 
     flush_cmd()
     return commands, embedded
@@ -323,29 +305,17 @@ def contains_retired_hook_command(cmd: str, _depth: int = 0) -> bool:
                 "", tok.replace("\\", "/").rsplit("/", 1)[-1]
             ).lower()
             if head in _COMMAND_PREFIXES:
-                idx += 1
-                while idx < argc:
-                    nxt = argv[idx]
-                    if nxt == "--":
-                        idx += 1
-                        break
-                    if head == "env" and _ENV_ASSIGN_RE.match(nxt):
-                        idx += 1
-                        continue
-                    if head == "env" and nxt in {"-u", "--unset"}:
-                        idx += 2
-                        continue
-                    if nxt.startswith("-"):
-                        idx += 1
-                        continue
-                    break
-                continue
-            if head == "timeout":
+                operands = _PREFIX_OPERANDS.get(head, ())
                 idx += 1
                 while idx < argc and argv[idx].startswith("-"):
+                    option = argv[idx]
                     idx += 1
-                if idx < argc:
-                    idx += 1  # skip duration argument
+                    if option == "--":
+                        break
+                    if option in operands:
+                        idx += 1
+                if head == "timeout":
+                    idx += 1  # duration
                 continue
             if head == "eval":
                 if idx + 1 < argc and contains_retired_hook_command(
