@@ -46,18 +46,18 @@ RETIRED_RUNNER_STATUS = "retired_deleted"
 WEAK_REPLACEMENT_TARGETS: frozenset[str] = frozenset({"pydantic"})
 
 # Zero-slack ratchet-only hard ceilings: may only ratchet DOWN as monoliths retire.
-DEBT_REGISTER_HARD_CEILING = 5
+DEBT_REGISTER_HARD_CEILING = 4
 FROZEN_DEBT_MAX_LOC: dict[str, int] = {
     "scripts/mac_account_rotation_precheck.py": 3749,
     "scripts/check_upstream_drift.py": 2328,
     "evals/sota_mac_genai_eval.py": 1801,
     "scripts/sync_mac_manifest.py": 1023,
-    "scripts/sota_invoke_rate_snapshot.py": 715,
 }
 FROZEN_DEBT_ALLOWLIST: frozenset[str] = frozenset(FROZEN_DEBT_MAX_LOC.keys())
 
 EXPECTED_RETIRED_DEBT_RUNNERS: dict[str, int] = {
     "scripts/sota_ecosystem_lead_manifest.py": 1339,
+    "scripts/sota_invoke_rate_snapshot.py": 715,
 }
 
 EXPECTED_TRACKED_NON_TEST_PY: frozenset[str] = frozenset(
@@ -69,7 +69,6 @@ EXPECTED_TRACKED_NON_TEST_PY: frozenset[str] = frozenset(
         "scripts/mac_account_rotation_precheck.py",
         "scripts/migrate_omniroute.py",
         "scripts/precheck_guard.py",
-        "scripts/sota_invoke_rate_snapshot.py",
         "scripts/sync_mac_manifest.py",
         "scripts/xerj_scope_guard.py",
     }
@@ -515,8 +514,8 @@ def test_live_repo_tracked_non_test_py_provenance_gate() -> None:
     verified_upstreams = load_verified_osi_upstreams(upstream_doc)
 
     _require(
-        len(tracked_py) == 10 and tracked_py == EXPECTED_TRACKED_NON_TEST_PY,
-        f"Tracked non-test .py inventory changed (expected 10/10): actual={sorted(tracked_py)} "
+        len(tracked_py) == 9 and tracked_py == EXPECTED_TRACKED_NON_TEST_PY,
+        f"Tracked non-test .py inventory changed (expected 9/9): actual={sorted(tracked_py)} "
         f"expected={sorted(EXPECTED_TRACKED_NON_TEST_PY)}",
     )
     _require(
@@ -613,7 +612,7 @@ def test_live_repo_permanent_prevention_rules_in_agents_and_review_md() -> None:
             "UPSTREAM_MAP.toml",
             "[files]",
             "[self_invention_debt_register]",
-            "ratchet_cap <= 5",
+            "ratchet_cap <= 4",
             "max_loc",
             "tests/test_zero_self_invention_py_provenance.py",
         ):
@@ -1132,3 +1131,36 @@ def test_negative_retired_lead_manifest_anti_resurrection(tmp_path: Path) -> Non
         any(e.startswith("missing_expected_retired_runners:") for e in errs_dropped),
         f"Expected missing_expected_retired_runners, got {errs_dropped}",
     )
+
+
+def test_w122_opa_policy_sealed_and_retired_monoliths_absent() -> None:
+    """OPA Rego v1 policy is sealed in manifest, CI runs live eval, and retired files stay gone."""
+    import json
+
+    for rel in (
+        "policy/zero_self_invention_mac.rego",
+        "policy/zero_self_invention_mac_test.rego",
+    ):
+        p = REPO_ROOT / rel
+        _require(p.is_file() and not p.is_symlink(), f"missing {rel}")
+    manifest = json.loads((REPO_ROOT / "MAC_SOTA_CONVERGENCE_MANIFEST.json").read_text("utf-8"))
+    tracked = {item["path"] for item in manifest.get("tracked_inputs", [])}
+    _require("policy/zero_self_invention_mac.rego" in tracked, "OPA policy missing from manifest")
+    _require(
+        "policy/zero_self_invention_mac_test.rego" in tracked,
+        "OPA test missing from manifest",
+    )
+    for retired in (
+        "scripts/sota_ecosystem_lead_manifest.py",
+        "scripts/sota_invoke_rate_snapshot.py",
+        "tests/test_sota_ecosystem_lead_manifest.py",
+        "tests/test_sota_invoke_rate_snapshot.py",
+    ):
+        _require(not (REPO_ROOT / retired).exists(), f"retired file resurrected: {retired}")
+    ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    _require(
+        "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c" in ci_txt,
+        "ci.yml missing pinned OPA v1.23.3 SHA-256",
+    )
+    _require("opa test --fail-on-empty policy -v" in ci_txt, "ci.yml missing --fail-on-empty")
+    _require("data.mac.zero_self_invention.allow" in ci_txt, "ci.yml missing live opa eval")
