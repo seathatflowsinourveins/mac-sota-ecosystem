@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scripts import mac_account_rotation_precheck, precheck_guard, sota_ecosystem_lead_manifest
+from scripts import mac_account_rotation_precheck, precheck_guard
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
@@ -364,12 +364,6 @@ def test_ssh_option_injection_targets_rejected_everywhere(tmp_path: Path) -> Non
 
     payload, err = mac_account_rotation_precheck._fetch_wsl_orca(evil, 2222, 5, 15)
     assert payload is None and err == "remote_ssh_target_invalid"
-    errors: list[str] = []
-    probe = sota_ecosystem_lead_manifest.probe_remote_readonly(evil, 2222, errors)
-    assert probe["reason"] == "remote_ssh_target_invalid"
-    assert sota_ecosystem_lead_manifest.probe_remote_readonly("ops@192.0.2.10", 0, errors)[
-        "reason"
-    ] == ("remote_ssh_target_invalid")
 
 
 def test_account_list_failure_never_echoes_raw_stderr(tmp_path: Path, monkeypatch) -> None:

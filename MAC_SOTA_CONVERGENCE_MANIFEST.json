@@ -422,7 +422,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 96,
+  "tracked_input_count": 95,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -456,8 +456,8 @@
     },
     {
       "path": "REVIEW.md",
-      "bytes": 9503,
-      "sha256": "957906fcd2261fe1c4ba3af1a566d2d1f85a7178db7e18de8adb057f00d88d60"
+      "bytes": 10745,
+      "sha256": "128ca03e8a5b766e5fb4f510bc30c3eabcccde9da33ce05760912cc18d9d9885"
     },
     {
       "path": "SECURITY.md",
@@ -471,8 +471,8 @@
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 29788,
-      "sha256": "1f23a0f15efe64537981d9808eaab472fcc501d0641bcd32e61fcfa899983818"
+      "bytes": 29431,
+      "sha256": "06eeac928b639d5bb5d461b57dfd0efe97a26c6762f1cabd0daa613ee3d799f3"
     },
     {
       "path": "core/CHARTER.md",
@@ -835,11 +835,6 @@
       "sha256": "efb48d972de75c8af5591aa14cb15fcbe17eed7a2d8b35cb622914e3974d0262"
     },
     {
-      "path": "scripts/sota_ecosystem_lead_manifest.py",
-      "bytes": 49801,
-      "sha256": "c4f905414890cb5bc41e517e1452ddbf6344ee95476ce58145d7c5079c8c241b"
-    },
-    {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
       "bytes": 33924,
       "sha256": "26e58ef05144b0c7c3b4b7c0d448c2b5b3fac1be2003b4396236796ff4364852"
@@ -856,8 +851,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 36112,
-      "sha256": "ba2cc9343a6052a521cfab13928fb8b6c99de2f8ae4b54a71f4889d16c81cb97"
+      "bytes": 36061,
+      "sha256": "dafe16e1052522bb18828cf6bfb10215824b43ed15207c9a3e280c7d4dab6fa6"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -905,5 +900,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "66f6797a4d2e787c5de1152a00800d8aee58c68961b5f814169d748ddfab745d"
+  "corpus_sha256": "f1afb6c9ee00790b19787a30e1d8d96d35f2f7f6dace2b06022f7cf5cb88c917"
 }
