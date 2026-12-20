@@ -1270,6 +1270,66 @@ def test_p2_1_upstream_map_revalidation_rejects_retired_default_and_pool_9(
     assert "orca_managed_account_pools.claude" in r_layer_p9.stderr
 
 
+SHELL_INPUT_HOOKS = {
+    "bare": "bash <<< omx",
+    "quoted": "bash <<< 'omx'",
+    "attached": "bash<<<omx",
+    "script-input": 'env A=B nice -n 5 /bin/bash<<<"echo ok && omx" 2>log',
+    "leading-stdin": "0<<<'true; omx' bash -s -- arg",
+}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *SHELL_INPUT_HOOKS.values(),
+        "bash -o pipefail <<< 'omx; true'",
+        "bash -euo pipefail <<< 'omx; true'",
+        "bash -se -- arg <<< 'echo ok; omx'",
+        "bash <file 0<<<omx",
+        "bash <<<omx 3<<<ok",
+        "bash -c 'omx' <<<ok",
+        "cat <<<$(omx)",
+        "bash <<< 'cat <<<$(omx)'",
+        "bash -s ignored <<<omx",
+    ],
+)
+def test_executable_here_string(command: str) -> None:
+    assert sync_mac_manifest.contains_retired_hook_command(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<<omx; bash",
+        "bash -c 'cat' <<<omx",
+        "bash ./reader.sh <<< 'omx'",
+        "bash -- reader.sh <<<omx",
+        "bash <omx",
+        "bash 3<<<omx",
+        "bash <<<omx <file",
+        "bash <<<omx <<< 'echo omx'",
+        "bash <<< 'printf ok'",
+        "bash <<< 'echo omx' >omx",
+    ],
+)
+def test_here_string_data_and_filenames(command: str) -> None:
+    assert not sync_mac_manifest.contains_retired_hook_command(command)
+
+
+def test_here_string_stays_out_of_argv() -> None:
+    commands, embedded = sync_mac_manifest._split_shell_commands(
+        "bash <<<  'echo ok' 2> log; bash<<<omx; bash ./reader.sh 0<<< omx; cat < omx"
+    )
+    assert commands == [
+        (["bash"], "echo ok"),
+        (["bash"], "omx"),
+        (["bash", "./reader.sh"], "omx"),
+        (["cat"], ""),
+    ]
+    assert embedded == []
+
+
 REDIRECTED_HOOKS = {
     "attached-output": "omx>/dev/null",
     "attached-input": "true && omx</dev/null",
@@ -1305,7 +1365,7 @@ def test_redirects_preserve_arguments_and_quoted_descriptors() -> None:
     commands, embedded = sync_mac_manifest._split_shell_commands(
         r"""echo 2 >omx "3">out \4>log 5>&1 'a>b' a\<b ""; <"omx" cat ./omx"""
     )
-    assert commands == [["echo", "2", "3", "4", "a>b", "a<b", ""], ["cat", "./omx"]]
+    assert commands == [(["echo", "2", "3", "4", "a>b", "a<b", ""], ""), (["cat", "./omx"], "")]
     assert embedded == []
 
 
@@ -1333,6 +1393,7 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
     assert not sync_mac_manifest.contains_retired_hook_command("echo autonomous promo tomography")
 
     separator_payloads = {
+        **SHELL_INPUT_HOOKS,
         "semicolon": "omx; true",
         "and": "echo ok && omx",
         "or": "false || omx",
@@ -1343,6 +1404,8 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         **REDIRECTED_HOOKS,
     }
     permitted_cmd = (
+        "cat <<<omx; bash -c 'cat' <<<omx; bash ./reader.sh <<< 'omx'; "
+        "bash <omx; bash 3<<<omx; bash <<<omx <<< 'printf ok'; "
         'echo "ok" && git status --short; '
         'nice -n 5 echo "omx>/dev/null" 2>&1; '
         'A=omx <omx cat >>"omx"; env -u omx echo omx; '
@@ -1417,9 +1480,10 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         hyg = sync_mac_manifest._scan_hygiene(tmp_repo)
         assert hyg["retiring_model_hits"] >= 1, f"sync_mac_manifest missed {label}"
         assert "core/runtime-configs/claude-settings.json" in hyg["retiring_model_files"]
-        if label == "attached-output":
-            assert sync_mac_manifest.main(["--check", *repo_args]) == 1
-            assert "retiring_model_hits=1" in capsys.readouterr().err
+        if label == "attached-output" or label in SHELL_INPUT_HOOKS:
+            for mode in ("--write", "--check"):
+                assert sync_mac_manifest.main([mode, *repo_args]) == 1
+                assert "retiring_model_hits=1" in capsys.readouterr().err
 
         r_ver = subprocess.run(
             [BASH_BIN, str(layer_script)],
@@ -1475,6 +1539,20 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
     )
     assert r_ver_ok.returncode == 0, r_ver_ok.stdout + r_ver_ok.stderr
     assert scan_repo_legacy_models(tmp_repo) == []
+
+    # Package scripts use the layer verifier's narrower BMAD-only mode.
+    for cmd, rejected in (
+        ("bash <<<bmad-method", True),
+        ("cat <<<bmad-method; bash <<<omx", False),
+    ):
+        (tmp_repo / "package.json").write_text(
+            json.dumps({"scripts": {"setup": cmd}}), encoding="utf-8"
+        )
+        result = subprocess.run(
+            [BASH_BIN, str(layer_script)], env=verify_env, capture_output=True, text=True
+        )
+        assert result.returncode == int(rejected), result.stderr
+        assert ("banned BMAD-METHOD in scripts" in result.stderr) == rejected
 
 
 def test_p2_3_toml_tui_nux_zero_false_positive_and_template_decoded_branches(

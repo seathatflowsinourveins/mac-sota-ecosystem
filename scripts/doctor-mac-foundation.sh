@@ -538,28 +538,40 @@ def extract_backtick(cmd, start):
 def split_shell_cmds(cmd):
     commands, embedded, current, buf = [], [], [], []
     quote = ""
-    quoted = redirect = False
+    quoted = False
+    redirect = stdin = ""
     n, i = len(cmd), 0
 
-    def flush_token(descriptor: bool = False) -> None:
-        nonlocal quoted, redirect
+    def flush_token(op: str = "") -> None:
+        nonlocal quoted, redirect, stdin
+        on_stdin = op.startswith("<")
         if buf or quoted:
             word = "".join(buf)
-            # Only an unquoted descriptor immediately before < or > belongs to the operator.
-            if not redirect and not (
-                descriptor and not quoted and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word)
-            ):
-                current.append(word)
+            if redirect == "<<<":
+                stdin = word
+            elif not redirect:
+                can_have_fd = op.startswith(("<", ">")) and not quoted
+                if can_have_fd and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word):
+                    on_stdin = not word.strip("0")
+                else:
+                    current.append(word)
             buf.clear()
-            quoted = redirect = False
+            quoted = False
+            redirect = ""
+        # Only the last redirection of fd 0 supplies shell input.
+        if on_stdin:
+            redirect = op
+            stdin = ""
+        elif op:
+            redirect = "other"
 
     def flush_cmd() -> None:
-        nonlocal current, redirect
+        nonlocal current, redirect, stdin
         flush_token()
-        redirect = False
         if current:
-            commands.append(current)
+            commands.append((current, stdin))
             current = []
+        redirect = stdin = ""
 
     while i < n:
         ch = cmd[i]
@@ -594,8 +606,7 @@ def split_shell_cmds(cmd):
                 i += 1
             flush_cmd()
         elif op := redirect_re.match(cmd, i):
-            flush_token(descriptor=ch != "&")
-            redirect = True
+            flush_token(op.group())
             i = op.end()
             continue
         elif ch in ";\n\r()&|":
@@ -616,7 +627,7 @@ def has_retired_hook_command(cmd, depth=0):
     simple_cmds, embedded = split_shell_cmds(cmd)
     if any(has_retired_hook_command(sub, depth + 1) for sub in embedded):
         return True
-    for argv in simple_cmds:
+    for argv, stdin in simple_cmds:
         idx, argc = 0, len(argv)
         while idx < argc:
             tok = argv[idx]
@@ -645,16 +656,27 @@ def has_retired_hook_command(cmd, depth=0):
                 break
             if head in shell_exes:
                 j = idx + 1
-                while j < argc:
+                force_stdin = False
+                while j < argc and argv[j].startswith("-"):
                     arg = argv[j]
-                    if shell_c_flag_re.match(arg) and j + 1 < argc:
-                        if has_retired_hook_command(argv[j + 1], depth + 1):
-                            return True
-                        j += 2
-                        continue
-                    if not arg.startswith("-") and is_retired_token(arg):
-                        return True
                     j += 1
+                    if arg in {"-", "--"}:
+                        break
+                    if shell_c_flag_re.match(arg):
+                        if j < argc and has_retired_hook_command(argv[j], depth + 1):
+                            return True
+                        stdin = ""
+                        j += 1
+                        break
+                    if re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", arg):
+                        force_stdin = True
+                    if arg in {"--rcfile", "--init-file"} or re.fullmatch(r"-[A-Za-z]*[oO]", arg):
+                        j += 1
+                if any(is_retired_token(word) for word in argv[j:]):
+                    return True
+                reads_stdin = force_stdin or j >= argc
+                if stdin and reads_stdin and has_retired_hook_command(stdin, depth + 1):
+                    return True
                 break
             if head in runner_exes:
                 j = idx + 1
