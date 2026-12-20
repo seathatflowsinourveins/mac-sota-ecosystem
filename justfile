@@ -66,7 +66,88 @@ launchd-status:
 
 # Validate all 4 off-repo AGY plugins in strict JSON mode (fails closed on any error, unexpected stderr, malformed JSON, or non-prefix finding; warns on agy 1.5.27+ MCP 64-char prefix-length advisories)
 plugins-validate:
-    bash -euo pipefail -c 'errf="$(mktemp)"; trap "rm -f \"\${errf:-}\"" EXIT; count=0; for p in plugins/*; do [[ -d "$p" ]] || continue; count=$((count + 1)); rc=0; out="$(agy plugin validate --strict --json "$p" 2>"$errf")" || rc=$?; printf "%s\n" "$out"; if ! uv run --no-sync python -W error -c "import json,pathlib,re,sys; p,rc,raw,ef=sys.argv[1],int(sys.argv[2]),sys.argv[3],sys.argv[4]; err=pathlib.Path(ef).read_text(encoding=\"utf-8\",errors=\"replace\"); nd=lambda pairs:(_ for _ in ()).throw(ValueError(\"dup\")) if len({k for k,_ in pairs})!=len(pairs) else dict(pairs); bc=lambda c:(_ for _ in ()).throw(ValueError(c)); d=json.loads(raw,object_pairs_hook=nd,parse_constant=bc) if raw.strip() else None; f=d.get(\"findings\") if isinstance(d,dict) else None; pat=re.compile(r\"server \x22[^\x22]+\x22: tools with names longer than [0-9]+ characters won\x27t load: their names start with \x22mcp_[^\x22]+\x22 \([0-9]+ characters\), and a tool name can have at most 64\. Shorten the plugin or server name\.?\"); ok_clean=(rc==0 and f==[] and err==\"\"); ok_items=(isinstance(f,list) and bool(f) and all(isinstance(i,dict) and isinstance(i.get(\"severity\"),str) and i[\"severity\"].lower()==\"warning\" and i.get(\"file\")==\"mcp_config.json\" and isinstance(i.get(\"message\"),str) and bool(pat.fullmatch(i[\"message\"])) for i in f)); exp_err=(\"Error: validation failed in strict mode: \"+str(len(f))+(\" warning\" if len(f)==1 else \" warnings\")) if isinstance(f,list) else \"\"; ok_prefix=(ok_items and ((rc==0 and err==\"\") or (rc==1 and err in (exp_err,exp_err+\"\n\",exp_err+\"\r\n\")))); print(f\"WARN: {p} has {len(f)} agy 1.5.27+ MCP 64-char prefix-length warning(s) (0 errors)\",file=sys.stderr) if ok_prefix else None; sys.exit(0 if (ok_clean or ok_prefix) else 1)" "$p" "$rc" "$out" "$errf"; then cat "$errf" >&2; exit 1; fi; done; [[ "$count" -eq 4 ]]'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    exec uv run --no-sync python -I - <<'PY'
+    import json
+    import re
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    def reject(reason):
+        raise ValueError(reason)
+
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            reject("duplicate JSON member")
+        return dict(pairs)
+
+    def decode(raw):
+        result = json.loads(raw, object_pairs_hook=unique, parse_constant=reject)
+        if not isinstance(result, dict):
+            reject("expected JSON object")
+        return result
+
+    def prefix_warning(item, name):
+        if not isinstance(item, dict) or item.get("severity") != "warning":
+            return False
+        message = item.get("message")
+        if item.get("file") != "mcp_config.json" or not isinstance(message, str):
+            return False
+        match = re.fullmatch(
+            r'''server "([\w.-]+)": tools with names longer than (\d+) characters won't load: '''
+            r'their names start with "([^"]+)" \((\d+) characters\), '
+            r'and a tool name can have at most 64\. Shorten the plugin or server name\.?',
+            message,
+        )
+        if not match:
+            return False
+        server, room, prefix, length = match.groups()
+        return (prefix == f"mcp_{name}_{server}_" and length == str(len(prefix))
+                and room == str(64 - len(prefix)))
+
+    root = Path("plugins")
+    expected = ["creative-av-sota-mcp", "general-research-rag",
+                "noesis-remote-bridge", "touchdesigner-sota-mcp"]
+    if root.is_symlink() or not root.is_dir():
+        sys.exit("plugins must be a local directory")
+    actual = sorted(p.name for p in root.iterdir() if p.is_dir() or p.is_symlink())
+    if actual != expected:
+        sys.exit(f"plugins mismatch: expected {expected}, found {actual}")
+    for name in expected:
+        path = root / name
+        manifest = path / "plugin.json"
+        try:
+            if path.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+                reject("expected local plugin.json")
+            if decode(manifest.read_text())["name"] != name:
+                reject("manifest identity mismatch")
+            proc = subprocess.run(["agy", "plugin", "validate", "--strict", "--json", str(path)],
+                                  capture_output=True, stdin=subprocess.DEVNULL)
+            result = decode(proc.stdout.decode())
+            if result["name"] != name or not isinstance(result["findings"], list):
+                reject("invalid plugin identity or findings")
+            for key, target in (("dir", path), ("manifest", manifest)):
+                if key in result and (not isinstance(result[key], str)
+                                      or Path(result[key]).resolve(strict=True) != target.resolve()):
+                    reject(f"{key} mismatch")
+            if (any(result.get(key, True) is not True for key in ("ok", "valid"))
+                    or result.get("errors", []) != [] or "status" in result):
+                reject("contradictory or unsupported result")
+            findings = result["findings"]
+            count = len(findings)
+            diagnostic = f"Error: validation failed in strict mode: {count} warning"
+            diagnostic += "" if count == 1 else "s"
+            if (proc.returncode == 1 and count and all(prefix_warning(i, name) for i in findings)
+                    and proc.stderr.decode() in (diagnostic, diagnostic + "\n", diagnostic + "\r\n")):
+                print(f"WARN: {path} has {count} MCP 64-char prefix-length warning(s)", file=sys.stderr)
+            elif proc.returncode or findings or proc.stderr:
+                reject(f"unexpected strict validation result (exit {proc.returncode})")
+            print(json.dumps(result))
+        except (OSError, KeyError, ValueError, RuntimeError) as exc:
+            sys.exit(f"{path}: {exc}")
+    PY
 
 # Probe active multi-model router + Noesis Tailscale reachability
 noesis-probe:

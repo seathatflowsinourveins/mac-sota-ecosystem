@@ -12,8 +12,10 @@ import argparse
 import difflib
 import hashlib
 import json
+import os
 import plistlib
 import re
+import stat
 import sys
 import tomllib
 from pathlib import Path
@@ -589,7 +591,25 @@ def _json_has_broker_endpoint(obj: Any, *, in_permissions_deny: bool = False) ->
     return False
 
 
-def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
+def read_review_guide(repo_root: Path) -> bytes:
+    """Validate the descriptor before consuming any guide content."""
+    try:
+        fd = os.open(repo_root / "REVIEW.md", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read()
+            if not data.decode("utf-8").strip():
+                raise ValueError
+            return data
+        finally:
+            os.close(fd)
+    except (OSError, ValueError) as exc:
+        raise ValueError("REVIEW.md must be a regular, non-link, nonblank UTF-8 file") from exc
+
+
+def _scan_hygiene(repo_root: Path, guide: bytes = b"") -> dict[str, Any]:
     broker_hits: list[str] = []
     broker_files = _iter_repo_text_files(
         repo_root, ("core", "launchd", "plugins", "mise.toml", "pyproject.toml")
@@ -637,10 +657,11 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
             "justfile",
             "zensical.toml",
             "README.md",
-            "REVIEW.md",
             "SECURITY.md",
         ),
     )
+    if _HOME_LEAK_RE.search(guide.decode()):
+        home_leak_files.append("REVIEW.md")
     for path in all_scan_files:
         text = path.read_text(encoding="utf-8", errors="ignore")
         if _HOME_LEAK_RE.search(text):
@@ -715,7 +736,7 @@ def _scan_hygiene(repo_root: Path) -> dict[str, Any]:
     }
 
 
-def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]:
+def _collect_tracked_inputs(repo_root: Path, guide: bytes) -> tuple[list[dict[str, Any]], str]:
     candidates: list[Path] = []
     for fixed in (
         "core/CHARTER.md",
@@ -724,7 +745,6 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         "core/mise.config.toml",
         "UPSTREAM_MAP.toml",
         "UPSTREAM.md",
-        "REVIEW.md",
         "SECURITY.md",
         "mise.toml",
         "pyproject.toml",
@@ -773,14 +793,18 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
         candidates.extend(sorted(repo_root.glob(pattern)))
 
     unique_paths = sorted(
-        {p.resolve(): p for p in candidates if p.is_file()}.values(),
+        [*{p.resolve(): p for p in candidates if p.is_file()}.values(), repo_root / "REVIEW.md"],
         key=lambda p: p.relative_to(repo_root).as_posix(),
     )
     items: list[dict[str, Any]] = []
     hasher = hashlib.sha256()
     for path in unique_paths:
         rel = path.relative_to(repo_root).as_posix()
-        size, digest = _sha256_file(path)
+        if rel == "REVIEW.md":
+            normalized = _normalize_text(guide)
+            size, digest = len(normalized), hashlib.sha256(normalized).hexdigest()
+        else:
+            size, digest = _sha256_file(path)
         items.append({"path": rel, "bytes": size, "sha256": digest})
         hasher.update(f"{rel}\0{digest}\n".encode())
     return items, hasher.hexdigest()
@@ -788,6 +812,7 @@ def _collect_tracked_inputs(repo_root: Path) -> tuple[list[dict[str, Any]], str]
 
 def build_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     """Build deterministic MAC_SOTA_CONVERGENCE_MANIFEST.json payload from repo inputs."""
+    guide = read_review_guide(repo_root)
     upstream_path = repo_root / "UPSTREAM_MAP.toml"
     mise_path = repo_root / "mise.toml"
     pyproject_path = repo_root / "pyproject.toml"
@@ -808,8 +833,8 @@ def build_manifest(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         )
         if p.is_file()
     ]
-    hygiene = _scan_hygiene(repo_root)
-    tracked_inputs, corpus_sha256 = _collect_tracked_inputs(repo_root)
+    hygiene = _scan_hygiene(repo_root, guide)
+    tracked_inputs, corpus_sha256 = _collect_tracked_inputs(repo_root, guide)
 
     mise_tools = {str(k): str(v) for k, v in sorted(mise_cfg.get("tools", {}).items())}
     dep_groups_raw = pyproject_cfg.get("dependency-groups", {})
@@ -948,7 +973,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
 
-    manifest = build_manifest(repo_root)
+    try:
+        manifest = build_manifest(repo_root)
+    except ValueError as exc:
+        print(f"[FAIL] {exc}", file=sys.stderr)
+        return 1
     errors = validate_manifest_invariants(manifest)
     if errors:
         for err in errors:

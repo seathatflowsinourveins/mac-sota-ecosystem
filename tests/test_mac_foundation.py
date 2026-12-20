@@ -7,7 +7,6 @@ import json
 import os
 import plistlib
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -225,6 +224,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
     assert local_models["routing"]["interactive_native_oauth_preserved"] is True
     assert local_models["routing"]["consumer_oauth_proxy_banned"] is True
     assert local_models["routing"]["banked_api_transport_switch"] == ["direct", "omniroute-direct"]
+    assert local_models["routing"]["omniroute_direct_loopback_url"] == "http://127.0.0.1:20128"
     assert local_models["routing"]["omniroute_direct_api_key_only"] is True
     assert local_models["routing"]["omniroute_emergency_fallback_required_false"] is True
     assert local_models["endpoints"]["local_bifrost"]["loopback_only"] is True
@@ -648,6 +648,26 @@ def test_clean_layers_refuse_retired_qmd_pin_aliases(tmp_path: Path, addition: s
             "mise.toml",
             '[tools.custom_alias]\nbackend = "npm:@bmad/core"\nversion = "6.0.0"',
         ),
+        ("append", "scripts/install-mac-foundation.sh", "npx bmad-\\\nmethod install"),
+        ("append", "scripts/install-mac-foundation.sh", 'npx "bmad-"method install'),
+        ("append", "scripts/install-mac-foundation.sh", "echo ok; env bmad install"),
+        ("append", "mise.toml", '[alias.node]\nbackend="npm:bmad-method"'),
+        ("append", "mise.toml", '[alias]\nnode="npm:bmad-method"'),
+        ("append", "mise.toml", '[alias]\nnode={backend="npm:bmad-method"}'),
+        ("append", "mise.toml", '[tasks.setup]\nrun=["echo ok", "npx bmad-method install"]'),
+        (
+            "append",
+            "pyproject.toml",
+            '[tool.uv.sources]\npytest={git="https://example.org/bmad-code-org/BMAD-METHOD"}',
+        ),
+        (
+            "append",
+            "uv.lock",
+            '[[package]]\nname="alias"\nsource={git="https://example.org/bmad-code-org/BMAD-METHOD"}',
+        ),
+        ("create_file", "package.json", '{"scripts":{"prepare":"env bmad install"}}'),
+        ("create_file", "package.json", '{"overrides":{"parent":{"child":"npm:bmad-method@6"}}}'),
+        ("create_file", "package.json", '{"peerDependencies":{"alias":"npm:bmad@6"}}'),
         ("append", "scripts/install-mac-foundation.sh", "npx bmad-method install"),
         ("append", "scripts/install-mac-foundation.sh", "npx @bmad/core init"),
         ("append", "scripts/install-mac-foundation.sh", "npm install bmad"),
@@ -755,6 +775,112 @@ def test_clean_layers_refuse_bmad_method_pins_and_npx_artifacts(
         assert "bmad" in combined.lower()
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "directory",
+        "directory-link",
+        "broken",
+        "",
+        "{",
+        "[]",
+        '{"dependencies":[]}',
+        '{"dependencies":{"alias":[]}}',
+        '{"scripts":{"prepare":[]}}',
+        '{"overrides":{"a":1}}',
+        '{"scripts":{},"scripts":{}}',
+        '{"x":NaN}',
+        "{}",
+    ],
+)
+def test_package_shape(tmp_path: Path, raw: str) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    for rel in (
+        "core",
+        "docs",
+        "plugins",
+        "launchd",
+        "templates",
+        "evals",
+        "UPSTREAM_MAP.toml",
+        "mise.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "AGENTS.md",
+    ):
+        (root / rel).symlink_to(REPO_ROOT / rel)
+    shutil.copytree(REPO_ROOT / "scripts", root / "scripts")
+    path = root / "package.json"
+    if raw == "directory":
+        path.mkdir()
+    elif raw in {"directory-link", "broken"}:
+        path.symlink_to(root if raw == "directory-link" else root / "missing")
+    else:
+        path.write_text(raw)
+    res = subprocess.run(
+        [BASH_BIN, str(root / "scripts/verify_clean_install_layers.sh")],
+        env={"HOME": str(tmp_path), "PATH": os.defpath, "PYTHON_BIN": sys.executable},
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == (0 if raw == "{}" else 1)
+    if raw != "{}":
+        assert "package.json" in res.stderr and "Traceback" not in res.stderr
+
+
+@pytest.mark.parametrize("case", ["genuine", "scalar", "list", "backend", "missing", "pi-exec"])
+def test_offline_pin_errors(tmp_path: Path, case: str) -> None:
+    for rel in (
+        "core",
+        "docs",
+        "plugins",
+        "launchd",
+        "templates",
+        "evals",
+        "mise.toml",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "AGENTS.md",
+        "UPSTREAM.md",
+        ".github",
+    ):
+        (tmp_path / rel).symlink_to(REPO_ROOT / rel)
+    shutil.copytree(REPO_ROOT / "scripts", tmp_path / "scripts")
+    pins = (REPO_ROOT / "UPSTREAM_MAP.toml").read_text()
+    if case == "scalar":
+        pins += '\n[pins]\nbmad-method="6"\n'
+    if case == "list":
+        pins += '\n[[pins.bmad-method]]\nversion="6"\n'
+    if case in {"backend", "missing"}:
+        replacement = 'mise_tool = "npm:bmad-method"' if case == "backend" else ""
+        pins = pins.replace('mise_tool = "github:DeusData/codebase-memory-mcp"', replacement)
+    (tmp_path / "UPSTREAM_MAP.toml").write_text(pins)
+    if case == "pi-exec":
+        installer = tmp_path / "scripts/install-mac-foundation.sh"
+        command = 'run_cmd mise use -g "aqua:earendil-works/pi@1.7.0"'
+        assert installer.read_text().count(command) == 1
+        installer.write_text(
+            installer.read_text().replace(command, command.replace("1.7.0", "9.9.9"))
+        )
+    outcomes = []
+    for cmd in (
+        [BASH_BIN, "scripts/verify_clean_install_layers.sh"],
+        [sys.executable, "scripts/check_upstream_drift.py", "--check-parity"],
+    ):
+        res = subprocess.run(
+            cmd,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            env={"HOME": str(tmp_path), "PYTHON_BIN": sys.executable, "PATH": os.defpath},
+        )
+        outcomes.append((res.returncode, "[FAIL]" in res.stderr, "Traceback" in res.stderr))
+    assert outcomes == [(0, False, False) if case == "genuine" else (1, True, False)] * 2
+
+
 def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) -> None:
     """Verify C11 BMAD guard produces zero false positives on non-bmad names and policy comments."""
     for item in (
@@ -782,8 +908,8 @@ def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) 
             {
                 "name": "benign-fixture",
                 "description": "Policy note: bmad-method is explicitly banned",
-                "dependencies": {"non-bmad-tools": "1.0.0"},
-                "scripts": {"test": "npx non-bmad-tools --check"},
+                "dependencies": {"non-bmad-methods": "1.0.0"},
+                "scripts": {"test": "npx non-bmad-tools --check; echo bmad-method # bmad"},
             }
         ),
         encoding="utf-8",
@@ -810,7 +936,7 @@ def test_clean_layers_allow_benign_non_bmad_tokens_and_comments(tmp_path: Path) 
 
 
 def test_owner_rule4_dual_workhorse_bmad_ban_and_runtime_pin_parity() -> None:
-    """Wave 14: verify 8/8 ADRs, Owner Rule #4 dual workhorses, <=50% Claude cap, and BMAD ban."""
+    """Wave 14: verify 8/8 ADRs, Owner Rule #4 dual workhorses, Fable-only cap, and BMAD ban."""
     adr_files = sorted((REPO_ROOT / "docs" / "adr").glob("ADR-*.md"))
     assert len(adr_files) == 8
     assert not any("ADR-0009" in p.name for p in adr_files)
@@ -822,28 +948,66 @@ def test_owner_rule4_dual_workhorse_bmad_ban_and_runtime_pin_parity() -> None:
 
     adr4 = (REPO_ROOT / "docs" / "adr" / "ADR-0004.md").read_text(encoding="utf-8")
     adr8 = (REPO_ROOT / "docs" / "adr" / "ADR-0008.md").read_text(encoding="utf-8")
-    for tok in (
-        "multi_model_workhorse_routing",
-        "Gemini 4 Neon",
-        "GPT-6.3-Astra",
-        "<= 50%",
-        "bmad-method",
-        "127.0.0.1:20128",
-    ):
-        assert tok in adr4, f"ADR-0004 missing {tok!r}"
-    for tok in (
-        "2.1.352",
-        "0.177.3",
-        "1.6.0",
-        "1.4.314",
-        "2.5.1",
-        "19.6.0",
-        "1.9.0",
-        "0.72.0",
-        "<= 50%",
-        "bmad-method",
-    ):
-        assert tok in adr8, f"ADR-0008 missing {tok!r}"
+    policy = (
+        "The `<= 50%` cap applies to `claude-fable-5-2` alone against the shared weekly Claude "
+        "allowance. Opus remains separately eligible within its own windows and the shared "
+        "overall allowance."
+    )
+    for doc in (adr4, adr8):
+        assert policy in doc
+        assert "bmad-method" in doc
+        assert "2026-12-14 23:21:29 UTC" in doc
+        assert "`App 2.40.1` / `agy 1.6.0`" in doc
+    assert "127.0.0.1:20128" in adr4
+    assert (
+        "routing heavy/parallel work to primary dual workhorses **`Gemini 4 Neon`** "
+        "(`agy 1.6.0`) and **`GPT-6.3-Astra`** (`codex 0.177.3`) while capping "
+        "**`claude-fable-5-2` alone** (`claude 2.1.347+`) at **`<= 50%`**"
+    ) in adr4
+    assert "`<= 50%` `claude-fable-5-2`-Only Cap" in adr4
+    assert "`<= 50%` weekly budget cap on `claude-fable-5-2` alone" in adr4
+    assert "weekly budget cap strictly to **`claude-fable-5-2` alone**" in adr4
+    assert "weekly cap on `claude-fable-5-2` alone" in adr4
+    assert adr4.count("`claude-fable-5-2` alone `<= 50%`") == 2
+    assert adr4.count("outside the `<= 50%` Fable cap") == 3
+    assert "Fable-Only `<= 50%` Cap Enforcement" in adr4
+    assert "cap governs Fable alone" in adr4
+    assert adr4.count("50%") == 14
+    assert adr8.count("50%") == 2
+    rows = {}
+    for line in adr8.splitlines():
+        if line.startswith("| **") and "(`" in line:
+            _, label, version, role, *_ = line.split("|")
+            rows[label.split("(`")[1].split("`")[0]] = (version.strip(), role.strip())
+    for name, version in {
+        "agy": "App 2.40.1",
+        "claude": "2.1.352",
+        "codex": "0.177.3",
+        "opencode": "2.5.1",
+        "omp": "19.6.0",
+        "pi": "1.9.0",
+        "hermes": "1.0.0",
+    }.items():
+        assert rows[name][0].startswith(f"`{version}`")
+    assert rows["agy"][0].startswith("`App 2.40.1` / `agy 1.6.0`")
+    assert rows["agy"][1].startswith("Primary dual workhorse (`gemini-4-neon`")
+    assert "multi_model_workhorse_routing" in rows["agy"][1]
+    assert rows["codex"][1].startswith("Primary dual workhorse **`gpt-6.3-astra`")
+    assert "weekly limit strictly on `claude-fable-5-2` alone" in rows["claude"][1]
+    assert "repo installer pin `1.7.0`" in rows["pi"][0]
+    assert "Gemini CLI 0.72.0" in adr8 and "Mac Orca `v1.4.314`" in adr8
+    entries = upstream_cfg["non_osi_opt_in_boundaries"]["entries"]
+    version = next(row["version"] for row in entries if row["name"] == "Antigravity")
+    assert version == "App 2.40.1 / agy CLI 1.6.0"
+    registry = (REPO_ROOT / "UPSTREAM.md").read_text()
+    prefix = "| **Antigravity** | `first-party-cli-and-app` | "
+
+    def registered_versions(text: str) -> list[str]:
+        return [row.split("|")[3].strip() for row in text.splitlines() if row.startswith(prefix)]
+
+    assert registered_versions(registry) == [f"`{version}`"]
+    stale = registry.replace("App 2.40.1", "App 2.37.0")
+    assert registered_versions(stale) != [f"`{version}`"]
 
 
 def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Path) -> None:
@@ -924,295 +1088,221 @@ def test_installer_requires_explicit_opt_in_for_proprietary_agy_cli(tmp_path: Pa
 
 
 def test_installer_uv_sync_preserves_research_group_deterministically(tmp_path: Path) -> None:
-    installer = REPO_ROOT / "scripts" / "install-mac-foundation.sh"
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    installer = root / "scripts/install-mac-foundation.sh"
+    shutil.copy2(REPO_ROOT / "scripts" / installer.name, installer)
+    ambient = tmp_path / "ambient"
+    ambient.mkdir()
+    for module in ("mlflow", "marimo"):
+        (ambient / f"{module}.py").touch()
+    env = {"HOME": str(tmp_path), "PATH": os.defpath, "PYTHONPATH": str(ambient)}
 
-    def run_uv_sync_step(
-        root_dir: Path,
-        *,
-        with_research: bool = False,
-        skip_uv_sync: bool = False,
-    ) -> subprocess.CompletedProcess[str]:
-        harness = (
-            "set -euo pipefail; "
-            'log() { printf "[mac-foundation] %s\\n" "$*"; }; '
-            'run_cmd() { printf "[dry-run] %s\\n" "$*"; }; '
-            'eval "$(sed -n "/^install_uv_tools_and_research()/,/^}/p" "$1")"; '
-            'ROOT_DIR="$2"; DRY_RUN=true; WITH_RESEARCH="$3"; SKIP_UV_SYNC="$4"; '
-            "install_uv_tools_and_research"
-        )
-        controlled_env = {
-            "HOME": str(tmp_path),
-            "PATH": "/usr/bin:/bin",
-        }
+    def plan(*flags: str) -> str:
         return subprocess.run(
-            [
-                BASH_BIN,
-                "-c",
-                harness,
-                "--",
-                str(installer),
-                str(root_dir),
-                "true" if with_research else "false",
-                "true" if skip_uv_sync else "false",
-            ],
-            env=controlled_env,
+            [BASH_BIN, str(installer), "--dry-run", "--skip-doctor", "--skip-runtimes", *flags],
+            env=env,
             capture_output=True,
             text=True,
             check=True,
-        )
+        ).stdout
 
-    # 1. No .venv -> default dev-only uv sync.
-    root_no_venv = tmp_path / "no_venv"
-    root_no_venv.mkdir()
-    res_no_venv = run_uv_sync_step(root_no_venv)
-    assert "uv sync --locked --group dev" in res_no_venv.stdout
-    assert "--group research" not in res_no_venv.stdout
-
-    # 2. Dev-only .venv (import mlflow, marimo fails) -> default dev-only uv sync.
-    root_dev_venv = tmp_path / "dev_venv"
-    dev_py = root_dev_venv / ".venv" / "bin" / "python"
-    dev_py.parent.mkdir(parents=True)
-    dev_py.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
-    dev_py.chmod(0o755)
-    res_dev_venv = run_uv_sync_step(root_dev_venv)
-    assert "uv sync --locked --group dev" in res_dev_venv.stdout
-    assert "--group research" not in res_dev_venv.stdout
-
-    # 3. Research-enabled .venv (import mlflow, marimo succeeds) -> preserves --group research.
-    root_res_venv = tmp_path / "research_venv"
-    res_py = root_res_venv / ".venv" / "bin" / "python"
-    res_py.parent.mkdir(parents=True)
-    res_py.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-    res_py.chmod(0o755)
-    res_preserved = run_uv_sync_step(root_res_venv)
-    assert "Detected existing research group packages in .venv" in res_preserved.stdout
-    assert "uv sync --locked --group research --group dev" in res_preserved.stdout
-
-    # 4. --skip-uv-sync skips sync even when research packages are present in .venv.
-    res_skipped = run_uv_sync_step(root_res_venv, skip_uv_sync=True)
-    assert "Skipping repo uv sync (--skip-uv-sync" in res_skipped.stdout
-    assert "uv sync --locked" not in res_skipped.stdout
-
-    # 5. Explicit --with-research syncs research + dev even without an existing .venv.
-    res_explicit = run_uv_sync_step(root_no_venv, with_research=True)
-    assert "uv sync --locked --group research --group dev" in res_explicit.stdout
+    assert "uv sync --locked --group dev" in plan()
+    probe = root / ".venv/bin/python"
+    probe.parent.mkdir(parents=True)
+    probe.symlink_to(sys.executable)
+    # Ambient-only imports cannot upgrade a development sync.
+    assert "uv sync --locked --group dev" in plan()
+    probe.unlink()
+    probe.write_text(
+        '#!/bin/bash\nprintf "%s\\n" "$@" > "$HOME/argv"\n'
+        '[[ "$#" = 3 && "$1" = -I && "$2" = -c && "$3" = "import mlflow, marimo" ]]\n'
+    )
+    probe.chmod(0o755)
+    research = "uv sync --locked --group research --group dev"
+    assert research in plan()
+    record = tmp_path / "argv"
+    assert record.read_text().splitlines() == ["-I", "-c", "import mlflow, marimo"]
+    record.unlink()
+    assert research in plan("--with-research")
+    assert "uv sync --locked" not in plan("--skip-uv-sync")
+    assert not record.exists()
 
 
 def test_justfile_tunnel_and_plugin_validate_recipes() -> None:
     jf = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
     assert 'noesis-tunnel action="start":' in jf
     assert 'portal-tunnel "{{action}}"' in jf
-    assert "bash -euo pipefail -c" in jf
+    assert 'set shell := ["bash", "-euo", "pipefail", "-c"]' in jf
 
 
 def test_justfile_plugins_validate_prefix_warn_and_fail_closed(tmp_path: Path) -> None:
-    jf_lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
-    recipe_idx = next(i for i, ln in enumerate(jf_lines) if ln.strip() == "plugins-validate:")
-    body_lines: list[str] = []
-    for ln in jf_lines[recipe_idx + 1 :]:
-        if ln and not ln[0].isspace():
-            break
-        if ln.strip():
-            body_lines.append(ln.strip())
-    assert len(body_lines) == 1, (
-        f"Expected single-command plugins-validate recipe, got {body_lines!r}"
-    )
-    recipe_cmd = body_lines[0]
+    from scripts.sync_mac_manifest import EXPECTED_PLUGINS
 
-    stub_bin = tmp_path / "stub_bin"
-    stub_bin.mkdir()
-    agy_stub = stub_bin / "agy"
+    just = shutil.which("just")
+    uv = shutil.which("uv")
+    assert just and uv
+    assert subprocess.check_output([just, "--version"], text=True).strip() == "just 1.59.0"
+    shutil.copy2(REPO_ROOT / "justfile", tmp_path)
+    shutil.copy2(REPO_ROOT / "pyproject.toml", tmp_path)
+    plugins = tmp_path / "plugins"
+    shutil.copytree(REPO_ROOT / "plugins", plugins)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "uv").symlink_to(uv)
+    home = tmp_path / "home"
+    home.mkdir()
     env = {
-        **os.environ,
-        "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:/bin:/usr/bin",
+        "UV_PROJECT_ENVIRONMENT": sys.prefix,
+        "UV_PYTHON": sys.executable,
+        "UV_OFFLINE": "1",
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_DATA_HOME": str(home / "data"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
-
-    def run_recipe_raw(
-        raw_stdout: str, agy_rc: int, agy_stderr: str = ""
-    ) -> subprocess.CompletedProcess[str]:
-        agy_stub.write_text(
-            "#!/usr/bin/env bash\n"
-            f"cat <<'JSON_EOF'\n{raw_stdout}\nJSON_EOF\n"
-            + (f"printf '%s\\n' {shlex.quote(agy_stderr)} >&2\n" if agy_stderr else "")
-            + f"exit {agy_rc}\n",
-            encoding="utf-8",
+    if sys.platform == "darwin":
+        assert subprocess.check_output(["/bin/bash", "--version"], text=True).startswith(
+            "GNU bash, version 3.2."
         )
-        agy_stub.chmod(0o755)
+    agy = bin_dir / "agy"
+    agy.write_text(
+        '#!/bin/bash\nset -eu\nprintf "%s\\n" "$*" >> calls\n'
+        'cat "$5/result"\ncat "$5/diagnostic" >&2\nexit "$(cat "$5/status")"\n'
+    )
+    agy.chmod(0o755)
+    calls = tmp_path / "calls"
+    diagnostic = "Error: validation failed in strict mode: 1 warning"
+
+    def invoke() -> subprocess.CompletedProcess[str]:
+        calls.write_text("")
         return subprocess.run(
-            [BASH_BIN, "-euo", "pipefail", "-c", recipe_cmd],
-            cwd=REPO_ROOT,
+            ["/bin/bash", "-c", 'exec "$1" plugins-validate', "--", just],
+            cwd=tmp_path,
             env=env,
             capture_output=True,
             text=True,
-            check=False,
         )
 
-    def run_recipe(
-        payload: dict[str, Any], agy_rc: int, agy_stderr: str = ""
-    ) -> subprocess.CompletedProcess[str]:
-        return run_recipe_raw(json.dumps(payload), agy_rc, agy_stderr)
+    def populate(warning: bool) -> None:
+        for name in EXPECTED_PLUGINS:
+            path = plugins / name
+            config = json.loads((path / "mcp_config.json").read_text())
+            server = next(iter(config["mcpServers"]))
+            prefix = f"mcp_{name}_{server}_"
+            message = (
+                f'server "{server}": tools with names longer than {64 - len(prefix)} characters '
+                f'won\'t load: their names start with "{prefix}" ({len(prefix)} characters), '
+                "and a tool name can have at most 64. Shorten the plugin or server name"
+            )
+            finding = {"severity": "warning", "file": "mcp_config.json", "message": message}
+            result = {
+                "name": name,
+                "dir": f"./{path.relative_to(tmp_path)}",
+                "manifest": str(path / "plugin.json"),
+                "findings": [finding] if warning else [],
+            }
+            (path / "result").write_text(json.dumps(result))
+            (path / "diagnostic").write_text(diagnostic if warning else "")
+            (path / "status").write_text(str(int(warning)))
 
-    expected_plugin_count = sum(1 for p in (REPO_ROOT / "plugins").iterdir() if p.is_dir())
-    assert expected_plugin_count == 4
-
-    # 1. Clean 0-finding strict pass.
-    res_clean = run_recipe({"name": "stub-plugin", "findings": []}, agy_rc=0)
-    assert res_clean.returncode == 0, res_clean.stderr
-    assert res_clean.stdout.count('"findings": []') == expected_plugin_count
-    assert "WARN:" not in res_clean.stderr
-
-    # 2. agy 1.5.27+ MCP 64-char prefix-length-only warnings pass with explicit WARN on stderr.
-    prefix_warning = {
-        "severity": "warning",
-        "file": "mcp_config.json",
-        "message": (
-            'server "rag-fetch": tools with names longer than 29 characters won\'t load: '
-            'their names start with "mcp_general-research-rag_rag-fetch_" (35 characters), '
-            "and a tool name can have at most 64. Shorten the plugin or server name"
-        ),
-    }
-    res_prefix = run_recipe(
-        {"name": "stub-plugin", "findings": [prefix_warning]},
-        agy_rc=1,
-        agy_stderr="Error: validation failed in strict mode: 1 warning",
-    )
-    assert res_prefix.returncode == 0, res_prefix.stderr
-    assert (
-        res_prefix.stderr.count("MCP 64-char prefix-length warning(s) (0 errors)")
-        == expected_plugin_count
-    )
-    assert "Error: validation failed" not in res_prefix.stderr
-
-    # 3. Real severity=error finding must fail closed and surface agy stderr.
-    res_err = run_recipe(
-        {
-            "name": "stub-plugin",
-            "findings": [
-                {"severity": "error", "file": "plugin.json", "message": "missing required field"}
-            ],
-        },
-        agy_rc=1,
-        agy_stderr="Error: validation failed in strict mode: 1 error",
-    )
-    assert res_err.returncode != 0
-    assert "validation failed in strict mode: 1 error" in res_err.stderr
-
-    # 4. Mixed prefix-length warning + unrelated warning must fail closed.
-    res_mixed = run_recipe(
-        {
-            "name": "stub-plugin",
-            "findings": [
-                prefix_warning,
-                {"severity": "warning", "file": "plugin.json", "message": "deprecated field"},
-            ],
-        },
-        agy_rc=1,
-        agy_stderr="Error: validation failed in strict mode: 2 warnings",
-    )
-    assert res_mixed.returncode != 0
-
-    # 5. Non-zero exit with empty findings must fail closed.
-    res_empty_nonzero = run_recipe(
-        {"name": "stub-plugin", "findings": []},
-        agy_rc=1,
-        agy_stderr="Error: internal validator failure",
-    )
-    assert res_empty_nonzero.returncode != 0
-    assert "internal validator failure" in res_empty_nonzero.stderr
-
-    # 6. Zero exit with an error finding must still fail closed.
-    res_zero_with_err = run_recipe(
-        {
-            "name": "stub-plugin",
-            "findings": [
-                {"severity": "error", "file": "plugin.json", "message": "invalid manifest"}
-            ],
-        },
-        agy_rc=0,
-    )
-    assert res_zero_with_err.returncode != 0
-
-    # 7. Malformed non-JSON stdout must fail closed.
-    res_bad_json = run_recipe_raw("not-valid-json", agy_rc=1, agy_stderr="validator crash")
-    assert res_bad_json.returncode != 0
-    assert "validator crash" in res_bad_json.stderr
-
-    # 8. Prefix warning with exit 1 + unrelated fatal stderr must fail closed (P1).
-    res_fatal_stderr = run_recipe(
-        {"name": "stub-plugin", "findings": [prefix_warning]},
-        agy_rc=1,
-        agy_stderr="Error: internal validator failure",
-    )
-    assert res_fatal_stderr.returncode != 0
-    assert "internal validator failure" in res_fatal_stderr.stderr
-
-    # 9. Prefix warning with exit 1 + mismatched warning-count stderr must fail closed.
-    res_wrong_count_stderr = run_recipe(
-        {"name": "stub-plugin", "findings": [prefix_warning]},
-        agy_rc=1,
-        agy_stderr="Error: validation failed in strict mode: 2 warnings",
-    )
-    assert res_wrong_count_stderr.returncode != 0
-
-    # 10. Clean exit 0 with unexpected or whitespace-only stderr must fail closed.
-    res_clean_unexpected_stderr = run_recipe(
-        {"name": "stub-plugin", "findings": []},
-        agy_rc=0,
-        agy_stderr="WARN: unexpected validator fault",
-    )
-    assert res_clean_unexpected_stderr.returncode != 0
-
-    res_clean_ws_stderr = run_recipe(
-        {"name": "stub-plugin", "findings": []},
-        agy_rc=0,
-        agy_stderr="   ",
-    )
-    assert res_clean_ws_stderr.returncode != 0
-
-    res_padded_prefix_stderr = run_recipe(
-        {"name": "stub-plugin", "findings": [prefix_warning]},
-        agy_rc=1,
-        agy_stderr="  Error: validation failed in strict mode: 1 warning  ",
-    )
-    assert res_padded_prefix_stderr.returncode != 0
-
-    # 11. Lookalike prefix warning ("at most 640") and non-string message must fail closed (P2).
-    lookalike_warning = {
-        "severity": "warning",
-        "file": "mcp_config.json",
-        "message": "unrelated warning mentioning and a tool name can have at most 640 chars",
-    }
-    res_lookalike = run_recipe(
-        {"name": "stub-plugin", "findings": [lookalike_warning]},
-        agy_rc=1,
-        agy_stderr="Error: validation failed in strict mode: 1 warning",
-    )
-    assert res_lookalike.returncode != 0
-
-    non_string_msg_warning = {
-        "severity": "warning",
-        "file": "mcp_config.json",
-        "message": ["and a tool name can have at most 64"],
-    }
-    res_non_str = run_recipe(
-        {"name": "stub-plugin", "findings": [non_string_msg_warning]},
-        agy_rc=1,
-        agy_stderr="Error: validation failed in strict mode: 1 warning",
-    )
-    assert res_non_str.returncode != 0
-
-    # 12. Duplicate JSON keys or nonstandard NaN constants must fail closed (P2).
-    res_dup_keys = run_recipe_raw(
-        '{"name":"stub-plugin","findings":[{"severity":"error"}],"findings":[]}',
-        agy_rc=0,
-    )
-    assert res_dup_keys.returncode != 0
-
-    res_nan_const = run_recipe_raw(
-        '{"name":"stub-plugin","score":NaN,"findings":[]}',
-        agy_rc=0,
-    )
-    assert res_nan_const.returncode != 0
+    first = plugins / EXPECTED_PLUGINS[0]
+    failures = []
+    for warning in (False, True):
+        populate(warning)
+        good = invoke()
+        assert good.returncode == 0, good.stderr
+        assert calls.read_text().splitlines() == [
+            f"plugin validate --strict --json plugins/{name}" for name in EXPECTED_PLUGINS
+        ]
+        assert good.stderr.count("WARN: plugins/") == 4 * warning
+        raw = (first / "result").read_text()
+        data = json.loads(raw)
+        (first / "result").write_text(json.dumps(data | {"ok": True, "valid": True, "errors": []}))
+        assert invoke().returncode == 0
+        err = diagnostic if warning else ""
+        rc = int(warning)
+        cases = [
+            (raw, 0, "unexpected"),
+            ("", rc, err),
+            ("{", rc, err),
+            (raw[:-1] + ',"findings":[]}', rc, err),
+            (raw[:-1] + ',"x":NaN}', rc, err),
+            (json.dumps({k: v for k, v in data.items() if k != "name"}), rc, err),
+            (json.dumps({"name": first.name, "findings": [{"severity": "error"}]}), 1, "error"),
+            (raw, 1, ""),
+            (json.dumps(data | {"ok": False, "valid": False}), 1, "Error: validation failed"),
+            (json.dumps(data | {"ok": False, "valid": False}), rc, err),
+            (json.dumps(data | {"status": "failed", "errors": ["failure"]}), rc, err),
+            (raw, 1, "Error: internal validator failure"),
+            (raw, 2, diagnostic),
+            (raw, 1, diagnostic + "\nextra"),
+            (raw, 1, "Error: validation failed in strict mode: 2 warnings"),
+            (raw, 1, "  " + diagnostic),
+            (raw, 0, "   "),
+            (raw.replace("at most 64", "at most 640"), 1, diagnostic),
+        ]
+        if warning:
+            cases.extend(
+                [
+                    (raw, 0, ""),
+                    (raw.replace("mcp_", "mcp_other_"), rc, err),
+                    (raw.replace("server ", "unrelated server "), rc, err),
+                ]
+            )
+            for change in ({"message": []}, {"severity": "error"}, {"file": "plugin.json"}):
+                cases.append(
+                    (json.dumps(dict(data, findings=[data["findings"][0] | change])), rc, err)
+                )
+        for change in (
+            {"ok": False},
+            {"valid": False},
+            {"ok": 1},
+            {"status": "failed"},
+            {"errors": ["error"]},
+            {"errors": False},
+            {"name": ""},
+            {"name": "substitute"},
+            {"name": EXPECTED_PLUGINS[1]},
+            {"dir": "."},
+            {"manifest": "justfile"},
+            {"ok": False, "valid": False, "errors": ["error"], "status": "failed"},
+        ):
+            cases.append((json.dumps(data | change), rc, err))
+        for index, (body, status, stderr) in enumerate(cases):
+            (first / "result").write_text(body)
+            (first / "status").write_text(str(status))
+            (first / "diagnostic").write_text(stderr)
+            if invoke().returncode == 0:
+                failures.append((warning, index))
+    populate(False)
+    assert not failures, failures
+    manifest = first / "plugin.json"
+    original = manifest.read_bytes()
+    manifest.write_text(json.dumps({"name": EXPECTED_PLUGINS[1]}))
+    assert invoke().returncode != 0
+    manifest.write_bytes(original)
+    extra = plugins / "extra"
+    shutil.copytree(first, extra)
+    first.rename(tmp_path / "removed")
+    bad = invoke()
+    assert bad.returncode and "plugins" in bad.stderr
+    (tmp_path / "removed").rename(first)
+    bad = invoke()
+    assert bad.returncode and "plugins" in bad.stderr
+    shutil.rmtree(extra)
+    for path in sorted(plugins.iterdir()):
+        shutil.rmtree(path)
+        bad = invoke()
+        assert bad.returncode and "plugins" in bad.stderr
+    for _ in range(2):
+        bad = invoke()
+        assert bad.returncode and "plugins" in bad.stderr
+        if plugins.exists():
+            plugins.rmdir()
 
 
 def test_doctor_detects_lan_non_loopback_bind_and_missing_skill_symlinks(tmp_path: Path) -> None:

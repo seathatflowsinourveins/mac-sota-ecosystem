@@ -641,11 +641,14 @@ def _unquote_yaml_scalar(raw: str) -> str:
 
 def parse_workflow_steps(
     wf_text: str,
+    *,
+    strict_ci: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, str, str, str]]]:
     """Pure-stdlib GitHub Actions job/step parser for Action inputs and literal run blocks."""
     steps: list[dict[str, Any]] = []
     uses_entries: list[tuple[int, str, str, str]] = []
 
+    seen: dict[int, set[str]] = {}
     in_jobs = False
     job_indent: int | None = None
     current_job: str | None = None
@@ -661,6 +664,14 @@ def parse_workflow_steps(
     for lineno, raw_line in enumerate(wf_text.splitlines(), start=1):
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
+            if (
+                strict_ci
+                and run_lines is not None
+                and stripped.startswith("#")
+                and block_scalar_indent is not None
+                and len(raw_line) - len(raw_line.lstrip()) > block_scalar_indent
+            ):
+                run_lines.append(stripped)
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" "))
 
@@ -671,6 +682,43 @@ def parse_workflow_steps(
                 continue
             block_scalar_indent = None
             run_lines = None
+
+        if strict_ci:
+            # Weekly parity runs on bare Python. Only admit the CI file's block
+            # mappings, plain keys and block steps. Never ignore unknown syntax.
+            is_step = indent == 6 and stripped.startswith(("- name: ", "- uses: ", "- run: "))
+            field = _YAML_KV_RE.fullmatch(stripped[2:] if is_step else stripped)
+            if not field or indent % 2:
+                raise ValueError(f"unsupported CI mapping at line {lineno}")
+            key, value = field.groups()
+            if is_step:
+                seen.pop(6, None)
+            for level in list(seen):
+                if level > indent:
+                    del seen[level]
+            keys = seen.setdefault(indent, set())
+            if key.casefold() in keys or value.startswith(("&", "*", "!")):
+                raise ValueError(f"ambiguous CI field at line {lineno}")
+            keys.add(key.casefold())
+            if (
+                key == "defaults"
+                or (key in {"env", "with", "steps"} and value)
+                or (
+                    in_jobs
+                    and (
+                        (indent == 2 and value)
+                        or (
+                            indent == 4
+                            and key
+                            not in {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
+                        )
+                        or (indent == 6 and not is_step and key != "contents")
+                        or (indent == 8 and key not in {"uses", "with", "env", "shell", "run"})
+                        or indent > 10
+                    )
+                )
+            ):
+                raise ValueError(f"unsupported CI field at line {lineno}")
 
         if indent == 0:
             if re.match(r"^jobs:\s*(?:#.*)?$", stripped):
@@ -786,10 +834,10 @@ def parse_workflow_steps(
 
             if step_indent is not None and effective_indent == step_indent + 2:
                 kv = _YAML_KV_RE.match(effective_stripped)
-                if kv and kv.group(1) == "run" and kv.group(2) in ("|", "|-"):
+                if kv and kv.group(1) == "run" and re.fullmatch(r"\|-?(?:\s+#.*)?", kv.group(2)):
                     run_lines = []
                     current_step["run"] = run_lines
-                elif kv and kv.group(1) in ("shell", "if", "continue-on-error"):
+                elif kv and kv.group(1) in ("name", "shell", "if", "continue-on-error"):
                     current_step[kv.group(1)] = _unquote_yaml_scalar(kv.group(2))
 
         if _YAML_BLOCK_SCALAR_RE.match(effective_stripped):
@@ -828,6 +876,13 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     pins_raw = cfg.get("pins", {})
     if not isinstance(pins_raw, dict) or not pins_raw:
         return ["UPSTREAM_MAP.toml missing non-empty [pins] table"], {}
+    for key, entry in pins_raw.items():
+        if not isinstance(entry, dict):
+            return [f"UPSTREAM_MAP.toml [pins.{key}] must be a table"], {}
+        if "mise_tool" in entry and (
+            not isinstance(entry["mise_tool"], str) or not entry["mise_tool"].strip()
+        ):
+            return [f"Invalid mise_tool in [pins.{key}]"], {}
     pins: dict[str, dict[str, Any]] = {str(k): dict(v) for k, v in pins_raw.items()}
 
     # 1. UPSTREAM.md <-> UPSTREAM_MAP.toml 1:1 bijection
@@ -1070,6 +1125,11 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     mise_use_exec_lines = [
         ln for ln in exec_lines if re.match(r"^(?:run_cmd\s+)?mise\s+use\s+-g\b", ln)
     ]
+    pi_args = [line for line in mise_use_exec_lines if "aqua:earendil-works/pi@" in line]
+    if pi_args != [f'run_cmd mise use -g "aqua:earendil-works/pi@{pins["pi"]["version"]}"']:
+        errors.append(
+            "scripts/install-mac-foundation.sh: executable Pi mise argument must match [pins.pi]"
+        )
     if 'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"' not in mise_use_exec_lines:
         errors.append(
             "scripts/install-mac-foundation.sh missing executable binding: "
@@ -1159,7 +1219,12 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     ci_steps: list[dict[str, Any]] = []
 
     for wf in workflow_files:
-        wf_steps, uses_entries = parse_workflow_steps(wf.read_text(encoding="utf-8"))
+        try:
+            wf_steps, uses_entries = parse_workflow_steps(
+                wf.read_text(encoding="utf-8"), strict_ci=wf.name == "ci.yml"
+            )
+        except ValueError as exc:
+            return [f"ci.yml linux-gates gitleaks: {exc}"], pins
         if wf.name == "ci.yml":
             ci_steps = wf_steps
         for lineno, job_label, target, raw_comment in uses_entries:
@@ -1221,38 +1286,47 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
         if action_repo.casefold() == f"{pins['gitleaks']['repo']}-action".casefold():
             errors.append(f"UPSTREAM.md: use the pinned CLI instead of {action_repo}")
 
-    expected_scan = [
-        "set -euo pipefail",
-        f'test "$(gitleaks version)" = "{pins["gitleaks"]["version"]}"',
-        'gitleaks git --redact --config .gitleaks.toml --no-banner --log-opts="--all" .',
-        "gitleaks dir --redact --config .gitleaks.toml --no-banner .",
+    expected_scan = r'''set -euo pipefail
+test "$(gitleaks version)" = "VERSION"
+failed=0
+if test "$(git rev-parse --is-shallow-repository)" = false && git log -p -U0 --all >/dev/null; then
+  history=$(gitleaks git --redact --config .gitleaks.toml --no-banner \
+    --no-color -v --log-opts="--all" . 2>&1) || failed=1
+  printf '%s\n' "$history"
+  grep -Eq ' INF [1-9][0-9]* commits scanned\.$' <<<"$history" || failed=1
+  grep -Eq ' INF no leaks found$' <<<"$history" || failed=1
+  if grep -Eq '(^| )(ERR|FTL|WRN)( |$)' <<<"$history"; then failed=1; fi
+else
+  echo "Full Git history traversal required" >&2
+  failed=1
+fi
+directory=$(gitleaks dir --redact --config .gitleaks.toml --no-banner \
+  --no-color -v . 2>&1) || failed=1
+printf '%s\n' "$directory"
+grep -Eq ' INF no leaks found$' <<<"$directory" || failed=1
+if grep -Eq '(^| )(ERR|FTL|WRN)( |$)' <<<"$directory"; then failed=1; fi
+exit "$failed"'''.replace("VERSION", pins["gitleaks"]["version"])
+    linux = [step for step in ci_steps if step["job"] == "linux-gates"]
+    checkouts = [
+        s for s in linux if (s["uses_target"] or "").lower().startswith("actions/checkout@")
     ]
-    full_history = installed = scanned = False
-    for step in ci_steps:
-        if (
-            step["job"] != "linux-gates"
-            or "if" in step
-            or step.get("continue-on-error", "false") != "false"
-        ):
-            continue
-        action = (step["uses_target"] or "").partition("@")[0]
-        inputs = step["with"]
-        if action == "actions/checkout":
-            full_history = inputs.get("fetch-depth") == "0"
-        elif action == "jdx/mise-action":
-            installed = (
-                full_history
-                and inputs.get("install", "true") == "true"
-                and "gitleaks" in inputs.get("install_args", "").split()
-            )
-        elif (
-            installed
-            and full_history
-            and step.get("shell") == "bash"
-            and step.get("run") == expected_scan
-        ):
-            scanned = True
-    if not scanned:
+    setups = [s for s in linux if (s["uses_target"] or "").lower().startswith("jdx/mise-action@")]
+    scans = [
+        s
+        for s in linux
+        if s.get("name") == "Scan history and working tree with Gitleaks"
+        or any("gitleaks " in line for line in s.get("run", []))
+    ]
+    if not (
+        len(checkouts) == len(setups) == len(scans) == 1
+        and checkouts[0]["lineno"] < setups[0]["lineno"] < scans[0]["lineno"]
+        and checkouts[0]["with"] == {"fetch-depth": "0", "persist-credentials": "false"}
+        and set(setups[0]["with"]) == {"version", "install_args"}
+        and {"gitleaks", "just"} <= set(setups[0]["with"]["install_args"].split())
+        and all(not step["env"] for step in (checkouts[0], setups[0], scans[0]))
+        and scans[0].get("shell") == "bash"
+        and scans[0].get("run") == [line.strip() for line in expected_scan.splitlines()]
+    ):
         errors.append(
             f"ci.yml (job linux-gates): require full checkout, mise install of gitleaks "
             f"{pins['gitleaks']['version']} and both redacted CLI scans in order"
@@ -1275,6 +1349,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
         "linux-gates": "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595",
         "macos-arm64-native": "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368",
     }
+    just_jobs: set[str] = set()
     observed_uv_jobs: set[str] = set()
     observed_ci_tool_counts: dict[str, int] = dict.fromkeys(ci_tool_expectations, 0)
     for step in ci_steps:
@@ -1284,6 +1359,11 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
         action_repo = uses_target.split("@", 1)[0]
         if action_repo not in ci_tool_expectations:
             continue
+        if (
+            action_repo == "jdx/mise-action"
+            and "just" in step["with"].get("install_args", "").split()
+        ):
+            just_jobs.add(step["job"])
         observed_ci_tool_counts[action_repo] += 1
         section, field, expected_val, pin_key = ci_tool_expectations[action_repo]
         actual_val = step.get(section, {}).get(field)
@@ -1313,6 +1393,8 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     f"ci.yml:{step['uses_lineno']} (job {job_name}): astral-sh/setup-uv "
                     f"with.checksum={actual_checksum!r} != expected {expected_checksum!r}"
                 )
+    for missing_job in sorted(set(expected_uv_checksums) - just_jobs):
+        errors.append(f"ci.yml (job {missing_job}): missing pinned just in mise install_args")
     for missing_uv_job in sorted(set(expected_uv_checksums) - observed_uv_jobs):
         errors.append(
             f".github/workflows/ci.yml (job {missing_uv_job}): missing required "

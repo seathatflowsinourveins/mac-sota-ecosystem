@@ -1806,7 +1806,7 @@ install_uv_tools_and_research() {
 
   local sync_research="${WITH_RESEARCH}"
   if [[ "${sync_research}" != true && -x "${ROOT_DIR}/.venv/bin/python" ]]; then
-    if "${ROOT_DIR}/.venv/bin/python" -c 'import mlflow, marimo' >/dev/null 2>&1; then
+    if "${ROOT_DIR}/.venv/bin/python" -I -c 'import mlflow, marimo' >/dev/null 2>&1; then
       log "Detected existing research group packages in .venv; preserving --group research during uv sync..."
       sync_research=true
     fi

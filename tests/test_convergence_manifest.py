@@ -76,6 +76,7 @@ REQUIRED_WINNERS: frozenset[str] = frozenset(
 
 def _create_valid_synthetic_repo(root: Path) -> None:
     """Populate a minimal valid sovereign Mac repo tree in tmp_path for manifest tests."""
+    (root / "REVIEW.md").write_bytes(b"Review guidance\n")
     (root / "UPSTREAM_MAP.toml").write_text(
         (REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"), encoding="utf-8"
     )
@@ -212,6 +213,14 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     first_bytes = manifest_file.read_bytes()
     first_data = json.loads(first_bytes.decode("utf-8"))
 
+    guide = tmp_path / "REVIEW.md"
+    records = [i for i in first_data["tracked_inputs"] if i["path"] == "REVIEW.md"]
+    assert len(records) == 1 and records[0]["bytes"] == guide.stat().st_size > 0
+    original = guide.read_bytes()
+    guide.write_bytes(original + b"!")
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) == 1
+    guide.write_bytes(original)
+    assert sync_mac_manifest.main(["--check", "--repo-root", str(tmp_path)]) == 0
     assert first_data["adr_count"] == 8
     assert first_data["launchd_count"] == 2
     assert first_data["plugins"] == list(sync_mac_manifest.EXPECTED_PLUGINS)
@@ -305,6 +314,69 @@ def test_sync_mac_manifest_deterministic_and_fail_closed(tmp_path: Path) -> None
     bifrost_plist.write_text(saved_bifrost, encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "absent",
+        "empty",
+        "blank",
+        "external",
+        "internal",
+        "dangling",
+        "directory",
+        "fifo",
+    ],
+)
+def test_review_guide_rejection(tmp_path: Path, case: str) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    _create_valid_synthetic_repo(root)
+    guide = root / "REVIEW.md"
+    args = ["--repo-root", str(root)]
+    assert sync_mac_manifest.main(["--write", *args]) == 0
+    manifest = root / sync_mac_manifest.MANIFEST_FILENAME
+    before = manifest.read_bytes()
+    original = guide.read_bytes()
+    guide.unlink()
+    if case in {"empty", "blank"}:
+        guide.write_bytes(b"" if case == "empty" else b" \t\n")
+    elif case == "directory":
+        guide.mkdir()
+    elif case == "fifo":
+        os.mkfifo(guide)
+    elif case != "absent":
+        target = (root if case == "internal" else tmp_path) / "target"
+        if case != "dangling":
+            target.write_bytes(original)
+        guide.symlink_to(target)
+    for mode in ("--check", "--write"):
+        res = subprocess.run(
+            [sys.executable, sync_mac_manifest.__file__, mode, *args],
+            text=True,
+            capture_output=True,
+            timeout=8,
+        )
+        assert res.returncode == 1 and "REVIEW.md" in res.stderr
+        assert "Traceback" not in res.stderr and "home_sota_leaks" not in res.stderr
+        assert manifest.read_bytes() == before
+
+
+def test_review_guide_single_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _create_valid_synthetic_repo(tmp_path)
+    guide = tmp_path / "REVIEW.md"
+    original = sync_mac_manifest.build_manifest(tmp_path)
+    read = sync_mac_manifest.read_review_guide
+
+    def replace_after_open(root: Path) -> bytes:
+        data = read(root)
+        guide.unlink()
+        guide.symlink_to(root / "missing")
+        return data
+
+    monkeypatch.setattr(sync_mac_manifest, "read_review_guide", replace_after_open)
+    assert sync_mac_manifest.build_manifest(tmp_path) == original
+
+
 def test_sync_mac_manifest_repo_check() -> None:
     manifest_path = REPO_ROOT / sync_mac_manifest.MANIFEST_FILENAME
     assert manifest_path.is_file(), (
@@ -343,7 +415,19 @@ def test_sync_mac_manifest_repo_check() -> None:
     assert "MAC_BROKER_PORTS=0" in security_md
     assert "CodeQL" in security_md
 
-    review_md = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+    review_md = sync_mac_manifest.read_review_guide(REPO_ROOT).decode()
+    assert review_md.count("50%") == 1
+    assert (
+        "The `<= 50%` cap applies to `claude-fable-5-2` alone against the shared weekly Claude "
+        "allowance. Opus remains separately eligible within its own windows and the shared "
+        "overall allowance."
+    ) in review_md
+    assert "gitleaks detect" not in review_md
+    for mode in ("dir", "git"):
+        assert f"gitleaks {mode} --redact --config .gitleaks.toml" in review_md
+    assert "trusted base revision" in review_md
+    assert "skipped checks and partial runs block approval" in review_md
+    assert "ruff format --check tests scripts evals" in review_md
     for tok in (
         "MAC_BROKER_PORTS=0",
         "127.0.0.1:20128",
@@ -536,6 +620,13 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
     ci_text = ci_path.read_text(encoding="utf-8")
     assert "uvx" not in ci_text, "ci.yml must use mise-pinned ast-grep instead of unhashed uvx"
     assert "ast-grep-cli" not in ci_text
+    for job in ("linux-gates", "macos-arm64-native"):
+        installers = [
+            s
+            for s in ci_data["jobs"][job]["steps"]
+            if s.get("uses", "").startswith("jdx/mise-action@")
+        ]
+        assert len(installers) == 1 and "just" in installers[0]["with"]["install_args"].split()
     linux_steps = ci_data["jobs"]["linux-gates"]["steps"]
     checkout = next(s for s in linux_steps if s.get("uses", "").startswith("actions/checkout@"))
     assert checkout["with"]["fetch-depth"] == 0
@@ -551,12 +642,20 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
     scan = next(s for s in linux_steps if "gitleaks git " in s.get("run", ""))
     assert linux_steps.index(mise) < linux_steps.index(scan)
     assert scan["shell"] == "bash"
-    assert scan["run"].splitlines() == [
-        "set -euo pipefail",
-        f'test "$(gitleaks version)" = "{upstream_pins["gitleaks"]["version"]}"',
-        'gitleaks git --redact --config .gitleaks.toml --no-banner --log-opts="--all" .',
-        "gitleaks dir --redact --config .gitleaks.toml --no-banner .",
-    ]
+    assert {"if", "continue-on-error", "defaults"}.isdisjoint(ci_data["jobs"]["linux-gates"])
+    assert len([s for s in linux_steps if s.get("uses", "").startswith("actions/checkout@")]) == 1
+    for step in (checkout, mise, scan):
+        assert {"if", "continue-on-error", "working-directory", "env"}.isdisjoint(step)
+    block = scan["run"]
+    assert f'test "$(gitleaks version)" = "{upstream_pins["gitleaks"]["version"]}"' in block
+    assert block.index("git rev-parse --is-shallow-repository") < block.index("gitleaks git")
+    assert block.index("git log -p -U0 --all") < block.index("gitleaks git")
+    for mode in ("git", "dir"):
+        assert f"gitleaks {mode} --redact --config .gitleaks.toml --no-banner" in block
+    assert block.count("--no-color -v") == 2
+    assert "[1-9][0-9]* commits scanned" in block
+    assert block.count("INF no leaks found$") == 2
+    assert block.rstrip().endswith('exit "$failed"')
     for required_cmd in (
         "ast-grep scan --config sgconfig.yml",
         "actionlint",
@@ -713,8 +812,12 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
 
 def test_zero_personal_tailnet_ids_in_repo() -> None:
     tailnet_re = re.compile(r"\btail[0-9a-f]{4,}\.ts\.net\b", re.IGNORECASE)
+    guide = sync_mac_manifest.read_review_guide(REPO_ROOT).decode()
+    assert not tailnet_re.search(guide)
     offenders: list[str] = []
     for path in sorted(REPO_ROOT.rglob("*")):
+        if path == REPO_ROOT / "REVIEW.md":
+            continue
         if not path.is_file():
             continue
         rel = path.relative_to(REPO_ROOT)
@@ -2997,6 +3100,29 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
     )
     for old, new in (
         ('syft gitleaks"', 'syft "'),
+        ("linux-gates:\n", "linux-gates:\n    if: github.event_name != 'pull_request'\n"),
+        ("linux-gates:\n", "linux-gates:\n    continue-on-error: true\n"),
+        ("linux-gates:\n", 'linux-gates:\n    "if": false\n'),
+        (scan_name, scan_name + '\n        "continue-on-error": true'),
+        (scan_name, scan_name + "\n        'if': false"),
+        (scan_name, scan_name + "\n        shell: bash"),
+        (scan_name, scan_name + "\n        working-directory: scripts"),
+        (scan_name, scan_name + "\n        <<: {if: false}"),
+        (
+            scan_name,
+            shallow_checkout.replace("        uses:", "        if: success()\n        uses:")
+            + scan_name,
+        ),
+        (
+            scan_name,
+            shallow_checkout.replace(
+                "        uses:", "        continue-on-error: true\n        uses:"
+            )
+            + scan_name,
+        ),
+        ("fetch-depth: 0", "fetch-depth: 0\n          ref: main"),
+        ("git log -p -U0 --all", "true"),
+        ("[1-9][0-9]* commits", "[0-9]* commits"),
         ("fetch-depth: 0", "fetch-depth: 1"),
         (scan_name, shallow_checkout + scan_name),
         ('test "$(gitleaks version)" = "8.30.1"', 'test "$(gitleaks version)" = "8.30.0"'),
@@ -3011,6 +3137,12 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
         ci_scan.write_text(ci_base.replace(old, new), encoding="utf-8")
         errors, _ = check_upstream_drift.check_parity(t_scan)
         assert any("linux-gates" in e and "gitleaks" in e for e in errors), (old, errors)
+
+    marker = scan_name + "\n        shell: bash\n        run: |"
+    commented = ci_base.replace(marker, marker + " # scan both")
+    assert commented != ci_base and yaml.safe_load(commented) == yaml.safe_load(ci_base)
+    ci_scan.write_text(commented)
+    assert check_upstream_drift.check_parity(t_scan)[0] == []
 
     # Even a matching SHA and registry row cannot reinstate the retired Action.
     pins = tomllib.loads((t_scan / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))["pins"]

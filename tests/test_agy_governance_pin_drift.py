@@ -480,6 +480,78 @@ def _extract_agents_md_guardrails_links(agents_md_text: str) -> list[str]:
     return links
 
 
+# Verified independently by the Git-object matrix below. The map stores no byte count.
+CANONICAL_BYTES = 200_501
+# Expected active full pairs, abbreviated pairs and sizes, including count-only evidence.
+RECEIPTS = {
+    "UPSTREAM.md": (1, 0, 0),
+    "CATALOG.md": (1, 0, 0),
+    "ADR-0001.md": (2, 0, 0),
+    "ADR-0002.md": (1, 1, 2),
+    "ADR-0004.md": (1, 0, 1),
+    "ADR-0008.md": (1, 1, 3),
+}
+
+
+def _receipt_errors(
+    path: str,
+    text: str,
+    gov: Mapping[str, str],
+    size: int,
+    expected: tuple[int, int, int] | None = None,
+) -> list[str]:
+    """Bind named fields to the active revision, stopping at the next historical citation."""
+    errors = []
+    full = short = sizes = 0
+    commit = gov["governance_commit_sha"]
+    tree = gov["practice_plugin_tree_sha"]
+    file = gov["manifest_file_sha256"]
+    seal = gov["canonical_root_seal_sha256"]
+    active = re.compile(rf"(?<![\da-f])(?:{commit}|{commit[:8]})(?![\da-f])")
+    for number, line in enumerate(text.splitlines(), 1):
+        location = f"{path}:{number}"
+        if f"settled signed `v{gov['practice_plugin_version']}` (`" in line and (
+            f"settled signed `v{gov['practice_plugin_version']}` (`{tree[:8]}`)" not in line
+        ):
+            errors.append(f"{location}: wrong settled plugin tree")
+        for match in active.finditer(line):
+            # A SHA alone also anchors a receipt. A repeated PR label for this
+            # revision does not end its clause.
+            clause = re.split(
+                rf"(?:\bsuperseding\b|\bPR `#(?!{gov['governance_pr']}`)|{active.pattern})",
+                line[match.end() :],
+                maxsplit=1,
+            )[0]
+            for pair in re.finditer(
+                r"(?:manifest|manifest\.v2\.json`(?: `v[\d.]+` / schema `[\d.]+`)?)"
+                r" SHA-256 `([^`]+)`, canonical root seal `([^`]+)`",
+                clause,
+            ):
+                full += 1
+                if pair.groups() != (file, seal):
+                    errors.append(f"{location}: manifest_file_sha256 / canonical_root_seal_sha256")
+            for pair in re.finditer(r"manifest `([^`]+)` / `([^`]+)`", clause):
+                short += 1
+                if pair.groups() != (file[:8], seal[:8]):
+                    errors.append(f"{location}: wrong short manifest file / seal")
+            for count in re.findall(r"`([^`]+)` canonical B\b", clause):
+                sizes += 1
+                if count != f"{size:,}":
+                    errors.append(f"{location}: wrong canonical byte count")
+            for value in re.findall(r"(?:plugin tree|Git tree SHA) `([^`]+)`", clause):
+                if value not in (tree, tree[:8]):
+                    errors.append(f"{location}: wrong practice plugin tree")
+            if (
+                match[0] == commit[:8]
+                and re.match(r"` / `[0-9a-f]+`\)", clause)
+                and not clause.startswith(f"` / `{tree[:8]}`)")
+            ):
+                errors.append(f"{location}: wrong short plugin tree")
+    if (full, short, sizes) != (expected or RECEIPTS[Path(path).name]):
+        errors.append(f"{path}: missing or ambiguous active manifest pairs or canonical sizes")
+    return errors
+
+
 def _validate_agy_governance_pin_consumers(
     *,
     consumer_texts: Mapping[str, str],
@@ -542,17 +614,15 @@ def _validate_agy_governance_pin_consumers(
                 f"{rel_path}: missing active full 40-char AGY governance pin {gov_commit_sha!r}"
             )
 
-    for digest_field, digest_val in (
-        ("manifest_file_sha256", gov_manifest_sha),
-        ("canonical_root_seal_sha256", gov_root_seal),
-    ):
-        if not digest_val:
-            continue
-        for rel_path in sorted(REQUIRED_DIGEST_CONSUMERS):
-            if rel_path not in consumer_texts:
-                continue
-            if digest_val not in consumer_texts[rel_path]:
-                errors.append(f"{rel_path}: missing pinned {digest_field} {digest_val!r}")
+    if gov_manifest_sha and gov_root_seal:
+        receipt = _load_agy_governance_config()
+        receipt.update(
+            manifest_file_sha256=gov_manifest_sha, canonical_root_seal_sha256=gov_root_seal
+        )
+        for path in sorted(REQUIRED_DIGEST_CONSUMERS):
+            errors.extend(
+                _receipt_errors(path, consumer_texts.get(path, ""), receipt, CANONICAL_BYTES)
+            )
 
     for rel_path, text in sorted(consumer_texts.items()):
         for lineno, line in enumerate(text.splitlines(), start=1):
@@ -1311,6 +1381,45 @@ def test_agents_md_guardrails_link_destination_drift_counterexamples(change: str
     )
 
 
+def test_active_receipts_reject_masked_drift() -> None:
+    gov = _load_agy_governance_config()
+    docs = _load_baseline_consumer_texts_copy()
+    for path in REQUIRED_DIGEST_CONSUMERS:
+        text = docs[path]
+        assert not _receipt_errors(path, text, gov, CANONICAL_BYTES)
+        for field, other in (
+            ("manifest_file_sha256", "canonical_root_seal_sha256"),
+            ("canonical_root_seal_sha256", "manifest_file_sha256"),
+            ("practice_plugin_tree_sha", "governance_root_tree_sha"),
+        ):
+            value = gov[field]
+            for hit in re.finditer(rf"`({value}|{value[:8]})`", text):
+                width = len(hit[1])
+                for wrong in (
+                    hit[1] + "0",
+                    gov[other][:width],
+                    PRIOR_PR111_PLUGIN_TREE_SHA[:width],
+                ):
+                    mutated = text[: hit.start(1)] + wrong + text[hit.end(1) :]
+                    assert _receipt_errors(
+                        path, mutated + "\nUnrelated " + value, gov, CANONICAL_BYTES
+                    )
+        for hit in re.finditer(f"{CANONICAL_BYTES:,}", text):
+            mutated = text[: hit.start()] + "194,800" + text[hit.end() :]
+            assert _receipt_errors(path, mutated, gov, CANONICAL_BYTES)
+
+    # SHA-only active rollback citation with valid older receipts in the same sentence.
+    path = "docs/adr/ADR-0008.md"
+    doc = docs[path].replace(f"AGY PR `#{gov['governance_pr']}` (", "(")
+    assert not _receipt_errors(path, doc, gov, CANONICAL_BYTES)
+    short = (
+        f"manifest `{gov['manifest_file_sha256'][:8]}` / `{gov['canonical_root_seal_sha256'][:8]}`"
+    )
+    assert _receipt_errors(
+        path, doc.replace(short, "manifest `69ea06cd` / `de7d7ee0`"), gov, CANONICAL_BYTES
+    )
+
+
 def test_local_document_disagreement_on_manifest_digests_fails_closed() -> None:
     """Local document-disagreement control: diverging UPSTREAM_MAP digests fails parity."""
     agy_gov = _load_agy_governance_config()
@@ -1793,7 +1902,7 @@ def test_upstream_agy_governance_identity_matches_commit_and_rejects_mixtures() 
     _assert_upstream_agy_governance_identity_matrix(
         agy_repo=agy_repo,
         agy_gov=agy_gov,
-        expected_canonical_bytes=200501,
+        expected_canonical_bytes=CANONICAL_BYTES,
         historical_plugin_tree_sha=HISTORICAL_UNCHANGED_PLUGIN_TREE_SHA,
         historical_route_sha256=HISTORICAL_UNCHANGED_DISPATCH_ROUTE_SHA256,
         pr80_sha="d367e1cab8f90563957e62be1bf633452fe106b0",
