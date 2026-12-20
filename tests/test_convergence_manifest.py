@@ -2736,7 +2736,7 @@ def test_layer_a_framework_pin_parity() -> None:
 
     expected_pins = {
         "ty": "1.4.0",
-        "hypothesis": "6.170.24",
+        "hypothesis": "6.170.32",
         "anthropic": "2.16.0",
         "pydantic-ai": "2.81.0",
         "pydantic-ai-slim": "2.81.0",

@@ -376,7 +376,7 @@
       "pydantic-ai==2.81.0"
     ],
     "dev": [
-      "hypothesis>=6.170.24",
+      "hypothesis>=6.170.32",
       "jsonschema>=4.23.0",
       "opentelemetry-api==1.45.2",
       "opentelemetry-sdk==1.45.2",
@@ -467,12 +467,12 @@
     {
       "path": "UPSTREAM.md",
       "bytes": 19673,
-      "sha256": "4407ed6a2f9c15af9510d49319c515243d7635957d734d982c2ffe4194f4512e"
+      "sha256": "45bdb4ca3bc90caa4f5a9e616ee9594238c25ab51f25c9c562a26ea1120c571a"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 20774,
-      "sha256": "35340a83f0e46dd09810c951890d7feb8ac2a863fbacc7ed7fce3b9e5b1625b7"
+      "sha256": "211fd495d8e63a0f5bc60cf1bcb1cc478ea7653af8d65ba0bc4af8ff8131151d"
     },
     {
       "path": "core/CHARTER.md",
@@ -752,7 +752,7 @@
     {
       "path": "pyproject.toml",
       "bytes": 1992,
-      "sha256": "659bd0261d6476257ffaf2979fb5a2f7e881bf3f0dfa0e8af15c4f0ee1e4a2a2"
+      "sha256": "cc30b9a80f1162991b226e5c5a47c16c552ae719ac3106c3f7765a3d8dd9792d"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -896,8 +896,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 236967,
-      "sha256": "e651d390f96e7ec3dc40bd5dd11435ca8da8170cec41c1657cd4336347edfcbb"
+      "bytes": 236968,
+      "sha256": "7e44d5310af9cf5af5579758e2e374e02b59eca60641edf64d3bae0d5dc80690"
     },
     {
       "path": "zensical.toml",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "b64a0f5c2959d8aa486c85eeb308d973cc33b49790e230a46635711f8cead942"
+  "corpus_sha256": "fc7485c3f4bae95d2b5aa39c9388f798336c917ad982328a16c5c03704a38e75"
 }
