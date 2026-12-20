@@ -38,22 +38,27 @@ ALLOWED_DISPOSITIONS: frozenset[str] = frozenset(
     {"thin_upstream_adapter", "frozen_self_invention_debt"}
 )
 ADR_ID_RE = re.compile(r"^ADR-\d{4}$")
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 DEBT_POLICY = "ratchet_only_delete_to_add"
 DEBT_RUNNER_STATUS = "frozen_delete_to_add"
 RETIRED_RUNNER_STATUS = "retired_deleted"
+WEAK_REPLACEMENT_TARGETS: frozenset[str] = frozenset({"pydantic"})
 
 # Zero-slack ratchet-only hard ceilings: may only ratchet DOWN as monoliths retire.
-DEBT_REGISTER_HARD_CEILING = 6
+DEBT_REGISTER_HARD_CEILING = 5
 FROZEN_DEBT_MAX_LOC: dict[str, int] = {
     "scripts/mac_account_rotation_precheck.py": 3749,
     "scripts/check_upstream_drift.py": 2328,
     "evals/sota_mac_genai_eval.py": 1801,
-    "scripts/sota_ecosystem_lead_manifest.py": 1339,
-    "scripts/sync_mac_manifest.py": 1024,
+    "scripts/sync_mac_manifest.py": 1023,
     "scripts/sota_invoke_rate_snapshot.py": 715,
 }
 FROZEN_DEBT_ALLOWLIST: frozenset[str] = frozenset(FROZEN_DEBT_MAX_LOC.keys())
+
+EXPECTED_RETIRED_DEBT_RUNNERS: dict[str, int] = {
+    "scripts/sota_ecosystem_lead_manifest.py": 1339,
+}
 
 EXPECTED_TRACKED_NON_TEST_PY: frozenset[str] = frozenset(
     {
@@ -64,7 +69,6 @@ EXPECTED_TRACKED_NON_TEST_PY: frozenset[str] = frozenset(
         "scripts/mac_account_rotation_precheck.py",
         "scripts/migrate_omniroute.py",
         "scripts/precheck_guard.py",
-        "scripts/sota_ecosystem_lead_manifest.py",
         "scripts/sota_invoke_rate_snapshot.py",
         "scripts/sync_mac_manifest.py",
         "scripts/xerj_scope_guard.py",
@@ -402,7 +406,12 @@ def validate_self_invention_debt_register(
         if (
             not isinstance(targets, list)
             or not targets
-            or not all(isinstance(t, str) and t in verified_osi_upstreams for t in targets)
+            or not all(
+                isinstance(t, str)
+                and t in verified_osi_upstreams
+                and t not in WEAK_REPLACEMENT_TARGETS
+                for t in targets
+            )
         ):
             errors.append(f"debt_runner_invalid_replacement_targets:{rel}:{targets!r}")
 
@@ -425,39 +434,66 @@ def validate_self_invention_debt_register(
             errors.append(f"unregistered_frozen_debt_in_files:{unregistered_debt}")
 
     retired_runners = reg.get("retired_runners")
-    if retired_runners is not None:
-        if not isinstance(retired_runners, list):
-            errors.append("invalid_retired_runners_list")
-        else:
-            seen_retired: set[str] = set()
-            for r_idx, r_entry in enumerate(retired_runners):
-                if not isinstance(r_entry, dict):
-                    errors.append(f"invalid_retired_runner_entry:{r_idx}")
-                    continue
-                r_rel = r_entry.get("path")
-                if not isinstance(r_rel, str) or not r_rel.strip():
-                    errors.append(f"missing_retired_runner_path:{r_idx}")
-                    continue
-                if r_rel in seen_retired:
-                    errors.append(f"duplicate_retired_runner:{r_rel}")
-                    continue
-                seen_retired.add(r_rel)
-                r_adr = r_entry.get("adr")
-                if not isinstance(r_adr, str) or r_adr not in valid_adr_ids:
-                    errors.append(f"retired_runner_invalid_adr:{r_rel}:{r_adr!r}")
-                if r_entry.get("status") != RETIRED_RUNNER_STATUS:
-                    errors.append(
-                        f"retired_runner_invalid_status:{r_rel}:{r_entry.get('status')!r}"
-                    )
-                r_loc = r_entry.get("retired_loc")
-                if isinstance(r_loc, bool) or not isinstance(r_loc, int) or r_loc <= 0:
-                    errors.append(f"retired_runner_invalid_loc:{r_rel}:{r_loc!r}")
-                if r_rel in seen_paths:
-                    errors.append(f"retired_runner_still_in_active_runners:{r_rel}")
-                if r_rel in mapped_files:
-                    errors.append(f"retired_runner_still_mapped_in_files:{r_rel}")
-                if (repo_root / r_rel).exists():
-                    errors.append(f"retired_runner_resurrected_on_disk:{r_rel}")
+    seen_retired: dict[str, int] = {}
+    if not isinstance(retired_runners, list):
+        errors.append("invalid_retired_runners_list")
+    else:
+        for r_idx, r_entry in enumerate(retired_runners):
+            if not isinstance(r_entry, dict):
+                errors.append(f"invalid_retired_runner_entry:{r_idx}")
+                continue
+            r_rel = r_entry.get("path")
+            if not isinstance(r_rel, str) or not r_rel.strip():
+                errors.append(f"missing_retired_runner_path:{r_idx}")
+                continue
+            if r_rel in seen_retired:
+                errors.append(f"duplicate_retired_runner:{r_rel}")
+                continue
+            r_adr = r_entry.get("adr")
+            if not isinstance(r_adr, str) or r_adr not in valid_adr_ids:
+                errors.append(f"retired_runner_invalid_adr:{r_rel}:{r_adr!r}")
+            if r_entry.get("status") != RETIRED_RUNNER_STATUS:
+                errors.append(f"retired_runner_invalid_status:{r_rel}:{r_entry.get('status')!r}")
+            r_date = r_entry.get("retired_date")
+            if not isinstance(r_date, str) or not ISO_DATE_RE.fullmatch(r_date):
+                errors.append(f"retired_runner_invalid_date:{r_rel}:{r_date!r}")
+            r_loc = r_entry.get("retired_loc")
+            if isinstance(r_loc, bool) or not isinstance(r_loc, int) or r_loc <= 0:
+                errors.append(f"retired_runner_invalid_loc:{r_rel}:{r_loc!r}")
+                seen_retired[r_rel] = -1
+            else:
+                seen_retired[r_rel] = r_loc
+            r_targets = r_entry.get("replacement_targets")
+            if (
+                not isinstance(r_targets, list)
+                or not r_targets
+                or not all(
+                    isinstance(t, str)
+                    and t in verified_osi_upstreams
+                    and t not in WEAK_REPLACEMENT_TARGETS
+                    for t in r_targets
+                )
+            ):
+                errors.append(f"retired_runner_invalid_replacement_targets:{r_rel}:{r_targets!r}")
+            r_note = r_entry.get("retirement_note")
+            if not isinstance(r_note, str) or len(r_note.strip()) < 20:
+                errors.append(f"retired_runner_missing_retirement_note:{r_rel}")
+            if r_rel in seen_paths:
+                errors.append(f"retired_runner_still_in_active_runners:{r_rel}")
+            if r_rel in mapped_files:
+                errors.append(f"retired_runner_still_mapped_in_files:{r_rel}")
+            retired_path = repo_root / r_rel
+            if retired_path.exists() or retired_path.is_symlink():
+                errors.append(f"retired_runner_resurrected_on_disk:{r_rel}")
+
+    missing_retired = sorted(set(EXPECTED_RETIRED_DEBT_RUNNERS) - set(seen_retired))
+    if missing_retired:
+        errors.append(f"missing_expected_retired_runners:{missing_retired}")
+    for exp_rel, exp_loc in sorted(EXPECTED_RETIRED_DEBT_RUNNERS.items()):
+        if exp_rel in seen_retired and seen_retired[exp_rel] != exp_loc:
+            errors.append(
+                f"retired_runner_loc_mismatch:{exp_rel}:{seen_retired[exp_rel]}!={exp_loc}"
+            )
 
     return errors
 
@@ -479,8 +515,8 @@ def test_live_repo_tracked_non_test_py_provenance_gate() -> None:
     verified_upstreams = load_verified_osi_upstreams(upstream_doc)
 
     _require(
-        tracked_py == EXPECTED_TRACKED_NON_TEST_PY,
-        f"Tracked non-test .py inventory changed: actual={sorted(tracked_py)} "
+        len(tracked_py) == 10 and tracked_py == EXPECTED_TRACKED_NON_TEST_PY,
+        f"Tracked non-test .py inventory changed (expected 10/10): actual={sorted(tracked_py)} "
         f"expected={sorted(EXPECTED_TRACKED_NON_TEST_PY)}",
     )
     _require(
@@ -536,6 +572,52 @@ def test_live_repo_self_invention_debt_register_zero_slack_and_exact_loc() -> No
             runner["max_loc"] == FROZEN_DEBT_MAX_LOC[rel],
             f"{rel}: max_loc {runner['max_loc']} != frozen baseline {FROZEN_DEBT_MAX_LOC[rel]}",
         )
+
+    retired_by_path = {entry["path"]: entry for entry in reg.get("retired_runners", [])}
+    retired_script = "scripts/sota_ecosystem_lead_manifest.py"
+    _require(
+        retired_script in retired_by_path,
+        f"Missing retired_runners anti-resurrection record for {retired_script}",
+    )
+    retired_rec = retired_by_path[retired_script]
+    _require(
+        retired_rec["adr"] == "ADR-0005"
+        and retired_rec["status"] == RETIRED_RUNNER_STATUS
+        and retired_rec["retired_date"] == "2026-12-20"
+        and retired_rec["retired_loc"] == 1339
+        and retired_rec["replacement_targets"] == ["orca", "mlflow", "inspect-ai"],
+        f"Unexpected retired_runners entry for {retired_script}: {retired_rec}",
+    )
+    _require(
+        not (REPO_ROOT / retired_script).exists() and not (REPO_ROOT / retired_script).is_symlink(),
+        f"Retired monolith resurrected on disk: {retired_script}",
+    )
+    _require(
+        not (REPO_ROOT / "tests" / "test_sota_ecosystem_lead_manifest.py").exists(),
+        "Self-only test for retired sota_ecosystem_lead_manifest.py must stay deleted",
+    )
+    _require(
+        retired_script not in upstream_doc["files"]
+        and retired_script not in {r["path"] for r in reg["runners"]}
+        and retired_script not in discover_tracked_non_test_py_files(REPO_ROOT),
+        f"Retired monolith still referenced in active inventory: {retired_script}",
+    )
+
+
+def test_live_repo_permanent_prevention_rules_in_agents_and_review_md() -> None:
+    """AGENTS.md and REVIEW.md must permanently wire provenance & ratchet_cap<=5 checks."""
+    agents_md = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    review_md = (REPO_ROOT / "REVIEW.md").read_text(encoding="utf-8")
+    for doc_name, text in (("AGENTS.md", agents_md), ("REVIEW.md", review_md)):
+        for token in (
+            "UPSTREAM_MAP.toml",
+            "[files]",
+            "[self_invention_debt_register]",
+            "ratchet_cap <= 5",
+            "max_loc",
+            "tests/test_zero_self_invention_py_provenance.py",
+        ):
+            _require(token in text, f"{doc_name} missing permanent prevention token {token!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -752,7 +834,7 @@ def test_negative_exceeded_max_loc_and_unterminated_line(tmp_path: Path) -> None
     accepted_adrs = load_accepted_adr_ids(REPO_ROOT)
     verified_upstreams = load_verified_osi_upstreams(doc)
 
-    # Build a synthetic repo root mirroring the 6 frozen runners at exact LOC.
+    # Build a synthetic repo root mirroring the 5 frozen runners at exact LOC.
     for rel, loc in FROZEN_DEBT_MAX_LOC.items():
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -765,39 +847,38 @@ def test_negative_exceeded_max_loc_and_unterminated_line(tmp_path: Path) -> None
 
     # 1. Growing a frozen monolith by +1 line fails closed.
     grown_rel = "scripts/sync_mac_manifest.py"
+    cap = FROZEN_DEBT_MAX_LOC[grown_rel]
     grown_path = tmp_path / grown_rel
-    grown_path.write_text("# line\n" * (FROZEN_DEBT_MAX_LOC[grown_rel] + 1), encoding="utf-8")
+    grown_path.write_text("# line\n" * (cap + 1), encoding="utf-8")
     errs_grown = validate_self_invention_debt_register(
         doc, tmp_path, accepted_adrs, verified_upstreams
     )
     _require(
-        f"debt_runner_exceeded_max_loc:{grown_rel}:1025>1024" in errs_grown,
+        f"debt_runner_exceeded_max_loc:{grown_rel}:{cap + 1}>{cap}" in errs_grown,
         f"Expected debt_runner_exceeded_max_loc, got {errs_grown}",
     )
 
     # 2. Sneaking an extra line without a trailing newline still fails closed.
-    grown_path.write_text(
-        "# line\n" * FROZEN_DEBT_MAX_LOC[grown_rel] + "# sneaky", encoding="utf-8"
-    )
+    grown_path.write_text("# line\n" * cap + "# sneaky", encoding="utf-8")
     errs_no_nl = validate_self_invention_debt_register(
         doc, tmp_path, accepted_adrs, verified_upstreams
     )
     _require(
-        f"debt_runner_exceeded_max_loc:{grown_rel}:1025>1024" in errs_no_nl,
+        f"debt_runner_exceeded_max_loc:{grown_rel}:{cap + 1}>{cap}" in errs_no_nl,
         f"Expected unterminated-line bypass to fail closed, got {errs_no_nl}",
     )
 
     # Restore exact LOC on disk, then test inflating max_loc in TOML above hard ceiling.
-    grown_path.write_text("# line\n" * FROZEN_DEBT_MAX_LOC[grown_rel], encoding="utf-8")
+    grown_path.write_text("# line\n" * cap, encoding="utf-8")
     doc_inflated = copy.deepcopy(doc)
     for runner in doc_inflated["self_invention_debt_register"]["runners"]:
         if runner["path"] == grown_rel:
-            runner["max_loc"] = FROZEN_DEBT_MAX_LOC[grown_rel] + 1
+            runner["max_loc"] = cap + 1
     errs_inflated = validate_self_invention_debt_register(
         doc_inflated, tmp_path, accepted_adrs, verified_upstreams
     )
     _require(
-        f"debt_runner_max_loc_exceeds_hard_ceiling:{grown_rel}:1025>1024" in errs_inflated,
+        f"debt_runner_max_loc_exceeds_hard_ceiling:{grown_rel}:{cap + 1}>{cap}" in errs_inflated,
         f"Expected hard-ceiling max_loc failure, got {errs_inflated}",
     )
 
@@ -896,29 +977,33 @@ def test_negative_slack_ratchet_cap_policy_and_bidirectional_parity() -> None:
         f"Expected debt_runner_missing_files_disposition, got {errs_flip}",
     )
 
-    # 8. Unverified replacement_target fails closed.
-    doc_bad_target = copy.deepcopy(doc)
-    doc_bad_target["self_invention_debt_register"]["runners"][0]["replacement_targets"] = [
-        "nonexistent-custom-lib"
-    ]
-    errs_target = validate_self_invention_debt_register(
-        doc_bad_target, REPO_ROOT, accepted_adrs, verified_upstreams
-    )
-    _require(
-        any(e.startswith("debt_runner_invalid_replacement_targets:") for e in errs_target),
-        f"Expected debt_runner_invalid_replacement_targets, got {errs_target}",
-    )
+    # 8. Unverified or weak (`pydantic`) replacement_target fails closed.
+    for bad_target in ("nonexistent-custom-lib", "pydantic"):
+        doc_bad_target = copy.deepcopy(doc)
+        doc_bad_target["self_invention_debt_register"]["runners"][0]["replacement_targets"] = [
+            bad_target
+        ]
+        errs_target = validate_self_invention_debt_register(
+            doc_bad_target, REPO_ROOT, accepted_adrs, verified_upstreams
+        )
+        _require(
+            any(e.startswith("debt_runner_invalid_replacement_targets:") for e in errs_target),
+            f"Expected invalid replacement_targets for {bad_target!r}, got {errs_target}",
+        )
 
     # 9. Resurrecting a retired runner still present on disk fails closed.
     doc_retired = copy.deepcopy(doc)
-    doc_retired["self_invention_debt_register"]["retired_runners"] = [
+    doc_retired["self_invention_debt_register"]["retired_runners"].append(
         {
             "path": "scripts/launch_bifrost.py",
             "adr": "ADR-0004",
             "status": "retired_deleted",
+            "retired_date": "2026-12-20",
             "retired_loc": 142,
+            "replacement_targets": ["bifrost"],
+            "retirement_note": "Synthetic retired entry still present on disk must fail closed.",
         }
-    ]
+    )
     errs_retired = validate_self_invention_debt_register(
         doc_retired, REPO_ROOT, accepted_adrs, verified_upstreams
     )
@@ -967,4 +1052,83 @@ def test_negative_slack_ratchet_cap_policy_and_bidirectional_parity() -> None:
     _require(
         any(e.startswith("debt_runner_missing_retirement_plan:") for e in errs_blank_plan),
         f"Expected debt_runner_missing_retirement_plan, got {errs_blank_plan}",
+    )
+
+
+def test_negative_retired_lead_manifest_anti_resurrection(tmp_path: Path) -> None:
+    """Resurrecting retired `sota_ecosystem_lead_manifest.py` or dropping its record fails."""
+    doc = _load_live_upstream_doc()
+    accepted_adrs = load_accepted_adr_ids(REPO_ROOT)
+    verified_upstreams = load_verified_osi_upstreams(doc)
+    retired_rel = "scripts/sota_ecosystem_lead_manifest.py"
+
+    for rel, loc in FROZEN_DEBT_MAX_LOC.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# line\n" * loc, encoding="utf-8")
+
+    _require(
+        not validate_self_invention_debt_register(doc, tmp_path, accepted_adrs, verified_upstreams),
+        "Synthetic baseline with 5 active runners and 1 retired runner should pass",
+    )
+
+    # 1. Recreating the retired script on disk must fail closed.
+    resurrected = tmp_path / retired_rel
+    resurrected.write_text("# resurrected\n", encoding="utf-8")
+    errs_disk = validate_self_invention_debt_register(
+        doc, tmp_path, accepted_adrs, verified_upstreams
+    )
+    _require(
+        f"retired_runner_resurrected_on_disk:{retired_rel}" in errs_disk,
+        f"Expected retired_runner_resurrected_on_disk for {retired_rel}, got {errs_disk}",
+    )
+    resurrected.unlink()
+
+    # 2. Re-adding the retired script to [files] must fail closed.
+    doc_files = copy.deepcopy(doc)
+    doc_files["files"][retired_rel] = {
+        "upstream": "orca",
+        "how": "integrate",
+        "adr": "ADR-0005",
+        "disposition": "thin_upstream_adapter",
+        "why": "Attempted resurrection in [files] must be blocked fail-closed.",
+    }
+    errs_files = validate_self_invention_debt_register(
+        doc_files, tmp_path, accepted_adrs, verified_upstreams
+    )
+    _require(
+        f"retired_runner_still_mapped_in_files:{retired_rel}" in errs_files,
+        f"Expected retired_runner_still_mapped_in_files, got {errs_files}",
+    )
+
+    # 3. Re-admitting the retired script into active runners must fail closed.
+    doc_active = copy.deepcopy(doc)
+    doc_active["self_invention_debt_register"]["runners"].append(
+        {
+            "path": retired_rel,
+            "adr": "ADR-0005",
+            "status": DEBT_RUNNER_STATUS,
+            "max_loc": 1339,
+            "replacement_targets": ["orca", "mlflow", "inspect-ai"],
+            "retirement_plan": "Attempted re-admission into active runners must fail closed.",
+        }
+    )
+    errs_active = validate_self_invention_debt_register(
+        doc_active, tmp_path, accepted_adrs, verified_upstreams
+    )
+    _require(
+        f"retired_runner_still_in_active_runners:{retired_rel}" in errs_active
+        and f"debt_register_admitted_new_runner:{retired_rel}" in errs_active,
+        f"Expected active-runner resurrection rejection, got {errs_active}",
+    )
+
+    # 4. Dropping the retired_runners record itself must fail closed.
+    doc_dropped = copy.deepcopy(doc)
+    doc_dropped["self_invention_debt_register"]["retired_runners"] = []
+    errs_dropped = validate_self_invention_debt_register(
+        doc_dropped, tmp_path, accepted_adrs, verified_upstreams
+    )
+    _require(
+        any(e.startswith("missing_expected_retired_runners:") for e in errs_dropped),
+        f"Expected missing_expected_retired_runners, got {errs_dropped}",
     )
