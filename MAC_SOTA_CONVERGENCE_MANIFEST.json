@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 26970,
-      "sha256": "b852b91fa4303c315d3c4b0bc94b3c88da31e07dd7c6959c44431ce2783bde6a"
+      "bytes": 27186,
+      "sha256": "d929db258554506df4f209a355b66f6aebe760fa15d17c338371b303444db84d"
     },
     {
       "id": "ADR-0006",
@@ -422,7 +422,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 95,
+  "tracked_input_count": 96,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -441,8 +441,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 11073,
-      "sha256": "47ce07700098246b28cd663db68f0a4a6613ef165f9579092b6c3b1fc877950c"
+      "bytes": 15199,
+      "sha256": "4e9218f5c4b33401b372fd4f0d2d25f2d5794385053d80bc27fa29b1fc486970"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -456,8 +456,8 @@
     },
     {
       "path": "REVIEW.md",
-      "bytes": 10745,
-      "sha256": "128ca03e8a5b766e5fb4f510bc30c3eabcccde9da33ce05760912cc18d9d9885"
+      "bytes": 11067,
+      "sha256": "00a9c57c27321206341778a689e29aeaab87f44f711f14ed118bff0c2419aaab"
     },
     {
       "path": "SECURITY.md",
@@ -471,8 +471,8 @@
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 29431,
-      "sha256": "06eeac928b639d5bb5d461b57dfd0efe97a26c6762f1cabd0daa613ee3d799f3"
+      "bytes": 28944,
+      "sha256": "a5cbf5e9fc884361b0459e56716c3234ebddcf60c80cfd999fa8468feb6b7e3d"
     },
     {
       "path": "core/CHARTER.md",
@@ -541,8 +541,8 @@
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 26970,
-      "sha256": "b852b91fa4303c315d3c4b0bc94b3c88da31e07dd7c6959c44431ce2783bde6a"
+      "bytes": 27186,
+      "sha256": "d929db258554506df4f209a355b66f6aebe760fa15d17c338371b303444db84d"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -576,8 +576,8 @@
     },
     {
       "path": "justfile",
-      "bytes": 8674,
-      "sha256": "ed91ce7f73730a4cbcff7f4433ef1f8beee6b6cf3fcddeea36f8c14f2c45d1d1"
+      "bytes": 8791,
+      "sha256": "a8e11ca143adc3b9a4b5602291a0d254964510c6b784391a855f999fdd8e5e88"
     },
     {
       "path": "launchd/org.bifrost.local.plist.template",
@@ -750,6 +750,16 @@
       "sha256": "843407f179bebcf62fc10f8c1ab5b02abc3d1023c6b42d745ae3adc746c27d87"
     },
     {
+      "path": "policy/zero_self_invention_mac.rego",
+      "bytes": 4318,
+      "sha256": "4220a4c6a8ff5fec31ad73ac51dc9fdf99e3a45c6b61a4a8d0850cbf22408992"
+    },
+    {
+      "path": "policy/zero_self_invention_mac_test.rego",
+      "bytes": 4056,
+      "sha256": "dea2c6534c3f813d8265a261c0fdc13a9b611aa9e5e041382cee4380ee3bc72c"
+    },
+    {
       "path": "pyproject.toml",
       "bytes": 1992,
       "sha256": "cc30b9a80f1162991b226e5c5a47c16c552ae719ac3106c3f7765a3d8dd9792d"
@@ -840,19 +850,14 @@
       "sha256": "26e58ef05144b0c7c3b4b7c0d448c2b5b3fac1be2003b4396236796ff4364852"
     },
     {
-      "path": "scripts/sota_invoke_rate_snapshot.py",
-      "bytes": 25332,
-      "sha256": "b9f83e86c45242cd2e3c5ca39144509e61524280c9fc2e7fff315b15e826ca00"
-    },
-    {
       "path": "scripts/sync_and_doctor_launchd.sh",
       "bytes": 5332,
       "sha256": "47ea945d38eb9ec5986010417643499117f7a71b57f047f7ed25400920e2d7ea"
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 35307,
-      "sha256": "b3209c5076b2b744b342c5da11ba4c531e5f6d5e2aba237a7be104f6df226e41"
+      "bytes": 35284,
+      "sha256": "768f4021cc0773f4deb6a202ba55b7f6dcd04123fac9c228733697fb740d06a5"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -900,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "8a88c52d50025c9e78b8475ec0e07131bd366b475fad2c17f91e070468f64a94"
+  "corpus_sha256": "8ffb37e916a9cdbe3c8b7078405831a19e59cc854e68680600e86d28e48f8079"
 }

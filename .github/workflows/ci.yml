@@ -97,6 +97,84 @@ jobs:
       - name: Run unit & contract test suite (pytest)
         run: uv run --no-sync pytest -q
 
+      - name: Run OPA Rego v1 Zero-Self-Invention Gate (SHA-256 pinned v1.23.3)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/opa \
+            https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_amd64_static
+          echo "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c  /tmp/opa" | sha256sum -c -
+          chmod +x /tmp/opa
+          /tmp/opa test --fail-on-empty policy -v
+          uv run --no-sync python - <<'PY' > /tmp/opa-mac-input.json
+          import json, pathlib, plistlib, subprocess, tomllib
+          from packaging.requirements import Requirement
+          root = pathlib.Path(".")
+          umap = tomllib.loads((root / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))
+          reg = umap["self_invention_debt_register"]
+          tracked = [
+              p for p in subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+              if p.endswith(".py") and not (p.startswith("tests/") and pathlib.Path(p).name.startswith("test_"))
+          ]
+          file_loc = {
+              r["path"]: len((root / r["path"]).read_text(encoding="utf-8").splitlines())
+              for r in reg["runners"]
+              if (root / r["path"]).is_file()
+          }
+          pyproj = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+          raw_deps = list(pyproj.get("project", {}).get("dependencies", []))
+          raw_deps.extend(pyproj.get("build-system", {}).get("requires", []))
+          for grp in pyproj.get("project", {}).get("optional-dependencies", {}).values():
+              raw_deps.extend(grp)
+          for grp in pyproj.get("dependency-groups", {}).values():
+              raw_deps.extend(i for i in grp if isinstance(i, str))
+          deps = sorted({Requirement(s).name for s in raw_deps})
+          bind_hosts, bound_ports = [], []
+          for tpl in sorted((root / "launchd").glob("*.plist.template")):
+              args = plistlib.loads(tpl.read_bytes()).get("ProgramArguments", [])
+              for idx, tok in enumerate(args[:-1]):
+                  if tok in ("-host", "--host", "--bind"):
+                      bind_hosts.append(str(args[idx + 1]))
+                  elif tok in ("-port", "--port"):
+                      bound_ports.append(int(args[idx + 1]))
+          if not bind_hosts:
+              raise SystemExit("FAIL: no bind_hosts extracted from launchd/*.plist.template")
+          prev_cap = 4
+          prev_max = {
+              "scripts/mac_account_rotation_precheck.py": 3749,
+              "scripts/check_upstream_drift.py": 2328,
+              "evals/sota_mac_genai_eval.py": 1801,
+              "scripts/sync_mac_manifest.py": 1023,
+          }
+          base_show = subprocess.run(
+              ["git", "show", "origin/main:UPSTREAM_MAP.toml"],
+              capture_output=True, text=True, check=False,
+          )
+          if base_show.returncode == 0:
+              base_reg = tomllib.loads(base_show.stdout)["self_invention_debt_register"]
+              prev_cap = int(base_reg["ratchet_cap"])
+              prev_max = {r["path"]: int(r["max_loc"]) for r in base_reg["runners"]}
+          payload = {
+              "tracked_non_test_py": tracked,
+              "previous_ratchet_cap": prev_cap,
+              "previous_max_loc": prev_max,
+              "debt_register": {
+                  "ratchet_cap": reg["ratchet_cap"],
+                  "runners": [{"path": r["path"], "max_loc": r["max_loc"]} for r in reg["runners"]],
+              },
+              "file_loc": file_loc,
+              "dependencies": deps,
+              "bound_ports": bound_ports,
+              "bind_hosts": bind_hosts,
+          }
+          print(json.dumps(payload))
+          PY
+          OPA_ALLOW="$(/tmp/opa eval --format raw -d policy/zero_self_invention_mac.rego -i /tmp/opa-mac-input.json 'data.mac.zero_self_invention.allow')"
+          if [ "$OPA_ALLOW" != "true" ]; then
+            /tmp/opa eval -d policy/zero_self_invention_mac.rego -i /tmp/opa-mac-input.json 'data.mac.zero_self_invention.deny' >&2
+            exit 1
+          fi
+
       - name: Lockfile vulnerability scan (osv-scanner 2.7.1) & CycloneDX SBOM generation (syft 1.57.2)
         shell: bash
         run: |

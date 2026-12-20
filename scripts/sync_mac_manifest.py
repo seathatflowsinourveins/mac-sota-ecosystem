@@ -734,7 +734,6 @@ def _collect_tracked_inputs(repo_root: Path, guide: bytes) -> tuple[list[dict[st
         "scripts/mac_account_rotation_precheck.py",
         "scripts/migrate_omniroute.py",
         "scripts/precheck_guard.py",
-        "scripts/sota_invoke_rate_snapshot.py",
         "scripts/sync_mac_manifest.py",
         "scripts/xerj_scope_guard.py",
         "evals/mac_harness_eval.py",
@@ -757,6 +756,7 @@ def _collect_tracked_inputs(repo_root: Path, guide: bytes) -> tuple[list[dict[st
         "templates/*.hujson",
         "templates/ssh_config.noesis",
         "launchd/*.plist.template",
+        "policy/*.rego",
         "scripts/*.sh",
     ):
         candidates.extend(sorted(repo_root.glob(pattern)))
