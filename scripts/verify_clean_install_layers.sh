@@ -41,6 +41,7 @@ import sys
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import unquote
 
 repo_root = Path(sys.argv[1]).resolve()
 errors: list[str] = []
@@ -90,19 +91,23 @@ def _pep503_norm(name: str) -> str:
 
 
 def _is_banned_bmad_token(raw: str) -> bool:
-    s = raw.strip().lower()
-    if not s:
-        return False
-    norm = re.sub(r"[-_.]+", "-", s)
-    if (
-        "@bmad/" in s
-        or "bmad-method" in norm
-        or "bmad-core" in norm
-        or "bmad-code-org" in norm
-    ):
-        return True
-    tail = norm.split(":")[-1].split("/")[-1].split("@")[0]
-    return tail in {"bmad", "bmad-method", "bmad-core"}
+    # Separate URL components, scopes, refs and fragments before normalizing.
+    # A distribution filename starts with the project name, then -<version>.
+    banned_names = {"bmad", "bmad-method", "bmad-core", "bmad-code-org"}
+    source = re.sub(r"^[\w+.-]+://[^/]*", "", raw.strip())
+    for part in re.split(r"[:/@?#=\s]", unquote(source)):
+        name, *version = re.split(r"-v?(?=\d)", part, maxsplit=1, flags=re.I)
+        if _pep503_norm(name) in banned_names:
+            return True
+        # Only unversioned files need suffix removal. For a versioned wheel
+        # the entire distribution name (including dots) is significant.
+        if not version and "." in part:
+            stem = Path(part).stem
+            if _pep503_norm(stem) in banned_names:
+                return True
+            if "." in stem and _pep503_norm(Path(stem).stem) in banned_names:
+                return True
+    return False
 
 
 def _iter_strings(obj: object):
@@ -115,22 +120,6 @@ def _iter_strings(obj: object):
     elif isinstance(obj, list):
         for item in obj:
             yield from _iter_strings(item)
-
-
-def _strip_shell_comment(line: str) -> str:
-    in_single = in_double = escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-        elif ch == "\\" and not in_single:
-            escaped = True
-        elif ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (idx == 0 or line[idx - 1].isspace()):
-            return line[:idx]
-    return line
 
 
 _RETIRING_MODEL_RE = re.compile(
@@ -265,7 +254,8 @@ def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
             i += 1
         elif in_d:
             if ch == "\\" and i + 1 < n:
-                buf.append(cmd[i + 1])
+                if cmd[i + 1] != "\n":
+                    buf.append(cmd[i + 1])
                 i += 2
             elif ch == '"':
                 in_d = False
@@ -332,11 +322,12 @@ def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
     return commands, embedded
 
 
-def _has_retired_hook_command(cmd: str, depth: int = 0) -> bool:
+def _has_retired_hook_command(cmd: str, depth: int = 0, *, bmad_only: bool = False) -> bool:
+    banned_command = _is_banned_bmad_token if bmad_only else _is_retired_cmd_token
     if depth > 8 or not cmd or not cmd.strip():
         return False
     simple_cmds, embedded = _split_shell_cmds(cmd)
-    if any(_has_retired_hook_command(sub, depth + 1) for sub in embedded):
+    if any(_has_retired_hook_command(sub, depth + 1, bmad_only=bmad_only) for sub in embedded):
         return True
     for argv in simple_cmds:
         idx, argc = 0, len(argv)
@@ -345,10 +336,10 @@ def _has_retired_hook_command(cmd: str, depth: int = 0) -> bool:
             if tok in _SHELL_KEYWORDS or _ENV_ASSIGN_RE.match(tok):
                 idx += 1
                 continue
-            if _is_retired_cmd_token(tok):
+            if banned_command(tok):
                 return True
             head = _RETIRED_SCRIPT_SUFFIX_RE.sub("", tok.replace("\\", "/").rsplit("/", 1)[-1]).lower()
-            if head in _CMD_PREFIXES:
+            if head in _CMD_PREFIXES or (bmad_only and head == "run_cmd"):
                 idx += 1
                 while idx < argc:
                     nxt = argv[idx]
@@ -374,7 +365,7 @@ def _has_retired_hook_command(cmd: str, depth: int = 0) -> bool:
                     idx += 1
                 continue
             if head == "eval":
-                if idx + 1 < argc and _has_retired_hook_command(" ".join(argv[idx + 1 :]), depth + 1):
+                if idx + 1 < argc and _has_retired_hook_command(" ".join(argv[idx + 1 :]), depth + 1, bmad_only=bmad_only):
                     return True
                 break
             if head in _SHELL_EXES:
@@ -382,11 +373,11 @@ def _has_retired_hook_command(cmd: str, depth: int = 0) -> bool:
                 while j < argc:
                     arg = argv[j]
                     if _SHELL_C_FLAG_RE.match(arg) and j + 1 < argc:
-                        if _has_retired_hook_command(argv[j + 1], depth + 1):
+                        if _has_retired_hook_command(argv[j + 1], depth + 1, bmad_only=bmad_only):
                             return True
                         j += 2
                         continue
-                    if not arg.startswith("-") and _is_retired_cmd_token(arg):
+                    if not arg.startswith("-") and banned_command(arg):
                         return True
                     j += 1
                 break
@@ -399,7 +390,7 @@ def _has_retired_hook_command(cmd: str, depth: int = 0) -> bool:
                     if arg.startswith("-") or arg.lower() in _RUNNER_SUBCMDS:
                         j += 1
                         continue
-                    if _is_retired_cmd_token(arg):
+                    if banned_command(arg):
                         return True
                     j += 1
                 break
@@ -425,19 +416,38 @@ def _iter_structured_strings(obj: object, path: tuple[str, ...] = (), *, skip_tu
         yield path, obj
 
 
-_BMAD_EXEC_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])bmad[-_.]?(?:method|core)\b"
-    r"|@bmad/"
-    r"|bmad-code-org"
-    r"|\b(?:npx|bunx|pnpx|(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|dlx|exec))\b[^\n]*(?<![A-Za-z0-9._-])bmad(?![A-Za-z0-9._-])"
-    r"|(?:^|[;&|]\s*)bmad(?:\s|$)",
-    re.IGNORECASE,
-)
+def _strict_object(pairs):
+    if len(pairs) != len(dict(pairs)):
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
+def _invalid_constant(_):
+    raise ValueError("invalid JSON constant")
+
+
+def _check_npm_section(section, entries):
+    if not isinstance(entries, dict):
+        errors.append(f"package.json: {section} must be an object")
+        return
+    for key, value in entries.items():
+        if section != "scripts" and _is_banned_bmad_token(key):
+            errors.append(f"package.json: banned BMAD-METHOD dependency in {section}")
+        if section == "overrides" and isinstance(value, dict):
+            _check_npm_section(section, value)
+        elif not isinstance(value, str):
+            errors.append(f"package.json: invalid {section} entry")
+        elif (_has_retired_hook_command(value, bmad_only=True) if section == "scripts"
+              else _is_banned_bmad_token(value)):
+            errors.append(f"package.json: banned BMAD-METHOD in {section}")
+
 
 locked_versions: dict[str, str] = {}
 for pkg in uv_lock_cfg.get("package", []):
     name = _pep503_norm(str(pkg.get("name", "")))
     ver = str(pkg.get("version", "")).strip()
+    if any(_is_banned_bmad_token(t) for t in _iter_strings(pkg.get("source"))):
+        errors.append("M0/M3: banned BMAD-METHOD source in uv.lock")
     if name:
         locked_versions[name] = ver
 
@@ -450,6 +460,17 @@ for cfg_label, mise_cfg in (("mise.toml", mise_root), ("core/mise.config.toml", 
             _is_banned_bmad_token(tok) for tok in _iter_strings(tool_val)
         ):
             errors.append(f"M0/M2: banned BMAD-METHOD tool `{tool_key}` must not appear in {cfg_label}")
+    for key, alias in mise_cfg.get("alias", {}).items():
+        backend = alias.get("backend") if isinstance(alias, dict) else alias
+        if any(_is_banned_bmad_token(t) for t in _iter_strings([key, backend])):
+            errors.append(f"M0/M2: banned BMAD-METHOD alias in {cfg_label}")
+    for task in mise_cfg.get("tasks", {}).values():
+        runs = task.get("run") if isinstance(task, dict) else task
+        if any(_has_retired_hook_command(t, bmad_only=True) for t in _iter_strings(runs)):
+            errors.append(f"M0/M2: banned BMAD-METHOD task in {cfg_label}")
+uv_sources = pyproject_cfg.get("tool", {}).get("uv", {}).get("sources", {})
+if any(_is_banned_bmad_token(t) for t in _iter_strings(uv_sources)):
+    errors.append("M0/M2: banned BMAD-METHOD source in pyproject.toml")
 project_cfg = pyproject_cfg.get("project", {})
 for dep_group in (
     project_cfg.get("dependencies", []),
@@ -482,37 +503,20 @@ if pkg_json_path.exists() or pkg_json_path.is_symlink():
     except (OSError, ValueError):
         errors.append("M0/M2: package.json symlink escapes repository root or is broken")
     else:
-        if resolved_pkg.is_file():
-            try:
-                pkg_data = json.loads(resolved_pkg.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                errors.append(f"M0/M2: unreadable or invalid package.json: {exc}")
-            else:
-                if not isinstance(pkg_data, dict):
-                    errors.append("M0/M2: package.json top-level value must be a JSON object")
-                else:
-                    for dep_section in (
-                        "dependencies",
-                        "devDependencies",
-                        "optionalDependencies",
-                        "peerDependencies",
-                    ):
-                        sec = pkg_data.get(dep_section)
-                        if isinstance(sec, dict):
-                            for dep_name, dep_spec in sec.items():
-                                if _is_banned_bmad_token(str(dep_name)) or (
-                                    isinstance(dep_spec, str) and _is_banned_bmad_token(dep_spec)
-                                ):
-                                    errors.append(
-                                        f"M0/M2: banned BMAD-METHOD npm dependency `{dep_name}` in package.json ({dep_section})"
-                                    )
-                    scripts_sec = pkg_data.get("scripts")
-                    if isinstance(scripts_sec, dict):
-                        for script_name, script_cmd in scripts_sec.items():
-                            if isinstance(script_cmd, str) and _BMAD_EXEC_RE.search(script_cmd):
-                                errors.append(
-                                    f"M0/M2: banned BMAD-METHOD invocation in package.json script `{script_name}`"
-                                )
+        try:
+            if not resolved_pkg.is_file():
+                raise ValueError("not a regular file")
+            pkg_data = json.loads(resolved_pkg.read_text(encoding="utf-8"),
+                                  object_pairs_hook=_strict_object, parse_constant=_invalid_constant)
+            if not isinstance(pkg_data, dict):
+                raise ValueError("expected an object")
+        except (OSError, ValueError, RecursionError):
+            errors.append("M0/M2: unreadable or invalid package.json")
+        else:
+            for section in ("dependencies", "devDependencies", "optionalDependencies",
+                            "peerDependencies", "scripts", "overrides"):
+                if section in pkg_data:
+                    _check_npm_section(section, pkg_data[section])
 banned_hits = sorted((banned | {"bmad", "bmad-method", "bmad-core"}) & set(locked_versions.keys()))
 if banned_hits:
     errors.append(f"M0/M3: banned package(s) present in uv.lock: {banned_hits}")
@@ -545,9 +549,14 @@ if missing_research_lock:
 pins = upstream_cfg.get("pins", {})
 for name, pin in pins.items():
     if not isinstance(pin, dict):
-        continue
+        sys.exit(f"[FAIL] UPSTREAM_MAP.toml [pins.{name}] must be a table")
+    if "mise_tool" in pin or name == "codebase-memory-mcp":
+        backend = pin.get("mise_tool")
+        if not isinstance(backend, str) or backend not in mise_root["tools"]:
+            errors.append(f"[pins.{name}] missing mise_tool backend")
     identities = (
         name,
+        str(pin.get("mise_tool", "")),
         str(pin.get("npm_package", "")),
         str(pin.get("pypi_package", "")),
         str(pin.get("repo", "")),
@@ -611,6 +620,9 @@ exec_lines = [
 mise_use_exec_lines = [
     ln for ln in exec_lines if re.match(r"^(?:run_cmd\s+)?mise\s+use\s+-g\b", ln)
 ]
+pi_args = [line for line in mise_use_exec_lines if "aqua:earendil-works/pi@" in line]
+if pi_args != [f'run_cmd mise use -g "aqua:earendil-works/pi@{pins["pi"]["version"]}"']:
+    errors.append("scripts/install-mac-foundation.sh: executable Pi mise argument must match [pins.pi]")
 if 'mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"' not in mise_use_exec_lines:
     errors.append(
         'M1/M2: scripts/install-mac-foundation.sh missing executable binding: mise use -g "${CODEBASE_MEMORY_MISE_SPEC}"'
@@ -636,7 +648,9 @@ if f'readonly CODEBASE_MEMORY_VERSION="{cbm_ver}"' not in doctor_text:
 for banned_install in ("@tobilu/qmd", "com.mac-sota."):
     if banned_install in installer_text:
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
-if any(_BMAD_EXEC_RE.search(_strip_shell_comment(line)) for line in exec_lines):
+# The tokenizer must see physical newlines to terminate comments before
+# discarding backslash-newline pairs in unquoted or double-quoted words.
+if _has_retired_hook_command(installer_text, bmad_only=True):
     errors.append("M1/M2: scripts/install-mac-foundation.sh must not execute or install banned BMAD-METHOD / bmad-method")
 if any("org.omniroute.local" in line and
        re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):
