@@ -685,14 +685,6 @@ adr = "ADR-0008"
 disposition = "thin_upstream_adapter"
 why = "199-LOC stdlib crash-visibility subprocess wrapper for Orca automation prechecks paired with scripts/deadman_precheck.sh; transitional helper tracked in ADR-0008 until native Orca precheck error telemetry covers all scheduled automations."
 
-[files."scripts/sota_invoke_rate_snapshot.py"]
-upstream = "orca"
-secondary_upstreams = ["mlflow"]
-how = "integrate"
-adr = "ADR-0005"
-disposition = "frozen_self_invention_debt"
-why = "715-LOC custom cross-plane invoke-rate telemetry collector with hand-rolled OTLP/HTTP JSON gauge construction (0 live CLI/CI/automation callers); frozen at exact LOC for Delete-to-Add retirement into native runtime counters and locked OTel/MLflow transport per ADR-0005 and ADR-0008."
-
 [files."scripts/sync_mac_manifest.py"]
 upstream = "mise"
 secondary_upstreams = ["uv", "ast-grep", "gitleaks", "syft", "zensical"]
@@ -717,8 +709,8 @@ why = "526-LOC static repository documentation and CLI invocation audit guard (`
 
 [self_invention_debt_register]
 policy = "ratchet_only_delete_to_add"
-ratchet_cap = 5
-note = "Zero-slack ratchet-only freeze of 5 remaining oversized custom Python monoliths/collectors (9,616 LOC total after retiring scripts/sota_ecosystem_lead_manifest.py -1,339 LOC) scheduled for Delete-to-Add retirement into verified OSI upstreams. Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
+ratchet_cap = 4
+note = "Zero-slack ratchet-only freeze of 4 remaining oversized custom Python monoliths (8,901 LOC total after retiring sota_ecosystem_lead_manifest.py -1,339 LOC in #109 and sota_invoke_rate_snapshot.py -715 LOC in W122). Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
 
 [[self_invention_debt_register.runners]]
 path = "scripts/mac_account_rotation_precheck.py"
@@ -752,14 +744,6 @@ max_loc = 1023
 replacement_targets = ["ast-grep", "gitleaks", "syft"]
 retirement_plan = "Freeze strictly at 1,023 LOC (zero growth); offload custom shell tokenization and regex hygiene scanning to declarative ast-grep rules and gitleaks, leverage syft CycloneDX SBOMs for supply-chain inventory, and slim remaining corpus-seal parity into a <=250-LOC adapter."
 
-[[self_invention_debt_register.runners]]
-path = "scripts/sota_invoke_rate_snapshot.py"
-adr = "ADR-0005"
-status = "frozen_delete_to_add"
-max_loc = 715
-replacement_targets = ["orca", "mlflow"]
-retirement_plan = "Freeze strictly at 715 LOC (zero growth); per ADR-0005 and ADR-0008, retire hand-rolled OTLP/HTTP JSON gauge emission and custom fleet/MCP/skill scraping once upstream runtimes expose native invocation counters and verified locked opentelemetry-sdk/opentelemetry-exporter-otlp + MLflow OTLP transport parity lands."
-
 [[self_invention_debt_register.retired_runners]]
 path = "scripts/sota_ecosystem_lead_manifest.py"
 adr = "ADR-0005"
@@ -768,3 +752,12 @@ retired_date = "2026-12-20"
 retired_loc = 1339
 replacement_targets = ["orca", "mlflow", "inspect-ai"]
 retirement_note = "Retired and deleted 1,339-LOC custom 3-plane lead-manifest aggregator monolith (0 live runtime callers across justfile, CI workflows, launchd, scripts/*.sh, noesis, and Orca automations) plus its self-only test under ADR-0005 Delete-to-Add (ratchet_cap 6 -> 5); consume native orca JSON, doctor-mac-foundation.sh --json, and MLflow/Inspect AI directly."
+
+[[self_invention_debt_register.retired_runners]]
+path = "scripts/sota_invoke_rate_snapshot.py"
+adr = "ADR-0005"
+status = "retired_deleted"
+retired_date = "2026-12-20"
+retired_loc = 715
+replacement_targets = ["orca", "mlflow"]
+retirement_note = "W122 Delete-to-Add retirement: deleted 715-LOC zero-caller invoke-rate collector with hand-rolled OTLP/HTTP JSON gauge construction and its self-only test suite (ratchet_cap 5 -> 4); delegate telemetry directly to native runtime counters and locked opentelemetry-sdk/MLflow OTLP transport."
