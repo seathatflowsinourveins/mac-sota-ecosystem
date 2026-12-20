@@ -154,8 +154,8 @@
       "status": "accepted",
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 27186,
-      "sha256": "d929db258554506df4f209a355b66f6aebe760fa15d17c338371b303444db84d"
+      "bytes": 27584,
+      "sha256": "175238ecd71e6b68e6ce5bc711122eb5cda8e4149d009b9b6810802962b08e87"
     },
     {
       "id": "ADR-0006",
@@ -441,8 +441,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 15199,
-      "sha256": "4e9218f5c4b33401b372fd4f0d2d25f2d5794385053d80bc27fa29b1fc486970"
+      "bytes": 14777,
+      "sha256": "b1eff0722edbf25585ff327b5d3be20a9b414ee177633c5c4ed501a5fcebdaea"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -541,8 +541,8 @@
     },
     {
       "path": "docs/adr/ADR-0005.md",
-      "bytes": 27186,
-      "sha256": "d929db258554506df4f209a355b66f6aebe760fa15d17c338371b303444db84d"
+      "bytes": 27584,
+      "sha256": "175238ecd71e6b68e6ce5bc711122eb5cda8e4149d009b9b6810802962b08e87"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -566,18 +566,18 @@
     },
     {
       "path": "evals/promptfoo_mac_eval.yaml",
-      "bytes": 4879,
-      "sha256": "a77139c03fd9993874567aaffab2457621c9e00af50e8fa5cd7e89c1b6091533"
+      "bytes": 4911,
+      "sha256": "aa1e91909ca32955bb79af951e37d99723b1f0b4b726fa1b3ddc441a35e3fdf9"
     },
     {
       "path": "evals/sota_mac_genai_eval.py",
-      "bytes": 68054,
-      "sha256": "5141e4235c972b74c1d48aeda4cf497f3b8b690d6f421fa26d1c6f6f19e0e5b0"
+      "bytes": 67380,
+      "sha256": "9ad64131a87c5d76ad1a23e00cc459a19fb60b3e28747877afdf542730ce0ed2"
     },
     {
       "path": "justfile",
-      "bytes": 8791,
-      "sha256": "a8e11ca143adc3b9a4b5602291a0d254964510c6b784391a855f999fdd8e5e88"
+      "bytes": 8924,
+      "sha256": "ec6835214ffe1802e7432c84a87b906ad94bd78051c313076543d92e51ee461c"
     },
     {
       "path": "launchd/org.bifrost.local.plist.template",
@@ -756,8 +756,8 @@
     },
     {
       "path": "policy/zero_self_invention_mac_test.rego",
-      "bytes": 4056,
-      "sha256": "dea2c6534c3f813d8265a261c0fdc13a9b611aa9e5e041382cee4380ee3bc72c"
+      "bytes": 4186,
+      "sha256": "94c157ce759ef567227b589c51b02afb2f9ebec79dea3d0a2db0232c7eadf841"
     },
     {
       "path": "pyproject.toml",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "8ffb37e916a9cdbe3c8b7078405831a19e59cc854e68680600e86d28e48f8079"
+  "corpus_sha256": "5301fbd35c1087a81dd67c9fbc480410756466d218c9f4b002a8f5ea45a90a00"
 }

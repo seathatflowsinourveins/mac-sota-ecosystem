@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Mac Layer-A Typed Pydantic v2 + OTel gen_ai.* Foundation Artifact Evaluator.
 
-Read-only, zero-secret, zero-broker-port evaluator for domain-neutral Layer-A Mac
-operational manifests (``ADR-0001`` / ``ADR-0002``, ``MAC_BROKER_PORTS=0``):
-  1. ``sota-ecosystem-lead-manifest-latest.json``
-  2. Optional external domain-assertion hook JSON (``--extra-assertions-json`` or
-     ``SOTA_EVAL_EXTRA_ASSERTIONS_JSON``)
+Evaluates synthetic or explicitly supplied in-memory evidence only. Directory and
+live evaluations fail closed after retirement of the manifest writer. Optional
+external assertions cannot replace missing evidence.
 
 Enforces 6 strict typed HARD_GATE assertions via upstream Pydantic v2 models:
   1. ``mac_broker_ports_zero``
@@ -55,7 +53,10 @@ DEFAULT_REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LOOPBACK_OTLP_URL = "http://127.0.0.1:4318/v1/traces"
 DEFAULT_SSH_PORT = 2222
 
-AUDITED_ARTIFACT_FILES: tuple[str, ...] = ("sota-ecosystem-lead-manifest-latest.json",)
+NO_LIVE_EVIDENCE = (
+    "sota-ecosystem-lead-manifest-latest.json was retired with "
+    "scripts/sota_ecosystem_lead_manifest.py. There is no live evidence source."
+)
 
 REQUIRED_SOTA_MATRIX_COMPONENTS: tuple[str, ...] = (
     "mlflow",
@@ -581,19 +582,6 @@ def detect_upstream_runtime_inventory() -> UpstreamRuntimeInventory:
     )
 
 
-def _read_artifact_json(path: Path) -> tuple[dict[str, Any] | None, str | None, int]:
-    if not path.is_file():
-        return None, f"missing:{path.name}", 0
-    try:
-        raw = path.read_text(encoding="utf-8")
-        doc = json.loads(raw)
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
-        return None, f"invalid_json:{path.name}:{exc}", 0
-    if not isinstance(doc, dict):
-        return None, f"non_object_json:{path.name}", len(raw)
-    return doc, None, len(raw)
-
-
 def _assert_mac_broker_ports_zero(
     eco: dict[str, Any] | None,
 ) -> tuple[AssertionResult, int | None]:
@@ -604,7 +592,7 @@ def _assert_mac_broker_ports_zero(
     port_hits: list[Any] = []
 
     if eco is None:
-        reasons.append("missing_ecosystem_manifest")
+        reasons.append(NO_LIVE_EVIDENCE)
     else:
         inv = _as_dict(eco.get("invariants"))
         inv_ports = _safe_int(inv.get("mac_broker_ports"))
@@ -633,7 +621,7 @@ def _assert_mac_broker_ports_zero(
             assertion_id="mac_broker_ports_zero",
             title="MAC_BROKER_PORTS=0 Enforced Across Mac Foundation & Fleet",
             passed=passed,
-            artifact=AUDITED_ARTIFACT_FILES[0],
+            artifact="ecosystem_doc",
             observed={
                 "invariants_mac_broker_ports": inv_ports,
                 "mac_lane_broker_ports": mac_lane_ports,
@@ -655,7 +643,7 @@ def _assert_layer_a_domain_neutrality(eco: dict[str, Any] | None) -> AssertionRe
     unexpected_scopes: list[Any] = []
 
     if eco is None:
-        reasons.append("missing_ecosystem_manifest")
+        reasons.append(NO_LIVE_EVIDENCE)
     else:
         domain_neutral = eco.get("domain_neutral_enforced")
         if domain_neutral is not True:
@@ -685,7 +673,7 @@ def _assert_layer_a_domain_neutrality(eco: dict[str, Any] | None) -> AssertionRe
         assertion_id="layer_a_domain_neutrality",
         title="Layer-A Domain Neutrality & Zero Global MCP Bleed (ADR-0001)",
         passed=passed,
-        artifact=AUDITED_ARTIFACT_FILES[0],
+        artifact="ecosystem_doc",
         observed={
             "domain_neutral_enforced": domain_neutral,
             "domain_bleed_count": bleed_count,
@@ -703,7 +691,7 @@ def _assert_loopback_only_isolation(eco: dict[str, Any] | None) -> AssertionResu
     viewer_bots: int | None = None
 
     if eco is None:
-        reasons.append("missing_ecosystem_manifest")
+        reasons.append(NO_LIVE_EVIDENCE)
     else:
         inv = _as_dict(eco.get("invariants"))
         wildcard_count = _safe_int(inv.get("wildcard_portal_binds_count"))
@@ -728,7 +716,7 @@ def _assert_loopback_only_isolation(eco: dict[str, Any] | None) -> AssertionResu
         assertion_id="loopback_only_isolation",
         title="Loopback-Only Portal Isolation, AirPlay Safety & Option A Viewer Guard",
         passed=passed,
-        artifact=AUDITED_ARTIFACT_FILES[0],
+        artifact="ecosystem_doc",
         observed={
             "wildcard_portal_binds_count": wildcard_count,
             "viewer_option_a_local_bots_count": viewer_bots,
@@ -746,7 +734,7 @@ def _assert_upstream_framework_wiring_honesty(eco: dict[str, Any] | None) -> Ass
     harbor_state: str | None = None
 
     if eco is None:
-        reasons.append("missing_ecosystem_manifest")
+        reasons.append(NO_LIVE_EVIDENCE)
     else:
         lanes = _as_dict(eco.get("lanes"))
         fw_lane = _as_dict(lanes.get("sota_frameworks_eval"))
@@ -787,7 +775,7 @@ def _assert_upstream_framework_wiring_honesty(eco: dict[str, Any] | None) -> Ass
         assertion_id="upstream_framework_wiring_honesty",
         title="Upstream SOTA Framework Wiring Completeness & Retired Overlap Enforcement",
         passed=passed,
-        artifact=AUDITED_ARTIFACT_FILES[0],
+        artifact="ecosystem_doc",
         observed={
             "components_seen": sorted(seen_cids),
             "harbor_wiring_state": harbor_state,
@@ -806,7 +794,7 @@ def _assert_anti_false_green_honesty(eco: dict[str, Any] | None) -> AssertionRes
     unwired_components: list[str] = []
 
     if eco is None:
-        reasons.append("missing_ecosystem_manifest")
+        reasons.append(NO_LIVE_EVIDENCE)
     else:
         summary = _as_dict(eco.get("summary"))
         inv = _as_dict(eco.get("invariants"))
@@ -865,7 +853,7 @@ def _assert_anti_false_green_honesty(eco: dict[str, Any] | None) -> AssertionRes
         assertion_id="anti_false_green_degraded_honesty",
         title="Anti-False-Green Degraded Verdict Honesty",
         passed=passed,
-        artifact=AUDITED_ARTIFACT_FILES[0],
+        artifact="ecosystem_doc",
         observed={
             "overall_verdict": overall_verdict,
             "degraded_reasons_count": len(degraded_reasons),
@@ -984,7 +972,7 @@ def _assert_upstream_convergence_policy(
     unwired_persistent: list[str] = []
 
     if eco is None:
-        reasons.append("missing_ecosystem_manifest")
+        reasons.append(NO_LIVE_EVIDENCE)
     else:
         inv = _as_dict(eco.get("invariants"))
         all_invariants_ok = (
@@ -1018,7 +1006,7 @@ def _assert_upstream_convergence_policy(
         assertion_id="upstream_convergence_policy_always",
         title="Upstream-Only SOTA Convergence Policy & Fail-Closed Live Doc Enforcement (ADR-0002)",
         passed=passed,
-        artifact="AGENTS.md + core/CHARTER.md + sota-ecosystem-lead-manifest-latest.json",
+        artifact="AGENTS.md + core/CHARTER.md + ecosystem_doc",
         observed={
             "policy_docs_mode": policy_docs_mode,
             "policy_docs_verified": doc_results,
@@ -1451,7 +1439,7 @@ def evaluate_artifact_dicts(
         assertions_total=len(assertions),
         failed_assertion_ids=failed_ids,
         assertions=assertions,
-        artifacts_audited=list(AUDITED_ARTIFACT_FILES),
+        artifacts_audited=["ecosystem_doc"] if ecosystem_doc is not None else [],
         upstream_runtime_inventory=inventory,
         usage=usage,
         otel_gen_ai_span_summary=span_summary,
@@ -1474,15 +1462,13 @@ def evaluate_reports_dir(
     remote_ssh_port: int = DEFAULT_SSH_PORT,
 ) -> MacGenAiEvalReceipt:
     eff_dir = reports_dir if reports_dir is not None else default_reports_dir()
-    eco, _, raw_bytes = _read_artifact_json(eff_dir / AUDITED_ARTIFACT_FILES[0])
     effective_repo_root, require_policy_docs = _resolve_policy_docs_root(
         eff_dir, repo_root, force_strict=force_strict_policy_docs
     )
     extra_assertions = _load_extra_assertions(extra_assertions_json)
     return evaluate_artifact_dicts(
-        ecosystem_doc=eco,
+        ecosystem_doc=None,
         reports_dir_label=str(eff_dir),
-        raw_input_bytes=raw_bytes,
         repo_root=effective_repo_root,
         require_policy_docs=require_policy_docs,
         extra_assertions=extra_assertions,
@@ -1759,7 +1745,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
             return 2
         print(receipt.model_dump_json(indent=2))
-        return 0
+        return int(args.strict_exit and receipt.overall_verdict != "PASS")
 
     receipt = evaluate_reports_dir(
         reports_dir,
@@ -1778,6 +1764,7 @@ def main(argv: list[str] | None = None) -> int:
             "schema_version": receipt.schema_version,
             "generated_utc": receipt.generated_utc,
             "overall_verdict": receipt.overall_verdict,
+            "reason": NO_LIVE_EVIDENCE,
             "assertions_passed": receipt.assertions_passed,
             "assertions_total": receipt.assertions_total,
             "failed_assertion_ids": receipt.failed_assertion_ids,

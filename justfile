@@ -174,6 +174,7 @@ orca-remote-plan:
 upstream-drift:
     uv run --no-sync python scripts/check_upstream_drift.py --check-parity --online --lifecycle-gate negative
 
-# Run declarative OPA Rego v1 zero-self-invention policy tests
+# Check structured LaunchAgent bindings and OPA Rego v1 policy
 policy-check:
+    uv run --no-sync pytest -q tests/test_mac_foundation.py -k "launchd_bind_arguments or launchd_plist_valid_xml_and_loopback_only"
     opa test --fail-on-empty policy -v
