@@ -1245,7 +1245,12 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                 and inputs.get("install", "true") == "true"
                 and "gitleaks" in inputs.get("install_args", "").split()
             )
-        elif installed and step.get("shell") == "bash" and step.get("run") == expected_scan:
+        elif (
+            installed
+            and full_history
+            and step.get("shell") == "bash"
+            and step.get("run") == expected_scan
+        ):
             scanned = True
     if not scanned:
         errors.append(

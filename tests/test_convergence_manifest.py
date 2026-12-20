@@ -2990,9 +2990,15 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
     _clone_tree(t_scan)
     ci_scan = t_scan / ".github/workflows/ci.yml"
     scan_name = "      - name: Scan history and working tree with Gitleaks"
+    checkout = next(line for line in ci_base.splitlines() if "uses: actions/checkout@" in line)
+    # A second checkout after mise must not discard history before the scan.
+    shallow_checkout = (
+        f"      - name: Shallow checkout\n{checkout}\n        with:\n          fetch-depth: 1\n"
+    )
     for old, new in (
         ('syft gitleaks"', 'syft "'),
         ("fetch-depth: 0", "fetch-depth: 1"),
+        (scan_name, shallow_checkout + scan_name),
         ('test "$(gitleaks version)" = "8.30.1"', 'test "$(gitleaks version)" = "8.30.0"'),
         ("gitleaks git --redact", "# gitleaks git --redact"),
         ("gitleaks dir --redact", "gitleaks dir"),

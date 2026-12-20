@@ -761,8 +761,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 89173,
-      "sha256": "4d40e716c3d273637427d7fea340ddf5e68fe4a7a7d3227df9df904437983cdf"
+      "bytes": 89250,
+      "sha256": "d22b0156a1ca2782a1eceea501e8bf87360eb32b2fe16e0a0537d00538d37974"
     },
     {
       "path": "scripts/deadman_precheck.sh",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "5d82bee432ada506c80c7862b40dd6bd370a34b1d8f6ef0c443c31d34c372f3d"
+  "corpus_sha256": "57c87e6a60b79f61f3d1564016ce9e4a738393d0d9e2ee12aa514e399f83c363"
 }
