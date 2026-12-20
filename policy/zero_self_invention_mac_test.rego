@@ -40,6 +40,7 @@ base_input := {
 	},
 	"dependencies": ["ruff", "ty", "ast-grep", "gitleaks", "opa"],
 	"bound_ports": [8080, 9200],
+	"bind_hosts": ["127.0.0.1"],
 }
 
 test_valid_mac_baseline_allows if {
@@ -50,6 +51,12 @@ test_valid_mac_baseline_allows if {
 test_empty_input_denied_fail_closed if {
 	not zsi.allow with input as {}
 	count(zsi.deny) > 0 with input as {}
+}
+
+test_empty_bind_hosts_denied if {
+	not zsi.allow with input as object.remove(base_input, ["bind_hosts"])
+	bad := json.patch(base_input, [{"op": "replace", "path": "/bind_hosts", "value": []}])
+	not zsi.allow with input as bad
 }
 
 test_string_port_denied_fail_closed if {
@@ -107,4 +114,11 @@ test_normalized_trading_and_wrapper_aliases_denied if {
 test_broker_port_denied if {
 	bad := json.patch(base_input, [{"op": "add", "path": "/bound_ports/-", "value": 4001}])
 	not zsi.allow with input as bad
+}
+
+test_non_loopback_bind_denied if {
+	every host in ["192.0.2.1", "localhost", "::1", "::", "[::]"] {
+		bad := json.patch(base_input, [{"op": "add", "path": "/bind_hosts/-", "value": host}])
+		not zsi.allow with input as bad
+	}
 }

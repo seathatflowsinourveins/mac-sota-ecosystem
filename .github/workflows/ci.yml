@@ -132,13 +132,16 @@ jobs:
           for grp in pyproj.get("dependency-groups", {}).values():
               raw_deps.extend(i for i in grp if isinstance(i, str))
           deps = sorted({Requirement(s).name for s in raw_deps})
-          bound_ports = [
-              port for tpl in sorted((root / "launchd").glob("*.plist.template"))
-              for port in launchd_service(tpl)[1]
-          ]
+          bind_hosts, bound_ports = [], []
+          for tpl in sorted((root / "launchd").glob("*.plist.template")):
+              _, hosts, ports = launchd_service(tpl)
+              bind_hosts.extend(hosts)
+              bound_ports.extend(ports)
           base = os.environ["BASE_SHA"]
           if not base:
               raise SystemExit("FAIL: missing base revision for UPSTREAM_MAP.toml")
+          if base == "0" * 40:
+              base = "HEAD^"
           base_map = subprocess.check_output(["git", "show", f"{base}:UPSTREAM_MAP.toml"])
           base_reg = tomllib.loads(base_map.decode())["self_invention_debt_register"]
           payload = {
@@ -151,6 +154,7 @@ jobs:
               },
               "file_loc": file_loc,
               "dependencies": deps,
+              "bind_hosts": bind_hosts,
               "bound_ports": bound_ports,
           }
           print(json.dumps(payload))

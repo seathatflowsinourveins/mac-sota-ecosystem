@@ -155,7 +155,7 @@
       "layer": "M3",
       "path": "docs/adr/ADR-0005.md",
       "bytes": 27584,
-      "sha256": "4e22534580132acb0ae961d86af3516f9e7f6b7ebb4e36fcf5a430124dacaae9"
+      "sha256": "175238ecd71e6b68e6ce5bc711122eb5cda8e4149d009b9b6810802962b08e87"
     },
     {
       "id": "ADR-0006",
@@ -441,8 +441,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 14598,
-      "sha256": "1534d4e46f1443c4015fff61219a554e5ab04532c8d08be3a099b1a8de77de7f"
+      "bytes": 14777,
+      "sha256": "b1eff0722edbf25585ff327b5d3be20a9b414ee177633c5c4ed501a5fcebdaea"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -542,7 +542,7 @@
     {
       "path": "docs/adr/ADR-0005.md",
       "bytes": 27584,
-      "sha256": "4e22534580132acb0ae961d86af3516f9e7f6b7ebb4e36fcf5a430124dacaae9"
+      "sha256": "175238ecd71e6b68e6ce5bc711122eb5cda8e4149d009b9b6810802962b08e87"
     },
     {
       "path": "docs/adr/ADR-0006.md",
@@ -751,13 +751,13 @@
     },
     {
       "path": "policy/zero_self_invention_mac.rego",
-      "bytes": 4097,
-      "sha256": "aeeb5d1f6b56a53142621f2c768e949177918802be832e737100f48e88e99802"
+      "bytes": 4318,
+      "sha256": "4220a4c6a8ff5fec31ad73ac51dc9fdf99e3a45c6b61a4a8d0850cbf22408992"
     },
     {
       "path": "policy/zero_self_invention_mac_test.rego",
-      "bytes": 3698,
-      "sha256": "9bcbf177424ca7be5fbfc0dead833bb4f4f13c8f6ab75d1a394083e7ab4ddf1d"
+      "bytes": 4186,
+      "sha256": "94c157ce759ef567227b589c51b02afb2f9ebec79dea3d0a2db0232c7eadf841"
     },
     {
       "path": "pyproject.toml",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "2df76297d349575c74f66761a94d30b45db69479e5be1b32edfa1c8ac95984ab"
+  "corpus_sha256": "5301fbd35c1087a81dd67c9fbc480410756466d218c9f4b002a8f5ea45a90a00"
 }
