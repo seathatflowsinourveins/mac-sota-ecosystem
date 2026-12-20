@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 36111,
-      "sha256": "67c87b71f4dca1cb13201b09f0abe9bf82384830a506383fcb1c6360dd028bb9"
+      "bytes": 36995,
+      "sha256": "91558e6c00a472de1e639a8aab5f7c4bc116fd249dc46282fe629d4a4540c1ba"
     }
   ],
   "plugins": [
@@ -441,8 +441,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 10228,
-      "sha256": "fd79991d1e422ccac82e71c0084f0451f7b35634e06c178b9d2e4f7c635794ca"
+      "bytes": 10218,
+      "sha256": "3f2ab71bfe6db963a1a5ad7a575266a1d7955ea8eab3671104169b1b7c2e3dc4"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -466,8 +466,8 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 19673,
-      "sha256": "025ec6118ca7153faa0aab97935c6f97c379efcd8a4c88cd5ffbfcabc464daed"
+      "bytes": 19682,
+      "sha256": "164a5b269ff501718c1b4c7d2e453ad1eff48ee1fba69df5119774074012a08f"
     },
     {
       "path": "UPSTREAM_MAP.toml",
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 36111,
-      "sha256": "67c87b71f4dca1cb13201b09f0abe9bf82384830a506383fcb1c6360dd028bb9"
+      "bytes": 36995,
+      "sha256": "91558e6c00a472de1e639a8aab5f7c4bc116fd249dc46282fe629d4a4540c1ba"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -761,8 +761,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 87077,
-      "sha256": "45f56d8ef70ef2d17177ac1f1e77b44f9060d584f5f74be171376e6d4da5e65e"
+      "bytes": 89250,
+      "sha256": "d22b0156a1ca2782a1eceea501e8bf87360eb32b2fe16e0a0537d00538d37974"
     },
     {
       "path": "scripts/deadman_precheck.sh",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "962993e36729f657773704e274ef8516f2fce028311800385a61892f5c6c5583"
+  "corpus_sha256": "fa879ccddd253b2eb68a1afc4d3fa4cb2647c7a1faba374237e71220da9b2de1"
 }

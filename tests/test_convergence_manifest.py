@@ -438,7 +438,7 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
     upstream_md_text = (REPO_ROOT / "UPSTREAM.md").read_text(encoding="utf-8")
     pinned_actions, table_errors = check_upstream_drift.parse_pinned_actions_table(upstream_md_text)
     assert table_errors == [], table_errors
-    assert pinned_actions, "UPSTREAM.md Pinned GitHub Actions table must be non-empty"
+    assert len(pinned_actions) == 7
 
     upstream_pins = tomllib.loads((REPO_ROOT / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))[
         "pins"
@@ -536,7 +536,27 @@ def test_github_workflows_and_dependabot_security_invariants(tmp_path: Path) -> 
     ci_text = ci_path.read_text(encoding="utf-8")
     assert "uvx" not in ci_text, "ci.yml must use mise-pinned ast-grep instead of unhashed uvx"
     assert "ast-grep-cli" not in ci_text
-    assert 'install_args: "ast-grep ' in ci_text
+    linux_steps = ci_data["jobs"]["linux-gates"]["steps"]
+    checkout = next(s for s in linux_steps if s.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["with"]["fetch-depth"] == 0
+    mise = next(s for s in linux_steps if s.get("uses", "").startswith("jdx/mise-action@"))
+    assert set(mise["with"]["install_args"].split()) >= {
+        "ast-grep",
+        "shellcheck",
+        "actionlint",
+        "osv-scanner",
+        "syft",
+        "gitleaks",
+    }
+    scan = next(s for s in linux_steps if "gitleaks git " in s.get("run", ""))
+    assert linux_steps.index(mise) < linux_steps.index(scan)
+    assert scan["shell"] == "bash"
+    assert scan["run"].splitlines() == [
+        "set -euo pipefail",
+        f'test "$(gitleaks version)" = "{upstream_pins["gitleaks"]["version"]}"',
+        'gitleaks git --redact --config .gitleaks.toml --no-banner --log-opts="--all" .',
+        "gitleaks dir --redact --config .gitleaks.toml --no-banner .",
+    ]
     for required_cmd in (
         "ast-grep scan --config sgconfig.yml",
         "actionlint",
@@ -2964,3 +2984,47 @@ def test_workflow_action_and_job_tool_parity_item_227(tmp_path: Path) -> None:
             expected_job in e and "missing required astral-sh/setup-uv step" in e
             for e in errs_no_uv
         ), f"{case_name}: {errs_no_uv}"
+
+    # Changing either scan, the installer, or the pin must fail Linux parity.
+    t_scan = tmp_path / "gitleaks"
+    _clone_tree(t_scan)
+    ci_scan = t_scan / ".github/workflows/ci.yml"
+    scan_name = "      - name: Scan history and working tree with Gitleaks"
+    checkout = next(line for line in ci_base.splitlines() if "uses: actions/checkout@" in line)
+    # A second checkout after mise must not discard history before the scan.
+    shallow_checkout = (
+        f"      - name: Shallow checkout\n{checkout}\n        with:\n          fetch-depth: 1\n"
+    )
+    for old, new in (
+        ('syft gitleaks"', 'syft "'),
+        ("fetch-depth: 0", "fetch-depth: 1"),
+        (scan_name, shallow_checkout + scan_name),
+        ('test "$(gitleaks version)" = "8.30.1"', 'test "$(gitleaks version)" = "8.30.0"'),
+        ("gitleaks git --redact", "# gitleaks git --redact"),
+        ("gitleaks dir --redact", "gitleaks dir"),
+        ('--log-opts="--all"', '--log-opts="HEAD"'),
+        ("gitleaks dir --redact", "true || gitleaks dir --redact"),
+        (scan_name, scan_name + "\n        if: false"),
+        (scan_name, scan_name + "\n        continue-on-error: true"),
+    ):
+        assert ci_base.count(old) == 1
+        ci_scan.write_text(ci_base.replace(old, new), encoding="utf-8")
+        errors, _ = check_upstream_drift.check_parity(t_scan)
+        assert any("linux-gates" in e and "gitleaks" in e for e in errors), (old, errors)
+
+    # Even a matching SHA and registry row cannot reinstate the retired Action.
+    pins = tomllib.loads((t_scan / "UPSTREAM_MAP.toml").read_text(encoding="utf-8"))["pins"]
+    retired = f"{pins['gitleaks']['repo']}-action"
+    sha = "1" * 40
+    registry = t_scan / "UPSTREAM.md"
+    with registry.open("a", encoding="utf-8") as out:
+        out.write(f"| `{retired}` | `v3.0.0` | `{sha}` | `ci.yml` |\n")
+    ci_scan.write_text(ci_base, encoding="utf-8")
+    errors, _ = check_upstream_drift.check_parity(t_scan)
+    assert any(retired in e and "does not use" in e for e in errors), errors
+    ci_scan.write_text(
+        ci_base.replace("    steps:", f"    steps:\n      - uses: {retired}@{sha} # v3.0.0", 1),
+        encoding="utf-8",
+    )
+    errors, _ = check_upstream_drift.check_parity(t_scan)
+    assert any(retired in e and "CLI" in e for e in errors), errors
