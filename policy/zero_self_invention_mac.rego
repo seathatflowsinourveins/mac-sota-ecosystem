@@ -3,13 +3,14 @@ package mac.zero_self_invention
 import rego.v1
 
 # Declarative OSI OPA Rego v1 policy enforcing sovereign Mac Layer-A
-# zero-self-invention, monotonic debt ratchet ceiling (<= 4), zero resurrection
+# zero-self-invention, monotonic debt ratchet ceiling (<= 3), zero resurrection
 # of retired monoliths, MAC_BROKER_PORTS=0, loopback-only binds, and normalized
 # banned trading/wrapper framework isolation. Fails closed on missing/malformed inputs.
 
 retired_runners := {
 	"scripts/sota_ecosystem_lead_manifest.py",
 	"scripts/sota_invoke_rate_snapshot.py",
+	"scripts/mac_account_rotation_precheck.py",
 }
 
 banned_trading_or_wrappers := {
@@ -84,8 +85,8 @@ deny contains "missing or malformed required OPA input schema" if {
 
 deny contains msg if {
 	reg := input.debt_register
-	reg.ratchet_cap > 4
-	msg := sprintf("mac debt register ratchet_cap exceeded ceiling 4: %d", [reg.ratchet_cap])
+	reg.ratchet_cap > 3
+	msg := sprintf("mac debt register ratchet_cap exceeded ceiling 3: %d", [reg.ratchet_cap])
 }
 
 deny contains msg if {

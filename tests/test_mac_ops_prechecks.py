@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from scripts import mac_account_rotation_precheck, precheck_guard
+from scripts import precheck_guard
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASH_BIN = os.environ.get("MAC_SOTA_BASH_BIN") or shutil.which("bash") or "/bin/bash"
@@ -361,24 +361,6 @@ def test_ssh_option_injection_targets_rejected_everywhere(tmp_path: Path) -> Non
         assert p_fu.returncode == 2, (target, port, p_fu.stderr)
     assert not ssh_log.exists()
     assert not (tmp_path / "pwned").exists()
-
-    payload, err = mac_account_rotation_precheck._fetch_wsl_orca(evil, 2222, 5, 15)
-    assert payload is None and err == "remote_ssh_target_invalid"
-
-
-def test_account_list_failure_never_echoes_raw_stderr(tmp_path: Path, monkeypatch) -> None:
-    fake = _make_stub_script(
-        tmp_path / "orca", "printf 'token=sk-abc user@example.com\\n' >&2; exit 3"
-    )
-    monkeypatch.setattr(mac_account_rotation_precheck.shutil, "which", lambda _n: str(fake))
-    try:
-        mac_account_rotation_precheck._fetch_local_orca(5)
-    except RuntimeError as exc:
-        msg = str(exc)
-    else:  # pragma: no cover - must raise
-        raise AssertionError("expected RuntimeError")
-    assert "rc=3" in msg
-    assert "example.com" not in msg and "sk-abc" not in msg
 
 
 def test_precheck_guard_records_exit2_misconfiguration(tmp_path: Path, monkeypatch) -> None:
