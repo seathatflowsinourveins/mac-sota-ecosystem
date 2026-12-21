@@ -654,7 +654,7 @@ secondary_upstreams = ["mise", "osv-scanner"]
 how = "integrate"
 adr = "ADR-0008"
 disposition = "frozen_self_invention_debt"
-why = "2,328-LOC offline parity and online GitHub/PyPI/npm drift auditor containing hand-rolled stdlib PEP 440/508/marker and YAML parsers; frozen for Delete-to-Add parser retirement once weekly drift runs under locked uv dependencies per ADR-0008."
+why = "1,826-LOC offline parity and online GitHub/PyPI/npm drift auditor using locked packaging (PEP 440/508/markers) and pyyaml (GitHub Actions YAML) under weekly-upstream-drift.yml uv sync --locked --group dev; frozen for Delete-to-Add slimming into a <=300-LOC adapter per ADR-0008."
 
 [files."scripts/launch_bifrost.py"]
 upstream = "bifrost"
@@ -703,15 +703,15 @@ why = "526-LOC static repository documentation and CLI invocation audit guard (`
 [self_invention_debt_register]
 policy = "ratchet_only_delete_to_add"
 ratchet_cap = 3
-note = "Zero-slack ratchet-only freeze of 3 remaining oversized custom Python monoliths (5,152 LOC total after retiring sota_ecosystem_lead_manifest.py -1,339 LOC in #109, sota_invoke_rate_snapshot.py -715 LOC in W122, and mac_account_rotation_precheck.py -3,749 LOC in Grand Reset Phase 1A Wave 1). Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
+note = "Zero-slack ratchet-only freeze of 3 remaining oversized custom Python monoliths (4,650 LOC total after retiring sota_ecosystem_lead_manifest.py -1,339 LOC in #109, sota_invoke_rate_snapshot.py -715 LOC in W122, mac_account_rotation_precheck.py -3,749 LOC in Grand Reset Phase 1A Wave 1, and hand-rolled PEP 440/508/marker + YAML parsers from check_upstream_drift.py -502 LOC in Phase 1A Wave 2). Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
 
 [[self_invention_debt_register.runners]]
 path = "scripts/check_upstream_drift.py"
 adr = "ADR-0008"
 status = "frozen_delete_to_add"
-max_loc = 2328
+max_loc = 1826
 replacement_targets = ["uv", "mise", "osv-scanner"]
-retirement_plan = "Freeze strictly at 2,328 LOC (zero growth); run weekly-upstream-drift under locked uv dependencies per ADR-0008 so hand-rolled stdlib PEP 440/508/marker and YAML parsers are deleted in favor of locked packaging/pyyaml, delegate lock/CVE checks to uv/mise/osv-scanner/Dependabot, and shrink remaining parity glue into a <=300-LOC adapter."
+retirement_plan = "Freeze strictly at 1,826 LOC (zero growth; ratcheted down from 2,328 LOC in Phase 1A Wave 2 after running weekly-upstream-drift under locked uv dependencies and retiring hand-rolled stdlib PEP 440/508/marker and YAML parsers in favor of locked packaging/pyyaml per ADR-0008); delegate remaining lock/CVE checks to uv/mise/osv-scanner/Dependabot and shrink remaining parity glue into a <=300-LOC adapter."
 
 [[self_invention_debt_register.runners]]
 path = "evals/sota_mac_genai_eval.py"

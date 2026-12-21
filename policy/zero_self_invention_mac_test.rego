@@ -17,20 +17,20 @@ base_input := {
 	],
 	"previous_ratchet_cap": 3,
 	"previous_max_loc": {
-		"scripts/check_upstream_drift.py": 2328,
+		"scripts/check_upstream_drift.py": 1826,
 		"evals/sota_mac_genai_eval.py": 1801,
 		"scripts/sync_mac_manifest.py": 1023,
 	},
 	"debt_register": {
 		"ratchet_cap": 3,
 		"runners": [
-			{"path": "scripts/check_upstream_drift.py", "max_loc": 2328},
+			{"path": "scripts/check_upstream_drift.py", "max_loc": 1826},
 			{"path": "evals/sota_mac_genai_eval.py", "max_loc": 1801},
 			{"path": "scripts/sync_mac_manifest.py", "max_loc": 1023},
 		],
 	},
 	"file_loc": {
-		"scripts/check_upstream_drift.py": 2328,
+		"scripts/check_upstream_drift.py": 1826,
 		"evals/sota_mac_genai_eval.py": 1801,
 		"scripts/sync_mac_manifest.py": 1023,
 	},

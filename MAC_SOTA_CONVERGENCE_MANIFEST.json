@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 40753,
-      "sha256": "c29fc144156f42cc8fa0990e17bd580a962329f105573e925d5579e3c47f972f"
+      "bytes": 41973,
+      "sha256": "3a54b869f3704b591e87eb1a7efcd23469b18fceffaddd2e81e2df95beab7738"
     }
   ],
   "plugins": [
@@ -446,8 +446,8 @@
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
-      "bytes": 2080,
-      "sha256": "ee72da5d6eb87889e931d0b405da148b23198fce6baa36334a3d1fa6396de3e1"
+      "bytes": 2506,
+      "sha256": "fdd6bd3c670cff52764762ab852c09bca134c4bc652ff78c4c98d60fc50c74a8"
     },
     {
       "path": ".gitleaks.toml",
@@ -466,13 +466,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 19682,
-      "sha256": "164a5b269ff501718c1b4c7d2e453ad1eff48ee1fba69df5119774074012a08f"
+      "bytes": 19711,
+      "sha256": "ce42b7c7feff33b29255af267497d6a93bdbbf9bfbf6c99622ba0f79835ea523"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 28630,
-      "sha256": "1e6339a29fa1385b1d45a58c89dd82b24fe5f87bc809c4b10a62c9003972f878"
+      "bytes": 28837,
+      "sha256": "69b1155918e92a98139c3c821bd60a121242542d6230d11a2927f6b766b141fc"
     },
     {
       "path": "core/CHARTER.md",
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 40753,
-      "sha256": "c29fc144156f42cc8fa0990e17bd580a962329f105573e925d5579e3c47f972f"
+      "bytes": 41973,
+      "sha256": "3a54b869f3704b591e87eb1a7efcd23469b18fceffaddd2e81e2df95beab7738"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -757,7 +757,7 @@
     {
       "path": "policy/zero_self_invention_mac_test.rego",
       "bytes": 4201,
-      "sha256": "315a1085b0892bad1dbed1ec6122663390808933b6c0ee1698e4916c814ca6e4"
+      "sha256": "209267610c55965a76889035102614e8136c8bc34d373e2bb1f78c3690250cf4"
     },
     {
       "path": "pyproject.toml",
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 94856,
-      "sha256": "71903cf21d1bbddde68c7fa6eb219e1a699f94362b496d4eb86847e8746200f1"
+      "bytes": 76781,
+      "sha256": "40ba75f95d4fe6c706a9f7019c520ee86ac72d3c2f2d2b3426d6b7599e5cf3a6"
     },
     {
       "path": "scripts/deadman_precheck.sh",
@@ -900,5 +900,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "7c6b9105660ef04cd8c481860e6b7e035ccfd9aabca26d1da426d0c834eb8b01"
+  "corpus_sha256": "07ed44684d8f76ea06318621dd0ee0583a9a21bf18c6b46a2820138015719da1"
 }
