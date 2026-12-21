@@ -846,18 +846,50 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
     res_def = run_loop()
     assert res_def.returncode == 0, res_def.stdout + res_def.stderr
 
-    # 2. High weekly usage on Opus 5.6 and Sonnet 5.6 SUCCEEDS (cap is Fable-only).
-    res_opus_high_pct = run_loop({"MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT": "85"})
+    # 2. High Fable weekly usage (85%) still permits Opus 5.6 and Sonnet 5.6 (cap is Fable-only).
+    res_opus_high_pct = run_loop({"MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "85"})
     assert res_opus_high_pct.returncode == 0, res_opus_high_pct.stdout + res_opus_high_pct.stderr
     res_sonnet_high_pct = run_loop(
         {
             "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-sonnet-5-6",
-            "MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT": "85",
+            "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "85",
         }
     )
     assert res_sonnet_high_pct.returncode == 0, (
         res_sonnet_high_pct.stdout + res_sonnet_high_pct.stderr
     )
+
+    # 2b. Sentinel/audit role strictly prohibits Fable even when weekly pct is <= 50% (40%).
+    for audit_mode in ("--dry-run", "--once"):
+        for fable_sel in ("claude-fable-5-2", "fable"):
+            res_sentinel_fable = subprocess.run(
+                [
+                    BASH_BIN,
+                    str(loop_script),
+                    audit_mode,
+                    "--role",
+                    "audit",
+                    "--agent",
+                    "claude",
+                    "--prompt",
+                    "Sentinel check",
+                    "--target-repo",
+                    str(target_repo),
+                ],
+                env={
+                    **base_env,
+                    "MAC_CONVERGENCE_CLAUDE_MODEL": fable_sel,
+                    "MAC_CONVERGENCE_FABLE_WEEKLY_PCT": "40",
+                    "MAC_CONVERGENCE_CLAUDE_ACTIVE_ACCOUNTS": "2",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_sentinel_fable.returncode == 78, (
+                f"{audit_mode}/{fable_sel}: {res_sentinel_fable.stdout}{res_sentinel_fable.stderr}"
+            )
+            assert "sentinel_fable_prohibited" in res_sentinel_fable.stderr
 
     # 3. Unverified claude-fable-5-2 override (without admission/weekly_pct) fails closed (78).
     res_unverified = run_loop({"MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2"})

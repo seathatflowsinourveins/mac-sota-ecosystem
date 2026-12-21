@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 43657,
-      "sha256": "fc433b7fa94ef7ee25449f6bbccc97b93d71fc45039b63c4b459f7ad1ee9adad"
+      "bytes": 43629,
+      "sha256": "c25ddb5b80849650bf5e44498aa3cf09eea317b6987b18ff06bf0973aaf09f92"
     }
   ],
   "plugins": [
@@ -335,7 +335,7 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "sha256": "eb0a273105924c0aca6d1efa92ed0ce528d3bbc55d9b8e2639cb33f3b1643f0d"
+      "sha256": "d9545f4570d3a7886257bdf1d29efc0e28bbcf66d9ba1c706e33ae63fd773856"
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 43657,
-      "sha256": "fc433b7fa94ef7ee25449f6bbccc97b93d71fc45039b63c4b459f7ad1ee9adad"
+      "bytes": 43629,
+      "sha256": "c25ddb5b80849650bf5e44498aa3cf09eea317b6987b18ff06bf0973aaf09f92"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -836,8 +836,8 @@
     },
     {
       "path": "scripts/run_mac_convergence_loop.sh",
-      "bytes": 56237,
-      "sha256": "eb0a273105924c0aca6d1efa92ed0ce528d3bbc55d9b8e2639cb33f3b1643f0d"
+      "bytes": 56904,
+      "sha256": "d9545f4570d3a7886257bdf1d29efc0e28bbcf66d9ba1c706e33ae63fd773856"
     },
     {
       "path": "scripts/sota_ecosystem_upgrade_preflight.sh",
@@ -900,5 +900,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "30df088c64644f97cfbbdef4eab248535f9f98659ad9bbd4ae43dba63358e77b"
+  "corpus_sha256": "71cdb2083a45a48b96aa5d1c6b8c63ac566e50ec0daa69a1770ac6806a22a966"
 }

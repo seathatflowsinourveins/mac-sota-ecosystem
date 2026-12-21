@@ -614,6 +614,11 @@ enforce_claude_budget_guardrail() {
     GUARDRAIL_EXPANSION_ACTIVE="0"
   fi
 
+  if [ "${is_fable}" -eq 1 ] && [ "${ROLE}" = "audit" ]; then
+    printf 'FAIL-CLOSED: sentinel_fable_prohibited (%s is prohibited for audit/Sentinel reviews even within the <= %s%% weekly cap; use %s or sonnet)\n' \
+      "${CLAUDE_MODEL}" "${GOVERNED_FABLE_WEEKLY_CAP_PCT}" "${GOVERNED_CLAUDE_DEFAULT_MODEL}" >&2
+    exit 78
+  fi
   # <= 50% weekly budget cap applies strictly to Fable (claude-fable-5-2 alone), NOT claude-opus-5-6/claude-sonnet-5-6.
   # Explicit bounded MAC_CONVERGENCE_FABLE_WEEKLY_PCT check ALWAYS applies even when MAC_CONVERGENCE_ADMISSION_CMD is nonempty.
   if [ "${is_fable}" -eq 1 ]; then
@@ -1050,6 +1055,11 @@ run_claude_bg() {
   local rc=0
   set +e
   if [ "${ROLE}" = "audit" ]; then
+    if [[ "${CLAUDE_MODEL}" == *[Ff][Aa][Bb][Ll][Ee]* ]] || [ "${CLAUDE_MODEL}" = "${GOVERNED_CLAUDE_FABLE_MODEL}" ]; then
+      printf 'FAIL-CLOSED: sentinel_fable_prohibited (%s is prohibited for audit/Sentinel reviews)\n' "${CLAUDE_MODEL}" >&2
+      printf '78 %s\n' "${mode_name}" > "${WORKDIR}/claude.meta"
+      return 78
+    fi
     (
       cd "${AUDIT_DIR}" && \
       printf '%s\n' "${CLAUDE_PROMPT}" | CLAUDE_CODE_STOP_HOOK_BLOCK_CAP="${CLAUDE_STOP_HOOK_BLOCK_CAP}" run_with_timeout "${TIMEOUT_SECS}" claude -p \
