@@ -303,7 +303,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "ae66bff41fc307a74a7963306cfbf6f270fe9eb3401d95c87a08922c8f2567b1"
+      "sha256": "a5b318403bab9468304d8d13c468e127c7c67d2e5f1f4c770836a968f70e8702"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -347,7 +347,7 @@
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "sha256": "9d99bc2a5370dda6ca10ac0425b5d79212bdbbfca8ce3a5957c418365f95bce4"
+      "sha256": "9d58e363abe5a00736321eb76fc1cfd88238a91a354acb627547941abd416f0e"
     }
   ],
   "mise_tools": {
@@ -781,8 +781,8 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "bytes": 96575,
-      "sha256": "ae66bff41fc307a74a7963306cfbf6f270fe9eb3401d95c87a08922c8f2567b1"
+      "bytes": 96921,
+      "sha256": "a5b318403bab9468304d8d13c468e127c7c67d2e5f1f4c770836a968f70e8702"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -856,13 +856,13 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 36190,
-      "sha256": "9f3277f0f6b9e98ad07ca3696fdb1ea69127c86339219fbd48ea657a26446ee7"
+      "bytes": 36403,
+      "sha256": "489417bdc111eeb3f3479e8ee527a43122e2247e4ba1796dcd833820e14b160b"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
-      "bytes": 39200,
-      "sha256": "9d99bc2a5370dda6ca10ac0425b5d79212bdbbfca8ce3a5957c418365f95bce4"
+      "bytes": 39539,
+      "sha256": "9d58e363abe5a00736321eb76fc1cfd88238a91a354acb627547941abd416f0e"
     },
     {
       "path": "scripts/xerj_scope_guard.py",
@@ -905,5 +905,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "8e51d5fc45f357a141a66cf6ecd0e3aa936466fb378ac5ed1c90d3a41baed7ff"
+  "corpus_sha256": "d4a79394fb2db222a54527e720a9c251c83d5b90c050ceda4c36021e0b72e74c"
 }

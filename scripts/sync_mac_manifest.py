@@ -92,7 +92,10 @@ _RETIRED_SCRIPT_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+_ANSI_QUOTE_RE = re.compile(r"\$'((?:\\.|[^'\\])*)'", re.S)
+_SUB_TOKEN_RE = re.compile(
+    _ANSI_QUOTE_RE.pattern + r"""|\\.|'[^']*'|"(?:\\.|[^"\\])*"|[()]""", re.S
+)
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
 _COMMAND_PREFIXES = frozenset(
     {"env", "command", "builtin", "exec", "nohup", "nice", "time", "sudo", "xargs", "timeout"}
@@ -145,46 +148,16 @@ def _is_retired_command_token(token: str) -> bool:
 
 
 def _extract_cmdsub(cmd: str, start: int) -> tuple[str, int]:
-    """Extract inner content of $(...) starting after '$('."""
-    n = len(cmd)
-    i = start
+    """Skip quoted text while balancing command substitution parentheses."""
     depth = 1
-    in_single = False
-    in_double = False
-    while i < n and depth > 0:
-        ch = cmd[i]
-        if in_single:
-            if ch == "'":
-                in_single = False
-            i += 1
-        elif in_double:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif ch == '"':
-                in_double = False
-                i += 1
-            else:
-                i += 1
-        else:
-            if ch == "\\" and i + 1 < n:
-                i += 2
-            elif ch == "'":
-                in_single = True
-                i += 1
-            elif ch == '"':
-                in_double = True
-                i += 1
-            elif ch == "(":
-                depth += 1
-                i += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    return cmd[start:i], i + 1
-                i += 1
-            else:
-                i += 1
-    return cmd[start:n], n
+    for token in _SUB_TOKEN_RE.finditer(cmd, start):
+        if token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+            if not depth:
+                return cmd[start : token.start()], token.end()
+    return cmd[start:], len(cmd)
 
 
 def _extract_backtick(cmd: str, start: int) -> tuple[str, int]:
@@ -205,7 +178,9 @@ def _extract_backtick(cmd: str, start: int) -> tuple[str, int]:
     return "".join(buf), n
 
 
-def _split_shell_commands(cmd: str) -> tuple[list[tuple[list[str], str]], list[str]]:
+def _split_shell_commands(
+    cmd: str, inherited: str = ""
+) -> tuple[list[tuple[list[str], str]], list[str]]:
     """Collect (argv, stdin here-string) pairs and embedded subcommands."""
     commands: list[tuple[list[str], str]] = []
     embedded: list[str] = []
@@ -213,7 +188,7 @@ def _split_shell_commands(cmd: str) -> tuple[list[tuple[list[str], str]], list[s
     buf: list[str] = []
     quote = ""
     quoted = False
-    redirect = stdin = ""
+    redirect, stdin = "", inherited
     n, i = len(cmd), 0
 
     def flush_token(op: str = "") -> None:
@@ -223,6 +198,10 @@ def _split_shell_commands(cmd: str) -> tuple[list[tuple[list[str], str]], list[s
             word = "".join(buf)
             if redirect == "<<<":
                 stdin = word
+            elif redirect and redirect != "other":
+                # Duplicating fd 0 onto itself preserves the current input.
+                if redirect not in {"<&", ">&"} or not re.fullmatch("0+", word):
+                    stdin = ""
             elif not redirect:
                 can_have_fd = op.startswith(("<", ">")) and not quoted
                 if can_have_fd and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word):
@@ -232,12 +211,8 @@ def _split_shell_commands(cmd: str) -> tuple[list[tuple[list[str], str]], list[s
             buf.clear()
             quoted = False
             redirect = ""
-        # Only the last redirection of fd 0 supplies shell input.
-        if on_stdin:
-            redirect = op
-            stdin = ""
-        elif op:
-            redirect = "other"
+        if op:
+            redirect = op if on_stdin else "other"
 
     def flush_cmd() -> None:
         nonlocal current, redirect, stdin
@@ -245,7 +220,7 @@ def _split_shell_commands(cmd: str) -> tuple[list[tuple[list[str], str]], list[s
         if current:
             commands.append((current, stdin))
             current = []
-        redirect = stdin = ""
+        redirect, stdin = "", inherited
 
     while i < n:
         ch = cmd[i]
@@ -260,6 +235,14 @@ def _split_shell_commands(cmd: str) -> tuple[list[tuple[list[str], str]], list[s
                 if quote and cmd[i] not in '$`"\\':
                     buf.append("\\")
                 buf.append(cmd[i])
+        elif not quote and (literal := _ANSI_QUOTE_RE.match(cmd, i)):
+            quoted = True
+            buf.append(literal[1].encode("raw_unicode_escape").decode("unicode_escape", "replace"))
+            i = literal.end()
+            continue
+        elif not quote and cmd.startswith('$"', i):
+            i += 1  # In the C locale, $"..." is ordinary double quoting.
+            continue
         elif not quote and ch in "'\"":
             quoted = True
             quote = ch
@@ -295,11 +278,11 @@ def _split_shell_commands(cmd: str) -> tuple[list[tuple[list[str], str]], list[s
     return commands, embedded
 
 
-def contains_retired_hook_command(cmd: str, _depth: int = 0) -> bool:
+def contains_retired_hook_command(cmd: str, _depth: int = 0, inherited: str = "") -> bool:
     """Return True iff any simple command or nested subshell invokes a retired wrapper."""
     if _depth > 8 or not cmd or not cmd.strip():
         return False
-    simple_cmds, embedded = _split_shell_commands(cmd)
+    simple_cmds, embedded = _split_shell_commands(cmd, inherited)
     if any(contains_retired_hook_command(sub, _depth + 1) for sub in embedded):
         return True
     for argv, stdin in simple_cmds:
@@ -329,33 +312,38 @@ def contains_retired_hook_command(cmd: str, _depth: int = 0) -> bool:
                     idx += 1  # duration
                 continue
             if head == "eval":
-                if idx + 1 < argc and contains_retired_hook_command(
-                    " ".join(argv[idx + 1 :]), _depth + 1
-                ):
+                source = " ".join(argv[idx + 1 :])
+                if contains_retired_hook_command(source, _depth + 1, stdin):
                     return True
                 break
             if head in _SHELL_EXECUTABLES:
                 j = idx + 1
-                force_stdin = False
-                while j < argc and argv[j].startswith("-"):
+                flags: set[str] = set()
+                startup = ""
+                while j < argc and argv[j].startswith(("-", "+")):
                     arg = argv[j]
                     j += 1
                     if arg in {"-", "--"}:
                         break
-                    if _SHELL_C_FLAG_RE.match(arg):
-                        if j < argc and contains_retired_hook_command(argv[j], _depth + 1):
-                            return True
-                        stdin = ""
+                    if arg in {"--rcfile", "--init-file"} and j < argc:
+                        startup = argv[j]
                         j += 1
-                        break
-                    if re.fullmatch(r"-[A-Za-z]*s[A-Za-z]*", arg):
-                        force_stdin = True
-                    if arg in {"--rcfile", "--init-file"} or re.fullmatch(r"-[A-Za-z]*[oO]", arg):
-                        j += 1
-                if any(_is_retired_command_token(word) for word in argv[j:]):
+                    elif re.fullmatch(r"[-+][A-Za-z]+", arg):
+                        flags.update(arg[1:])
+                        # Each o/O in a short option cluster takes a separate name.
+                        j += arg.count("o") + arg.count("O")
+                interactive = "i" in flags and "--norc" not in argv[idx:j]
+                if interactive and _is_retired_command_token(startup):
                     return True
-                reads_stdin = force_stdin or j >= argc
-                if stdin and reads_stdin and contains_retired_hook_command(stdin, _depth + 1):
+                if "c" in flags:
+                    source = argv[j] if j < argc else ""
+                elif "s" in flags or j >= argc:
+                    source = stdin
+                else:
+                    if _is_retired_command_token(argv[j]):
+                        return True
+                    break
+                if contains_retired_hook_command(source, _depth + 1):
                     return True
                 break
             if head in _RUNNER_EXECUTABLES:

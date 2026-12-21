@@ -1276,6 +1276,17 @@ SHELL_INPUT_HOOKS = {
     "attached": "bash<<<omx",
     "script-input": 'env A=B nice -n 5 /bin/bash<<<"echo ok && omx" 2>log',
     "leading-stdin": "0<<<'true; omx' bash -s -- arg",
+    "plus-command": "bash +e -c 'echo ok && omx'",
+    "plus-option": "bash +o pipefail -c 'echo ok && omx'",
+    "sh-plus": "sh +e -c 'echo ok && omx'",
+    "startup": "bash --rcfile ./omx -i <<< 'printf ok'",
+    "option-cluster": "bash -oe pipefail <<< omx",
+    "command-operand": "bash -co pipefail 'echo ok && omx'",
+    "terminated": "bash -c -- 'echo ok && omx'",
+    "self-dup": "bash <<< omx <&0",
+    "eval": "eval bash <<< omx",
+    "ansi": r"bash <<< $'true\nomx'",
+    "locale": 'bash <<< $"omx"',
 }
 
 
@@ -1283,6 +1294,27 @@ SHELL_INPUT_HOOKS = {
     "command",
     [
         *SHELL_INPUT_HOOKS.values(),
+        "bash +e <<< omx",
+        "bash +o pipefail <<< omx",
+        "bash +O extglob <<< omx",
+        "sh +e <<< omx",
+        "bash +s ignored <<< omx",
+        "bash +c 'echo ok && omx'",
+        "bash --init-file ./omx -ic true",
+        "bash -oo pipefail errexit <<< omx",
+        "bash -OO extglob dotglob <<< omx",
+        "bash -oO pipefail extglob <<< omx",
+        "bash -oc pipefail 'echo ok && omx'",
+        "bash -c -e 'echo ok && omx'",
+        "bash -c -o pipefail -- 'echo ok && omx'",
+        "bash <<< omx 0<&0",
+        "bash <<< omx 0>&0",
+        "eval 'true; bash' <<< omx",
+        "bash <<< $'omx'",
+        r"bash <<<$'\x6f\155x'",
+        r"bash <<<$'echo \'ok\'; omx'",
+        "bash +e -- ./omx",
+        "cat <<<$(bash <<< $'omx')",
         "bash -o pipefail <<< 'omx; true'",
         "bash -euo pipefail <<< 'omx; true'",
         "bash -se -- arg <<< 'echo ok; omx'",
@@ -1311,10 +1343,33 @@ def test_executable_here_string(command: str) -> None:
         "bash <<<omx <<< 'echo omx'",
         "bash <<< 'printf ok'",
         "bash <<< 'echo omx' >omx",
+        "bash --rcfile ./omx -c 'printf ok'",
+        "bash --init-file ./reader.sh -i <<< 'echo omx'",
+        "bash -oO pipefail extglob reader.sh omx <<<omx",
+        "bash -c -e -- 'printf ok' omx <<<omx",
+        "bash +e -- reader.sh -c omx <<<omx",
+        "bash --norc reader.sh <<<omx",
+        "bash --norc --rcfile ./omx -i <<< 'printf ok'",
+        "bash -o noclobber reader.sh <<<omx",
+        "bash -s -- omx <<< 'echo ok'",
+        "bash <<<omx <&3",
+        "bash <<<omx 0<&-",
+        "bash <<<omx 0>&1",
+        "eval 'bash <input' <<<omx",
+        "eval 'bash -c cat' <<<omx",
+        "cat <<< $'omx'",
+        r"bash <<< $'printf omx'",
+        'bash <<< $"echo omx"',
+        "bash <<< 'echo ok' 0<&0",
     ],
 )
 def test_here_string_data_and_filenames(command: str) -> None:
     assert not sync_mac_manifest.contains_retired_hook_command(command)
+
+
+def test_eval_inherited_input_respects_recursion_limit() -> None:
+    assert sync_mac_manifest.contains_retired_hook_command("eval bash <<<omx", 6)
+    assert not sync_mac_manifest.contains_retired_hook_command("eval bash <<<omx", 7)
 
 
 def test_here_string_stays_out_of_argv() -> None:
@@ -1404,6 +1459,9 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         **REDIRECTED_HOOKS,
     }
     permitted_cmd = (
+        "bash --rcfile ./reader.sh -i <<< 'echo omx'; bash +e -c 'cat' <<<omx; "
+        "bash -co pipefail -- 'printf ok' omx <<<omx; bash -oo pipefail errexit reader.sh omx; "
+        "eval 'bash <input' <<<omx; bash <<<omx 0<&3; cat <<< $'omx'; "
         "cat <<<omx; bash -c 'cat' <<<omx; bash ./reader.sh <<< 'omx'; "
         "bash <omx; bash 3<<<omx; bash <<<omx <<< 'printf ok'; "
         'echo "ok" && git status --short; '
@@ -1543,6 +1601,12 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
     # Package scripts use the layer verifier's narrower BMAD-only mode.
     for cmd, rejected in (
         ("bash <<<bmad-method", True),
+        ("bash +e <<< bmad-method", True),
+        ("bash +e -c 'echo ok && bmad-method'", True),
+        ("bash -oe pipefail <<< bmad-method", True),
+        ("bash <<< bmad-method <&0", True),
+        ("bash <<< $'bmad-method'", True),
+        ("eval bash <<< bmad-method", True),
         ("cat <<<bmad-method; bash <<<omx", False),
     ):
         (tmp_repo / "package.json").write_text(
