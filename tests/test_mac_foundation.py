@@ -1293,6 +1293,7 @@ def test_justfile_plugins_validate_prefix_warn_and_fail_closed(tmp_path: Path) -
     env = {
         "HOME": str(home),
         "PATH": f"{bin_dir}:/bin:/usr/bin",
+        "TMPDIR": str(tmp_path),
         "UV_PROJECT_ENVIRONMENT": sys.prefix,
         "UV_PYTHON": sys.executable,
         "UV_OFFLINE": "1",
@@ -2938,6 +2939,7 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
             [BASH_BIN, "-c", harness],
             env={
                 "HOME": str(fake_home),
+                "TMPDIR": str(tmp_path),
                 "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin",
             },
             capture_output=True,
@@ -3066,7 +3068,11 @@ def test_installer_agy_practice_local_git_checkout_atomic_rollback_and_recovery(
         f'eval "$(sed -n "/^install_agy_practice_plugin()/,/^}}/p" "{installer}")"; '
         "install_agy_practice_plugin"
     )
-    race_env = {"HOME": str(home_race), "PATH": f"{slow_bin}:{py_dir}:/usr/bin:/bin"}
+    race_env = {
+        "TMPDIR": str(tmp_path),
+        "HOME": str(home_race),
+        "PATH": f"{slow_bin}:{py_dir}:/usr/bin:/bin",
+    }
     p_winner = subprocess.Popen(
         [BASH_BIN, "-c", race_harness],
         env=race_env,
@@ -3345,7 +3351,11 @@ def test_installer_agy_practice_rollback_restores_exact_entry_plugin_over_stale_
         )
         return subprocess.run(
             [BASH_BIN, "-c", harness],
-            env={"HOME": str(fake_home), "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin"},
+            env={
+                "TMPDIR": str(tmp_path),
+                "HOME": str(fake_home),
+                "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin",
+            },
             capture_output=True,
             text=True,
             check=False,
@@ -3930,7 +3940,11 @@ def test_installer_agy_practice_term_signal_races_preserve_payload_and_stamp_agr
         )
         return subprocess.run(
             [BASH_BIN, "-c", harness],
-            env={"HOME": str(fake_home), "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin"},
+            env={
+                "TMPDIR": str(tmp_path),
+                "HOME": str(fake_home),
+                "PATH": f"{mock_bin}:{py_dir}:/usr/bin:/bin",
+            },
             capture_output=True,
             text=True,
             check=False,
@@ -4606,6 +4620,7 @@ def _setup_non_dry_run_installer_env(
     py_dir = str(Path(py_exe).parent)
     env = {
         "HOME": str(fake_home),
+        "TMPDIR": str(tmp_path),
         "PATH": f"{shims_dir}:{local_bin}:{py_dir}:/usr/bin:/bin",
         "PYTHON_BIN": py_exe,
     }
