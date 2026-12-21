@@ -60,7 +60,7 @@ def _make_clean_home(tmp_path: Path) -> tuple[Path, Path]:
         "    *) exit 1 ;;\n"
         "  esac\n"
         "fi\n"
-        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "printf 'codebase-memory-mcp 0.13.0\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)

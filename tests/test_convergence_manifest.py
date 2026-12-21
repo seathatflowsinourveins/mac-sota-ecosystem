@@ -846,7 +846,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
         check=False,
     )
     assert proc_ok.returncode == 0, proc_ok.stderr + proc_ok.stdout
-    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in proc_ok.stdout
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=54" in proc_ok.stdout
 
     # Copy minimal full parity tree into tmp_path for negative mutation tests
     def _clone_parity_tree(dst: Path) -> None:
@@ -2467,7 +2467,7 @@ def test_weekly_workflow_step_enforces_lifecycle_and_keeps_reports(
     )
     # The step's exit is the job's outcome; both reports exist whatever it is.
     assert step.returncode == expected_rc, step.stderr
-    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in step.stdout
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=54" in step.stdout
     rendered = json.loads(report.read_text(encoding="utf-8"))
     assert rendered["verdict"] == verdict
     assert rendered["cooldown_days"] == 7
@@ -2699,7 +2699,7 @@ def test_workflow_action_and_job_tool_parity_item_227(
         check=False,
     )
     assert proc_ok.returncode == 0, proc_ok.stderr + proc_ok.stdout
-    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=53" in proc_ok.stdout
+    assert "CHECK_UPSTREAM_PARITY_OK=1 pins=54" in proc_ok.stdout
 
     # 2. Stale-one-job failing fixture: previous official mise-action v5.4.0 SHA on macos job
     #    while linux-gates and UPSTREAM.md register v5.5.0 (7e2b3c3d...)
