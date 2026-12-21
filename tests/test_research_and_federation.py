@@ -523,6 +523,7 @@ def test_run_mac_convergence_loop_preserves_non_git_dir_and_warns_without_worker
 
         env = {
             "HOME": tmpdir,
+            "TMPDIR": tmpdir,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "MAC_SOTA_STATE_DIR": str(state_dir),
             "PYTHON_BIN": sys.executable,
@@ -1005,6 +1006,7 @@ def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
         state_dir = tmp_path / "state"
         env = {
             "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
             "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "MAC_SOTA_STATE_DIR": str(state_dir),
             "PYTHON_BIN": sys.executable,
@@ -1073,6 +1075,7 @@ def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
                 (no_timeout_bin / tool).symlink_to(found_tool)
         env_to = {
             "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
             "PATH": str(no_timeout_bin),
             "MAC_SOTA_STATE_DIR": str(state_dir),
             "PYTHON_BIN": sys.executable,
@@ -1107,6 +1110,7 @@ def test_convergence_loop_separates_advisory_gaps_from_hard_failures() -> None:
             (bad_lsof_bin / "lsof").chmod(0o755)
             env_bad_lsof = {
                 "HOME": str(tmp_path),
+                "TMPDIR": str(tmp_path),
                 "PATH": f"{bad_lsof_bin}:/usr/bin:/bin",
                 "MAC_SOTA_STATE_DIR": str(state_dir),
                 "PYTHON_BIN": sys.executable,
@@ -1540,6 +1544,7 @@ def test_round15_plane2_studio_ports_stdin_ssh_injection_and_mirror_bounds(
         ],
         env={
             "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
             "PATH": str(no_timeout_bin),
             "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
             "PYTHON_BIN": sys.executable,
@@ -1848,6 +1853,7 @@ def test_round18_convergence_loop_wires_router_probe_and_strips_query_logs(
                 "PYTHON_BIN": sys.executable,
                 "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
                 "LOCAL_OLLAMA_URL": expected_ep,
+                "TMPDIR": str(tmp_path),
                 "PROBE_TIMEOUT_SECS": "0.5",
             },
             capture_output=True,
@@ -3883,6 +3889,7 @@ def test_convergence_loop_codex_native_vs_ollama_and_claude_normal_speed_argv(
         "HOME": str(tmp_path / "home_native"),
         "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         "MAC_SOTA_STATE_DIR": str(tmp_path / "state_native"),
+        "TMPDIR": str(tmp_path),
         "PYTHON_BIN": sys.executable,
         "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
         "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
@@ -4074,6 +4081,7 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
         "PYTHON_BIN": sys.executable,
         "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
         "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
+        "TMPDIR": str(tmp_path),
         "PROBE_TIMEOUT_SECS": "0.5",
     }
 
@@ -4454,6 +4462,7 @@ def test_offline_audit_eligibility_matrix_and_admission_controls(tmp_path: Path)
         "HOME": str(home_dir),
         "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
+        "TMPDIR": str(tmp_path),
         "PYTHON_BIN": sys.executable,
         "LOCAL_BIFROST_URL": "http://127.0.0.1:1/v1",
         "LOCAL_OLLAMA_URL": "http://127.0.0.1:1",
@@ -4638,6 +4647,7 @@ def test_custom_prompt_preserves_json_contract_and_strict_three_field_validator(
     home_dir.mkdir()
     base_env = {
         "HOME": str(home_dir),
+        "TMPDIR": str(tmp_path),
         "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
         "PYTHON_BIN": sys.executable,
@@ -4797,6 +4807,7 @@ def test_convergence_loop_decisive_cautious_sentinel_and_claude_budgets(
     home_dir.mkdir()
     base_env = {
         "HOME": str(home_dir),
+        "TMPDIR": str(tmp_path),
         "PATH": f"{mock_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
         "MAC_SOTA_STATE_DIR": str(tmp_path / "state"),
         "PYTHON_BIN": sys.executable,

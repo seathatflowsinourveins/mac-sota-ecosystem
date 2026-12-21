@@ -54,6 +54,7 @@ def _run_installer_fn(
     path_parts.extend(["/usr/bin", "/bin"])
     env = {
         "HOME": str(home),
+        "TMPDIR": str(tmp_path),
         "TEST_ROOT": str(REPO_ROOT),
         "PATH": ":".join(path_parts),
         "PYTHON_BIN": sys.executable,
@@ -2543,6 +2544,7 @@ def test_ollama_overlapping_cooperating_installers_serialize_rollback_and_handof
     )
     base_env = {
         "HOME": str(home_a),
+        "TMPDIR": str(tmp_path),
         "TEST_ROOT": str(REPO_ROOT),
         "PATH": f"{bin_a}:/usr/bin:/bin",
         "PYTHON_BIN": py_exe,
