@@ -1,4 +1,4 @@
-"""Property-based invariant tests using pinned Hypothesis (`hypothesis==6.170.32`).
+"""Property-based invariant tests using pinned Hypothesis (`hypothesis==6.173.3`).
 
 Exercises real production parsers and security guards (zero mocks) across generated
 inputs to prove idempotence, symmetry, and fail-closed rejection invariants.
