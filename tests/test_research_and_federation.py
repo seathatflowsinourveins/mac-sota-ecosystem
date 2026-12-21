@@ -4329,7 +4329,7 @@ def test_routine_native_gemini_xhigh_roles_offline_admission_and_parallel_worktr
     cl_rec = json.loads(claude_log.read_text(encoding="utf-8").splitlines()[-1])
     assert "-p" in cl_rec["argv"]
     assert json.loads(cl_rec["argv"][cl_rec["argv"].index("--settings") + 1]) == {"fastMode": False}
-    assert cl_rec["argv"][cl_rec["argv"].index("--model") + 1] == "claude-opus-5-5"
+    assert cl_rec["argv"][cl_rec["argv"].index("--model") + 1] == "claude-opus-5-6"
 
     # 6. Offline routine authoring falls back cleanly to local Ollama without calling cloud agy.
     class _OllamaHandler(http.server.BaseHTTPRequestHandler):

@@ -7419,7 +7419,8 @@ def test_installer_reconciles_codex_and_claude_normal_speed_defaults_idempotentl
     assert codex_doc1["goals"]["max_goal_token_budget"] == 2000000
     assert codex_doc1["agents"]["max_concurrent_threads_per_session"] == 6
     assert claude_doc1["fastMode"] is False
-    assert claude_doc1["model"] == "claude-opus-5-5"
+    assert claude_doc1["model"] == "claude-opus-5-6"
+    assert claude_doc1["fallbackModel"] == ["claude-sonnet-5-6", "sonnet"]
     assert claude_doc1["effortLevel"] == "xhigh"
     assert agy_doc1["model"] == "Gemini 4 Neon (XHigh)"
     assert not list(fresh_codex.parent.glob("config.toml.bak.*"))
