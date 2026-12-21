@@ -1277,7 +1277,48 @@ def test_p2_1_upstream_map_revalidation_rejects_retired_default_and_pool_9(
     assert "orca_managed_account_pools.claude" in r_layer_p9.stderr
 
 
+SHELL_NAME_CONTROLS = (
+    "command -v bash",
+    "command -v sh",
+    "command -v zsh",
+    "command -v dash",
+    "command -v ksh",
+    "command -V bash",
+    "command -V zsh",
+    "command -pv bash",
+    "command -pV bash",
+    "command -p -v bash",
+    "if command -v bash >/dev/null 2>&1; then bash ./script.sh; fi",
+    "bash --version",
+    "bash --help",
+    "zsh --version",
+    "zsh --help",
+    "ksh --version",
+    "sh --version",
+    "git ls-files '*.sh' | xargs bash -n",
+    "find scripts -name '*.sh' -print0 | xargs -0 bash -n",
+    "find scripts -name '*.sh' | xargs -r sh -n",
+    "printf '%s\\n' a.sh b.sh | xargs -n 1 bash",
+    "xargs bash",
+    "xargs -n1 bash",
+    "xargs bash -n",
+    'case "$SHELL" in */bash|*/zsh) echo ok;; esac',
+    'case "$1" in foo) echo 1;; bash) echo 2;; esac',
+)
+SHELL_INPUT_FINDINGS = {
+    "command-exec": "command -p bash",
+    "after-version": "bash --version; sh",
+    "xargs-stdin": "xargs bash -s",
+    "case-body": 'case "$1" in bash) sh;; esac',
+}
+TASK_SHELL_CASES = (
+    ("; ".join(SHELL_NAME_CONTROLS), False),
+    *((cmd, True) for cmd in SHELL_INPUT_FINDINGS.values()),
+)
+
+
 SHELL_INPUT_HOOKS = {
+    **SHELL_INPUT_FINDINGS,
     "benign-input": "bash <<< 'printf ok'",
     "pipe-input": "printf ok | sh",
     "here-doc": "dash <<EOF\nprintf ok\nEOF",
@@ -1381,6 +1422,7 @@ def test_unsupported_hook_command(command: str) -> None:
     "command",
     [
         "true",
+        *SHELL_NAME_CONTROLS,
         "cat <<< omx",
         "bash -c 'cat' <<< omx",
         "bash ./reader.sh <<< omx",
@@ -1503,6 +1545,7 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         r"echo literal\>omx; echo ok &>omx; cat ./omx; "
         r'printf "%s" "a > b" && echo 2 >omx; nice -n 5 echo "omx"'
     )
+    permitted_cmd = "; ".join((*SHELL_NAME_CONTROLS, permitted_cmd))
 
     # Prepare clean doctor fake home + isolated git repo copy for sync/verify/w26 checks.
     fake_home, mock_bin = _make_clean_doctor_home(tmp_path / "doc")
@@ -1645,6 +1688,7 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
 
     # Package and mise commands share hook input rules and BMAD-only name checks.
     for cmd, rejected in (
+        *TASK_SHELL_CASES,
         ("bash <<<bmad-method", True),
         ("bash +e <<< bmad-method", True),
         ("bash +e -c 'echo ok && bmad-method'", True),
@@ -1667,7 +1711,11 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         assert ("banned BMAD-METHOD in scripts" in result.stderr) == rejected
 
     mise = (tmp_repo / "mise.toml").read_text(encoding="utf-8")
-    for cmd, rejected in (("bash <<< 'printf ok'", True), ("cat <<< omx", False)):
+    for cmd, rejected in (
+        *TASK_SHELL_CASES,
+        ("bash <<< 'printf ok'", True),
+        ("cat <<< omx", False),
+    ):
         for name in ("mise.toml", "core/mise.config.toml"):
             (tmp_repo / name).write_text(
                 mise + f"\n[tasks.setup]\nrun = {json.dumps(cmd)}\n", encoding="utf-8"

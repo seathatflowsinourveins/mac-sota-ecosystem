@@ -215,7 +215,7 @@ def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
     current: list[str] = []
     buf: list[str] = []
     quote = ""
-    quoted = redirect = False
+    quoted = redirect = case_pattern = False
     n, i = len(cmd), 0
 
     def flush_token(descriptor: bool = False) -> None:
@@ -231,11 +231,13 @@ def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
             quoted = redirect = False
 
     def flush_cmd() -> None:
-        nonlocal current, redirect
+        nonlocal current, redirect, case_pattern
         flush_token()
         redirect = False
         if current:
-            commands.append(current)
+            case_pattern = current[0] == "case" or (case_pattern and current[0] != "esac")
+            if not case_pattern:
+                commands.append(current)
             current = []
 
     while i < n:
@@ -282,7 +284,9 @@ def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
             i = op.end()
             continue
         elif ch in ";\n\r()&|":
+            # In a case pattern, pipes separate alternatives until the closing parenthesis.
             flush_cmd()
+            case_pattern = cmd[i - 1 : i + 1] == ";;" or (case_pattern and ch != ")")
         elif ch in " \t":
             flush_token()
         else:
@@ -298,10 +302,9 @@ def _has_retired_hook_command(cmd: str, depth: int = 0, command_string: bool = T
     if depth > 8 or not cmd or not cmd.strip():
         return False
     simple_cmds, embedded = _split_shell_cmds(cmd)
-    if any(_has_retired_hook_command(sub, depth + 1, command_string, bmad_only=bmad_only) for sub in embedded):
-        return True
     for argv in simple_cmds:
         idx, argc = 0, len(argv)
+        supplies_files = False
         while idx < argc:
             tok = argv[idx]
             idx += 1
@@ -311,11 +314,15 @@ def _has_retired_hook_command(cmd: str, depth: int = 0, command_string: bool = T
                 return True
             head = _RETIRED_SCRIPT_SUFFIX_RE.sub("", tok.replace("\\", "/").rsplit("/", 1)[-1]).lower()
             if head in _CMD_PREFIXES or (bmad_only and head == "run_cmd"):
+                supplies_files = supplies_files or head == "xargs"
                 operands = _PREFIX_OPERANDS.get(head, ())
                 while idx < argc and argv[idx].startswith("-"):
                     option = argv[idx]
                     idx += 1
                     if option == "--":
+                        break
+                    if command_string and head == "command" and "v" in option.lower():
+                        idx = argc
                         break
                     if option in operands:
                         idx += 1
@@ -323,9 +330,8 @@ def _has_retired_hook_command(cmd: str, depth: int = 0, command_string: bool = T
                     idx += 1  # duration
                 continue
             if head == "eval":
-                if idx < argc and argv[idx] == "--":
-                    idx += 1
-                source = " ".join(argv[idx:])
+                args = argv[idx:]
+                embedded.append(" ".join(args[1:] if args[:1] == ["--"] else args))
             elif head in _SHELL_EXES:
                 j = idx
                 flags: set[str] = set()
@@ -342,33 +348,29 @@ def _has_retired_hook_command(cmd: str, depth: int = 0, command_string: bool = T
                         flags.update(arg[1:])
                         # Each o/O in a short option cluster takes a separate name.
                         j += arg.count("o") + arg.count("O")
+                if command_string and {"--version", "--help"}.intersection(argv[idx:j]):
+                    break
                 interactive = "i" in flags and "--norc" not in argv[idx:j]
                 if interactive and banned_command(startup):
                     return True
                 if "c" in flags:
-                    source = argv[j] if j < argc else ""
+                    embedded.extend(argv[j : j + 1])
                 elif "s" in flags or j >= argc:
-                    if command_string and head in {"bash", "sh", "dash", "zsh", "ksh"}:
+                    stdin = "s" in flags or not supplies_files
+                    if command_string and stdin and head in {"bash", "sh", "dash", "zsh", "ksh"}:
                         return True
-                    break
                 elif banned_command(argv[j]):
                     return True
-                else:
-                    break
-            else:
-                if head in _RUNNER_EXES:
-                    for arg in argv[idx:]:
-                        if head in {"python", "python3"} and arg == "-c":
-                            break
-                        if arg.startswith("-") or arg.lower() in _RUNNER_SUBCMDS:
-                            continue
-                        if banned_command(arg):
-                            return True
-                break
-            if _has_retired_hook_command(source, depth + 1, command_string, bmad_only=bmad_only):
-                return True
+            elif head in _RUNNER_EXES:
+                for arg in argv[idx:]:
+                    if head in {"python", "python3"} and arg == "-c":
+                        break
+                    if arg.startswith("-") or arg.lower() in _RUNNER_SUBCMDS:
+                        continue
+                    if banned_command(arg):
+                        return True
             break
-    return False
+    return any(_has_retired_hook_command(sub, depth + 1, command_string, bmad_only=bmad_only) for sub in embedded)
 
 
 def _iter_structured_strings(obj: object, path: tuple[str, ...] = (), *, skip_tui_nux: bool = False):
