@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 40611,
-      "sha256": "a898b3659a0de5d67586d0cfb59d19be28173a8279c3a93d57c03d6a4909580a"
+      "bytes": 40753,
+      "sha256": "c29fc144156f42cc8fa0990e17bd580a962329f105573e925d5579e3c47f972f"
     }
   ],
   "plugins": [
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 40611,
-      "sha256": "a898b3659a0de5d67586d0cfb59d19be28173a8279c3a93d57c03d6a4909580a"
+      "bytes": 40753,
+      "sha256": "c29fc144156f42cc8fa0990e17bd580a962329f105573e925d5579e3c47f972f"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -900,5 +900,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "e5771ff97eab097c25be744b57f1edd7e841f479a5f974aa7f424539f4eb8450"
+  "corpus_sha256": "7c6b9105660ef04cd8c481860e6b7e035ccfd9aabca26d1da426d0c834eb8b01"
 }
