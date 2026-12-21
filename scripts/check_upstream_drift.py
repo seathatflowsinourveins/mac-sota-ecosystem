@@ -20,6 +20,7 @@ import http.client
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -105,11 +106,9 @@ def _fallback_version_key(ver: str) -> tuple[tuple[int, ...], tuple[int, int]]:
 
 def _compare_versions(latest: str, pinned: str) -> str:
     try:
-        latest_v = Version(latest.strip())
-        pinned_v = Version(pinned.strip())
+        latest_v, pinned_v = Version(latest.strip()), Version(pinned.strip())
     except InvalidVersion:
-        latest_k = _fallback_version_key(latest)
-        pinned_k = _fallback_version_key(pinned)
+        latest_k, pinned_k = _fallback_version_key(latest), _fallback_version_key(pinned)
         if latest_k > pinned_k:
             return "drift-available"
         if pinned_k > latest_k:
@@ -554,7 +553,8 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             continue
         if req.marker is not None:
             try:
-                marker_active = req.marker.evaluate({"extra": extra_name})
+                marker_env = {"extra": extra_name, "platform_release": platform.release()}
+                marker_active = req.marker.evaluate(marker_env)
             except (UndefinedComparison, UndefinedEnvironmentName) as exc:
                 errors.append(f"pyproject.toml invalid marker in {spec!r}: {exc}")
                 continue

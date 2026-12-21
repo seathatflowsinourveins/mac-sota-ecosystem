@@ -1685,6 +1685,10 @@ def test_check_upstream_drift_sentinel_r1_all_7_edge_cases_and_cli_parity(
     errs_plat_rel, _ = check_upstream_drift.check_parity(d_mk)
     assert any("upper bound <0.1" in e for e in errs_plat_rel), errs_plat_rel
 
+    monkeypatch.setattr(platform, "release", lambda: "6.8.0-1017-azure")
+    errs_plat_rel_low, _ = check_upstream_drift.check_parity(d_mk)
+    assert errs_plat_rel_low == [], errs_plat_rel_low
+
 
 def test_check_upstream_drift_sentinel_r2_lexer_escape_whitespace_cli_parity(
     tmp_path: Path,
