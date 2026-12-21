@@ -55,9 +55,8 @@ RETIRED_RUNNER_STATUS = "retired_deleted"
 WEAK_REPLACEMENT_TARGETS: frozenset[str] = frozenset({"pydantic"})
 
 # Zero-slack ratchet-only hard ceilings: may only ratchet DOWN as monoliths retire.
-DEBT_REGISTER_HARD_CEILING = 4
+DEBT_REGISTER_HARD_CEILING = 3
 FROZEN_DEBT_MAX_LOC: dict[str, int] = {
-    "scripts/mac_account_rotation_precheck.py": 3749,
     "scripts/check_upstream_drift.py": 2328,
     "evals/sota_mac_genai_eval.py": 1801,
     "scripts/sync_mac_manifest.py": 1023,
@@ -67,6 +66,7 @@ FROZEN_DEBT_ALLOWLIST: frozenset[str] = frozenset(FROZEN_DEBT_MAX_LOC.keys())
 EXPECTED_RETIRED_DEBT_RUNNERS: dict[str, int] = {
     "scripts/sota_ecosystem_lead_manifest.py": 1339,
     "scripts/sota_invoke_rate_snapshot.py": 715,
+    "scripts/mac_account_rotation_precheck.py": 3749,
 }
 
 EXPECTED_TRACKED_NON_TEST_PY: frozenset[str] = frozenset(
@@ -75,7 +75,6 @@ EXPECTED_TRACKED_NON_TEST_PY: frozenset[str] = frozenset(
         "evals/sota_mac_genai_eval.py",
         "scripts/check_upstream_drift.py",
         "scripts/launch_bifrost.py",
-        "scripts/mac_account_rotation_precheck.py",
         "scripts/migrate_omniroute.py",
         "scripts/precheck_guard.py",
         "scripts/sync_mac_manifest.py",
@@ -586,8 +585,8 @@ def test_live_repo_tracked_non_test_py_provenance_gate() -> None:
     verified_upstreams = load_verified_osi_upstreams(upstream_doc)
 
     _require(
-        len(tracked_py) == 9 and tracked_py == EXPECTED_TRACKED_NON_TEST_PY,
-        f"Tracked non-test .py inventory changed (expected 9/9): actual={sorted(tracked_py)} "
+        len(tracked_py) == 8 and tracked_py == EXPECTED_TRACKED_NON_TEST_PY,
+        f"Tracked non-test .py inventory changed (expected 8/8): actual={sorted(tracked_py)} "
         f"expected={sorted(EXPECTED_TRACKED_NON_TEST_PY)}",
     )
     _require(

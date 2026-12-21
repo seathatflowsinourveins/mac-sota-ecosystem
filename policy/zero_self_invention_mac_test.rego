@@ -10,30 +10,26 @@ base_input := {
 		"evals/sota_mac_genai_eval.py",
 		"scripts/check_upstream_drift.py",
 		"scripts/launch_bifrost.py",
-		"scripts/mac_account_rotation_precheck.py",
 		"scripts/migrate_omniroute.py",
 		"scripts/precheck_guard.py",
 		"scripts/sync_mac_manifest.py",
 		"scripts/xerj_scope_guard.py",
 	],
-	"previous_ratchet_cap": 4,
+	"previous_ratchet_cap": 3,
 	"previous_max_loc": {
-		"scripts/mac_account_rotation_precheck.py": 3749,
 		"scripts/check_upstream_drift.py": 2328,
 		"evals/sota_mac_genai_eval.py": 1801,
 		"scripts/sync_mac_manifest.py": 1023,
 	},
 	"debt_register": {
-		"ratchet_cap": 4,
+		"ratchet_cap": 3,
 		"runners": [
-			{"path": "scripts/mac_account_rotation_precheck.py", "max_loc": 3749},
 			{"path": "scripts/check_upstream_drift.py", "max_loc": 2328},
 			{"path": "evals/sota_mac_genai_eval.py", "max_loc": 1801},
 			{"path": "scripts/sync_mac_manifest.py", "max_loc": 1023},
 		],
 	},
 	"file_loc": {
-		"scripts/mac_account_rotation_precheck.py": 3749,
 		"scripts/check_upstream_drift.py": 2328,
 		"evals/sota_mac_genai_eval.py": 1801,
 		"scripts/sync_mac_manifest.py": 1023,
@@ -79,14 +75,19 @@ test_retired_invoke_rate_resurrection_denied if {
 	not zsi.allow with input as bad
 }
 
-test_ratchet_cap_above_4_denied if {
-	bad := json.patch(base_input, [{"op": "replace", "path": "/debt_register/ratchet_cap", "value": 5}])
+test_retired_mac_account_rotation_precheck_resurrection_denied if {
+	bad := json.patch(base_input, [{"op": "add", "path": "/tracked_non_test_py/-", "value": "scripts/mac_account_rotation_precheck.py"}])
+	not zsi.allow with input as bad
+}
+
+test_ratchet_cap_above_3_denied if {
+	bad := json.patch(base_input, [{"op": "replace", "path": "/debt_register/ratchet_cap", "value": 4}])
 	not zsi.allow with input as bad
 }
 
 test_runner_max_loc_bump_denied if {
 	bad := json.patch(base_input, [
-		{"op": "replace", "path": "/debt_register/runners/3/max_loc", "value": 1024},
+		{"op": "replace", "path": "/debt_register/runners/2/max_loc", "value": 1024},
 		{"op": "replace", "path": "/file_loc/scripts~1sync_mac_manifest.py", "value": 1024},
 	])
 	not zsi.allow with input as bad
@@ -94,8 +95,8 @@ test_runner_max_loc_bump_denied if {
 
 test_disappearing_runner_denied if {
 	bad := json.patch(base_input, [
-		{"op": "remove", "path": "/debt_register/runners/3"},
-		{"op": "replace", "path": "/debt_register/ratchet_cap", "value": 3},
+		{"op": "remove", "path": "/debt_register/runners/2"},
+		{"op": "replace", "path": "/debt_register/ratchet_cap", "value": 2},
 	])
 	not zsi.allow with input as bad
 }

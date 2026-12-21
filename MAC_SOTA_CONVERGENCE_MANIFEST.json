@@ -422,7 +422,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 96,
+  "tracked_input_count": 95,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -471,8 +471,8 @@
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 28944,
-      "sha256": "a5cbf5e9fc884361b0459e56716c3234ebddcf60c80cfd999fa8468feb6b7e3d"
+      "bytes": 28630,
+      "sha256": "1e6339a29fa1385b1d45a58c89dd82b24fe5f87bc809c4b10a62c9003972f878"
     },
     {
       "path": "core/CHARTER.md",
@@ -751,13 +751,13 @@
     },
     {
       "path": "policy/zero_self_invention_mac.rego",
-      "bytes": 4318,
-      "sha256": "4220a4c6a8ff5fec31ad73ac51dc9fdf99e3a45c6b61a4a8d0850cbf22408992"
+      "bytes": 4363,
+      "sha256": "99bd8df30179f8e208d7f8de9c1d211cc7ae300e667f285b41810c0548f83440"
     },
     {
       "path": "policy/zero_self_invention_mac_test.rego",
-      "bytes": 4186,
-      "sha256": "94c157ce759ef567227b589c51b02afb2f9ebec79dea3d0a2db0232c7eadf841"
+      "bytes": 4201,
+      "sha256": "315a1085b0892bad1dbed1ec6122663390808933b6c0ee1698e4916c814ca6e4"
     },
     {
       "path": "pyproject.toml",
@@ -803,11 +803,6 @@
       "path": "scripts/launch_bifrost.py",
       "bytes": 5674,
       "sha256": "95e1240a7cedc80318e2b0bdb346ba5d4a1581a3c786152f541f6a05c60dd2e2"
-    },
-    {
-      "path": "scripts/mac_account_rotation_precheck.py",
-      "bytes": 155212,
-      "sha256": "d57952fb0b08f32f3d44514061ccfe82d6b78da4fc524bd495d67d30b74f512f"
     },
     {
       "path": "scripts/migrate_omniroute.py",
@@ -856,8 +851,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 35284,
-      "sha256": "768f4021cc0773f4deb6a202ba55b7f6dcd04123fac9c228733697fb740d06a5"
+      "bytes": 35232,
+      "sha256": "7ac5c6b700d16db9dd49873a5da3ad3c2457fe3cfac30e58af2627e72b2b6f67"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -905,5 +900,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "5301fbd35c1087a81dd67c9fbc480410756466d218c9f4b002a8f5ea45a90a00"
+  "corpus_sha256": "372368244ba121644c7fa4e6659867b3f056f3eb416f4058d66c994067d71c59"
 }

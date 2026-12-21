@@ -731,7 +731,6 @@ def _collect_tracked_inputs(repo_root: Path, guide: bytes) -> tuple[list[dict[st
         "rules/zero_self_invention.yml",
         "scripts/check_upstream_drift.py",
         "scripts/launch_bifrost.py",
-        "scripts/mac_account_rotation_precheck.py",
         "scripts/migrate_omniroute.py",
         "scripts/precheck_guard.py",
         "scripts/sync_mac_manifest.py",
