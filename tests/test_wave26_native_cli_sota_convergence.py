@@ -799,6 +799,7 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
     loop_script = SCRIPTS_DIR / "run_mac_convergence_loop.sh"
     base_env = {
         "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
         "PATH": f"{fake_bin}:/usr/bin:/bin",
         "CAPTURE_FILE": str(capture),
         "MAC_CONVERGENCE_STATE_DIR": str(tmp_path / "state"),
@@ -980,6 +981,7 @@ def _make_mini_loop_fixture(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]
 
     env = {
         "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
         "PATH": f"{fake_bin}:/opt/homebrew/bin:/usr/bin:/bin",
         "PYTHON_BIN": sys.executable,
         "CAPTURE_FILE": str(capture),
