@@ -209,46 +209,34 @@ def _extract_backtick(cmd: str, start: int) -> tuple[str, int]:
     return "".join(buf), n
 
 
-def _split_shell_cmds(cmd: str, inherited: str = "") -> tuple[list[tuple[list[str], str]], list[str]]:
-    commands: list[tuple[list[str], str]] = []
+def _split_shell_cmds(cmd: str) -> tuple[list[list[str]], list[str]]:
+    commands: list[list[str]] = []
     embedded: list[str] = []
     current: list[str] = []
     buf: list[str] = []
     quote = ""
-    quoted = False
-    redirect, stdin = "", inherited
+    quoted = redirect = False
     n, i = len(cmd), 0
 
-    def flush_token(op: str = "") -> None:
-        nonlocal quoted, redirect, stdin
-        on_stdin = op.startswith("<")
+    def flush_token(descriptor: bool = False) -> None:
+        nonlocal quoted, redirect
         if buf or quoted:
             word = "".join(buf)
-            if redirect == "<<<":
-                stdin = word
-            elif redirect and redirect != "other":
-                # Duplicating fd 0 onto itself preserves the current input.
-                if redirect not in {"<&", ">&"} or not re.fullmatch("0+", word):
-                    stdin = ""
-            elif not redirect:
-                can_have_fd = op.startswith(("<", ">")) and not quoted
-                if can_have_fd and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word):
-                    on_stdin = not word.strip("0")
-                else:
-                    current.append(word)
+            # Only an unquoted descriptor immediately before < or > belongs to the operator.
+            if not redirect and not (
+                descriptor and not quoted and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word)
+            ):
+                current.append(word)
             buf.clear()
-            quoted = False
-            redirect = ""
-        if op:
-            redirect = op if on_stdin else "other"
+            quoted = redirect = False
 
     def flush_cmd() -> None:
-        nonlocal current, redirect, stdin
+        nonlocal current, redirect
         flush_token()
+        redirect = False
         if current:
-            commands.append((current, stdin))
+            commands.append(current)
             current = []
-        redirect, stdin = "", inherited
 
     while i < n:
         ch = cmd[i]
@@ -264,13 +252,11 @@ def _split_shell_cmds(cmd: str, inherited: str = "") -> tuple[list[tuple[list[st
                     buf.append("\\")
                 buf.append(cmd[i])
         elif not quote and (literal := _ANSI_QUOTE_RE.match(cmd, i)):
-            quoted = True
-            buf.append(literal[1].encode("raw_unicode_escape").decode("unicode_escape", "replace"))
+            buf.append(literal[0])
             i = literal.end()
             continue
         elif not quote and cmd.startswith('$"', i):
-            i += 1  # In the C locale, $"..." is ordinary double quoting.
-            continue
+            buf.append('$"')
         elif not quote and ch in "'\"":
             quoted = True
             quote = ch
@@ -291,7 +277,8 @@ def _split_shell_cmds(cmd: str, inherited: str = "") -> tuple[list[tuple[list[st
                 i += 1
             flush_cmd()
         elif op := _REDIRECT_RE.match(cmd, i):
-            flush_token(op.group())
+            flush_token(descriptor=ch != "&")
+            redirect = True
             i = op.end()
             continue
         elif ch in ";\n\r()&|":
@@ -306,26 +293,25 @@ def _split_shell_cmds(cmd: str, inherited: str = "") -> tuple[list[tuple[list[st
     return commands, embedded
 
 
-def _has_retired_hook_command(cmd: str, depth: int = 0, inherited: str = "", *, bmad_only: bool = False) -> bool:
+def _has_retired_hook_command(cmd: str, depth: int = 0, command_string: bool = True, *, bmad_only: bool = False) -> bool:
     banned_command = _is_banned_bmad_token if bmad_only else _is_retired_cmd_token
     if depth > 8 or not cmd or not cmd.strip():
         return False
-    simple_cmds, embedded = _split_shell_cmds(cmd, inherited)
-    if any(_has_retired_hook_command(sub, depth + 1, bmad_only=bmad_only) for sub in embedded):
+    simple_cmds, embedded = _split_shell_cmds(cmd)
+    if any(_has_retired_hook_command(sub, depth + 1, command_string, bmad_only=bmad_only) for sub in embedded):
         return True
-    for argv, stdin in simple_cmds:
+    for argv in simple_cmds:
         idx, argc = 0, len(argv)
         while idx < argc:
             tok = argv[idx]
+            idx += 1
             if tok in _SHELL_KEYWORDS or _ENV_ASSIGN_RE.match(tok):
-                idx += 1
                 continue
-            if banned_command(tok):
+            if banned_command(tok) or (command_string and ("$'" in tok or '$"' in tok)):
                 return True
             head = _RETIRED_SCRIPT_SUFFIX_RE.sub("", tok.replace("\\", "/").rsplit("/", 1)[-1]).lower()
             if head in _CMD_PREFIXES or (bmad_only and head == "run_cmd"):
                 operands = _PREFIX_OPERANDS.get(head, ())
-                idx += 1
                 while idx < argc and argv[idx].startswith("-"):
                     option = argv[idx]
                     idx += 1
@@ -337,12 +323,11 @@ def _has_retired_hook_command(cmd: str, depth: int = 0, inherited: str = "", *, 
                     idx += 1  # duration
                 continue
             if head == "eval":
-                source = " ".join(argv[idx + 1 :])
-                if _has_retired_hook_command(source, depth + 1, stdin, bmad_only=bmad_only):
-                    return True
-                break
-            if head in _SHELL_EXES:
-                j = idx + 1
+                if idx < argc and argv[idx] == "--":
+                    idx += 1
+                source = " ".join(argv[idx:])
+            elif head in _SHELL_EXES:
+                j = idx
                 flags: set[str] = set()
                 startup = ""
                 while j < argc and argv[j].startswith(("-", "+")):
@@ -363,27 +348,25 @@ def _has_retired_hook_command(cmd: str, depth: int = 0, inherited: str = "", *, 
                 if "c" in flags:
                     source = argv[j] if j < argc else ""
                 elif "s" in flags or j >= argc:
-                    source = stdin
-                else:
-                    if banned_command(argv[j]):
+                    if command_string and head in {"bash", "sh", "dash", "zsh", "ksh"}:
                         return True
                     break
-                if _has_retired_hook_command(source, depth + 1, bmad_only=bmad_only):
+                elif banned_command(argv[j]):
                     return True
+                else:
+                    break
+            else:
+                if head in _RUNNER_EXES:
+                    for arg in argv[idx:]:
+                        if head in {"python", "python3"} and arg == "-c":
+                            break
+                        if arg.startswith("-") or arg.lower() in _RUNNER_SUBCMDS:
+                            continue
+                        if banned_command(arg):
+                            return True
                 break
-            if head in _RUNNER_EXES:
-                j = idx + 1
-                while j < argc:
-                    arg = argv[j]
-                    if head in {"python", "python3"} and arg == "-c":
-                        break
-                    if arg.startswith("-") or arg.lower() in _RUNNER_SUBCMDS:
-                        j += 1
-                        continue
-                    if banned_command(arg):
-                        return True
-                    j += 1
-                break
+            if _has_retired_hook_command(source, depth + 1, command_string, bmad_only=bmad_only):
+                return True
             break
     return False
 
@@ -416,6 +399,9 @@ def _invalid_constant(_):
     raise ValueError("invalid JSON constant")
 
 
+shell_hint = "Use bash -c '...' or a script file instead of stdin or a dollar-quoted command name."
+
+
 def _check_npm_section(section, entries):
     if not isinstance(entries, dict):
         errors.append(f"package.json: {section} must be an object")
@@ -429,7 +415,8 @@ def _check_npm_section(section, entries):
             errors.append(f"package.json: invalid {section} entry")
         elif (_has_retired_hook_command(value, bmad_only=True) if section == "scripts"
               else _is_banned_bmad_token(value)):
-            errors.append(f"package.json: banned BMAD-METHOD in {section}")
+            reason = " or unsupported shell input. " + shell_hint if section == "scripts" else ""
+            errors.append(f"package.json: banned BMAD-METHOD in {section}{reason}")
 
 
 locked_versions: dict[str, str] = {}
@@ -457,7 +444,7 @@ for cfg_label, mise_cfg in (("mise.toml", mise_root), ("core/mise.config.toml", 
     for task in mise_cfg.get("tasks", {}).values():
         runs = task.get("run") if isinstance(task, dict) else task
         if any(_has_retired_hook_command(t, bmad_only=True) for t in _iter_strings(runs)):
-            errors.append(f"M0/M2: banned BMAD-METHOD task in {cfg_label}")
+            errors.append(f"M0/M2: banned BMAD-METHOD task in {cfg_label} or unsupported shell input. {shell_hint}")
 uv_sources = pyproject_cfg.get("tool", {}).get("uv", {}).get("sources", {})
 if any(_is_banned_bmad_token(t) for t in _iter_strings(uv_sources)):
     errors.append("M0/M2: banned BMAD-METHOD source in pyproject.toml")
@@ -640,7 +627,7 @@ for banned_install in ("@tobilu/qmd", "com.mac-sota."):
         errors.append(f"M1/M2: scripts/install-mac-foundation.sh must not install retired artifact: {banned_install}")
 # The tokenizer must see physical newlines to terminate comments before
 # discarding backslash-newline pairs in unquoted or double-quoted words.
-if _has_retired_hook_command(installer_text, bmad_only=True):
+if _has_retired_hook_command(installer_text, command_string=False, bmad_only=True):
     errors.append("M1/M2: scripts/install-mac-foundation.sh must not execute or install banned BMAD-METHOD / bmad-method")
 if any("org.omniroute.local" in line and
        re.search(r"\b(?:install_launchagent|bootstrap|kickstart)\b", line) for line in exec_lines):
@@ -829,8 +816,9 @@ for scan_root_name in ("core", "plugins", "templates"):
             if _RETIRING_MODEL_RE.search(s_val):
                 errors.append(f"M2: retiring model slug in {rel_cfg}:{'.'.join(kp)}")
                 break
-            if (is_hooks_file or any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp)) and _has_retired_hook_command(s_val):
-                errors.append(f"M2: retired wrapper hook/MCP command in {rel_cfg}:{'.'.join(kp)}")
+            hook = kp[-1:] == ("command",) and (is_hooks_file or "hooks" in kp)
+            if (is_hooks_file or any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp)) and _has_retired_hook_command(s_val, command_string=hook):
+                errors.append(f"M2: retired wrapper hook/MCP command or unsupported shell input in {rel_cfg}:{'.'.join(kp)}. {shell_hint}")
                 break
 contract_ports = sorted(contract["peers"]["mac"]["invariants"]["forbidden_broker_ports"])
 map_ports = sorted(upstream_cfg["rules"]["forbidden_broker_ports"])

@@ -512,43 +512,31 @@ def extract_backtick(cmd, start):
     return "".join(buf), n
 
 
-def split_shell_cmds(cmd, inherited=""):
+def split_shell_cmds(cmd):
     commands, embedded, current, buf = [], [], [], []
     quote = ""
-    quoted = False
-    redirect, stdin = "", inherited
+    quoted = redirect = False
     n, i = len(cmd), 0
 
-    def flush_token(op: str = "") -> None:
-        nonlocal quoted, redirect, stdin
-        on_stdin = op.startswith("<")
+    def flush_token(descriptor: bool = False) -> None:
+        nonlocal quoted, redirect
         if buf or quoted:
             word = "".join(buf)
-            if redirect == "<<<":
-                stdin = word
-            elif redirect and redirect != "other":
-                # Duplicating fd 0 onto itself preserves the current input.
-                if redirect not in {"<&", ">&"} or not re.fullmatch("0+", word):
-                    stdin = ""
-            elif not redirect:
-                can_have_fd = op.startswith(("<", ">")) and not quoted
-                if can_have_fd and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word):
-                    on_stdin = not word.strip("0")
-                else:
-                    current.append(word)
+            # Only an unquoted descriptor immediately before < or > belongs to the operator.
+            if not redirect and not (
+                descriptor and not quoted and re.fullmatch(r"[0-9]+|\{[a-zA-Z_]\w*\}", word)
+            ):
+                current.append(word)
             buf.clear()
-            quoted = False
-            redirect = ""
-        if op:
-            redirect = op if on_stdin else "other"
+            quoted = redirect = False
 
     def flush_cmd() -> None:
-        nonlocal current, redirect, stdin
+        nonlocal current, redirect
         flush_token()
+        redirect = False
         if current:
-            commands.append((current, stdin))
+            commands.append(current)
             current = []
-        redirect, stdin = "", inherited
 
     while i < n:
         ch = cmd[i]
@@ -564,13 +552,11 @@ def split_shell_cmds(cmd, inherited=""):
                     buf.append("\\")
                 buf.append(cmd[i])
         elif not quote and (literal := ansi_quote_re.match(cmd, i)):
-            quoted = True
-            buf.append(literal[1].encode("raw_unicode_escape").decode("unicode_escape", "replace"))
+            buf.append(literal[0])
             i = literal.end()
             continue
         elif not quote and cmd.startswith('$"', i):
-            i += 1  # In the C locale, $"..." is ordinary double quoting.
-            continue
+            buf.append('$"')
         elif not quote and ch in "'\"":
             quoted = True
             quote = ch
@@ -591,7 +577,8 @@ def split_shell_cmds(cmd, inherited=""):
                 i += 1
             flush_cmd()
         elif op := redirect_re.match(cmd, i):
-            flush_token(op.group())
+            flush_token(descriptor=ch != "&")
+            redirect = True
             i = op.end()
             continue
         elif ch in ";\n\r()&|":
@@ -606,25 +593,24 @@ def split_shell_cmds(cmd, inherited=""):
     return commands, embedded
 
 
-def has_retired_hook_command(cmd, depth=0, inherited=""):
+def has_retired_hook_command(cmd, depth=0, command_string=True):
     if depth > 8 or not cmd or not cmd.strip():
         return False
-    simple_cmds, embedded = split_shell_cmds(cmd, inherited)
-    if any(has_retired_hook_command(sub, depth + 1) for sub in embedded):
+    simple_cmds, embedded = split_shell_cmds(cmd)
+    if any(has_retired_hook_command(sub, depth + 1, command_string) for sub in embedded):
         return True
-    for argv, stdin in simple_cmds:
+    for argv in simple_cmds:
         idx, argc = 0, len(argv)
         while idx < argc:
             tok = argv[idx]
+            idx += 1
             if tok in shell_keywords or env_assign_re.match(tok):
-                idx += 1
                 continue
-            if is_retired_token(tok):
+            if is_retired_token(tok) or (command_string and ("$'" in tok or '$"' in tok)):
                 return True
             head = script_suffix_re.sub("", tok.replace("\\", "/").rsplit("/", 1)[-1]).lower()
             if head in cmd_prefixes:
                 operands = prefix_operands.get(head, ())
-                idx += 1
                 while idx < argc and argv[idx].startswith("-"):
                     option = argv[idx]
                     idx += 1
@@ -636,12 +622,11 @@ def has_retired_hook_command(cmd, depth=0, inherited=""):
                     idx += 1  # duration
                 continue
             if head == "eval":
-                source = " ".join(argv[idx + 1 :])
-                if has_retired_hook_command(source, depth + 1, stdin):
-                    return True
-                break
-            if head in shell_exes:
-                j = idx + 1
+                if idx < argc and argv[idx] == "--":
+                    idx += 1
+                source = " ".join(argv[idx:])
+            elif head in shell_exes:
+                j = idx
                 flags: set[str] = set()
                 startup = ""
                 while j < argc and argv[j].startswith(("-", "+")):
@@ -662,27 +647,25 @@ def has_retired_hook_command(cmd, depth=0, inherited=""):
                 if "c" in flags:
                     source = argv[j] if j < argc else ""
                 elif "s" in flags or j >= argc:
-                    source = stdin
-                else:
-                    if is_retired_token(argv[j]):
+                    if command_string and head in {"bash", "sh", "dash", "zsh", "ksh"}:
                         return True
                     break
-                if has_retired_hook_command(source, depth + 1):
+                elif is_retired_token(argv[j]):
                     return True
+                else:
+                    break
+            else:
+                if head in runner_exes:
+                    for arg in argv[idx:]:
+                        if head in {"python", "python3"} and arg == "-c":
+                            break
+                        if arg.startswith("-") or arg.lower() in runner_subcmds:
+                            continue
+                        if is_retired_token(arg):
+                            return True
                 break
-            if head in runner_exes:
-                j = idx + 1
-                while j < argc:
-                    arg = argv[j]
-                    if head in {"python", "python3"} and arg == "-c":
-                        break
-                    if arg.startswith("-") or arg.lower() in runner_subcmds:
-                        j += 1
-                        continue
-                    if is_retired_token(arg):
-                        return True
-                    j += 1
-                break
+            if has_retired_hook_command(source, depth + 1, command_string):
+                return True
             break
     return False
 
@@ -725,12 +708,9 @@ for kp, val in walk(doc, skip_tui_nux=(mode == "toml")):
     if mode != "hooks_json" and sunset_re.search(val):
         print("SUNSET")
         sys.exit(0)
-    if mode == "hooks_json":
-        if has_retired_hook_command(val):
-            print("HOOK_WRAPPER")
-            sys.exit(0)
-    elif any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp):
-        if has_retired_hook_command(val):
+    if mode == "hooks_json" or any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp):
+        hook = kp[-1:] == ("command",) and (mode == "hooks_json" or "hooks" in kp)
+        if has_retired_hook_command(val, command_string=hook):
             print("HOOK_WRAPPER")
             sys.exit(0)
 
@@ -1127,7 +1107,7 @@ PY
       set -e
     fi
     if [[ "${hook_wrapper_hit}" -eq 1 ]]; then
-      fail "Retired wrapper hook/MCP executable detected in ${cfg}"
+      fail "Retired wrapper hook/MCP executable or unsupported shell input in ${cfg}. Use bash -c '...' or a script file instead of stdin or a dollar-quoted command name."
       sunset_hits=$((sunset_hits + 1))
     elif [[ "${sunset_rc}" -eq 0 ]]; then
       fail "Sunset 2026-11-30 model slug detected in ${cfg} (banned from active slots)"
@@ -1146,7 +1126,7 @@ PY
       local hooks_scan=""
       hooks_scan="$(_doctor_scan_structured_config hooks_json "${hooks_cfg}" || echo "ERR:python_failed")"
       if [[ "${hooks_scan}" == "HOOK_WRAPPER" ]]; then
-        fail "Retired wrapper hook executable detected in ${hooks_cfg}"
+        fail "Retired wrapper hook executable or unsupported shell input in ${hooks_cfg}. Use bash -c '...' or a script file instead of stdin or a dollar-quoted command name."
         sunset_hits=$((sunset_hits + 1))
       elif [[ "${hooks_scan}" != "OK" ]]; then
         fail "Unable to scan ${hooks_cfg} for retired wrapper hooks (${hooks_scan})"

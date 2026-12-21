@@ -244,9 +244,16 @@ def scan_repo_legacy_models(repo_root: Path) -> list[str]:
                         is_hooks_file
                         or any(k in {"hooks", "mcpServers", "mcp_servers", "mcp"} for k in kp)
                     )
-                    and sync_mac_manifest.contains_retired_hook_command(s_val)
+                    and sync_mac_manifest.contains_retired_hook_command(
+                        s_val,
+                        command_string=kp[-1:] == ("command",) and (is_hooks_file or "hooks" in kp),
+                    )
                 ):
-                    errors.append(f"Retired wrapper hook/MCP in {rel}:{kp}")
+                    errors.append(
+                        f"Retired wrapper hook/MCP or unsupported shell input in {rel}:{kp}. "
+                        "Use bash -c '...' or a script file "
+                        "instead of stdin or a dollar-quoted command name."
+                    )
         else:
             if LEGACY_MODEL_RE.search(text):
                 errors.append(f"Legacy model found in {rel}")
@@ -1271,6 +1278,16 @@ def test_p2_1_upstream_map_revalidation_rejects_retired_default_and_pool_9(
 
 
 SHELL_INPUT_HOOKS = {
+    "benign-input": "bash <<< 'printf ok'",
+    "pipe-input": "printf ok | sh",
+    "here-doc": "dash <<EOF\nprintf ok\nEOF",
+    "nested-input": "bash -c 'exec bash' <<< omx",
+    "eval-terminator": "eval -- bash <<< omx",
+    "eval-command": "eval -- omx",
+    "moved-input": "bash <<< omx 0<&0-",
+    "short-escape": r"bash <<< $'true\xaomx'",
+    "ansi-command": "$'printf' ok",
+    "locale-command": '$"printf" ok',
     "bare": "bash <<< omx",
     "quoted": "bash <<< 'omx'",
     "attached": "bash<<<omx",
@@ -1294,6 +1311,36 @@ SHELL_INPUT_HOOKS = {
     "command",
     [
         *SHELL_INPUT_HOOKS.values(),
+        "cat <<<omx; bash",
+        "bash <omx",
+        "bash 3<<<omx",
+        "bash <<<omx <file",
+        "bash <<<omx <<< 'echo omx'",
+        "bash <<< 'echo omx' >omx",
+        "bash --init-file ./reader.sh -i <<< 'echo omx'",
+        "bash --norc --rcfile ./omx -i <<< 'printf ok'",
+        "bash -s -- omx <<< 'echo ok'",
+        "bash <<<omx <&3",
+        "bash <<<omx 0<&-",
+        "bash <<<omx 0>&1",
+        "eval 'bash <input' <<<omx",
+        r"bash <<< $'printf omx'",
+        'bash <<< $"echo omx"',
+        "bash <<< 'echo ok' 0<&0",
+        "bash",
+        "zsh",
+        "ksh",
+        "bash -s",
+        "sh -c 'sh' <<< omx",
+        "bash -c 'bash <input' <<< omx",
+        "eval -- 'bash'",
+        "bash <<< omx 0>&0-",
+        "bash <<< omx <&0-",
+        r"bash <<< $'\x9omx'",
+        r"bash <<< $'\u6fmx'",
+        r"bash <<< $'\U6fmx'",
+        r"bash <<< $'true\cJomx'",
+        r"bash <<< $'\cIomx'",
         "bash +e <<< omx",
         "bash +o pipefail <<< omx",
         "bash +O extglob <<< omx",
@@ -1326,62 +1373,48 @@ SHELL_INPUT_HOOKS = {
         "bash -s ignored <<<omx",
     ],
 )
-def test_executable_here_string(command: str) -> None:
+def test_unsupported_hook_command(command: str) -> None:
     assert sync_mac_manifest.contains_retired_hook_command(command)
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "cat <<<omx; bash",
+        "true",
+        "cat <<< omx",
+        "bash -c 'cat' <<< omx",
+        "bash ./reader.sh <<< omx",
+        r"IFS=$'\n'",
+        'eval "$(mise activate bash)"',
+        "eval -- 'bash -c cat' <<<omx",
+        'printf "%s" $"bash"',
         "bash -c 'cat' <<<omx",
         "bash ./reader.sh <<< 'omx'",
         "bash -- reader.sh <<<omx",
-        "bash <omx",
-        "bash 3<<<omx",
-        "bash <<<omx <file",
-        "bash <<<omx <<< 'echo omx'",
-        "bash <<< 'printf ok'",
-        "bash <<< 'echo omx' >omx",
         "bash --rcfile ./omx -c 'printf ok'",
-        "bash --init-file ./reader.sh -i <<< 'echo omx'",
         "bash -oO pipefail extglob reader.sh omx <<<omx",
         "bash -c -e -- 'printf ok' omx <<<omx",
         "bash +e -- reader.sh -c omx <<<omx",
         "bash --norc reader.sh <<<omx",
-        "bash --norc --rcfile ./omx -i <<< 'printf ok'",
         "bash -o noclobber reader.sh <<<omx",
-        "bash -s -- omx <<< 'echo ok'",
-        "bash <<<omx <&3",
-        "bash <<<omx 0<&-",
-        "bash <<<omx 0>&1",
-        "eval 'bash <input' <<<omx",
         "eval 'bash -c cat' <<<omx",
         "cat <<< $'omx'",
-        r"bash <<< $'printf omx'",
-        'bash <<< $"echo omx"',
-        "bash <<< 'echo ok' 0<&0",
     ],
 )
 def test_here_string_data_and_filenames(command: str) -> None:
     assert not sync_mac_manifest.contains_retired_hook_command(command)
 
 
-def test_eval_inherited_input_respects_recursion_limit() -> None:
-    assert sync_mac_manifest.contains_retired_hook_command("eval bash <<<omx", 6)
-    assert not sync_mac_manifest.contains_retired_hook_command("eval bash <<<omx", 7)
+def test_eval_respects_recursion_limit() -> None:
+    assert sync_mac_manifest.contains_retired_hook_command("eval bash <<<omx", 7)
+    assert not sync_mac_manifest.contains_retired_hook_command("eval bash <<<omx", 8)
 
 
 def test_here_string_stays_out_of_argv() -> None:
     commands, embedded = sync_mac_manifest._split_shell_commands(
         "bash <<<  'echo ok' 2> log; bash<<<omx; bash ./reader.sh 0<<< omx; cat < omx"
     )
-    assert commands == [
-        (["bash"], "echo ok"),
-        (["bash"], "omx"),
-        (["bash", "./reader.sh"], "omx"),
-        (["cat"], ""),
-    ]
+    assert commands == [["bash"], ["bash"], ["bash", "./reader.sh"], ["cat"]]
     assert embedded == []
 
 
@@ -1420,7 +1453,7 @@ def test_redirects_preserve_arguments_and_quoted_descriptors() -> None:
     commands, embedded = sync_mac_manifest._split_shell_commands(
         r"""echo 2 >omx "3">out \4>log 5>&1 'a>b' a\<b ""; <"omx" cat ./omx"""
     )
-    assert commands == [(["echo", "2", "3", "4", "a>b", "a<b", ""], ""), (["cat", "./omx"], "")]
+    assert commands == [["echo", "2", "3", "4", "a>b", "a<b", ""], ["cat", "./omx"]]
     assert embedded == []
 
 
@@ -1459,11 +1492,11 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         **REDIRECTED_HOOKS,
     }
     permitted_cmd = (
-        "bash --rcfile ./reader.sh -i <<< 'echo omx'; bash +e -c 'cat' <<<omx; "
+        r"""IFS=$'\n'; eval "$(mise activate bash)"; """
+        "bash --rcfile ./reader.sh -ic 'echo omx'; bash +e -c 'cat' <<<omx; "
         "bash -co pipefail -- 'printf ok' omx <<<omx; bash -oo pipefail errexit reader.sh omx; "
-        "eval 'bash <input' <<<omx; bash <<<omx 0<&3; cat <<< $'omx'; "
+        "eval -- 'bash -c cat' <<<omx; cat <<< $'omx'; "
         "cat <<<omx; bash -c 'cat' <<<omx; bash ./reader.sh <<< 'omx'; "
-        "bash <omx; bash 3<<<omx; bash <<<omx <<< 'printf ok'; "
         'echo "ok" && git status --short; '
         'nice -n 5 echo "omx>/dev/null" 2>&1; '
         'A=omx <omx cat >>"omx"; env -u omx echo omx; '
@@ -1529,6 +1562,7 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         )
         assert r_doc.returncode != 0, f"doctor missed {label}: {r_doc.stdout}"
         assert any("Retired wrapper hook" in f for f in json.loads(r_doc.stdout)["failures"]), label
+        assert "bash -c" in r_doc.stdout
 
         # 2, 3, 4: sync_mac_manifest, verify_clean_install_layers, test_wave26 scan.
         mut_doc = dict(orig_claude_doc)
@@ -1541,7 +1575,8 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         if label == "attached-output" or label in SHELL_INPUT_HOOKS:
             for mode in ("--write", "--check"):
                 assert sync_mac_manifest.main([mode, *repo_args]) == 1
-                assert "retiring_model_hits=1" in capsys.readouterr().err
+                error = capsys.readouterr().err
+                assert "retiring_model_hits=1" in error and "bash -c" in error
 
         r_ver = subprocess.run(
             [BASH_BIN, str(layer_script)],
@@ -1552,9 +1587,10 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         )
         assert r_ver.returncode != 0, f"verify_clean_install_layers missed {label}: {r_ver.stdout}"
         assert "retired wrapper hook/MCP command" in r_ver.stderr
+        assert "bash -c" in r_ver.stderr
 
         w26_errs = scan_repo_legacy_models(tmp_repo)
-        assert any("Retired wrapper hook/MCP" in e for e in w26_errs), (
+        assert any("Retired wrapper hook/MCP" in e and "bash -c" in e for e in w26_errs), (
             f"w26 missed {label}: {w26_errs}"
         )
 
@@ -1564,7 +1600,14 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
             {
                 "fastMode": False,
                 "model": "claude-opus-5-5",
-                "hooks": {"Stop": [{"hooks": [{"type": "command", "command": permitted_cmd}]}]},
+                "hooks": {
+                    "Stop": [
+                        {
+                            "matcher": "Bash",
+                            "hooks": [{"type": "command", "command": permitted_cmd}],
+                        }
+                    ]
+                },
             }
         )
         + "\n",
@@ -1581,7 +1624,9 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
     assert json.loads(r_doc_ok.stdout)["verdict"] == "PASS"
 
     ok_doc = dict(orig_claude_doc)
-    ok_doc["hooks"] = {"Stop": [{"hooks": [{"type": "command", "command": permitted_cmd}]}]}
+    ok_doc["hooks"] = {
+        "Stop": [{"matcher": "Bash", "hooks": [{"type": "command", "command": permitted_cmd}]}]
+    }
     repo_claude.write_text(json.dumps(ok_doc, indent=2) + "\n", encoding="utf-8")
     assert sync_mac_manifest._scan_hygiene(tmp_repo)["retiring_model_hits"] == 0
     assert sync_mac_manifest.main(["--check", *repo_args]) == 1
@@ -1598,7 +1643,7 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
     assert r_ver_ok.returncode == 0, r_ver_ok.stdout + r_ver_ok.stderr
     assert scan_repo_legacy_models(tmp_repo) == []
 
-    # Package scripts use the layer verifier's narrower BMAD-only mode.
+    # Package and mise commands share hook input rules and BMAD-only name checks.
     for cmd, rejected in (
         ("bash <<<bmad-method", True),
         ("bash +e <<< bmad-method", True),
@@ -1607,7 +1652,10 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         ("bash <<< bmad-method <&0", True),
         ("bash <<< $'bmad-method'", True),
         ("eval bash <<< bmad-method", True),
-        ("cat <<<bmad-method; bash <<<omx", False),
+        ("cat <<<bmad-method; bash <<<omx", True),
+        ("cat <<<bmad-method", False),
+        ("bash -c 'cat' <<<bmad-method", False),
+        ("echo omx", False),
     ):
         (tmp_repo / "package.json").write_text(
             json.dumps({"scripts": {"setup": cmd}}), encoding="utf-8"
@@ -1617,6 +1665,18 @@ def test_p1b_shell_separator_tokenization_across_all_four_checks_and_permitted_c
         )
         assert result.returncode == int(rejected), result.stderr
         assert ("banned BMAD-METHOD in scripts" in result.stderr) == rejected
+
+    mise = (tmp_repo / "mise.toml").read_text(encoding="utf-8")
+    for cmd, rejected in (("bash <<< 'printf ok'", True), ("cat <<< omx", False)):
+        for name in ("mise.toml", "core/mise.config.toml"):
+            (tmp_repo / name).write_text(
+                mise + f"\n[tasks.setup]\nrun = {json.dumps(cmd)}\n", encoding="utf-8"
+            )
+        result = subprocess.run(
+            [BASH_BIN, str(layer_script)], env=verify_env, capture_output=True, text=True
+        )
+        assert result.returncode == int(rejected), result.stderr
+        assert ("bash -c '...' or a script file" in result.stderr) == rejected
 
 
 def test_p2_3_toml_tui_nux_zero_false_positive_and_template_decoded_branches(
