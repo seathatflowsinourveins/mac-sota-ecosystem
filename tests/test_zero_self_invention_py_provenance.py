@@ -57,7 +57,7 @@ WEAK_REPLACEMENT_TARGETS: frozenset[str] = frozenset({"pydantic"})
 # Zero-slack ratchet-only hard ceilings: may only ratchet DOWN as monoliths retire.
 DEBT_REGISTER_HARD_CEILING = 3
 FROZEN_DEBT_MAX_LOC: dict[str, int] = {
-    "scripts/check_upstream_drift.py": 2328,
+    "scripts/check_upstream_drift.py": 1826,
     "evals/sota_mac_genai_eval.py": 1801,
     "scripts/sync_mac_manifest.py": 1023,
 }

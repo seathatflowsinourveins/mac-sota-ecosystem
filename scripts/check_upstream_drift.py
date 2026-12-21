@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline parity & online upstream drift auditor for mac-sota-ecosystem.
 
-Pure Python 3.13 stdlib (uses optional upstream `packaging` for PEP 440/508 when present;
-zero required third-party dependencies, zero shell=True, zero trading/broker symbols).
+Uses locked upstream `packaging` (PEP 440/508/markers) and `pyyaml` (GitHub Actions YAML)
+from `uv.lock`; zero shell=True, zero trading/broker symbols.
 Verifies 1:1 parity across:
   - UPSTREAM.md <-> UPSTREAM_MAP.toml
   - mise.toml <-> core/mise.config.toml <-> UPSTREAM_MAP.toml
@@ -16,7 +16,6 @@ Optionally queries live GitHub Releases/Tags, PyPI JSON API, and npm Registry (-
 from __future__ import annotations
 
 import argparse
-import ast
 import http.client
 import json
 import math
@@ -31,23 +30,13 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
-try:
-    from packaging.markers import UndefinedComparison as _UndefinedComparison
-    from packaging.markers import UndefinedEnvironmentName as _UndefinedEnvironmentName
-    from packaging.requirements import InvalidRequirement as _InvalidRequirement
-    from packaging.requirements import Requirement as _PackagingRequirement
-    from packaging.version import InvalidVersion as _InvalidVersion
-
-    _HAS_PACKAGING = True
-except ImportError:
-    _UndefinedComparison = None
-    _UndefinedEnvironmentName = None
-    _InvalidRequirement = None
-    _PackagingRequirement = None
-    _InvalidVersion = None
-    _HAS_PACKAGING = False
+import yaml
+from packaging.markers import UndefinedComparison, UndefinedEnvironmentName
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 UPSTREAM_ROW_RE = re.compile(
     r"^\|\s*\*\*(M[0-7])\*\*\s*\|\s*`([^`]+)`\s*\|\s*\[[^\]]+\]\((https://github\.com/([^)]+))\)\s*\|\s*([^|]+?)\s*\|\s*`([^`]+)`\s*\|\s*(.+?)\s*\|$"
@@ -55,463 +44,26 @@ UPSTREAM_ROW_RE = re.compile(
 PINNED_ACTION_ROW_RE = re.compile(
     r"^\|\s*`([^`]+)`\s*\|\s*`(v[0-9]+(?:\.[0-9]+)*)`\s*\|\s*`([0-9a-f]{40})`\s*\|\s*(.+?)\s*\|$"
 )
-USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)['\"]?(?:\s*#\s*(.+?))?\s*$")
-SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 SHA40_LOWER_RE = re.compile(r"^[0-9a-f]{40}$")
-_YAML_BLOCK_SCALAR_RE = re.compile(r"^[^#:\n]+:\s*[|>][+-]?\d*\s*(?:#.*)?$")
-_YAML_KV_RE = re.compile(r"^([A-Za-z0-9_.-]+):\s*(.*)$")
 PRERELEASE_RE = re.compile(r"(?:-rc|-alpha|-beta|\d+(?:a|b)\d+)", re.IGNORECASE)
-PEP508_MIN_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]+\])?\s*(==|~=|>=)\s*([^\s,;]+)")
-PEP508_HEAD_RE = re.compile(r"^([A-Za-z0-9._-]+)\s*(?:\[[^\]]*\])?\s*(.*)$")
-PEP508_CLAUSE_RE = re.compile(r"^(===|==|~=|!=|<=|>=|<|>)\s*([^\s,;)]+)\Z")
-_ARBITRARY_VER_RE = re.compile(r"^[^\s;)]+\Z")
-_PEP440_VER_RE = re.compile(
-    r"^v?"
-    r"(?:(?P<epoch>[0-9]+)!)?"
-    r"(?P<release>[0-9]+(?:\.[0-9]+)*)"
-    r"(?:[-_.]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-_.]?(?P<pre_n>[0-9]+)?)?"
-    r"(?:(?:-(?P<post_n1>[0-9]+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?))?"
-    r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]+)?)?"
-    r"(?:\+(?P<local>[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*))?\Z",
-    re.IGNORECASE | re.ASCII,
-)
-_PEP440_PREFIX_RE = re.compile(
-    r"^v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)\.\*\Z",
-    re.IGNORECASE | re.ASCII,
-)
-_PRE_STAGE_MAP: dict[str, int] = {
-    "a": 0,
-    "alpha": 0,
-    "b": 1,
-    "beta": 1,
-    "c": 2,
-    "pre": 2,
-    "preview": 2,
-    "rc": 2,
-}
-_MARKER_TOKEN_RE = re.compile(
-    r"(?:"
-    r"(?P<lparen>\()"
-    r"|(?P<rparen>\))"
-    r"|(?P<op>===|==|!=|<=|>=|~=|<(?!>)|>|\bnot[ \t]+in\b|\bin\b)"
-    r"|(?P<bool>\band\b|\bor\b)"
-    r"|(?P<str>'[^']*'|\"[^\"]*\")"
-    r"|(?P<ident>[A-Za-z_][A-Za-z0-9_.]*)"
-    r")",
-    re.ASCII,
-)
-_MARKER_VAR_ALIASES: dict[str, str] = {
-    "python_version": "python_version",
-    "python_full_version": "python_full_version",
-    "os_name": "os_name",
-    "os.name": "os_name",
-    "sys_platform": "sys_platform",
-    "sys.platform": "sys_platform",
-    "platform_release": "platform_release",
-    "platform_system": "platform_system",
-    "platform_version": "platform_version",
-    "platform.version": "platform_version",
-    "platform_machine": "platform_machine",
-    "platform.machine": "platform_machine",
-    "platform_python_implementation": "platform_python_implementation",
-    "platform.python_implementation": "platform_python_implementation",
-    "python_implementation": "platform_python_implementation",
-    "implementation_name": "implementation_name",
-    "implementation_version": "implementation_version",
-    "extra": "extra",
-}
-_VERSION_MARKER_VARS: frozenset[str] = frozenset(
-    {"python_version", "python_full_version", "implementation_version", "platform_release"}
-)
-
-
-class _Pep440Version(NamedTuple):
-    epoch: int
-    raw_release: tuple[int, ...]
-    release: tuple[int, ...]
-    pre: tuple[int, int] | None
-    post: int | None
-    dev: int | None
-    local: tuple[tuple[int, int, str], ...]
-    public_key: tuple[int, tuple[int, ...], tuple[int, int, int], tuple[int, int], tuple[int, int]]
-
-
-def _strip_trailing_zeros(nums: tuple[int, ...]) -> tuple[int, ...]:
-    end = len(nums)
-    while end > 0 and nums[end - 1] == 0:
-        end -= 1
-    return nums[:end]
-
-
-def _parse_pep440_version(ver: str) -> _Pep440Version | None:
-    m = _PEP440_VER_RE.fullmatch(ver.strip())
-    if not m:
-        return None
-    epoch = int(m.group("epoch")) if m.group("epoch") else 0
-    raw_release = tuple(int(part) for part in m.group("release").split("."))
-    release = _strip_trailing_zeros(raw_release)
-    pre_l = m.group("pre_l")
-    pre: tuple[int, int] | None = (
-        (_PRE_STAGE_MAP[pre_l.lower()], int(m.group("pre_n")) if m.group("pre_n") else 0)
-        if pre_l is not None
-        else None
-    )
-    post_raw = m.group("post_n1") if m.group("post_n1") is not None else m.group("post_n2")
-    has_post = m.group("post_n1") is not None or m.group("post_l") is not None
-    post: int | None = (int(post_raw) if post_raw else 0) if has_post else None
-    has_dev = m.group("dev_l") is not None
-    dev: int | None = (int(m.group("dev_n")) if m.group("dev_n") else 0) if has_dev else None
-
-    local_raw = m.group("local")
-    local_parts: list[tuple[int, int, str]] = []
-    if local_raw:
-        for seg in re.split(r"[._-]+", local_raw):
-            if seg.isascii() and seg.isdigit():
-                local_parts.append((1, int(seg), ""))
-            else:
-                local_parts.append((0, 0, seg.lower()))
-
-    if pre is None and post is None and dev is not None:
-        pre_key = (-1, 0, 0)
-    elif pre is None:
-        pre_key = (1, 0, 0)
-    else:
-        pre_key = (0, pre[0], pre[1])
-    post_key = (0, post) if post is not None else (-1, 0)
-    dev_key = (0, dev) if dev is not None else (1, 0)
-    public_key = (epoch, release, pre_key, post_key, dev_key)
-    return _Pep440Version(
-        epoch=epoch,
-        raw_release=raw_release,
-        release=release,
-        pre=pre,
-        post=post,
-        dev=dev,
-        local=tuple(local_parts),
-        public_key=public_key,
-    )
-
-
-def _prefix_matches(
-    cand: _Pep440Version, prefix_epoch: int, prefix_release: tuple[int, ...]
-) -> bool:
-    if cand.epoch != prefix_epoch:
-        return False
-    prefix_len = len(prefix_release)
-    padded_cand = (cand.raw_release + (0,) * prefix_len)[:prefix_len]
-    return padded_cand == prefix_release
-
-
-def _is_valid_pep440_specifier(op: str, req_ver: str) -> bool:
-    cleaned = req_ver.strip()
-    if op == "===":
-        return _ARBITRARY_VER_RE.fullmatch(cleaned) is not None
-    if op in ("==", "!=") and _PEP440_PREFIX_RE.fullmatch(cleaned) is not None:
-        return True
-    parsed = _parse_pep440_version(cleaned)
-    if parsed is None:
-        return False
-    if op in (">=", ">", "<=", "<", "~=") and parsed.local:
-        return False
-    if op == "~=" and len(parsed.raw_release) < 2:
-        return False
-    return op in ("==", "!=", "~=", ">=", ">", "<=", "<")
-
-
-def _decode_marker_str(raw_quoted: str) -> str:
-    if "\\" not in raw_quoted and raw_quoted.isprintable():
-        return raw_quoted[1:-1]
-    try:
-        decoded = ast.literal_eval(raw_quoted)
-    except (SyntaxError, ValueError) as exc:
-        raise ValueError(f"invalid quoted string in marker: {raw_quoted!r}") from exc
-    if not isinstance(decoded, str):
-        raise ValueError(f"invalid quoted string in marker: {raw_quoted!r}")
-    return decoded
-
-
-def _parse_pep508_specifiers(
-    spec: str,
-) -> tuple[str, list[tuple[str, str]], str | None, list[str]] | None:
-    """Stdlib PEP 508 parser -> (norm_pkg, [(op, ver), ...], marker_or_none, parse_errors)."""
-    head_raw, sep, marker_raw = spec.partition(";")
-    head = head_raw.strip()
-    parse_errors: list[str] = []
-    marker: str | None = None
-    if sep:
-        marker_trimmed = marker_raw.strip(" \t")
-        if not marker_trimmed:
-            parse_errors.append(f"pyproject.toml malformed empty marker in {spec!r}")
-        else:
-            marker = marker_trimmed
-    if not head:
-        return None
-    m = PEP508_HEAD_RE.match(head)
-    if not m:
-        return None
-    pkg_norm = _norm_pkg(m.group(1))
-    rest = m.group(2).strip()
-    if not rest or rest.startswith("@"):
-        return pkg_norm, [], marker, parse_errors
-    if rest.startswith("(") and rest.endswith(")"):
-        rest = rest[1:-1].strip()
-        if not rest:
-            return pkg_norm, [], marker, parse_errors
-    raw_clauses = rest.split(",")
-    # PEP 508 permits a single trailing comma at the end of a non-empty specifier list.
-    if len(raw_clauses) > 1 and raw_clauses[-1].strip() == "":
-        raw_clauses = raw_clauses[:-1]
-    clauses: list[tuple[str, str]] = []
-    for raw_clause in raw_clauses:
-        clause = raw_clause.strip()
-        if not clause:
-            parse_errors.append(
-                f"pyproject.toml malformed empty version clause for {pkg_norm}: {spec!r}"
-            )
-            continue
-        cm = PEP508_CLAUSE_RE.match(clause)
-        if not cm:
-            parse_errors.append(
-                f"pyproject.toml malformed version specifier for {pkg_norm}: {clause!r}"
-            )
-            continue
-        op, req_ver = cm.group(1), cm.group(2)
-        if not _is_valid_pep440_specifier(op, req_ver):
-            parse_errors.append(
-                f"pyproject.toml malformed version specifier for {pkg_norm}: {clause!r}"
-            )
-            continue
-        clauses.append((op, req_ver))
-    return pkg_norm, clauses, marker, parse_errors
-
-
-def _stdlib_marker_env(extra: str = "") -> dict[str, str]:
-    impl_vi = sys.implementation.version
-    impl_ver = f"{impl_vi.major}.{impl_vi.minor}.{impl_vi.micro}"
-    if impl_vi.releaselevel != "final":
-        impl_ver += f"{impl_vi.releaselevel[0]}{impl_vi.serial}"
-    py_full_ver = platform.python_version()
-    if py_full_ver.endswith("+"):
-        py_full_ver = f"{py_full_ver}local"
-    return {
-        "os_name": os.name,
-        "sys_platform": sys.platform,
-        "platform_machine": platform.machine(),
-        "platform_python_implementation": platform.python_implementation(),
-        "platform_release": platform.release(),
-        "platform_system": platform.system(),
-        "platform_version": platform.version(),
-        "python_version": ".".join(platform.python_version_tuple()[:2]),
-        "python_full_version": py_full_ver,
-        "implementation_name": sys.implementation.name,
-        "implementation_version": impl_ver,
-        "extra": extra,
+_YAML_ALLOWED_TAGS: frozenset[str] = frozenset(
+    {
+        "tag:yaml.org,2002:map",
+        "tag:yaml.org,2002:seq",
+        "tag:yaml.org,2002:str",
+        "tag:yaml.org,2002:int",
+        "tag:yaml.org,2002:float",
+        "tag:yaml.org,2002:bool",
+        "tag:yaml.org,2002:null",
     }
-
-
-def _eval_stdlib_marker(
-    marker: str,
-    *,
-    extra: str = "",
-    env: dict[str, str] | None = None,
-) -> bool:
-    """Evaluate a PEP 508 environment marker using stdlib only (no eval); raises ValueError."""
-    tokens: list[tuple[str, str]] = []
-    pos = 0
-    length = len(marker)
-    while pos < length:
-        if marker[pos] in (" ", "\t"):
-            pos += 1
-            continue
-        m = _MARKER_TOKEN_RE.match(marker, pos)
-        if not m or m.end() == pos:
-            raise ValueError(f"unexpected token in marker at position {pos}: {marker[pos:]!r}")
-        kind = m.lastgroup
-        if kind is None:
-            raise ValueError(f"invalid token in marker at position {pos}: {marker[pos:]!r}")
-        tokens.append((kind, m.group(kind)))
-        pos = m.end()
-    if not tokens:
-        raise ValueError("empty marker expression")
-
-    marker_env = _stdlib_marker_env(extra=extra)
-    if env is not None:
-        marker_env.update(env)
-    py_full = marker_env.get("python_full_version", "")
-    if py_full.endswith("+"):
-        marker_env["python_full_version"] = f"{py_full}local"
-    idx = 0
-
-    def _peek() -> tuple[str, str] | None:
-        return tokens[idx] if idx < len(tokens) else None
-
-    def _resolve_var(ident: str) -> str:
-        canonical = _MARKER_VAR_ALIASES.get(ident)
-        if canonical is None:
-            raise ValueError(f"unknown marker variable {ident!r}")
-        return canonical
-
-    def _compare(lhs_tok: tuple[str, str], op_raw: str, rhs_tok: tuple[str, str]) -> bool:
-        op = re.sub(r"[ \t]+", " ", op_raw.strip(" \t"))
-        lhs_kind, lhs_val = lhs_tok
-        rhs_kind, rhs_val = rhs_tok
-
-        if lhs_kind == "ident":
-            env_key = _resolve_var(lhs_val)
-            lhs = marker_env[env_key]
-            rhs = _resolve_var(rhs_val) if rhs_kind == "ident" else _decode_marker_str(rhs_val)
-        elif rhs_kind == "ident":
-            env_key = _resolve_var(rhs_val)
-            lhs = _decode_marker_str(lhs_val)
-            rhs = marker_env[env_key]
-        else:
-            raise ValueError(f"marker expression requires an environment variable: {marker!r}")
-
-        if env_key == "extra":
-            lhs = _norm_extra(lhs)
-            rhs = _norm_extra(rhs)
-
-        if env_key in _VERSION_MARKER_VARS and _is_valid_pep440_specifier(op, rhs):
-            return _stdlib_clause_satisfied(lhs, op, rhs)
-
-        if op == "in":
-            return lhs in rhs
-        if op == "not in":
-            return lhs not in rhs
-        if op == "==":
-            return lhs == rhs
-        if op == "!=":
-            return lhs != rhs
-        if op in ("<=", ">="):
-            return lhs == rhs
-        if op in ("<", ">"):
-            return False
-        raise ValueError(f"undefined marker comparison {op!r} on {lhs!r} and {rhs!r}")
-
-    def _parse_or() -> bool:
-        nonlocal idx
-        val = _parse_and()
-        while (tok := _peek()) is not None and tok == ("bool", "or"):
-            idx += 1
-            rhs = _parse_and()
-            val = val or rhs
-        return val
-
-    def _parse_and() -> bool:
-        nonlocal idx
-        val = _parse_expr()
-        while (tok := _peek()) is not None and tok == ("bool", "and"):
-            idx += 1
-            rhs = _parse_expr()
-            val = val and rhs
-        return val
-
-    def _parse_expr() -> bool:
-        nonlocal idx
-        tok = _peek()
-        if tok is None:
-            raise ValueError("unexpected end of marker")
-        if tok[0] == "lparen":
-            idx += 1
-            val = _parse_or()
-            close_tok = _peek()
-            if close_tok is None or close_tok[0] != "rparen":
-                raise ValueError("unclosed parenthesis in marker")
-            idx += 1
-            return val
-        if tok[0] not in ("ident", "str"):
-            raise ValueError(f"unexpected token {tok!r}")
-        lhs_tok = tok
-        idx += 1
-        op_tok = _peek()
-        if op_tok is None or op_tok[0] != "op":
-            raise ValueError(f"expected operator after {lhs_tok!r}")
-        idx += 1
-        rhs_tok = _peek()
-        if rhs_tok is None or rhs_tok[0] not in ("ident", "str"):
-            raise ValueError(f"expected value after {op_tok!r}")
-        idx += 1
-        return _compare(lhs_tok, op_tok[1], rhs_tok)
-
-    result = _parse_or()
-    if idx != len(tokens):
-        raise ValueError(f"unexpected trailing token in marker: {tokens[idx]!r}")
-    return result
-
-
-def _stdlib_clause_satisfied(lock_ver: str, op: str, req_ver: str) -> bool:
-    if op == "===":
-        req_clean = req_ver.strip()
-        if _ARBITRARY_VER_RE.fullmatch(req_clean) is None:
-            return False
-        return lock_ver.lower() == req_clean.lower()
-
-    cand = _parse_pep440_version(lock_ver)
-    if cand is None:
-        return False
-
-    req_clean = req_ver.strip()
-    if op == "==":
-        pm = _PEP440_PREFIX_RE.fullmatch(req_clean)
-        if pm:
-            prefix_epoch = int(pm.group("epoch")) if pm.group("epoch") else 0
-            prefix_release = tuple(int(part) for part in pm.group("release").split("."))
-            return _prefix_matches(cand, prefix_epoch, prefix_release)
-        spec = _parse_pep440_version(req_clean)
-        if spec is None:
-            return False
-        if cand.public_key != spec.public_key:
-            return False
-        if spec.local:
-            return cand.local == spec.local
-        return True
-
-    if op == "!=":
-        pm = _PEP440_PREFIX_RE.fullmatch(req_clean)
-        if pm:
-            prefix_epoch = int(pm.group("epoch")) if pm.group("epoch") else 0
-            prefix_release = tuple(int(part) for part in pm.group("release").split("."))
-            return not _prefix_matches(cand, prefix_epoch, prefix_release)
-        spec = _parse_pep440_version(req_clean)
-        if spec is None:
-            return False
-        if cand.public_key != spec.public_key:
-            return True
-        if spec.local:
-            return cand.local != spec.local
-        return False
-
-    spec = _parse_pep440_version(req_clean)
-    if spec is None or spec.local:
-        return False
-
-    if op == "~=":
-        if len(spec.raw_release) < 2:
-            return False
-        return cand.public_key >= spec.public_key and _prefix_matches(
-            cand, spec.epoch, spec.raw_release[:-1]
-        )
-    if op == ">=":
-        return cand.public_key >= spec.public_key
-    if op == "<=":
-        return cand.public_key <= spec.public_key
-    if op == ">":
-        if spec.dev is not None or spec.post is not None:
-            return cand.public_key > spec.public_key
-        return cand.public_key > spec.public_key and (
-            cand.epoch,
-            cand.release,
-            cand.pre,
-        ) != (spec.epoch, spec.release, spec.pre)
-    if op == "<":
-        if spec.pre is None and spec.dev is None:
-            # PEP 440 <V excludes pre/dev releases of V when V is not a pre-release.
-            bound_pre_key = (-1, 0, 0) if spec.post is None else (1, 0, 0)
-            bound_post_key = (-1, 0) if spec.post is None else (0, spec.post)
-            bound_key = (spec.epoch, spec.release, bound_pre_key, bound_post_key, (0, 0))
-            return cand.public_key < bound_key
-        return cand.public_key < spec.public_key
-    return False
+)
+_STRICT_CI_ROOT_KEYS: frozenset[str] = frozenset(
+    {"name", "on", "concurrency", "permissions", "env", "jobs"}
+)
+_STRICT_CI_JOB_KEYS: frozenset[str] = frozenset(
+    {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
+)
+_STRICT_CI_STEP_KEYS: frozenset[str] = frozenset({"name", "uses", "with", "env", "shell", "run"})
 
 
 def _format_clause_error(norm_name: str, lock_ver: str, op: str, req_ver: str) -> str:
@@ -533,34 +85,40 @@ def _format_clause_error(norm_name: str, lock_ver: str, op: str, req_ver: str) -
 
 
 def _norm_pkg(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+    return canonicalize_name(name.strip())
 
 
-def _norm_extra(name: str) -> str:
-    # PEP 685: normalize case and [-_.] runs WITHOUT stripping whitespace inside literals.
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-def _semver_key(
-    ver: str,
-) -> tuple[int, tuple[int, ...], tuple[int, int, int], tuple[int, int], tuple[int, int]]:
-    parsed = _parse_pep440_version(ver)
-    if parsed is not None:
-        return parsed.public_key
-
-    cleaned = ver.strip()
-    stripped = cleaned.lstrip("v")
+def _fallback_version_key(ver: str) -> tuple[tuple[int, ...], tuple[int, int]]:
+    stripped = ver.strip().lstrip("v")
     pre_match = PRERELEASE_RE.search(stripped)
     if pre_match:
         base_str = stripped[: pre_match.start()]
-        pre_str = stripped[pre_match.start() :]
-        pre_nums = tuple(int(n) for n in re.findall(r"[0-9]+", pre_str)[:4])
-        pre_key = (0, 2, pre_nums[0] if pre_nums else 0)
+        pre_nums = [int(n) for n in re.findall(r"[0-9]+", stripped[pre_match.start() :])[:4]]
+        pre_key = (0, pre_nums[0] if pre_nums else 0)
     else:
         base_str = stripped
-        pre_key = (1, 0, 0)
-    release = _strip_trailing_zeros(tuple(int(n) for n in re.findall(r"[0-9]+", base_str)[:4]))
-    return (0, release, pre_key, (-1, 0), (1, 0))
+        pre_key = (1, 0)
+    rel = [int(n) for n in re.findall(r"[0-9]+", base_str)[:4]]
+    while rel and rel[-1] == 0:
+        rel.pop()
+    return tuple(rel), pre_key
+
+
+def _compare_versions(latest: str, pinned: str) -> str:
+    try:
+        latest_v, pinned_v = Version(latest.strip()), Version(pinned.strip())
+    except InvalidVersion:
+        latest_k, pinned_k = _fallback_version_key(latest), _fallback_version_key(pinned)
+        if latest_k > pinned_k:
+            return "drift-available"
+        if pinned_k > latest_k:
+            return "ahead"
+        return "current"
+    if latest_v > pinned_v:
+        return "drift-available"
+    if pinned_v > latest_v:
+        return "ahead"
+    return "current"
 
 
 def _https_get_json(url: str, headers: dict[str, str] | None = None, timeout: float = 15.0) -> Any:
@@ -624,19 +182,72 @@ def parse_pinned_actions_table(
     return registered, errors
 
 
-def _unquote_yaml_scalar(raw: str) -> str:
-    val = raw.strip()
-    if not val:
+class _WorkflowSafeLoader(yaml.SafeLoader):
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self.saw_anchor = False
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        if self.check_event(yaml.AliasEvent):
+            self.saw_anchor = True
+        else:
+            ev = self.peek_event()
+            if getattr(ev, "anchor", None) is not None:
+                self.saw_anchor = True
+        return super().compose_node(parent, index)
+
+
+def _node_line(node: yaml.Node) -> int:
+    return node.start_mark.line + 1 if node.start_mark is not None else 0
+
+
+def _node_map(node: yaml.MappingNode) -> dict[str, yaml.Node]:
+    return {k.value: v for k, v in node.value if isinstance(k, yaml.ScalarNode)}
+
+
+def _validate_yaml_node(node: yaml.Node, *, strict_ci: bool) -> None:
+    if node.tag not in _YAML_ALLOWED_TAGS:
+        raise ValueError(f"unsupported YAML tag {node.tag!r} at line {_node_line(node)}")
+    if isinstance(node, yaml.MappingNode):
+        seen: set[str] = set()
+        for k_node, v_node in node.value:
+            if not isinstance(k_node, yaml.ScalarNode):
+                raise ValueError(f"non-scalar YAML key at line {_node_line(k_node)}")
+            if k_node.value == "<<" or k_node.tag == "tag:yaml.org,2002:merge":
+                raise ValueError(f"unsupported YAML merge key at line {_node_line(k_node)}")
+            if strict_ci and k_node.style is not None:
+                raise ValueError(f"quoted CI mapping key at line {_node_line(k_node)}")
+            folded = k_node.value.casefold()
+            if folded in seen:
+                raise ValueError(f"duplicate YAML field at line {_node_line(k_node)}")
+            seen.add(folded)
+            _validate_yaml_node(v_node, strict_ci=strict_ci)
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            _validate_yaml_node(item, strict_ci=strict_ci)
+
+
+def _inline_comment(lines: list[str], scalar: yaml.ScalarNode) -> str:
+    sm, em = scalar.start_mark, scalar.end_mark
+    if sm is None or em is None or sm.line != em.line or em.line >= len(lines):
         return ""
-    if val[0] in ("'", '"'):
-        q = val[0]
-        end = val.find(q, 1)
-        if end != -1:
-            return val[1:end]
-        return val.strip(q)
-    if " #" in val:
-        val = val.split(" #", 1)[0].rstrip()
-    return val
+    tail = lines[em.line][em.column :].strip()
+    return tail[1:].strip() if tail.startswith("#") else ""
+
+
+def _scalar_mapping(node: yaml.Node, *, strict_ci: bool, label: str) -> dict[str, str]:
+    if isinstance(node, yaml.ScalarNode) and node.tag == "tag:yaml.org,2002:null":
+        if strict_ci:
+            raise ValueError(f"empty CI {label} block at line {_node_line(node)}")
+        return {}
+    if not isinstance(node, yaml.MappingNode):
+        raise ValueError(f"expected mapping for {label} at line {_node_line(node)}")
+    out: dict[str, str] = {}
+    for k_node, v_node in node.value:
+        if not isinstance(k_node, yaml.ScalarNode) or not isinstance(v_node, yaml.ScalarNode):
+            raise ValueError(f"expected scalar entry in {label} at line {_node_line(k_node)}")
+        out[k_node.value] = v_node.value
+    return out
 
 
 def parse_workflow_steps(
@@ -644,12 +255,10 @@ def parse_workflow_steps(
     *,
     strict_ci: bool = False,
 ) -> tuple[list[dict[str, Any]], list[tuple[int, str, str, str]]]:
-    """Pure-stdlib GitHub Actions job/step parser for Action inputs and literal run blocks."""
+    """PyYAML-backed GitHub Actions job/step parser for Action inputs and literal run blocks."""
     steps: list[dict[str, Any]] = []
     uses_entries: list[tuple[int, str, str, str]] = []
 
-    # Linux provisions actionlint. macOS runs parity before mise, and the
-    # weekly job runs bare Python, so neither can require the executable.
     actionlint = shutil.which("actionlint") if strict_ci else None
     if actionlint:
         try:
@@ -663,213 +272,130 @@ def parse_workflow_steps(
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("actionlint rejected CI workflow or could not run") from exc
-    bare_keys: dict[int, set[str]] = {}
-    root_key = ""
-    root_env: dict[str, str] = {}
-    in_jobs = False
-    job_indent: int | None = None
-    current_job: str | None = None
-    in_steps = False
-    steps_indent: int | None = None
-    step_indent: int | None = None
-    current_step: dict[str, Any] | None = None
-    sub_block: str | None = None
-    sub_indent: int | None = None
-    block_scalar_indent: int | None = None
-    run_lines: list[str] | None = None
 
-    for lineno, raw_line in enumerate(wf_text.splitlines(), start=1):
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            if (
-                strict_ci
-                and run_lines is not None
-                and stripped.startswith("#")
-                and block_scalar_indent is not None
-                and len(raw_line) - len(raw_line.lstrip()) > block_scalar_indent
-            ):
-                run_lines.append(stripped)
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
+    loader = _WorkflowSafeLoader(wf_text)
+    try:
+        root = loader.get_single_node()
+    except yaml.YAMLError as exc:
+        raise ValueError(f"invalid workflow YAML: {exc}") from exc
+    finally:
+        loader.dispose()
 
-        if block_scalar_indent is not None:
-            if indent > block_scalar_indent:
-                if run_lines is not None:
-                    run_lines.append(stripped)
-                continue
-            block_scalar_indent = None
-            run_lines = None
+    if not isinstance(root, yaml.MappingNode):
+        raise ValueError("expected YAML mapping at workflow root")
+    if loader.saw_anchor:
+        raise ValueError("unsupported YAML anchor or alias in workflow")
+    _validate_yaml_node(root, strict_ci=strict_ci)
 
+    raw_lines = wf_text.splitlines()
+    root_map = _node_map(root)
+    if strict_ci:
+        extra_root = set(root_map) - _STRICT_CI_ROOT_KEYS
+        if extra_root:
+            raise ValueError(f"unsupported CI root field(s): {sorted(extra_root)}")
+        env_node = root_map.get("env")
+        root_env = (
+            _scalar_mapping(env_node, strict_ci=True, label="env") if env_node is not None else {}
+        )
+        if root_env != {"PYTHONDONTWRITEBYTECODE": "1"}:
+            raise ValueError("unexpected workflow-level CI environment")
+
+    jobs_node = root_map.get("jobs")
+    if not isinstance(jobs_node, yaml.MappingNode):
         if strict_ci:
-            # Weekly parity runs on bare Python. Only admit the CI file's block
-            # mappings, plain keys and block steps. Never ignore unknown syntax.
-            is_step = indent == 6 and stripped.startswith(("- name: ", "- uses: ", "- run: "))
-            field = _YAML_KV_RE.fullmatch(stripped[2:] if is_step else stripped)
-            if not field or indent % 2:
-                raise ValueError(f"unsupported CI mapping at line {lineno}")
-            key, value = field.groups()
-            if not actionlint:
-                # In the bare subset, "- key:" belongs to the mapping two
-                # columns past the dash, just like the rest of that step.
-                while bare_keys and max(bare_keys) > indent:
-                    bare_keys.pop(max(bare_keys))
-                keys = bare_keys.setdefault(indent + 2 if is_step else indent, set())
-                if key.casefold() in keys:
-                    raise ValueError(f"duplicate CI field at line {lineno}")
-                keys.add(key.casefold())
-            if indent == 0:
-                root_key = key
-            elif root_key == "env":
-                if indent != 2:
-                    raise ValueError(f"unsupported CI environment at line {lineno}")
-                root_env[key] = _unquote_yaml_scalar(value)
-            if (
-                key == "defaults"
-                or value.startswith(("&", "*", "!"))
-                or (value.startswith(("{", "[")) and value not in {"{}", "[main]"})
-                or (key in {"env", "with", "steps"} and value)
-                or (
-                    in_jobs
-                    and (
-                        (indent == 2 and value)
-                        or (
-                            indent == 4
-                            and key
-                            not in {"name", "runs-on", "timeout-minutes", "permissions", "steps"}
-                        )
-                        or (indent == 6 and not is_step and key != "contents")
-                        or (indent == 8 and key not in {"uses", "with", "env", "shell", "run"})
-                        or indent > 10
-                    )
-                )
-            ):
-                raise ValueError(f"unsupported CI field at line {lineno}")
+            raise ValueError("missing CI jobs mapping")
+        return steps, uses_entries
 
-        if indent == 0:
-            if re.match(r"^jobs:\s*(?:#.*)?$", stripped):
-                in_jobs = True
-                job_indent = None
-                current_job = None
-                in_steps = False
-                steps_indent = None
-                step_indent = None
-                current_step = None
-                sub_block = None
-                sub_indent = None
-            elif re.match(r"^[A-Za-z0-9_.-]+:", stripped):
-                in_jobs = False
-                job_indent = None
-                current_job = None
-                in_steps = False
-                steps_indent = None
-                step_indent = None
-                current_step = None
-                sub_block = None
-                sub_indent = None
-            if _YAML_BLOCK_SCALAR_RE.match(stripped):
-                block_scalar_indent = indent
+    for job_k, job_v in jobs_node.value:
+        if not isinstance(job_k, yaml.ScalarNode) or not isinstance(job_v, yaml.MappingNode):
+            if strict_ci:
+                raise ValueError(f"unsupported CI job at line {_node_line(job_k)}")
+            continue
+        job_name = job_k.value
+        job_map = _node_map(job_v)
+        if strict_ci:
+            extra_job = set(job_map) - _STRICT_CI_JOB_KEYS
+            if extra_job:
+                raise ValueError(f"unsupported CI job field(s) in {job_name}: {sorted(extra_job)}")
+            perm_node = job_map.get("permissions")
+            if isinstance(perm_node, yaml.MappingNode):
+                perm_keys = {k.value for k, _ in perm_node.value if isinstance(k, yaml.ScalarNode)}
+                if perm_keys - {"contents"}:
+                    raise ValueError(
+                        f"unsupported CI permissions in {job_name}: {sorted(perm_keys)}"
+                    )
+            elif perm_node is not None:
+                raise ValueError(f"unsupported CI permissions in {job_name}")
+
+        job_uses = job_map.get("uses")
+        if isinstance(job_uses, yaml.ScalarNode) and job_uses.value.strip():
+            uses_entries.append(
+                (
+                    _node_line(job_uses),
+                    job_name,
+                    job_uses.value.strip(),
+                    _inline_comment(raw_lines, job_uses),
+                )
+            )
+
+        steps_node = job_map.get("steps")
+        if not isinstance(steps_node, yaml.SequenceNode):
+            if strict_ci:
+                raise ValueError(f"missing CI steps sequence in {job_name}")
             continue
 
-        if in_jobs:
-            if job_indent is None and re.match(r"^[A-Za-z0-9_-]+:\s*(?:#.*)?$", stripped):
-                job_indent = indent
-            if job_indent is not None and indent == job_indent:
-                jm = re.match(r"^([A-Za-z0-9_-]+):\s*(?:#.*)?$", stripped)
-                if jm:
-                    current_job = jm.group(1)
-                    in_steps = False
-                    steps_indent = None
-                    step_indent = None
-                    current_step = None
-                    sub_block = None
-                    sub_indent = None
-                    continue
-
-            if current_job is not None and job_indent is not None and indent > job_indent:
-                if not in_steps and re.match(r"^steps:\s*(?:#.*)?$", stripped):
-                    in_steps = True
-                    steps_indent = indent
-                    step_indent = None
-                    current_step = None
-                    sub_block = None
-                    sub_indent = None
-                    continue
-                if in_steps and steps_indent is not None and indent <= steps_indent:
-                    in_steps = False
-                    steps_indent = None
-                    step_indent = None
-                    current_step = None
-                    sub_block = None
-                    sub_indent = None
-
-        effective_indent = indent
-        effective_stripped = stripped
-        if (
-            in_steps
-            and (stripped.startswith("- ") or stripped == "-")
-            and (step_indent is None or indent == step_indent)
-        ):
-            step_indent = indent
-            current_step = {
-                "job": current_job or "<workflow>",
-                "lineno": lineno,
+        for step_node in steps_node.value:
+            if not isinstance(step_node, yaml.MappingNode):
+                if strict_ci:
+                    raise ValueError(f"unsupported CI step at line {_node_line(step_node)}")
+                continue
+            step_map = _node_map(step_node)
+            if strict_ci:
+                extra_step = set(step_map) - _STRICT_CI_STEP_KEYS
+                if extra_step:
+                    raise ValueError(
+                        f"unsupported CI step field(s) at line {_node_line(step_node)}: "
+                        f"{sorted(extra_step)}"
+                    )
+            step: dict[str, Any] = {
+                "job": job_name,
+                "lineno": _node_line(step_node),
                 "uses_lineno": None,
                 "uses_target": None,
                 "uses_comment": "",
                 "with": {},
                 "env": {},
             }
-            steps.append(current_step)
-            sub_block = None
-            sub_indent = None
-            effective_stripped = stripped[1:].strip()
-            effective_indent = indent + 2
-            if not effective_stripped:
-                continue
+            for field in ("name", "shell", "if", "continue-on-error"):
+                val_node = step_map.get(field)
+                if isinstance(val_node, yaml.ScalarNode):
+                    step[field] = val_node.value
+            if "with" in step_map:
+                step["with"] = _scalar_mapping(step_map["with"], strict_ci=strict_ci, label="with")
+            if "env" in step_map:
+                step["env"] = _scalar_mapping(step_map["env"], strict_ci=strict_ci, label="env")
+            uses_node = step_map.get("uses")
+            if uses_node is not None:
+                if not isinstance(uses_node, yaml.ScalarNode):
+                    raise ValueError(f"unsupported uses field at line {_node_line(uses_node)}")
+                if uses_node.value.strip():
+                    uses_lineno = _node_line(uses_node)
+                    target = uses_node.value.strip()
+                    comment = _inline_comment(raw_lines, uses_node)
+                    uses_entries.append((uses_lineno, job_name, target, comment))
+                    step["uses_lineno"] = uses_lineno
+                    step["uses_target"] = target
+                    step["uses_comment"] = comment
+            run_node = step_map.get("run")
+            if run_node is not None:
+                if not isinstance(run_node, yaml.ScalarNode):
+                    raise ValueError(f"unsupported run field at line {_node_line(run_node)}")
+                if strict_ci and run_node.style not in (None, "|"):
+                    raise ValueError(f"unsupported CI run style at line {_node_line(run_node)}")
+                if run_node.style == "|":
+                    step["run"] = [ln.strip() for ln in run_node.value.splitlines() if ln.strip()]
+            steps.append(step)
 
-        um = USES_RE.match(raw_line)
-        if um:
-            target = um.group(1).strip()
-            comment = (um.group(2) or "").strip()
-            uses_entries.append((lineno, current_job or "<workflow>", target, comment))
-            if current_step is not None:
-                current_step["uses_lineno"] = lineno
-                current_step["uses_target"] = target
-                current_step["uses_comment"] = comment
-            continue
-
-        if current_step is not None:
-            if sub_block is not None and sub_indent is not None:
-                if effective_indent <= sub_indent:
-                    sub_block = None
-                    sub_indent = None
-                else:
-                    kv = _YAML_KV_RE.match(effective_stripped)
-                    if kv:
-                        current_step[sub_block][kv.group(1)] = _unquote_yaml_scalar(kv.group(2))
-                    if _YAML_BLOCK_SCALAR_RE.match(effective_stripped):
-                        block_scalar_indent = effective_indent
-                    continue
-
-            sub_m = re.match(r"^(with|env):\s*(?:#.*)?$", effective_stripped)
-            if sub_m:
-                sub_block = sub_m.group(1)
-                sub_indent = effective_indent
-                continue
-
-            if step_indent is not None and effective_indent == step_indent + 2:
-                kv = _YAML_KV_RE.match(effective_stripped)
-                if kv and kv.group(1) == "run" and re.fullmatch(r"\|-?(?:\s+#.*)?", kv.group(2)):
-                    run_lines = []
-                    current_step["run"] = run_lines
-                elif kv and kv.group(1) in ("name", "shell", "if", "continue-on-error"):
-                    current_step[kv.group(1)] = _unquote_yaml_scalar(kv.group(2))
-
-        if _YAML_BLOCK_SCALAR_RE.match(effective_stripped):
-            block_scalar_indent = effective_indent
-
-    if strict_ci and root_env != {"PYTHONDONTWRITEBYTECODE": "1"}:
-        raise ValueError("unexpected workflow-level CI environment")
     return steps, uses_entries
 
 
@@ -1006,80 +532,35 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
             if isinstance(specs, list):
                 dep_entries.extend((spec, "") for spec in specs)
 
-    packaging_req = _PackagingRequirement if _HAS_PACKAGING else None
-    invalid_req = _InvalidRequirement if _HAS_PACKAGING else None
-    invalid_ver = _InvalidVersion if _HAS_PACKAGING else None
-    undefined_cmp = _UndefinedComparison if _HAS_PACKAGING else None
-    undefined_env = _UndefinedEnvironmentName if _HAS_PACKAGING else None
-    use_packaging = (
-        packaging_req is not None
-        and invalid_req is not None
-        and invalid_ver is not None
-        and undefined_cmp is not None
-        and undefined_env is not None
-    )
-
     active_pkg_specs: dict[str, list[Any]] = {}
-    active_stdlib_bounds: dict[str, list[tuple[str, str]]] = {}
     for spec, extra_name in dep_entries:
         if not isinstance(spec, str):
             continue
-        if (
-            use_packaging
-            and packaging_req is not None
-            and invalid_req is not None
-            and undefined_cmp is not None
-            and undefined_env is not None
-        ):
+        try:
+            req = Requirement(spec)
+        except InvalidRequirement as exc:
+            errors.append(f"pyproject.toml malformed requirement {spec!r}: {exc}")
+            continue
+        pkg_norm = _norm_pkg(req.name)
+        has_wildcard_eq = False
+        for sp in req.specifier:
+            if sp.operator == "==" and "*" in sp.version:
+                errors.append(
+                    f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={sp.version}"
+                )
+                has_wildcard_eq = True
+        if has_wildcard_eq:
+            continue
+        if req.marker is not None:
             try:
-                req = packaging_req(spec)
-            except invalid_req as exc:
-                errors.append(f"pyproject.toml malformed requirement {spec!r}: {exc}")
+                marker_env = {"extra": extra_name, "platform_release": platform.release()}
+                marker_active = req.marker.evaluate(marker_env)
+            except (UndefinedComparison, UndefinedEnvironmentName) as exc:
+                errors.append(f"pyproject.toml invalid marker in {spec!r}: {exc}")
                 continue
-            pkg_norm = _norm_pkg(req.name)
-            has_wildcard_eq = False
-            for sp in req.specifier:
-                if sp.operator == "==" and "*" in sp.version:
-                    errors.append(
-                        f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={sp.version}"
-                    )
-                    has_wildcard_eq = True
-            if has_wildcard_eq:
+            if not marker_active:
                 continue
-            if req.marker is not None:
-                try:
-                    marker_active = req.marker.evaluate({"extra": extra_name})
-                except (undefined_cmp, undefined_env) as exc:
-                    errors.append(f"pyproject.toml invalid marker in {spec!r}: {exc}")
-                    continue
-                if not marker_active:
-                    continue
-            active_pkg_specs.setdefault(pkg_norm, []).extend(req.specifier)
-        else:
-            parsed = _parse_pep508_specifiers(spec)
-            if parsed is None:
-                errors.append(f"pyproject.toml malformed requirement {spec!r}")
-                continue
-            pkg_norm, clauses, marker, parse_errors = parsed
-            errors.extend(parse_errors)
-            has_wildcard_eq = False
-            for op, req_ver in clauses:
-                if op == "==" and "*" in req_ver:
-                    errors.append(
-                        f"pyproject.toml wildcard exact pin not allowed: {pkg_norm}=={req_ver}"
-                    )
-                    has_wildcard_eq = True
-            if has_wildcard_eq:
-                continue
-            if marker is not None:
-                try:
-                    marker_active = _eval_stdlib_marker(marker, extra=extra_name)
-                except ValueError as exc:
-                    errors.append(f"pyproject.toml invalid marker in {spec!r}: {exc}")
-                    continue
-                if not marker_active:
-                    continue
-            active_stdlib_bounds.setdefault(pkg_norm, []).extend(clauses)
+        active_pkg_specs.setdefault(pkg_norm, []).extend(req.specifier)
 
     for key, p in sorted(pins.items()):
         pypi_pkg = p.get("pypi_package")
@@ -1094,24 +575,16 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                     f"uv.lock {norm_name}=={lock_ver} != "
                     f"UPSTREAM_MAP [pins.{key}].version={pinned_ver}"
                 )
-            if use_packaging and invalid_ver is not None:
-                specs_for_pkg = active_pkg_specs.get(norm_name, [])
-                for sp in specs_for_pkg:
-                    try:
-                        matched = sp.contains(lock_ver, prereleases=True)
-                    except invalid_ver:
-                        matched = False
-                    if not matched:
-                        errors.append(
-                            _format_clause_error(norm_name, lock_ver, sp.operator, sp.version)
-                        )
-            else:
-                for op, req_ver in active_stdlib_bounds.get(norm_name, []):
-                    if not _stdlib_clause_satisfied(lock_ver, op, req_ver):
-                        errors.append(_format_clause_error(norm_name, lock_ver, op, req_ver))
-        elif (use_packaging and norm_name in active_pkg_specs) or (
-            not use_packaging and norm_name in active_stdlib_bounds
-        ):
+            for sp in active_pkg_specs.get(norm_name, []):
+                try:
+                    matched = sp.contains(lock_ver, prereleases=True)
+                except InvalidVersion:
+                    matched = False
+                if not matched:
+                    errors.append(
+                        _format_clause_error(norm_name, lock_ver, sp.operator, sp.version)
+                    )
+        elif norm_name in active_pkg_specs:
             errors.append(
                 f"uv.lock missing pyproject.toml-pinned pypi_package {norm_name!r} "
                 f"(declared in UPSTREAM_MAP [pins.{key}])"
@@ -1244,6 +717,7 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
     workflow_names = {wf.name for wf in workflow_files}
     observed_action_workflows: dict[str, set[str]] = {}
     ci_steps: list[dict[str, Any]] = []
+    weekly_steps: list[dict[str, Any]] | None = None
 
     for wf in workflow_files:
         try:
@@ -1251,9 +725,12 @@ def check_parity(repo_root: Path) -> tuple[list[str], dict[str, dict[str, Any]]]
                 wf.read_text(encoding="utf-8"), strict_ci=wf.name == "ci.yml"
             )
         except ValueError as exc:
-            return [f"ci.yml linux-gates gitleaks: {exc}"], pins
+            prefix = "ci.yml linux-gates gitleaks" if wf.name == "ci.yml" else wf.name
+            return [f"{prefix}: {exc}"], pins
         if wf.name == "ci.yml":
             ci_steps = wf_steps
+        elif wf.name == "weekly-upstream-drift.yml":
+            weekly_steps = wf_steps
         for lineno, job_label, target, raw_comment in uses_entries:
             if target.startswith("./") or target.startswith("docker://"):
                 continue
@@ -1434,6 +911,34 @@ exit "$failed"'''.replace("VERSION", pins["gitleaks"]["version"])
                 f".github/workflows/ci.yml missing expected tool-pinning step for "
                 f"{action_repo} ({section}.{field}={expected_val!r})"
             )
+
+    if weekly_steps is not None:
+        weekly_uv = [
+            s
+            for s in weekly_steps
+            if isinstance(s.get("uses_target"), str)
+            and s["uses_target"].split("@", 1)[0] == "astral-sh/setup-uv"
+        ]
+        if not weekly_uv:
+            errors.append(
+                ".github/workflows/weekly-upstream-drift.yml: missing required "
+                "astral-sh/setup-uv step with Linux with.checksum"
+            )
+        for step in weekly_uv:
+            actual_ver = step.get("with", {}).get("version")
+            if actual_ver != str(pins["uv"]["version"]):
+                errors.append(
+                    f"weekly-upstream-drift.yml:{step['uses_lineno']} (job {step['job']}): "
+                    f"astral-sh/setup-uv with.version={actual_ver!r} != UPSTREAM_MAP [pins.uv] "
+                    f"expected {str(pins['uv']['version'])!r}"
+                )
+            actual_sha = step.get("with", {}).get("checksum")
+            if actual_sha != expected_uv_checksums["linux-gates"]:
+                errors.append(
+                    f"weekly-upstream-drift.yml:{step['uses_lineno']} (job {step['job']}): "
+                    f"astral-sh/setup-uv with.checksum={actual_sha!r} != expected "
+                    f"{expected_uv_checksums['linux-gates']!r}"
+                )
 
     return errors, pins
 
@@ -1782,14 +1287,7 @@ def run_online_checks(
         if authoritative_latest is None:
             status = "lookup-failed"
         else:
-            latest_key = _semver_key(authoritative_latest)
-            pinned_key = _semver_key(norm_pinned)
-            if latest_key > pinned_key:
-                status = "drift-available"
-            elif pinned_key > latest_key:
-                status = "ahead"
-            else:
-                status = "current"
+            status = _compare_versions(authoritative_latest, norm_pinned)
 
         release_age_days, cooldown_cleared, cooldown_clears_at = _evaluate_cooldown(
             published_at, cooldown_days=cooldown_days, now=check_now

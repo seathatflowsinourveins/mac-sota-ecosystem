@@ -35,6 +35,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+          checksum: "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync locked dev environment
+        run: uv sync --locked --group dev --no-progress
+
       # Reports are written before the gate exits: 3 for a lifecycle negative, which fails the
       # job; an inconclusive verdict stays green with a visible warning annotation. The upload
       # below runs on failure too, so both reports are retained.
@@ -45,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/check_upstream_drift.py \
+          uv run --no-sync python scripts/check_upstream_drift.py \
             --check-parity \
             --online \
             --lifecycle-gate negative \
