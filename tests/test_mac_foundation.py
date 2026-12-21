@@ -4207,6 +4207,8 @@ def test_doctor_verifies_exact_codebase_memory_mcp_version(tmp_path: Path) -> No
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.10\\n'\n",
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.11.0\\n'\n",
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1-dirty\\n'\n",
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.13.00\\n'\n",
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.13.0-dirty\\n'\n",
         "#!/usr/bin/env bash\nexit 1\n",
     ):
         cbm.write_text(bad_script, encoding="utf-8")
