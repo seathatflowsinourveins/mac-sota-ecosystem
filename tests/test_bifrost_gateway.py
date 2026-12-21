@@ -42,7 +42,12 @@ def run_installer(home, function, *, fixture_digest=None, fetch=None):
     )
     return subprocess.run(
         ["/bin/bash", str(runner), "--dry-run"],
-        env={"HOME": str(home), "TEST_ROOT": str(ROOT), "PATH": f"{prefix}:{os.defpath}"},
+        env={
+            "HOME": str(home),
+            "TMPDIR": str(home),
+            "TEST_ROOT": str(ROOT),
+            "PATH": f"{prefix}:{os.defpath}",
+        },
         text=True,
         capture_output=True,
     )
