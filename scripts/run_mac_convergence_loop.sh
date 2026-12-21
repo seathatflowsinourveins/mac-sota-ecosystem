@@ -191,8 +191,8 @@ if [ -n "${MAC_CONVERGENCE_CLAUDE_MODEL:-}" ]; then
 elif [ "${ROLE}" = "audit" ]; then
   CLAUDE_MODEL="sonnet"
 else
-  # Default routine Claude authoring to Opus 5.5; <= 50% weekly budget cap governs Fable 5.2 alone.
-  CLAUDE_MODEL="claude-opus-5-5"
+  # Default routine Claude authoring to Opus 5.6; <= 50% weekly budget cap governs Fable 5.2 alone.
+  CLAUDE_MODEL="claude-opus-5-6"
 fi
 
 if [ -n "${MAC_CONVERGENCE_CLAUDE_MAX_TURNS:-}" ]; then
@@ -359,7 +359,7 @@ resolve_python() {
 
 PYTHON_BIN="$(resolve_python)"
 
-GOVERNED_CLAUDE_DEFAULT_MODEL="claude-opus-5-5"
+GOVERNED_CLAUDE_DEFAULT_MODEL="claude-opus-5-6"
 GOVERNED_CLAUDE_FABLE_MODEL="claude-fable-5-2"
 GOVERNED_FABLE_CAP_SCOPE="fable_only"
 GOVERNED_FABLE_WEEKLY_CAP_PCT="50"
@@ -614,7 +614,7 @@ enforce_claude_budget_guardrail() {
     GUARDRAIL_EXPANSION_ACTIVE="0"
   fi
 
-  # <= 50% weekly budget cap applies strictly to Fable (claude-fable-5-2 alone), NOT claude-opus-5-5.
+  # <= 50% weekly budget cap applies strictly to Fable (claude-fable-5-2 alone), NOT claude-opus-5-6/claude-sonnet-5-6.
   # Explicit bounded MAC_CONVERGENCE_FABLE_WEEKLY_PCT check ALWAYS applies even when MAC_CONVERGENCE_ADMISSION_CMD is nonempty.
   if [ "${is_fable}" -eq 1 ]; then
     if [ "${weekly_pct_provided}" -ne 1 ]; then

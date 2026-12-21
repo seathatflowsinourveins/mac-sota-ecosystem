@@ -759,14 +759,14 @@ rules_cfg = upstream_cfg.get("rules", {})
 claude_tpl_path = repo_root / "core" / "runtime-configs" / "claude-settings.json"
 if (repo_root / "core" / "runtime-configs").is_dir() or claude_tpl_path.exists():
     claude_tpl = json.loads(claude_tpl_path.read_text(encoding="utf-8"))
-    if claude_tpl.get("model") != "claude-opus-5-5" or claude_tpl.get("model") == "claude-fable-5-2":
+    if claude_tpl.get("model") != "claude-opus-5-6" or claude_tpl.get("model") == "claude-fable-5-2":
         errors.append(
-            f"M2: core/runtime-configs/claude-settings.json default model must be 'claude-opus-5-5' (got {claude_tpl.get('model')!r})"
+            f"M2: core/runtime-configs/claude-settings.json default model must be 'claude-opus-5-6' (got {claude_tpl.get('model')!r})"
         )
     if claude_tpl.get("fastMode") is not False:
         errors.append("M2: core/runtime-configs/claude-settings.json fastMode must be false")
-if rules_cfg.get("claude_default_model") != "claude-opus-5-5":
-    errors.append("M2: UPSTREAM_MAP.toml rules.claude_default_model must be 'claude-opus-5-5'")
+if rules_cfg.get("claude_default_model") != "claude-opus-5-6":
+    errors.append("M2: UPSTREAM_MAP.toml rules.claude_default_model must be 'claude-opus-5-6'")
 claude_fable_model = rules_cfg.get("claude_fable_model")
 if not isinstance(claude_fable_model, str) or not claude_fable_model.strip() or _RETIRING_MODEL_RE.search(claude_fable_model):
     errors.append(f"M2: UPSTREAM_MAP.toml rules.claude_fable_model invalid ({claude_fable_model!r})")

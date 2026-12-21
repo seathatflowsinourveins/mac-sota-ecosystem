@@ -435,6 +435,8 @@ def test_retiring_model_matcher_rejects_legacy_counterexamples(legacy_model: str
         "gemini-4-carbon",
         "gemini-embedding-2",
         "gpt-6.3-astra",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
         "claude-fable-5-2",
@@ -727,6 +729,17 @@ def test_dec16_sota_cli_versions_and_feature_parity() -> None:
             "/swarm",
         ):
             assert tok.lower() in text_lower, f"missing token {tok!r}"
+    for tok in ("2.1.354", "claude-opus-5-6", "claude-sonnet-5-6"):
+        assert tok.lower() in review_md.lower(), f"REVIEW.md missing token {tok!r}"
+    upstream = _load_upstream_cfg()
+    claude_entry = next(
+        row
+        for row in upstream["non_osi_opt_in_boundaries"]["entries"]
+        if row["name"] == "Claude Code"
+    )
+    assert claude_entry["version"] == "2.1.337 (Mac live 2.1.354)"
+    assert "claude-opus-5-6" in claude_entry["boundary"]
+    assert "claude-sonnet-5-6" in claude_entry["boundary"]
     assert "/eval-builder" in adr5 and "--bare" in adr5
 
 
@@ -738,17 +751,19 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
             encoding="utf-8"
         )
     )
-    assert claude_cfg["model"] == "claude-opus-5-5"
+    assert claude_cfg["model"] == "claude-opus-5-6"
     assert claude_cfg["fastMode"] is False
     assert claude_cfg["effortLevel"] == "xhigh"
-    assert claude_cfg["fallbackModel"] == ["sonnet"]
+    assert claude_cfg["fallbackModel"] == ["claude-sonnet-5-6", "sonnet"]
+    assert claude_cfg["modelSettings"]["claude-opus-5-6"]["effortLevel"] == "xhigh"
+    assert claude_cfg["modelSettings"]["claude-sonnet-5-6"]["effortLevel"] == "high"
     assert claude_cfg["modelSettings"]["claude-opus-5-5"]["effortLevel"] == "xhigh"
     assert "claude-fable-5-2" in claude_cfg["modelSettings"]
 
     upstream = _load_upstream_cfg()
     assert upstream["verified_date"] == "2026-12-19"
     rules = upstream["rules"]
-    assert rules["claude_default_model"] == "claude-opus-5-5"
+    assert rules["claude_default_model"] == "claude-opus-5-6"
     assert rules["claude_fable_model"] == "claude-fable-5-2"
     assert rules["claude_fable_weekly_cap_scope"] == "fable_only"
     assert rules["claude_fable_weekly_cap_pct"] == 50
@@ -827,13 +842,22 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
             check=False,
         )
 
-    # 1. Default routine launch uses claude-opus-5-5 cleanly (0% Fable burn).
+    # 1. Default routine launch uses claude-opus-5-6 cleanly (0% Fable burn).
     res_def = run_loop()
     assert res_def.returncode == 0, res_def.stdout + res_def.stderr
 
-    # 2. High Opus weekly usage on default claude-opus-5-5 SUCCEEDS (cap is Fable-only).
+    # 2. High weekly usage on Opus 5.6 and Sonnet 5.6 SUCCEEDS (cap is Fable-only).
     res_opus_high_pct = run_loop({"MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT": "85"})
     assert res_opus_high_pct.returncode == 0, res_opus_high_pct.stdout + res_opus_high_pct.stderr
+    res_sonnet_high_pct = run_loop(
+        {
+            "MAC_CONVERGENCE_CLAUDE_MODEL": "claude-sonnet-5-6",
+            "MAC_CONVERGENCE_CLAUDE_WEEKLY_PCT": "85",
+        }
+    )
+    assert res_sonnet_high_pct.returncode == 0, (
+        res_sonnet_high_pct.stdout + res_sonnet_high_pct.stderr
+    )
 
     # 3. Unverified claude-fable-5-2 override (without admission/weekly_pct) fails closed (78).
     res_unverified = run_loop({"MAC_CONVERGENCE_CLAUDE_MODEL": "claude-fable-5-2"})
@@ -878,11 +902,12 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
     assert res_ok_fable.returncode == 0, res_ok_fable.stdout + res_ok_fable.stderr
 
     calls = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
-    assert len(calls) == 4
-    assert calls[0][calls[0].index("--model") + 1] == "claude-opus-5-5"
-    assert calls[1][calls[1].index("--model") + 1] == "claude-opus-5-5"
-    assert calls[2][calls[2].index("--model") + 1] == "claude-opus-5-5"
-    assert calls[3][calls[3].index("--model") + 1] == "claude-fable-5-2"
+    assert len(calls) == 5
+    assert calls[0][calls[0].index("--model") + 1] == "claude-opus-5-6"
+    assert calls[1][calls[1].index("--model") + 1] == "claude-opus-5-6"
+    assert calls[2][calls[2].index("--model") + 1] == "claude-sonnet-5-6"
+    assert calls[3][calls[3].index("--model") + 1] == "claude-opus-5-6"
+    assert calls[4][calls[4].index("--model") + 1] == "claude-fable-5-2"
 
 
 def test_loopback_zero_broker_and_bounded_adr_invariants() -> None:
@@ -1201,7 +1226,7 @@ def test_p2_1_upstream_map_revalidation_rejects_retired_default_and_pool_9(
     # 1. Retired claude_default_model in UPSTREAM_MAP.toml fails both loop dry-run and layer gate.
     upstream_p.write_text(
         orig_map.replace(
-            'claude_default_model = "claude-opus-5-5"',
+            'claude_default_model = "claude-opus-5-6"',
             'claude_default_model = "claude-opus-4-6"',
         ),
         encoding="utf-8",
