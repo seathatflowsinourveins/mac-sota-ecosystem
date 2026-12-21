@@ -187,8 +187,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 37492,
-      "sha256": "1c2d2f4778a02b8d54564911ee1d946e9b828c5d58f3cc05f6a4dd406fa9edc5"
+      "bytes": 41973,
+      "sha256": "3a54b869f3704b591e87eb1a7efcd23469b18fceffaddd2e81e2df95beab7738"
     }
   ],
   "plugins": [
@@ -422,7 +422,7 @@
   "home_sota_leak_files": [],
   "retiring_model_hits": 0,
   "retiring_model_files": [],
-  "tracked_input_count": 96,
+  "tracked_input_count": 95,
   "tracked_inputs": [
     {
       "path": ".github/dependabot.yml",
@@ -446,8 +446,8 @@
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
-      "bytes": 2080,
-      "sha256": "ee72da5d6eb87889e931d0b405da148b23198fce6baa36334a3d1fa6396de3e1"
+      "bytes": 2506,
+      "sha256": "fdd6bd3c670cff52764762ab852c09bca134c4bc652ff78c4c98d60fc50c74a8"
     },
     {
       "path": ".gitleaks.toml",
@@ -466,13 +466,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 19681,
-      "sha256": "8d17cd724c6d2c873ffe01db597eea5bc251d6a442ee4fec6c0604d900d6d764"
+      "bytes": 19710,
+      "sha256": "875773d7294e975f31101da5c6e6b07fc96260fa940e3171d8e801b2dfc3cfdc"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 28943,
-      "sha256": "6a630225e9092e93b5ddf8d8f6ea637e26c0ab86410a0c299c1b0520a73624a5"
+      "bytes": 28836,
+      "sha256": "421e800b11f160d8126c474227167d44d0f7c94a775a3974b05a81ac886f1b81"
     },
     {
       "path": "core/CHARTER.md",
@@ -556,8 +556,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 37492,
-      "sha256": "1c2d2f4778a02b8d54564911ee1d946e9b828c5d58f3cc05f6a4dd406fa9edc5"
+      "bytes": 41973,
+      "sha256": "3a54b869f3704b591e87eb1a7efcd23469b18fceffaddd2e81e2df95beab7738"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -751,13 +751,13 @@
     },
     {
       "path": "policy/zero_self_invention_mac.rego",
-      "bytes": 4318,
-      "sha256": "4220a4c6a8ff5fec31ad73ac51dc9fdf99e3a45c6b61a4a8d0850cbf22408992"
+      "bytes": 4363,
+      "sha256": "99bd8df30179f8e208d7f8de9c1d211cc7ae300e667f285b41810c0548f83440"
     },
     {
       "path": "policy/zero_self_invention_mac_test.rego",
-      "bytes": 4186,
-      "sha256": "94c157ce759ef567227b589c51b02afb2f9ebec79dea3d0a2db0232c7eadf841"
+      "bytes": 4201,
+      "sha256": "209267610c55965a76889035102614e8136c8bc34d373e2bb1f78c3690250cf4"
     },
     {
       "path": "pyproject.toml",
@@ -771,8 +771,8 @@
     },
     {
       "path": "scripts/check_upstream_drift.py",
-      "bytes": 94856,
-      "sha256": "71903cf21d1bbddde68c7fa6eb219e1a699f94362b496d4eb86847e8746200f1"
+      "bytes": 76861,
+      "sha256": "5b6e8039ab1b492ec9e06384faa2794e01bf89f6c099613ef6b45002b2f22544"
     },
     {
       "path": "scripts/deadman_precheck.sh",
@@ -803,11 +803,6 @@
       "path": "scripts/launch_bifrost.py",
       "bytes": 5674,
       "sha256": "95e1240a7cedc80318e2b0bdb346ba5d4a1581a3c786152f541f6a05c60dd2e2"
-    },
-    {
-      "path": "scripts/mac_account_rotation_precheck.py",
-      "bytes": 155212,
-      "sha256": "d57952fb0b08f32f3d44514061ccfe82d6b78da4fc524bd495d67d30b74f512f"
     },
     {
       "path": "scripts/migrate_omniroute.py",
@@ -856,8 +851,8 @@
     },
     {
       "path": "scripts/sync_mac_manifest.py",
-      "bytes": 35284,
-      "sha256": "768f4021cc0773f4deb6a202ba55b7f6dcd04123fac9c228733697fb740d06a5"
+      "bytes": 35232,
+      "sha256": "7ac5c6b700d16db9dd49873a5da3ad3c2457fe3cfac30e58af2627e72b2b6f67"
     },
     {
       "path": "scripts/verify_clean_install_layers.sh",
@@ -905,5 +900,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "ab9e6275c8f62210411ee04f0fc228ac3823f16c0a2a451b2fcc6d4864a942af"
+  "corpus_sha256": "a8d7dde415d77a89fbe831780b03647476bd9d532b7229c5ce65fcb36f6196d6"
 }

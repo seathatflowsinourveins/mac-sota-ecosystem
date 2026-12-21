@@ -654,7 +654,7 @@ secondary_upstreams = ["mise", "osv-scanner"]
 how = "integrate"
 adr = "ADR-0008"
 disposition = "frozen_self_invention_debt"
-why = "2,328-LOC offline parity and online GitHub/PyPI/npm drift auditor containing hand-rolled stdlib PEP 440/508/marker and YAML parsers; frozen for Delete-to-Add parser retirement once weekly drift runs under locked uv dependencies per ADR-0008."
+why = "1,826-LOC offline parity and online GitHub/PyPI/npm drift auditor using locked packaging (PEP 440/508/markers) and pyyaml (GitHub Actions YAML) under weekly-upstream-drift.yml uv sync --locked --group dev; frozen for Delete-to-Add slimming into a <=300-LOC adapter per ADR-0008."
 
 [files."scripts/launch_bifrost.py"]
 upstream = "bifrost"
@@ -662,13 +662,6 @@ how = "integrate"
 adr = "ADR-0004"
 disposition = "thin_upstream_adapter"
 why = "142-LOC fail-closed loopback-only config, SHA-256, and pre-launch admission gate directly wrapping pinned maximhq/bifrost transports/v2.7.0 for launchd/org.bifrost.local.plist.template, install-mac-foundation.sh, and model_router_probe.sh."
-
-[files."scripts/mac_account_rotation_precheck.py"]
-upstream = "orca"
-how = "integrate"
-adr = "ADR-0004"
-disposition = "frozen_self_invention_debt"
-why = "3,749-LOC custom multi-account rotation, quota-provenance, and cross-host collision precheck engine consuming `orca account list --json` (0 live local automation callers; retained pending cross-repo test/ADR retirement); frozen at exact LOC for Delete-to-Add consolidation into native Orca account pools and shared dispatch_route."
 
 [files."scripts/migrate_omniroute.py"]
 upstream = "bifrost"
@@ -709,24 +702,16 @@ why = "526-LOC static repository documentation and CLI invocation audit guard (`
 
 [self_invention_debt_register]
 policy = "ratchet_only_delete_to_add"
-ratchet_cap = 4
-note = "Zero-slack ratchet-only freeze of 4 remaining oversized custom Python monoliths (8,901 LOC total after retiring sota_ecosystem_lead_manifest.py -1,339 LOC in #109 and sota_invoke_rate_snapshot.py -715 LOC in W122). Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
-
-[[self_invention_debt_register.runners]]
-path = "scripts/mac_account_rotation_precheck.py"
-adr = "ADR-0004"
-status = "frozen_delete_to_add"
-max_loc = 3749
-replacement_targets = ["orca"]
-retirement_plan = "Freeze strictly at 3,749 LOC (zero growth); delegate multi-account pool selection to native stablyai/orca account management and the single shared agy-sota-practice dispatch_route contract, then delete monolith once cross-repo test and ADR references retire."
+ratchet_cap = 3
+note = "Zero-slack ratchet-only freeze of 3 remaining oversized custom Python monoliths (4,650 LOC total after retiring sota_ecosystem_lead_manifest.py -1,339 LOC in #109, sota_invoke_rate_snapshot.py -715 LOC in W122, mac_account_rotation_precheck.py -3,749 LOC in Grand Reset Phase 1A Wave 1, and hand-rolled PEP 440/508/marker + YAML parsers from check_upstream_drift.py -502 LOC in Phase 1A Wave 2). Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
 
 [[self_invention_debt_register.runners]]
 path = "scripts/check_upstream_drift.py"
 adr = "ADR-0008"
 status = "frozen_delete_to_add"
-max_loc = 2328
+max_loc = 1826
 replacement_targets = ["uv", "mise", "osv-scanner"]
-retirement_plan = "Freeze strictly at 2,328 LOC (zero growth); run weekly-upstream-drift under locked uv dependencies per ADR-0008 so hand-rolled stdlib PEP 440/508/marker and YAML parsers are deleted in favor of locked packaging/pyyaml, delegate lock/CVE checks to uv/mise/osv-scanner/Dependabot, and shrink remaining parity glue into a <=300-LOC adapter."
+retirement_plan = "Freeze strictly at 1,826 LOC (zero growth; ratcheted down from 2,328 LOC in Phase 1A Wave 2 after running weekly-upstream-drift under locked uv dependencies and retiring hand-rolled stdlib PEP 440/508/marker and YAML parsers in favor of locked packaging/pyyaml per ADR-0008); delegate remaining lock/CVE checks to uv/mise/osv-scanner/Dependabot and shrink remaining parity glue into a <=300-LOC adapter."
 
 [[self_invention_debt_register.runners]]
 path = "evals/sota_mac_genai_eval.py"
@@ -761,3 +746,12 @@ retired_date = "2026-12-20"
 retired_loc = 715
 replacement_targets = ["orca", "mlflow"]
 retirement_note = "W122 Delete-to-Add retirement: deleted 715-LOC zero-caller invoke-rate collector with hand-rolled OTLP/HTTP JSON gauge construction and its self-only test suite (ratchet_cap 5 -> 4); delegate telemetry directly to native runtime counters and locked opentelemetry-sdk/MLflow OTLP transport."
+
+[[self_invention_debt_register.retired_runners]]
+path = "scripts/mac_account_rotation_precheck.py"
+adr = "ADR-0004"
+status = "retired_deleted"
+retired_date = "2026-12-21"
+retired_loc = 3749
+replacement_targets = ["orca"]
+retirement_note = "Grand Reset Phase 1A Wave 1 Delete-to-Add retirement: deleted 3,749-LOC zero-caller custom multi-account rotation/precheck monolith (0 LaunchAgent, B-461, or runtime callers) plus its self-only test suite (ratchet_cap 4 -> 3); delegate multi-account switching directly to native stablyai/orca account {list,select} CLI."

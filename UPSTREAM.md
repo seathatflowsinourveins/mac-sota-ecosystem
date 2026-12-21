@@ -91,7 +91,7 @@ The two workflows use seven distinct SHA-pinned Actions.
 | :--- | :--- | :--- | :--- |
 | `step-security/harden-runner` | `v2.24.0` | `a0aec960f8e7f7f2a0335a089fb53d28a4bedeab` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `ci.yml`, `weekly-upstream-drift.yml` |
-| `astral-sh/setup-uv` | `v10.4.2` | `36300bab3f61b84e19f32b6bd26b7897f3c7e951` | `ci.yml` |
+| `astral-sh/setup-uv` | `v10.4.2` | `36300bab3f61b84e19f32b6bd26b7897f3c7e951` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `jdx/mise-action` | `v5.5.0` | `7e2b3c3d1450331892809a84e22e30e3f52c1e92` | `ci.yml` |
 | `zizmorcore/zizmor-action` | `v0.9.2` | `1b4550e929643b8b26a62303c6bd64814271a4f1` | `ci.yml` |
 | `aquasecurity/trivy-action` | `v0.36.0` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` | `ci.yml` |
