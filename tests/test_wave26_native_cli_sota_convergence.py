@@ -133,7 +133,7 @@ def _make_clean_doctor_home(tmp_path: Path) -> tuple[Path, Path]:
             'if [ "${1:-}" = config ] && [ "${2:-}" = get ]; then\n'
             '  case "${3:-}" in index_max_files) echo 50000 ;;'
             " index_max_source_mb) echo 512 ;; esac\n"
-            'else\n  echo "codebase-memory-mcp 0.12.1"\nfi'
+            'else\n  echo "codebase-memory-mcp 0.13.0"\nfi'
         ),
         "xerj": "echo 'xerj 0.1.0'",
         "agy": (
@@ -761,7 +761,7 @@ def test_fable_50_pct_cap_enforced_in_prod_convergence_loop_and_layer_gate(
     assert "claude-fable-5-2" in claude_cfg["modelSettings"]
 
     upstream = _load_upstream_cfg()
-    assert upstream["verified_date"] == "2026-12-19"
+    assert upstream["verified_date"] == "2026-12-21"
     rules = upstream["rules"]
     assert rules["claude_default_model"] == "claude-opus-5-6"
     assert rules["claude_fable_model"] == "claude-fable-5-2"

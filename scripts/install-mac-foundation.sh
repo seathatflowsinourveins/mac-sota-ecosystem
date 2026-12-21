@@ -11,7 +11,7 @@ PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 
 readonly MISE_VERSION_PIN="v2026.12.4"
-readonly CODEBASE_MEMORY_VERSION="0.12.1"
+readonly CODEBASE_MEMORY_VERSION="0.13.0"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
 readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"
 readonly XERJ_VERSION="1.0.0-rc.105"

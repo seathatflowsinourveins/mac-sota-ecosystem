@@ -82,6 +82,7 @@
         "gitleaks",
         "trivy",
         "zizmor",
+        "opa",
         "osv-scanner",
         "syft",
         "shellcheck",
@@ -133,7 +134,7 @@
       "layer": "M1",
       "path": "docs/adr/ADR-0003.md",
       "bytes": 15462,
-      "sha256": "6df79b0eb6b555c908e9f8b92236186364fb92d061a2a470dca3119a19636989"
+      "sha256": "094e8d055ca27c5d477269fa5f56ed5ad022ac7ac57e7becc23244abe98d3a1d"
     },
     {
       "id": "ADR-0004",
@@ -187,8 +188,8 @@
       "status": "accepted",
       "layer": "M6/M7",
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 43629,
-      "sha256": "c25ddb5b80849650bf5e44498aa3cf09eea317b6987b18ff06bf0973aaf09f92"
+      "bytes": 43737,
+      "sha256": "48845a75bc762ebb3d53c67fbdb88ecc65991757b37c9ff78dd62dae063522a9"
     }
   ],
   "plugins": [
@@ -303,7 +304,7 @@
     },
     {
       "path": "scripts/doctor-mac-foundation.sh",
-      "sha256": "6bb7b44ac3d9d9a6fb907fc2e9d4bcfba8e0ee5a96ab676163818cd1eef51680"
+      "sha256": "3d88b0fd498b75c00c36fc171839d7a449fe7be9456157dd3a9392bb7cb87514"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -315,7 +316,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "7173cbcf6bcd2bc5d2025f5930759307fed4e3d70909a3f2e90db3ba3eca7005"
+      "sha256": "381ac63f0447d8136e4c3fb0997a2ccb3fe8bf97c6b7b90bd76dce320885318a"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -355,10 +356,11 @@
     "age": "1.4.0",
     "ast-grep": "0.51.3",
     "fnox": "1.52.0",
-    "github:DeusData/codebase-memory-mcp": "v0.12.1",
+    "github:DeusData/codebase-memory-mcp": "v0.13.0",
     "gitleaks": "8.30.1",
     "just": "1.59.0",
     "node": "24",
+    "opa": "1.23.3",
     "osv-scanner": "2.7.1",
     "prek": "0.6.1",
     "python": "3.13",
@@ -466,13 +468,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 19711,
-      "sha256": "ce42b7c7feff33b29255af267497d6a93bdbbf9bfbf6c99622ba0f79835ea523"
+      "bytes": 19925,
+      "sha256": "ab0b8451b1c74fb933527a0c4ec915799d78d67eac18589e3ad44fb333628fce"
     },
     {
       "path": "UPSTREAM_MAP.toml",
-      "bytes": 29041,
-      "sha256": "687a1fc965db02f8be585a1470f8eb790c1eadcf60945d7aaa31ab3ee1359249"
+      "bytes": 29229,
+      "sha256": "b82daff9d19875e381eda5add5fb94ce57aa55c6bf1dd5428ff7c20b309b05df"
     },
     {
       "path": "core/CHARTER.md",
@@ -491,8 +493,8 @@
     },
     {
       "path": "core/mise.config.toml",
-      "bytes": 1737,
-      "sha256": "5cd6186f99fa0201e5080ecfb49e271cdd8bd419caf87eea319f2e936c964b0b"
+      "bytes": 1752,
+      "sha256": "c3a6a29a13c142c01b3862be07c61b1441168830f9adf26b2db4783b80d4b431"
     },
     {
       "path": "core/runtime-configs/antigravity-cli-settings.json",
@@ -532,7 +534,7 @@
     {
       "path": "docs/adr/ADR-0003.md",
       "bytes": 15462,
-      "sha256": "6df79b0eb6b555c908e9f8b92236186364fb92d061a2a470dca3119a19636989"
+      "sha256": "094e8d055ca27c5d477269fa5f56ed5ad022ac7ac57e7becc23244abe98d3a1d"
     },
     {
       "path": "docs/adr/ADR-0004.md",
@@ -556,8 +558,8 @@
     },
     {
       "path": "docs/adr/ADR-0008.md",
-      "bytes": 43629,
-      "sha256": "c25ddb5b80849650bf5e44498aa3cf09eea317b6987b18ff06bf0973aaf09f92"
+      "bytes": 43737,
+      "sha256": "48845a75bc762ebb3d53c67fbdb88ecc65991757b37c9ff78dd62dae063522a9"
     },
     {
       "path": "evals/mac_harness_eval.py",
@@ -591,8 +593,8 @@
     },
     {
       "path": "mise.toml",
-      "bytes": 1736,
-      "sha256": "d494ebd87b8a727e8d08eaeac6f715f6e12d56d0b2a5e3609cb2874aac050a8d"
+      "bytes": 1751,
+      "sha256": "3464b8ce42f3ba183acddbfe0cc3b551fc6c5edc4b0e01281564cd5784490281"
     },
     {
       "path": "plugins/creative-av-sota-mcp/bin/launch_ableton_mcp.sh",
@@ -782,7 +784,7 @@
     {
       "path": "scripts/doctor-mac-foundation.sh",
       "bytes": 95684,
-      "sha256": "6bb7b44ac3d9d9a6fb907fc2e9d4bcfba8e0ee5a96ab676163818cd1eef51680"
+      "sha256": "3d88b0fd498b75c00c36fc171839d7a449fe7be9456157dd3a9392bb7cb87514"
     },
     {
       "path": "scripts/followups_precheck.sh",
@@ -797,7 +799,7 @@
     {
       "path": "scripts/install-mac-foundation.sh",
       "bytes": 164939,
-      "sha256": "7173cbcf6bcd2bc5d2025f5930759307fed4e3d70909a3f2e90db3ba3eca7005"
+      "sha256": "381ac63f0447d8136e4c3fb0997a2ccb3fe8bf97c6b7b90bd76dce320885318a"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -900,5 +902,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "71cdb2083a45a48b96aa5d1c6b8c63ac566e50ec0daa69a1770ac6806a22a966"
+  "corpus_sha256": "7edbbc25e97e70254901182f1e3a0c51719d332ae12e464958ce5e75084c0c9e"
 }
