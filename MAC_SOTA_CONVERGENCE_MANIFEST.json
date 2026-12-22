@@ -122,8 +122,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 31944,
-      "sha256": "fe6e8a9ce0d6248505094b505967555b1c87bc4569208c8414c993614fb6a05a"
+      "bytes": 32421,
+      "sha256": "61e9435380597e6f178d7c7bd2fcc007210e9fdc695d5cd3119fffa63630e14d"
     },
     {
       "id": "ADR-0003",
@@ -433,8 +433,8 @@
     },
     {
       "path": ".github/osv-scanner.toml",
-      "bytes": 1778,
-      "sha256": "d35526ea9453c40cd1323db7bc6a762a0ee9d902974ac90243dd026a5aac82e1"
+      "bytes": 2103,
+      "sha256": "45a98be182eb3250841dd1253079b235c4f62d48421c66f561b217f8f7154e47"
     },
     {
       "path": ".github/trivy-license-fs.yaml",
@@ -528,8 +528,8 @@
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 31944,
-      "sha256": "fe6e8a9ce0d6248505094b505967555b1c87bc4569208c8414c993614fb6a05a"
+      "bytes": 32421,
+      "sha256": "61e9435380597e6f178d7c7bd2fcc007210e9fdc695d5cd3119fffa63630e14d"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -893,8 +893,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 236967,
-      "sha256": "645a5779feea5f3d7281820c8d1c7db64386abdd49c97867129c7f01cbd38e86"
+      "bytes": 236973,
+      "sha256": "2698343708f3e67159d34733bb268c0a5f5c5535e797c2c4a8ae5ce8f8ffa06e"
     },
     {
       "path": "zensical.toml",
@@ -902,5 +902,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "b873e12458e0dbf10194b377ce4b0bdd9969f2c63202e8811dc9afeb83ad28bd"
+  "corpus_sha256": "01f0e12d9b89047ec87f125f40ee8a46bf7e3dfa2d0907e374556ee080fb7fd3"
 }
