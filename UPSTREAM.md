@@ -63,7 +63,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M6** | `shellcheck` | [koalaman/shellcheck](https://github.com/koalaman/shellcheck) | GPL-3.0-or-later | `0.12.0` | Static shell script analyzer (`scripts/` & `plugins/*/bin/`; Wave 4 cleared matching settled signed AGY PR `#114` `d4340680`; PyPI `shellcheck-py` kept at `0.11.0.1` in `.pre-commit-config.yaml`) |
 | **M6** | `actionlint` | [rhysd/actionlint](https://github.com/rhysd/actionlint) | MIT | `1.7.12` | Static GitHub Actions workflow syntax & expression linter |
 | **M6** | `pytest` | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) | MIT | `9.2.0` | Python unit & contract test runner |
-| **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.170.32` | Property-based fuzz testing library |
+| **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.173.3` | Property-based fuzz testing library |
 | **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.6` | Strict static documentation & MADR 4.0 ADR site builder (Wave 138 parity matching settled signed AGY PR `#126` `1d5455e8de4e`) |
 
 ## Non-OSI Opt-In Boundaries

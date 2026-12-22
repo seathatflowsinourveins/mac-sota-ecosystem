@@ -579,7 +579,7 @@ license = "MIT"
 layer = "M6"
 repo = "HypothesisWorks/hypothesis"
 pypi_package = "hypothesis"
-version = "6.170.32"
+version = "6.173.3"
 license = "MPL-2.0"
 
 [pins.zensical]
