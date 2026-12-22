@@ -913,7 +913,7 @@ def test_check_upstream_drift_parity_and_negative_cases(tmp_path: Path) -> None:
     lock_p = t_lock / "uv.lock"
     lock_p.write_text(
         lock_p.read_text(encoding="utf-8").replace(
-            'name = "zensical"\nversion = "0.1.5"', 'name = "zensical"\nversion = "0.1.4"'
+            'name = "zensical"\nversion = "0.1.6"', 'name = "zensical"\nversion = "0.1.4"'
         ),
         encoding="utf-8",
     )
@@ -2702,12 +2702,12 @@ def test_workflow_action_and_job_tool_parity_item_227(
     assert "CHECK_UPSTREAM_PARITY_OK=1 pins=54" in proc_ok.stdout
 
     # 2. Stale-one-job failing fixture: previous official mise-action v5.4.0 SHA on macos job
-    #    while linux-gates and UPSTREAM.md register v5.5.0 (7e2b3c3d...)
+    #    while linux-gates and UPSTREAM.md register v5.6.1 (ea69a564...)
     t_stale_job = tmp_path / "stale_one_job_mise_action"
     _clone_tree(t_stale_job)
     ci_stale = t_stale_job / ".github" / "workflows" / "ci.yml"
     ci_base = ci_stale.read_text(encoding="utf-8")
-    current_mise_line = "uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0"
+    current_mise_line = "uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1"
     stale_mise_line = "uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0"
     assert ci_base.count(current_mise_line) == 2
     ci_stale.write_text(
@@ -2746,7 +2746,7 @@ def test_workflow_action_and_job_tool_parity_item_227(
         _replace_last(
             ci_base,
             current_mise_line,
-            "uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.4.0",
+            "uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.4.0",
         ),
         encoding="utf-8",
     )

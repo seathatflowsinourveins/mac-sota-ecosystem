@@ -64,7 +64,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M6** | `actionlint` | [rhysd/actionlint](https://github.com/rhysd/actionlint) | MIT | `1.7.12` | Static GitHub Actions workflow syntax & expression linter |
 | **M6** | `pytest` | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) | MIT | `9.2.0` | Python unit & contract test runner |
 | **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.170.32` | Property-based fuzz testing library |
-| **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.5` | Strict static documentation & MADR 4.0 ADR site builder (Wave 4 cleared matching settled signed AGY PR `#114` `d4340680`) |
+| **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.6` | Strict static documentation & MADR 4.0 ADR site builder (Wave 138 parity matching settled signed AGY PR `#126` `1d5455e8de4e`) |
 
 ## Non-OSI Opt-In Boundaries
 
@@ -93,7 +93,7 @@ The two workflows use seven distinct SHA-pinned Actions.
 | `step-security/harden-runner` | `v2.24.0` | `a0aec960f8e7f7f2a0335a089fb53d28a4bedeab` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `astral-sh/setup-uv` | `v10.4.2` | `36300bab3f61b84e19f32b6bd26b7897f3c7e951` | `ci.yml`, `weekly-upstream-drift.yml` |
-| `jdx/mise-action` | `v5.5.0` | `7e2b3c3d1450331892809a84e22e30e3f52c1e92` | `ci.yml` |
+| `jdx/mise-action` | `v5.6.1` | `ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd` | `ci.yml` |
 | `zizmorcore/zizmor-action` | `v0.9.2` | `1b4550e929643b8b26a62303c6bd64814271a4f1` | `ci.yml` |
 | `aquasecurity/trivy-action` | `v0.36.0` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` | `ci.yml` |
 | `actions/upload-artifact` | `v7.0.2` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | `weekly-upstream-drift.yml` |
