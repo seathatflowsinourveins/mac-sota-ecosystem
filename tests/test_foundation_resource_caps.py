@@ -1,6 +1,6 @@
 """Contract and isolation tests for persisted Mac foundation daemon resource caps.
 
-Covers independent foundation caps on main (codebase-memory-mcp 0.12.1 index caps and
+Covers independent foundation caps on main (codebase-memory-mcp 0.13.0 index caps and
 existing loopback local.knowledge.ollama LaunchAgent caps), leaving PR #36 Bifrost
 and PR #37 Wave 4 branches untouched.
 """
@@ -105,7 +105,7 @@ def _install_sqlite_backed_cbm_shim(shim_path: Path, *, fail_cli_get: bool = Fal
         "import os, pathlib, sqlite3, sys",
         "args = sys.argv[1:]",
         'if args == ["--version"]:',
-        '    print("codebase-memory-mcp 0.12.1")',
+        '    print("codebase-memory-mcp 0.13.0")',
         "    sys.exit(0)",
         'cache_dir = os.environ.get("CBM_CACHE_DIR") or os.path.join(',
         '    os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ["HOME"], ".cache"),',
@@ -244,7 +244,7 @@ def _make_doctor_home(tmp_path: Path) -> tuple[Path, Path, Path]:
         "    *) exit 1 ;;\n"
         "  esac\n"
         "fi\n"
-        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "printf 'codebase-memory-mcp 0.13.0\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -346,7 +346,7 @@ def test_installer_persists_cbm_caps_idempotently_without_touching_other_caches(
         f'printf "%s\\n" "$*" >> "{call_log}"\n'
         f'state="{state_dir}"\n'
         'if [ "${1:-}" = "--version" ]; then\n'
-        "  printf 'codebase-memory-mcp 0.12.1\\n'\n"
+        "  printf 'codebase-memory-mcp 0.13.0\\n'\n"
         "  exit 0\n"
         "fi\n"
         'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then\n'
@@ -390,7 +390,7 @@ def test_installer_persists_cbm_caps_idempotently_without_touching_other_caches(
     # Fail closed if read-back disagrees with persisted target.
     cbm_shim.write_text(
         "#!/usr/bin/env bash\n"
-        'if [ "${1:-}" = "--version" ]; then printf "codebase-memory-mcp 0.12.1\\n"; exit 0; fi\n'
+        'if [ "${1:-}" = "--version" ]; then printf "codebase-memory-mcp 0.13.0\\n"; exit 0; fi\n'
         'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then printf "off\\n"; exit 0; fi\n'
         'if [ "${1:-}" = "config" ] && [ "${2:-}" = "set" ]; then exit 0; fi\n'
         "exit 1\n",
@@ -777,7 +777,7 @@ def test_doctor_verifies_cbm_and_separates_persisted_from_live_ollama_caps(
     cbm_shim.write_text(
         "#!/usr/bin/env bash\n"
         'if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then printf "off\\n"; exit 0; fi\n'
-        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "printf 'codebase-memory-mcp 0.13.0\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -797,7 +797,7 @@ def test_doctor_verifies_cbm_and_separates_persisted_from_live_ollama_caps(
         "    index_max_source_mb) printf '512\\n'; exit 0 ;;\n"
         "  esac\n"
         "fi\n"
-        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "printf 'codebase-memory-mcp 0.13.0\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)

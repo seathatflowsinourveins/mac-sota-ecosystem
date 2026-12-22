@@ -11,7 +11,7 @@ PLUGIN_SRC_DIR="${ROOT_DIR}/plugins/general-research-rag"
 INITIAL_PATH="${INITIAL_PATH:-${PATH}}"
 
 readonly MISE_VERSION_PIN="v2026.12.4"
-readonly CODEBASE_MEMORY_VERSION="0.12.1"
+readonly CODEBASE_MEMORY_VERSION="0.13.0"
 readonly CODEBASE_MEMORY_VERSION_LINE="codebase-memory-mcp ${CODEBASE_MEMORY_VERSION}"
 readonly CODEBASE_MEMORY_MISE_SPEC="github:DeusData/codebase-memory-mcp@v${CODEBASE_MEMORY_VERSION}"
 readonly XERJ_VERSION="1.0.0-rc.105"
@@ -1796,7 +1796,7 @@ install_uv_tools_and_research() {
   # (CODEBASE_MEMORY_MISE_SPEC); the 16 KB PyPI `uv tool` downloader
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
-  run_cmd uv tool install --python 3.13 --force "zensical==0.1.5"
+  run_cmd uv tool install --python 3.13 --force "zensical==0.1.6"
   run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.4.0"
 
   if [[ "${SKIP_UV_SYNC}" == true ]]; then

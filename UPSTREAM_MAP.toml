@@ -1,6 +1,6 @@
 schema = "mac.upstream-map.v1"
 repository = "seathatflowsinourveins/mac-sota-ecosystem"
-verified_date = "2026-12-19"
+verified_date = "2026-12-21"
 
 [rules]
 platform_target = "darwin-arm64"
@@ -197,6 +197,7 @@ winners = [
   "gitleaks",
   "trivy",
   "zizmor",
+  "opa",
   "osv-scanner",
   "syft",
   "shellcheck",
@@ -253,7 +254,7 @@ layer = "M1"
 repo = "DeusData/codebase-memory-mcp"
 mise_tool = "github:DeusData/codebase-memory-mcp"
 secondary_pypi_shim = "codebase-memory-mcp"
-version = "0.12.1"
+version = "0.13.0"
 license = "MIT"
 
 [pins.xerj]
@@ -536,6 +537,12 @@ repo = "zizmorcore/zizmor"
 version = "1.33.1"
 license = "MIT"
 
+[pins.opa]
+layer = "M6"
+repo = "open-policy-agent/opa"
+version = "1.23.3"
+license = "Apache-2.0"
+
 [pins.osv-scanner]
 layer = "M6"
 repo = "google/osv-scanner"
@@ -579,7 +586,7 @@ license = "MPL-2.0"
 layer = "M7"
 repo = "zensical/zensical"
 pypi_package = "zensical"
-version = "0.1.5"
+version = "0.1.6"
 license = "MIT"
 
 # ---------------------------------------------------------------------------
@@ -646,7 +653,7 @@ secondary_upstreams = ["pydantic", "inspect-ai", "mlflow"]
 how = "build-on"
 adr = "ADR-0005"
 disposition = "frozen_self_invention_debt"
-why = "1,801-LOC typed Pydantic v2 + OTel gen_ai.* evaluator invoked by `evals/promptfoo_mac_eval.yaml`; frozen for Delete-to-Add retirement into native Promptfoo + Inspect AI + MLflow 3 assertions per ADR-0005."
+why = "1,788-LOC typed Pydantic v2 + OTel gen_ai.* evaluator invoked by `evals/promptfoo_mac_eval.yaml`; frozen for Delete-to-Add retirement into native Promptfoo + Inspect AI + MLflow 3 assertions per ADR-0005."
 
 [files."scripts/check_upstream_drift.py"]
 upstream = "uv"
@@ -684,7 +691,7 @@ secondary_upstreams = ["uv", "ast-grep", "gitleaks", "syft", "zensical"]
 how = "integrate"
 adr = "ADR-0002"
 disposition = "frozen_self_invention_debt"
-why = "1,023-LOC deterministic MAC_SOTA_CONVERGENCE_MANIFEST.json sealer carrying a custom shell command tokenizer and bespoke regex hygiene scanners overlapping ast-grep, gitleaks, and syft; frozen at exact LOC for Delete-to-Add slimming."
+why = "992-LOC deterministic MAC_SOTA_CONVERGENCE_MANIFEST.json sealer carrying a custom shell command tokenizer and bespoke regex hygiene scanners overlapping ast-grep, gitleaks, and syft; frozen at exact LOC for Delete-to-Add slimming."
 
 [files."scripts/xerj_scope_guard.py"]
 upstream = "xerj"
@@ -703,7 +710,7 @@ why = "526-LOC static repository documentation and CLI invocation audit guard (`
 [self_invention_debt_register]
 policy = "ratchet_only_delete_to_add"
 ratchet_cap = 3
-note = "Zero-slack ratchet-only freeze of 3 remaining oversized custom Python monoliths (4,650 LOC total after retiring sota_ecosystem_lead_manifest.py -1,339 LOC in #109, sota_invoke_rate_snapshot.py -715 LOC in W122, mac_account_rotation_precheck.py -3,749 LOC in Grand Reset Phase 1A Wave 1, and hand-rolled PEP 440/508/marker + YAML parsers from check_upstream_drift.py -502 LOC in Phase 1A Wave 2). Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
+note = "Zero-slack ratchet-only freeze of 3 remaining oversized custom Python monoliths (4,606 LOC total, 0 LOC slack, after retiring sota_ecosystem_lead_manifest.py -1,339 LOC in #109, sota_invoke_rate_snapshot.py -715 LOC in W122, mac_account_rotation_precheck.py -3,749 LOC in Grand Reset Phase 1A Wave 1, and hand-rolled PEP 440/508/marker + YAML parsers from check_upstream_drift.py -502 LOC in Phase 1A Wave 2). Both ratchet_cap and per-runner max_loc ceilings may only decrease, never increase."
 
 [[self_invention_debt_register.runners]]
 path = "scripts/check_upstream_drift.py"
@@ -717,17 +724,17 @@ retirement_plan = "Freeze strictly at 1,826 LOC (zero growth; ratcheted down fro
 path = "evals/sota_mac_genai_eval.py"
 adr = "ADR-0005"
 status = "frozen_delete_to_add"
-max_loc = 1801
+max_loc = 1788
 replacement_targets = ["promptfoo", "inspect-ai", "mlflow"]
-retirement_plan = "Freeze strictly at 1,801 LOC (zero growth); per ADR-0005, migrate all 6 Layer-A HARD_GATE assertions and OTLP gen_ai.* tracing into native Promptfoo + Inspect AI + MLflow 3 assertions once offline hermetic parity is verified, then delete monolith under Delete-to-Add."
+retirement_plan = "Freeze strictly at 1,788 LOC (zero growth; ratcheted -13 LOC in Wave 136 PR-6); per ADR-0005, migrate all 6 Layer-A HARD_GATE assertions and OTLP gen_ai.* tracing into native Promptfoo + Inspect AI + MLflow 3 assertions once offline hermetic parity is verified, then delete monolith under Delete-to-Add."
 
 [[self_invention_debt_register.runners]]
 path = "scripts/sync_mac_manifest.py"
 adr = "ADR-0002"
 status = "frozen_delete_to_add"
-max_loc = 1023
+max_loc = 992
 replacement_targets = ["ast-grep", "gitleaks", "syft"]
-retirement_plan = "Freeze strictly at 1,023 LOC (zero growth); offload custom shell tokenization and regex hygiene scanning to declarative ast-grep rules and gitleaks, leverage syft CycloneDX SBOMs for supply-chain inventory, and slim remaining corpus-seal parity into a <=250-LOC adapter."
+retirement_plan = "Freeze strictly at 992 LOC (zero growth; ratcheted -31 LOC in Wave 136 PR-6); offload custom shell tokenization and regex hygiene scanning to declarative ast-grep rules and gitleaks, leverage syft CycloneDX SBOMs for supply-chain inventory, and slim remaining corpus-seal parity into a <=250-LOC adapter."
 
 [[self_invention_debt_register.retired_runners]]
 path = "scripts/sota_ecosystem_lead_manifest.py"

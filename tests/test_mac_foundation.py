@@ -282,7 +282,7 @@ def test_mise_and_core_configs_parse_cleanly_with_zero_bleed() -> None:
         "github:DeusData/codebase-memory-mcp",
     ):
         assert req_tool in mise_root["tools"]
-    assert mise_root["tools"]["github:DeusData/codebase-memory-mcp"] == "v0.12.1"
+    assert mise_root["tools"]["github:DeusData/codebase-memory-mcp"] == "v0.13.0"
 
     tomllib.loads((REPO_ROOT / "core" / "fnox.toml.template").read_text(encoding="utf-8"))
     codex_cfg = tomllib.loads(
@@ -523,7 +523,7 @@ def test_scripts_zero_hardcoded_home_and_dry_run_smoke(tmp_path: Path) -> None:
     )
     assert "org.xerj.local.plist" in res_install.stdout
     assert "org.bifrost.local.plist" in res_install.stdout
-    assert "github:DeusData/codebase-memory-mcp@v0.12.1" in res_install.stdout
+    assert "github:DeusData/codebase-memory-mcp@v0.13.0" in res_install.stdout
     for retired_tok in ("com.mac-sota.", "@tobilu/qmd", "org.omniroute.local"):
         assert retired_tok not in res_install.stdout
     for excluded_tok in ("@oh-my-pi/pi-coding-agent",):
@@ -1850,7 +1850,7 @@ def test_doctor_passes_cleanly_with_excluded_omp_and_retired_qmd_absent(tmp_path
         "    *) exit 1 ;;\n"
         "  esac\n"
         "fi\n"
-        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "printf 'codebase-memory-mcp 0.13.0\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -2049,7 +2049,7 @@ def _make_clean_doctor_fixture(tmp_path: Path, *, curl_code: str = "200") -> tup
         "    *) exit 1 ;;\n"
         "  esac\n"
         "fi\n"
-        "printf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "printf 'codebase-memory-mcp 0.13.0\\n'\nexit 0\n",
         encoding="utf-8",
     )
     cbm_shim.chmod(0o755)
@@ -4207,6 +4207,8 @@ def test_doctor_verifies_exact_codebase_memory_mcp_version(tmp_path: Path) -> No
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.10\\n'\n",
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.11.0\\n'\n",
         "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1-dirty\\n'\n",
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.13.00\\n'\n",
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.13.0-dirty\\n'\n",
         "#!/usr/bin/env bash\nexit 1\n",
     ):
         cbm.write_text(bad_script, encoding="utf-8")
@@ -4522,7 +4524,7 @@ def _setup_non_dry_run_installer_env(
         '  printf "%s\\n" "${4:-}" > "${cfg_dir}/${3:-}"\n'
         "  exit 0\n"
         "fi\n"
-        "printf 'codebase-memory-mcp 0.12.1\\n'\n"
+        "printf 'codebase-memory-mcp 0.13.0\\n'\n"
         "exit 0\n"
         "EOF\n"
         '  chmod 755 "${HOME}/.local/share/mise/shims/codebase-memory-mcp"\n'
@@ -4828,7 +4830,7 @@ def test_p1_3_doctor_and_installer_runtime_commands_and_migration(tmp_path: Path
     fake_home_a, mock_bin_a = _make_clean_doctor_fixture(tmp_path / "case_a", curl_code="200")
     path_cbm = mock_bin_a / "codebase-memory-mcp"
     path_cbm.write_text(
-        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.12.1\\n'\nexit 0\n",
+        "#!/usr/bin/env bash\nprintf 'codebase-memory-mcp 0.13.0\\n'\nexit 0\n",
         encoding="utf-8",
     )
     path_cbm.chmod(0o755)
@@ -5155,7 +5157,7 @@ def test_p1_5_mise_use_canonical_pin_binding_and_parity_mutation_guard(tmp_path:
     mise_log = tmp_path / "mise_invocations.jsonl"
     _fake_home, env = _setup_non_dry_run_installer_env(tmp_path / "non_dry", mise_log=mise_log)
 
-    # 1. Non-dry-run execution passes exact canonical `github:DeusData/codebase-memory-mcp@v0.12.1`
+    # 1. Non-dry-run execution passes exact canonical `github:DeusData/codebase-memory-mcp@v0.13.0`
     #    argument to `mise use -g`.
     res = subprocess.run(
         [
@@ -5172,7 +5174,7 @@ def test_p1_5_mise_use_canonical_pin_binding_and_parity_mutation_guard(tmp_path:
     )
     assert res.returncode == 0, res.stdout + res.stderr
     calls = [json.loads(line) for line in mise_log.read_text(encoding="utf-8").splitlines()]
-    assert ["use", "-g", "github:DeusData/codebase-memory-mcp@v0.12.1"] in calls, calls
+    assert ["use", "-g", "github:DeusData/codebase-memory-mcp@v0.13.0"] in calls, calls
 
     # 2. Mutating ONLY the executable `mise use -g` line to v0.12.2 while leaving the canonical
     #    readonly variable & dry-run echo untouched MUST fail BOTH check_upstream_drift.py and

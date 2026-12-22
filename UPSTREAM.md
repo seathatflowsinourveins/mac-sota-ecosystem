@@ -16,7 +16,7 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M0** | `just` | [casey/just](https://github.com/casey/just) | CC0-1.0 | `1.59.0` | Declarative task runner for checks, doctor & portals |
 | **M0** | `fnox` | [jdx/fnox](https://github.com/jdx/fnox) | MIT | `1.52.0` | Keyring/age-encrypted secret injector (`noesis_dispatch.sh`; Grand Reset `2026-12-19` cooled promotion `jdx/fnox v1.52.0`, published `2026-12-07T23:57:06Z`, `11.13d >= 7d`, `MIT`) |
 | **M0** | `age` | [FiloSottile/age](https://github.com/FiloSottile/age) | BSD-3-Clause | `1.4.0` | Modern file encryption backend for `fnox` |
-| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.12.1` | Tree-sitter AST/call-graph MCP & `manage_adr` (`mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.12.1` authoritative on macOS; 16 KB PyPI `uv tool` downloader shim documented as secondary alternative) |
+| **M1** | `codebase-memory-mcp` | [DeusData/codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) | MIT | `0.13.0` | Tree-sitter AST/call-graph MCP & `manage_adr` (`mise` GitHub backend `github:DeusData/codebase-memory-mcp@v0.13.0` authoritative on macOS; 16 KB PyPI `uv tool` downloader shim documented as secondary alternative) |
 | **M1** | `xerj` | [xerj-org/xerj](https://github.com/xerj-org/xerj) | Apache-2.0 | `v1.0.0-rc.105` | Hybrid BM25+kNN local search & `/_memory/{ns}` daemon (`org.xerj.node`, `--disable-feedback` / `XERJ_DISABLE_FEEDBACK=true`); adopted frictionlessly per Owner Decision D3 (`2026-12-02`, quality-and-SOTA-only policy); prebuilt release binaries since `rc.101` use index format 4/5 (`xerj-infer`/`xerj-serve`/`xerj-exec`), whereas source builds use index format 3 (not interchangeable) |
 | **M1** | `context7` | [upstash/context7](https://github.com/upstash/context7) | MIT | `4.9.1` | Live upstream library documentation MCP |
 | **M1** | `docling-mcp` | [docling-project/docling-mcp](https://github.com/docling-project/docling-mcp) | MIT | `3.5.1` | Local document parsing & RAG MCP server |
@@ -57,13 +57,14 @@ This register is the human-readable counterpart to [`UPSTREAM_MAP.toml`](./UPSTR
 | **M6** | `gitleaks` | [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) | MIT | `8.30.1` | Linux CI runs the mise-pinned CLI with redaction for all refs (`git`) and the working tree (`dir`) |
 | **M6** | `trivy` | [aquasecurity/trivy](https://github.com/aquasecurity/trivy) | Apache-2.0 | `0.77.0` | Filesystem CVE, misconfig, secret & SPDX license scanner |
 | **M6** | `zizmor` | [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor) | MIT | `1.33.1` | GitHub Actions static security auditor (`--persona=pedantic`) |
+| **M6** | `opa` | [open-policy-agent/opa](https://github.com/open-policy-agent/opa) | Apache-2.0 | `1.23.3` | Declarative Rego v1 policy evaluator (`policy/zero_self_invention_mac.rego`, patches 5 Dec-16 GHSAs) |
 | **M6** | `osv-scanner` | [google/osv-scanner](https://github.com/google/osv-scanner) | Apache-2.0 | `2.7.1` | OSV lockfile vulnerability scanner (`uv.lock`; `.github/osv-scanner.toml` records time-bounded transitive exceptions `CVE-2025-69872` / `GHSA-w8v5-vhqr-4h9v` on `diskcache==5.6.3` until `2027-02-28` and `PYSEC-2026-4403..4406` on `orjson==3.13.0` until `2027-01-15`) |
 | **M6** | `syft` | [anchore/syft](https://github.com/anchore/syft) | Apache-2.0 | `1.57.2` | CycloneDX SBOM generator |
 | **M6** | `shellcheck` | [koalaman/shellcheck](https://github.com/koalaman/shellcheck) | GPL-3.0-or-later | `0.12.0` | Static shell script analyzer (`scripts/` & `plugins/*/bin/`; Wave 4 cleared matching settled signed AGY PR `#114` `d4340680`; PyPI `shellcheck-py` kept at `0.11.0.1` in `.pre-commit-config.yaml`) |
 | **M6** | `actionlint` | [rhysd/actionlint](https://github.com/rhysd/actionlint) | MIT | `1.7.12` | Static GitHub Actions workflow syntax & expression linter |
 | **M6** | `pytest` | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) | MIT | `9.2.0` | Python unit & contract test runner |
 | **M6** | `hypothesis` | [HypothesisWorks/hypothesis](https://github.com/HypothesisWorks/hypothesis) | MPL-2.0 | `6.173.3` | Property-based fuzz testing library |
-| **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.5` | Strict static documentation & MADR 4.0 ADR site builder (Wave 4 cleared matching settled signed AGY PR `#114` `d4340680`) |
+| **M7** | `zensical` | [zensical/zensical](https://github.com/zensical/zensical) | MIT | `0.1.6` | Strict static documentation & MADR 4.0 ADR site builder (Wave 138 parity matching settled signed AGY PR `#126` `1d5455e8de4e`) |
 
 ## Non-OSI Opt-In Boundaries
 
@@ -92,7 +93,7 @@ The two workflows use seven distinct SHA-pinned Actions.
 | `step-security/harden-runner` | `v2.24.0` | `a0aec960f8e7f7f2a0335a089fb53d28a4bedeab` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `actions/checkout` | `v7.0.1` | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `ci.yml`, `weekly-upstream-drift.yml` |
 | `astral-sh/setup-uv` | `v10.4.2` | `36300bab3f61b84e19f32b6bd26b7897f3c7e951` | `ci.yml`, `weekly-upstream-drift.yml` |
-| `jdx/mise-action` | `v5.5.0` | `7e2b3c3d1450331892809a84e22e30e3f52c1e92` | `ci.yml` |
+| `jdx/mise-action` | `v5.6.1` | `ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd` | `ci.yml` |
 | `zizmorcore/zizmor-action` | `v0.9.2` | `1b4550e929643b8b26a62303c6bd64814271a4f1` | `ci.yml` |
 | `aquasecurity/trivy-action` | `v0.36.0` | `ed142fd0673e97e23eac54620cfb913e5ce36c25` | `ci.yml` |
 | `actions/upload-artifact` | `v7.0.2` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` | `weekly-upstream-drift.yml` |
