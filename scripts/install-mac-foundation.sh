@@ -1796,7 +1796,7 @@ install_uv_tools_and_research() {
   # (CODEBASE_MEMORY_MISE_SPEC); the 16 KB PyPI `uv tool` downloader
   # shim is documented only as a secondary alternative (ADR-0003 / UPSTREAM_MAP.toml).
   log "Installing pinned isolated uv tools (zensical, skillevaluator)..."
-  run_cmd uv tool install --python 3.13 --force "zensical==0.1.5"
+  run_cmd uv tool install --python 3.13 --force "zensical==0.1.6"
   run_cmd uv tool install --python 3.13 --force "skillevaluator[tier2,tier3]==1.4.0"
 
   if [[ "${SKIP_UV_SYNC}" == true ]]; then

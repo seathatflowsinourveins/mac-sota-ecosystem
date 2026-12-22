@@ -122,8 +122,8 @@
       "status": "accepted",
       "layer": "M0/M7",
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 30750,
-      "sha256": "e19eddff4bf370349db225ae81636aba55af497a1604f9fdac75b54e9154adec"
+      "bytes": 31944,
+      "sha256": "fe6e8a9ce0d6248505094b505967555b1c87bc4569208c8414c993614fb6a05a"
     },
     {
       "id": "ADR-0003",
@@ -316,7 +316,7 @@
     },
     {
       "path": "scripts/install-mac-foundation.sh",
-      "sha256": "381ac63f0447d8136e4c3fb0997a2ccb3fe8bf97c6b7b90bd76dce320885318a"
+      "sha256": "dd04273ff4c39de48e10dcf809fe7d840f22e21474cb869460e2f42f97372370"
     },
     {
       "path": "scripts/model_router_probe.sh",
@@ -387,7 +387,7 @@
       "pyyaml>=6.0.2",
       "ruff>=0.17.7",
       "ty>=1.4.0",
-      "zensical>=0.1.5"
+      "zensical>=0.1.6"
     ],
     "eval": [
       "dspy>=3.5.0",
@@ -444,7 +444,7 @@
     {
       "path": ".github/workflows/ci.yml",
       "bytes": 14777,
-      "sha256": "b1eff0722edbf25585ff327b5d3be20a9b414ee177633c5c4ed501a5fcebdaea"
+      "sha256": "ff466dc622a718eea6b060851c9685a6709ea4d4bb49c5ec4313dd4a22011a06"
     },
     {
       "path": ".github/workflows/weekly-upstream-drift.yml",
@@ -468,13 +468,13 @@
     },
     {
       "path": "UPSTREAM.md",
-      "bytes": 19925,
-      "sha256": "ab0b8451b1c74fb933527a0c4ec915799d78d67eac18589e3ad44fb333628fce"
+      "bytes": 19930,
+      "sha256": "af5854addef3db57eb3c2220ad74f99d26d150ba3b5fcb04e588b01b666b7404"
     },
     {
       "path": "UPSTREAM_MAP.toml",
       "bytes": 29229,
-      "sha256": "b82daff9d19875e381eda5add5fb94ce57aa55c6bf1dd5428ff7c20b309b05df"
+      "sha256": "19ec464e0832643121fdb9599ee5a839b54e4e4258971dc408cab4358e2b857b"
     },
     {
       "path": "core/CHARTER.md",
@@ -528,8 +528,8 @@
     },
     {
       "path": "docs/adr/ADR-0002.md",
-      "bytes": 30750,
-      "sha256": "e19eddff4bf370349db225ae81636aba55af497a1604f9fdac75b54e9154adec"
+      "bytes": 31944,
+      "sha256": "fe6e8a9ce0d6248505094b505967555b1c87bc4569208c8414c993614fb6a05a"
     },
     {
       "path": "docs/adr/ADR-0003.md",
@@ -764,7 +764,7 @@
     {
       "path": "pyproject.toml",
       "bytes": 1992,
-      "sha256": "cc30b9a80f1162991b226e5c5a47c16c552ae719ac3106c3f7765a3d8dd9792d"
+      "sha256": "2f65b98ba6c8f847ccc5e7144613741afa14de2c06475fa908ebec6ffdf9edf6"
     },
     {
       "path": "rules/zero_self_invention.yml",
@@ -799,7 +799,7 @@
     {
       "path": "scripts/install-mac-foundation.sh",
       "bytes": 164939,
-      "sha256": "381ac63f0447d8136e4c3fb0997a2ccb3fe8bf97c6b7b90bd76dce320885318a"
+      "sha256": "dd04273ff4c39de48e10dcf809fe7d840f22e21474cb869460e2f42f97372370"
     },
     {
       "path": "scripts/launch_bifrost.py",
@@ -893,8 +893,8 @@
     },
     {
       "path": "uv.lock",
-      "bytes": 236968,
-      "sha256": "7e44d5310af9cf5af5579758e2e374e02b59eca60641edf64d3bae0d5dc80690"
+      "bytes": 236967,
+      "sha256": "645a5779feea5f3d7281820c8d1c7db64386abdd49c97867129c7f01cbd38e86"
     },
     {
       "path": "zensical.toml",
@@ -902,5 +902,5 @@
       "sha256": "5cbaba370dc7373a6ad4ad870bc2851e81aa2ee2f61e73275452be14e4e320be"
     }
   ],
-  "corpus_sha256": "e0e6a9367c10df1ce80853b074fc3c8bd40988795d0d35f8c94a08d6aa8776f0"
+  "corpus_sha256": "b873e12458e0dbf10194b377ce4b0bdd9969f2c63202e8811dc9afeb83ad28bd"
 }

@@ -586,7 +586,7 @@ license = "MPL-2.0"
 layer = "M7"
 repo = "zensical/zensical"
 pypi_package = "zensical"
-version = "0.1.5"
+version = "0.1.6"
 license = "MIT"
 
 # ---------------------------------------------------------------------------
